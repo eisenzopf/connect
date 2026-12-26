@@ -1,7 +1,15 @@
 //! A real authenticated QUIC peer for deliberate malformed/reordered RTP.
 //! Application state is still created through the public Connect SDK.
 
-use connect_client::ClientConfig;
+#[path = "../support/artifact_control.rs"]
+mod control;
+
+use connect_client::{canonical::CanonicalHttpClient, conversations::Conversation, ClientConfig};
+use connect_protocol::{
+    session_control::{Action, Request, SessionView},
+    Outcome,
+};
+use connect_server::runtime::RunningServer;
 use rvoip_quic::UctpQuicClient;
 use rvoip_uctp::{
     envelope::UctpEnvelope,
@@ -10,6 +18,62 @@ use rvoip_uctp::{
 };
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
+
+/// Set up a real accepted Session on the same server as the raw QUIC peers.
+/// The invite targets the Conversation participant, not the credential identity.
+pub(crate) async fn accepted_audio(
+    server: &RunningServer,
+    app_config: &ClientConfig,
+    agent_config: &ClientConfig,
+) -> (CanonicalHttpClient, Conversation, SessionView) {
+    let mut app = control::control(server, app_config).await;
+    let mut agent = control::control(server, agent_config).await;
+    let conversation = control::create(
+        &mut app,
+        "fault-create",
+        vec![agent_config.identity_id.clone()],
+    )
+    .await;
+    let peer = conversation
+        .participants
+        .iter()
+        .find(|p| p.identity_id == agent_config.identity_id)
+        .unwrap();
+    let capabilities = json!({"audio":["g.711-mu"]});
+    let session_id = uuid::Uuid::new_v4().to_string();
+    app.session_command(Request {
+        operation_id: "fault-invite".into(),
+        conversation_id: conversation.id.clone(),
+        session_id: session_id.clone(),
+        by_participant: None,
+        expected_revision: None,
+        action: Action::Invite {
+            participants: vec![peer.participant_id.clone()],
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: capabilities.clone(),
+        },
+    })
+    .await
+    .unwrap();
+    let Outcome::SessionControl(accepted) = agent
+        .session_command(Request {
+            operation_id: "fault-accept".into(),
+            conversation_id: conversation.id.clone(),
+            session_id: session_id.clone(),
+            by_participant: None,
+            expected_revision: Some(0),
+            action: Action::Accept { capabilities },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected a canonical Session acceptance")
+    };
+    assert_eq!(accepted.session.id, session_id);
+    assert_eq!(accepted.session.state, "accepted");
+    (app, conversation, accepted.session)
+}
 
 pub(crate) struct WireAudioPeer {
     pub(crate) peer: Arc<UctpQuicClient>,
@@ -123,26 +187,24 @@ impl Drop for WireAudioPeer {
     }
 }
 
-/// Inspect the durable binding, rather than inferring it from a Session whose
-/// other peer can legitimately remain ready after this connection disappears.
-pub(crate) async fn wait_binding_ended(
-    database: &std::path::Path,
-    session: &str,
-    credential: &str,
-) {
-    let connection =
-        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let (total, ready): (u32, u32) = connection.query_row(
-                "SELECT COUNT(*),COALESCE(SUM(state='ready'),0) FROM session_bindings WHERE session_id=?1 AND credential_id=?2",
-                [session, credential], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).unwrap();
-            if total == 1 && ready == 0 { break; }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }).await.unwrap();
+pub(crate) type SocketTrace =
+    tokio::sync::watch::Receiver<std::collections::HashMap<String, (String, String, bool)>>;
+
+/// Observe the exact socket's removal. The other physical peer can still
+/// keep the Session ready. No observation is never evidence of release.
+pub(crate) async fn wait_binding_ended(trace: &mut SocketTrace, session: &str, credential: &str) {
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        trace.wait_for(|sockets| {
+            let mut found = sockets
+                .values()
+                .filter(|(sid, subject, _)| sid == session && subject == credential);
+            found.next().is_some_and(|(_, _, live)| !*live) && found.next().is_none()
+        }),
+    )
+    .await
+    .expect("missing exact socket release")
+    .expect("session owner stopped before socket release");
 }
 
 async fn next(

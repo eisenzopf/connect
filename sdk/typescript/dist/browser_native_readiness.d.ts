@@ -56,6 +56,8 @@ export declare class BrowserNativeReadiness {
     private refused;
     private stopped;
     private completed;
+    private decoder?;
+    private movement?;
     private revision;
     private terminalDiagnosticLogged;
     readonly targetGeneration: number;
@@ -69,6 +71,9 @@ export declare class BrowserNativeReadiness {
     private accepts;
     audioDecoded(value: AudioOutput): void;
     videoDecoded(value: VideoOutput): void;
+    private decoded;
+    /** Re-evaluate the installed route without granting decoder credit. */
+    routeChanged(): void;
     private sameCurrent;
     private sameReplayRoute;
     private freeze;

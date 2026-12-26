@@ -23,7 +23,7 @@ fn seed(store: &Store, raw: &Connection) {
 fn gate6_backup_preserves_ids_audiences_unknown_effects_and_fences_live_claims() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize(&path, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
     assert_eq!(
         Store::inspect_snapshot(&path).unwrap().schema,
         SCHEMA_VERSION
@@ -36,7 +36,7 @@ fn gate6_backup_preserves_ids_audiences_unknown_effects_and_fences_live_claims()
     let original_backup = std::fs::read(&backup).unwrap();
     let restored_path = dir.path().join("restored.sqlite3");
     std::fs::copy(&backup, &restored_path).unwrap();
-    let restored = Store::open(&restored_path, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&restored_path, Limits::default()).unwrap();
     assert_eq!(
         restored.installation_id().unwrap(),
         snapshot.installation_id
@@ -87,7 +87,7 @@ fn gate6_incompatible_state_refusal_preserves_files_and_requires_explicit_new_pa
     for previous_version in 18..SCHEMA_VERSION {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("previous.sqlite3");
-        let store = Store::initialize(&path, Limits::default()).unwrap();
+        let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
         store.create_identity("preserve-me").unwrap();
         drop(store);
         let c = Connection::open(&path).unwrap();
@@ -101,13 +101,15 @@ fn gate6_incompatible_state_refusal_preserves_files_and_requires_explicit_new_pa
     .unwrap();
         drop(c);
         let original = std::fs::read(&path).unwrap();
-        let error = Store::open(&path, Limits::default()).err().unwrap();
+        let error = Store::open_owned_for_test(&path, Limits::default())
+            .err()
+            .unwrap();
         assert_eq!(error.code, "unsupported-schema");
         assert!(
             error.message.contains("backup") && error.message.contains("new Gate 6 state path")
         );
         assert_eq!(std::fs::read(&path).unwrap(), original);
-        assert!(Store::initialize(&path, Limits::default()).is_err());
+        assert!(Store::initialize_owned_for_test(&path, Limits::default()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let backup = dir.path().join("preserved.sqlite3");
         let before = Store::backup_database(&path, &backup).unwrap();
@@ -117,8 +119,11 @@ fn gate6_incompatible_state_refusal_preserves_files_and_requires_explicit_new_pa
         );
         assert_eq!(Store::inspect_snapshot(&backup).unwrap(), before);
         assert_eq!(std::fs::read(&path).unwrap(), original);
-        let fresh =
-            Store::initialize(&dir.path().join("new-gate6.sqlite3"), Limits::default()).unwrap();
+        let fresh = Store::initialize_owned_for_test(
+            &dir.path().join("new-gate6.sqlite3"),
+            Limits::default(),
+        )
+        .unwrap();
         assert_ne!(fresh.installation_id().unwrap(), before.installation_id);
     }
 }
@@ -127,7 +132,7 @@ fn gate6_incompatible_state_refusal_preserves_files_and_requires_explicit_new_pa
 fn gate6_constraints_reject_rebinding_stale_epoch_cross_owner_and_false_completion() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize(&path, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
     let c = Connection::open(&path).unwrap();
     seed(&store, &c);
     for step in [
@@ -188,7 +193,7 @@ fn gate6_constraints_reject_rebinding_stale_epoch_cross_owner_and_false_completi
 fn gate6_snapshot_digest_covers_new_private_and_effect_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize(&path, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
     let c = Connection::open(&path).unwrap();
     seed(&store, &c);
     let mut before = Store::inspect_snapshot(&path).unwrap();

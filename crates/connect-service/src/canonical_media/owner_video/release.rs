@@ -14,6 +14,29 @@ use std::sync::{atomic::Ordering, Arc};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+impl NativeMove {
+    /// Negotiated only on this target's signed B-ready. The Session tracks
+    /// the same frozen presentation ID as the authenticated UCTP dispatcher.
+    pub(crate) fn video_overlap(
+        &self,
+    ) -> Option<(
+        connect_session_runtime::TrackId,
+        connect_session_runtime::DrainPolicy,
+    )> {
+        let ready = self.video.as_ref()?.public.ready.get()?;
+        let interval = ready.drain.as_ref()?.limit().duration;
+        Some((
+            connect_session_runtime::TrackId::new(
+                &ready.marker.public_video_readiness.binding.stream_id,
+            )
+            .ok()?,
+            connect_session_runtime::DrainPolicy {
+                duration: interval.as_millis() as u64,
+            },
+        ))
+    }
+}
+
 impl Video {
     pub(super) fn require_submission(&self, final_frame: bool, published: bool) -> Result<()> {
         let cut = self.public.cut.get().ok_or_else(Error::forbidden)?;
@@ -234,18 +257,151 @@ impl Video {
 }
 
 pub(in crate::canonical_media) struct Overlap {
-    until: Instant,
+    pub(in crate::canonical_media) until: Instant,
     drain: ReceiveDrainControl,
     presented: CancellationToken,
 }
 
 impl Overlap {
-    pub(in crate::canonical_media) async fn wait(self, stop: &CancellationToken) {
-        tokio::select! {
-            _=stop.cancelled()=>{},
-            _=self.drain.finished()=>{},
-            _=tokio::time::sleep_until(self.until)=>{},
-            _=self.presented.cancelled()=>{let _=self.drain.stop(ReceiveDrainEnd::Takeover);}
+    pub(in crate::canonical_media) fn ended(
+        &self,
+    ) -> Option<connect_session_runtime::RetireReason> {
+        use connect_session_runtime::RetireReason;
+        Some(match self.drain.end()? {
+            ReceiveDrainEnd::Takeover => RetireReason::Takeover,
+            ReceiveDrainEnd::Expired => RetireReason::Deadline,
+            ReceiveDrainEnd::Revoked => RetireReason::Revoked,
+            ReceiveDrainEnd::Shutdown | ReceiveDrainEnd::Ended => RetireReason::Ended,
+        })
+    }
+
+    pub(in crate::canonical_media) async fn wait(
+        &self,
+        stop: &CancellationToken,
+        root: &NativeMove,
+    ) {
+        let reason = end_signal(
+            self.until,
+            self.drain.finished(),
+            stop,
+            &self.presented,
+            root.controller.invalidated(),
+            root.membership.invalidated(),
+        )
+        .await;
+        if let Some(reason) = reason {
+            // A concurrent Core permit loss or expiry keeps its first reason.
+            let _ = self.drain.stop(reason);
         }
+    }
+}
+
+// The Core lifecycle is joined after the native control workers. Forward
+// runtime shutdown here so their cleanup cannot wait out the overlap timer.
+// Only an authenticated presentation can select Takeover.
+async fn end_signal(
+    until: Instant,
+    finished: impl std::future::Future<Output = ()>,
+    stop: &CancellationToken,
+    presented: &CancellationToken,
+    withdrawn: impl std::future::Future<Output = ()>,
+    membership: impl std::future::Future<Output = ()>,
+) -> Option<ReceiveDrainEnd> {
+    // Core's first recorded reason is immutable. Otherwise observe latched
+    // withdrawal before presentation. Neither signal carries a timestamp,
+    // so a late wake cannot qualify as a takeover before the fixed cutoff.
+    let reason = tokio::select! {
+        biased;
+        _ = finished => return None,
+        _ = stop.cancelled() => ReceiveDrainEnd::Shutdown,
+        _ = withdrawn => ReceiveDrainEnd::Revoked,
+        _ = membership => ReceiveDrainEnd::Revoked,
+        _ = presented.cancelled() => ReceiveDrainEnd::Takeover,
+        _ = tokio::time::sleep_until(until) => ReceiveDrainEnd::Expired,
+    };
+    // The host timer can run before Core's timer. Record expiry through the
+    // same one-shot stop so the Session always sees the winning reason.
+    Some(if Instant::now() >= until {
+        ReceiveDrainEnd::Expired
+    } else {
+        reason
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn host_expiry_cannot_lose_the_drain_reason_or_accept_a_late_presentation() {
+        let until = Instant::now() + Duration::from_millis(500);
+        let done = CancellationToken::new();
+        let idle = CancellationToken::new();
+        let presented = CancellationToken::new();
+        let observe = || {
+            end_signal(
+                until,
+                done.cancelled(),
+                &idle,
+                &presented,
+                idle.cancelled(),
+                idle.cancelled(),
+            )
+        };
+        // The host timer fires while Core has yet to report a winner.
+        assert_eq!(observe().await, Some(ReceiveDrainEnd::Expired));
+        assert!(Instant::now() >= until);
+        presented.cancel();
+        assert_eq!(observe().await, Some(ReceiveDrainEnd::Expired));
+        // A completed Core observation always wins, including over expiry.
+        done.cancel();
+        assert_eq!(observe().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn original_overlap_wait_uses_latched_events_and_never_renews_the_core_deadline() {
+        let until = Instant::now() + Duration::from_millis(500);
+        let signals: [CancellationToken; 5] = std::array::from_fn(|_| CancellationToken::new());
+        let [done, stop, revoked, membership, presented] = &signals;
+        let observe = || {
+            end_signal(
+                until,
+                done.cancelled(),
+                stop,
+                presented,
+                revoked.cancelled(),
+                membership.cancelled(),
+            )
+        };
+        for (signal, expected) in [
+            (presented, Some(ReceiveDrainEnd::Takeover)),
+            (membership, Some(ReceiveDrainEnd::Revoked)),
+            (stop, Some(ReceiveDrainEnd::Shutdown)),
+            (done, None),
+        ] {
+            signal.cancel();
+            assert_eq!(observe().await, expected);
+            assert!(Instant::now() < until);
+        }
+        let fresh = CancellationToken::new();
+        let untouched = || {
+            end_signal(
+                until,
+                fresh.cancelled(),
+                &fresh,
+                presented,
+                revoked.cancelled(),
+                fresh.cancelled(),
+            )
+        };
+        revoked.cancel();
+        assert_eq!(untouched().await, Some(ReceiveDrainEnd::Revoked));
+        tokio::time::advance(Duration::from_millis(500)).await;
+        assert_eq!(
+            untouched().await,
+            Some(ReceiveDrainEnd::Expired),
+            "a late observer cannot replace Core expiry"
+        );
     }
 }

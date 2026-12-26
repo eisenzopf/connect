@@ -8,7 +8,7 @@ pub use topology::{
 };
 mod assistant;
 pub(crate) mod releases;
-pub use assistant::AssistantJoin;
+pub use assistant::{AssistantGroup, AssistantJoin};
 mod controller;
 mod controls;
 mod ending;
@@ -32,7 +32,7 @@ pub(crate) use offer::NativeMember;
 mod presence;
 pub use presence::RuntimeTelephoneRole;
 mod writer;
-pub(crate) use presence::Presence;
+pub(crate) use presence::{rights::data as data_permitted, Presence, RoleGrant};
 use writer::Refresh;
 
 use crate::media_authorization::established::Key;
@@ -65,6 +65,20 @@ struct Member {
     accepted: Option<Arc<serde_json::Value>>,
 }
 
+/// What the conversation's owner still does for a roster that it published.
+/// Only a finished activation starts this again. Any other publication keeps it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    /// It watches for the change that retires this generation.
+    Watching,
+    /// Provisioning retired this generation. Only the owner can answer until
+    /// it has published the next one.
+    Publishing,
+    /// It could not publish and has stopped watching. A retired generation is
+    /// final now, whatever else changes.
+    GaveUp,
+}
+
 struct Session {
     closing_hosts: std::sync::atomic::AtomicBool,
     codec_policy: Option<Arc<RuntimeCodecPolicy>>,
@@ -77,9 +91,14 @@ struct Session {
     original: HashMap<String, Member>,
     identities: HashSet<String>,
     generation: Generation,
+    owner: Owner,
+    // Only for operation.get. A status reader cannot authorize a new move.
+    status_reads: OnceLock<Generation>,
     controls: OnceLock<Generation>,
     connection_ends: OnceLock<Generation>,
     enrollment: OnceLock<Generation>,
+    /// The exact people present. A role or topology change keeps it.
+    audience: OnceLock<Generation>,
 }
 
 impl Session {
@@ -161,16 +180,35 @@ struct Installed {
     // A later joined handle cannot raise the original installation bound.
     limits: Limits,
     directory: RwLock<Directory>,
+    /// The next roster publication is lost, as after a storage fault.
+    #[cfg(any(test, feature = "test-support"))]
+    lose_next: std::sync::atomic::AtomicBool,
 }
 
 /// A pending ticket ceases to match if a later writer replaces it.
 pub(crate) struct Ticket {
     refresh: Refresh,
+    /// A provisioning key changed, so the conversation owner publishes next.
+    awaits_owner: bool,
+    /// The commit may add or retire a connection on the older path.
+    enrolls: bool,
+    movement: OnceLock<Box<writer::CommittedRoles>>,
+    settled: OnceLock<Generation>,
 }
 pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;
 
 impl Index {
     /// None means no installed projection. Absence never proves closure.
+    pub(crate) fn permit_status(
+        &self,
+        actor: &Actor,
+        original: &RuntimeReplacement,
+    ) -> Result<Option<Generation>> {
+        self.status_read(&original.session, |session| {
+            session.permits(actor, original)
+        })
+    }
+
     pub(crate) fn permit(
         &self,
         actor: &Actor,
@@ -179,6 +217,19 @@ impl Index {
         self.resolve(&original.session, |session| {
             session.permits(actor, original)
         })
+    }
+
+    /// Whether this exact present member currently has the observer role.
+    pub(crate) fn observes(&self, sid: &str, participant: &str, epoch: u64) -> Result<bool> {
+        self.inspect(sid, |session| {
+            let member = session
+                .original
+                .get(participant)
+                .filter(|m| m.active && m.epoch == epoch)
+                .ok_or_else(Error::forbidden)?;
+            Ok(member.present_role.as_deref() == Some("observer"))
+        })?
+        .ok_or_else(Error::forbidden)
     }
 
     pub(crate) fn installed(&self) -> bool {
@@ -244,7 +295,10 @@ impl Index {
         // appearance refresh changes only the reported Session snapshot.
         let pending = directory.suspended.get(session_id);
         let observing = control && pending.is_some_and(|t| t.refresh == Refresh::Observation);
-        if pending.is_some() && !observing {
+        if let Some(ticket) = pending.filter(|_| !observing) {
+            crate::installation_ownership::native_work_membership(|| {
+                Some(ticket.settled.get_or_init(Generation::default).clone())
+            });
             return Err(Error::new(
                 "authority-busy",
                 "Session membership is changing",
@@ -256,9 +310,27 @@ impl Index {
             return Ok(None);
         };
         if !observing && !session.generation.current() {
-            return Err(Error::forbidden());
+            // What the retired roster already refuses, a removed member
+            // included, is final. Anything else waits for the next roster.
+            return match read(session) {
+                Err(refused) if refused.code == "forbidden" => Err(refused),
+                _ => Err(session.retired()),
+            };
         }
         read(session).map(Some)
+    }
+}
+
+#[cfg(test)]
+impl Store {
+    /// Both sources a restart reads: the scan of this Store's own migrated
+    /// rows, and the calls its installed owner journaled.
+    pub(crate) fn restart_obligations(&self) -> Vec<String> {
+        let mut pending = assistant::restore_providers(&self.connection().unwrap(), 16).unwrap();
+        if let Some(bound) = self.require_runtime_owner().unwrap().session_writer.get() {
+            pending.extend(bound.private_executions.initial_releases().unwrap());
+        }
+        pending.into_iter().map(|(_, _, key)| key).collect()
     }
 }
 
@@ -276,6 +348,8 @@ impl Store {
             owner: Arc::downgrade(&owner),
             standalone_retention: RwLock::new(retention),
             limits: self.limits().clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            lose_next: Default::default(),
             directory: RwLock::new(Directory {
                 providers,
                 ..Default::default()

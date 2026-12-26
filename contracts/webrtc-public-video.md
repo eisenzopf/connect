@@ -49,12 +49,15 @@ RTP timestamp. The installed selected route remains current through delivery.
 The physical peer reserves delivery capacity before it accepts public readiness.
 It can send the same immutable release in up to six freshly signed envelopes at
 0, 100, 300, 700, 1500 and 3100 ms from publication. A delayed writer skips
-missed retry times. Delivery ends within five seconds or earlier if the
+missed retry times. A verified `handoff.received` for this publication stops the
+remaining repeats. Delivery ends within five seconds or earlier if the
 original operation, selected route, credential or physical peer loses authority.
 The peer holds at most 16 pending reservations and publications. Each retry
 describes the original switch and uses its original receiver, stream and floor.
-The warmed renderer applies the floor once on its original track. This v1
-profile sends no receiver-to-server publication receipt. The original
+The warmed renderer applies the floor once on its original track. The v1 release
+profile itself has no receiver-to-server receipt; that is the negotiated
+[publication receipt](connect-uctp.md#signed-receiver-acknowledgment-for-a-webrtc-publication).
+This repeat is the written [OPS-010 exception](connect-operations.md#operation-notices). The original
 `completed` / `activated` response records the same release and settles the
 operation separately. Both ordinary and opt-in bridge handoffs use this final
 release. Only opt-in bridge warmup exposes

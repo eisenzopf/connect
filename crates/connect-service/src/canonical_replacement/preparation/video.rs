@@ -21,9 +21,9 @@ pub(super) enum Attempt<T> {
 /// The projection is effect-free. Installation runs once per fresh capture;
 /// only its exact unpublished outcome can ask for another capture. No role,
 /// SQL/file reader or current grant survives the wait between attempts.
-pub(super) async fn prepare<C, P, F, Fut, I>(
+pub(super) async fn prepare<C, P, S, F, Fut, I>(
     store: Option<&connect_store::Store>,
-    roles: &Mutex<()>,
+    roles: &Mutex<S>,
     stop: &CancellationToken,
     cancel: &CancellationToken,
     mut until: tokio::time::Instant,

@@ -1,5 +1,6 @@
 //! Current typed origin resolution only; these controlled captures are not SIP IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 #[test]
 fn initial_sip_retained_readiness_and_departure_require_exact_captured_observations() {
@@ -235,44 +236,39 @@ fn initial_sip_captured_origin_refuses_forged_shape_scope_and_missing_observatio
 fn initial_sip_cached_metadata_cannot_resurrect_withdrawn_physical_authority() {
     for fault in ["endpoint", "route", "generation", "retired"] {
         let f = Fixture::new();
-        let origin = connected(&f);
+        let signal = Arc::new(f.signal());
+        let origin = connect(&f, &signal);
         drop(
             f.store
                 .try_initial_telephone_media_read(origin.clone())
                 .unwrap(),
         );
-        let c = change_connection(&f, if fault == "route" { &[0] } else { &[1] }, true);
-        let (_, binding, _) = f
+        let (_, mut binding, _) = f
             .store
-            .initial_telephone_audience_facts(&c, &origin)
+            .initial_telephone_audience_facts(&f.store.connection().unwrap(), &origin)
             .unwrap();
         match fault {
-            "endpoint" => {
-                c.execute(
-                    "UPDATE endpoints SET verification_state='revoked' WHERE id=?1",
-                    [&f.policy.endpoint_id],
-                )
-                .unwrap();
-            }
+            "endpoint" => crate::provisioning::endpoint_fixture::withdraw(
+                &f.store,
+                &f.keys[0],
+                &f.policy.endpoint_id,
+            ),
             "route" => {
-                c.execute(
-                    "UPDATE credentials SET revoked=1 WHERE id=?1",
-                    [&f.policy.route_credential_id],
-                )
-                .unwrap();
+                let admin = f.store.revalidate(&f.keys[0]).unwrap();
+                f.store
+                    .revoke(&admin, &f.policy.route_credential_id)
+                    .unwrap();
             }
-            "generation" => {
-                c.execute(
-                    "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                    [origin.connection_id()],
-                )
-                .unwrap();
-            }
+            // The owner derives the generation, so only a claim can differ.
+            "generation" => binding["generation"] = serde_json::json!(2),
             "retired" => {
-                c.execute("UPDATE initial_telephone_answers SET retired_at=?2 WHERE operation_record_id=?1", params![origin.record_id(),crate::now()]).unwrap();
+                f.store
+                    .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
+                    .unwrap();
             }
             _ => unreachable!(),
         }
+        let c = f.store.connection().unwrap();
         assert!(
             f.store
                 .sip_audience_snapshot_facts(
@@ -354,16 +350,7 @@ fn initial_sip_return_completion_requires_full_current_interval_and_named_receiv
         "dtmf.receive".into(),
     ];
     drop(c);
-    let c = change_connection(&f, &[1], false);
-    c.execute(
-        "UPDATE credentials SET operations=?2 WHERE id=?1",
-        params![
-            credential,
-            serde_json::to_string(&actor.scope.operations).unwrap()
-        ],
-    )
-    .unwrap();
-    drop(c);
+    super::narrow(&f, credential, &actor.scope.operations);
     let c = f.store.connection().unwrap();
     let held = f.store.try_acquire_authority(&scopes).unwrap();
     assert!(Store::recorded_sip_live(&c, &binding, f.store.runtime_epoch()).unwrap());
@@ -453,8 +440,12 @@ fn initial_sip_private_slot_facts_keep_endpoint_receive_and_route_identity_separ
             .unwrap()])
             .unwrap(),
     );
-    let c = change_connection(&f, &[1], false);
-    c.execute("UPDATE credentials SET operations='[\"connection.offer\",\"dtmf.send\",\"dtmf.receive\"]' WHERE id=?1",[binding["endpoint_credential_id"].as_str().unwrap()]).unwrap();
+    narrow(
+        &f,
+        binding["endpoint_credential_id"].as_str().unwrap(),
+        &["connection.offer", "dtmf.send", "dtmf.receive"].map(String::from),
+    );
+    let c = f.store.connection().unwrap();
     assert!(f
         .store
         .initial_telephone_audience_facts(&c, &origin)

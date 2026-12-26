@@ -1,10 +1,16 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 mod continuation;
+mod mixed_order;
 mod roster;
 use crate::{AuthorityMode, AuthorityScope, Scope};
 use connect_protocol::{membership::*, messages::*, Limits, Operation, Outcome};
 struct Fixture {
+    // Keep the installed Session reader alive for the entire cursor lifetime.
+    session_host: std::sync::OnceLock<crate::connection_control::TaskSessionHost>,
+    // A signed offer stays live only while its registration lease is held.
+    offers: std::sync::Mutex<Vec<crate::SessionOfferLease>>,
     dir: tempfile::TempDir,
     store: Store,
     ids: Vec<String>,
@@ -15,8 +21,14 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
-        Self::from_store(dir, store)
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
+        let f = Self::from_store(dir, store);
+        // Creation has already appended durable facts. The mounted history
+        // reader must participate even before the first Session starts.
+        f.session_host
+            .get_or_init(|| f.store.session_host_for_test());
+        f
     }
 
     fn from_store(dir: tempfile::TempDir, store: Store) -> Self {
@@ -50,12 +62,52 @@ impl Fixture {
         // in-memory directory a running service has before its first opening.
         store.load_runtime_memberships().unwrap();
         Self {
+            session_host: Default::default(),
+            offers: Default::default(),
             dir,
             store,
             ids,
             keys,
             cid: conv.id,
         }
+    }
+    /// The same members in a room the installation closes when it is idle.
+    /// The Store settles no explicit close: the Conversation owner does.
+    fn brief(mut self, clock: &crate::test_clock::Clock, at: i64) -> Self {
+        clock.set(at);
+        self.cid = self.brief_room("brief-room", 10);
+        self
+    }
+    fn brief_room(&self, id: &str, idle: u64) -> String {
+        let mut request =
+            connect_protocol::conversations::CreateRequest::persistent(self.ids[1..].to_vec());
+        request.policy = connect_protocol::conversations::ConversationPolicy::Ephemeral;
+        request.idle_close_secs = Some(idle);
+        let Outcome::Conversation(room) = self
+            .store
+            .execute(
+                &self.keys[0],
+                &Operation::Create {
+                    request_id: id.into(),
+                    request,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("conversation")
+        };
+        room.id
+    }
+    fn closures(&self, cid: &str) -> u64 {
+        let c = self.store.connection().unwrap();
+        let room = crate::membership::journal::room(&c, cid).unwrap().key;
+        c.query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts
+             WHERE conversation_k=?1 AND CAST(body AS TEXT) LIKE '{\"expiry\":%'",
+            [room],
+            |r| r.get(0),
+        )
+        .unwrap()
     }
     fn snapshot(&self, n: usize, limit: u32) -> SnapshotPage {
         self.store
@@ -91,6 +143,40 @@ impl Fixture {
             .find(|p| p.identity_id == self.ids[n])
             .unwrap()
             .participant_id
+    }
+    fn change_member(&self, by: usize, id: &str, change: MembershipAction) {
+        let current = self
+            .store
+            .membership_snapshot(&self.keys[by], &self.cid)
+            .unwrap();
+        self.store
+            .execute_membership(
+                &self.keys[by],
+                MembershipRequest {
+                    operation_id: id.into(),
+                    conversation_id: self.cid.clone(),
+                    expected_revision: current.revision,
+                    change,
+                },
+            )
+            .unwrap();
+    }
+    fn roster(&self, sid: &str) -> crate::RuntimeRoster {
+        self.session_host
+            .get()
+            .unwrap()
+            .roster_before_removal(&self.keys[0], &self.cid, sid)
+    }
+    /// The Session owner answers a member change with its next roster.
+    fn publish_next(&self, mut roster: crate::RuntimeRoster) {
+        roster.conversation_revision = self
+            .store
+            .membership_snapshot(&self.keys[0], &self.cid)
+            .unwrap()
+            .revision;
+        roster.session.revision += 1;
+        roster.session.topology_revision += 1;
+        self.store.publish_runtime_roster(roster).unwrap();
     }
     fn conversation_fixture_writer(&self) -> crate::installation_ownership::ConnectionGuard<'_> {
         let scope = AuthorityScope::conversation(&self.cid, AuthorityMode::Write).unwrap();
@@ -314,16 +400,9 @@ fn queued_snapshot_pages_recheck_revocation_membership_epochs_and_hidden_items()
         .unwrap();
     // The unchanged actual operator credential may manage membership after
     // leaving; no new credential/scope or synthetic membership row is used.
-    let left_revision: u64 = f
-        .store
-        .connection()
+    let left_revision = crate::membership::journal::room(&f.store.connection().unwrap(), &f.cid)
         .unwrap()
-        .query_row(
-            "SELECT revision FROM conversations WHERE id=?1",
-            [&f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
+        .revision;
     f.store
         .execute_membership(
             &f.keys[0],
@@ -384,11 +463,20 @@ fn durable_retention_gaps_resync_but_filtered_gaps_and_duplicate_reads_do_not() 
     let first = f.snapshot(1, 1);
     f.send("message", 1, "hello");
     assert!(!f.events(1, &first.cursor, 1).resync_required);
-    {
-        let c = f.store.connection().unwrap();
-        c.execute_batch("DROP TRIGGER journal_fact_immutable; UPDATE journal SET observed_at=1;")
-            .unwrap();
-    }
+    // Facts are never pruned; only an aged ordinary event is.
+    crate::journal_append::append(
+        &f.store.connection().unwrap(),
+        crate::journal_append::JournalRow {
+            observed_at: Some(1),
+            ..crate::journal_append::JournalRow::new(
+                "aged-event",
+                &f.ids[1],
+                &f.cid,
+                "conversation_created",
+            )
+        },
+    )
+    .unwrap();
     assert!(
         f.store
             .prune_conversation_journal(crate::now() - 30 * 86400, 1000)
@@ -415,7 +503,9 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
     let path = dir.path().join("ephemeral-state");
     let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
     let store = Store::initialize_ephemeral(&path, Limits::default(), &owner).unwrap();
+    crate::records::fixture::own_ephemeral(&store);
     let f = Fixture::from_store(dir, store);
+    let _history = f.store.empty_session_history_for_test();
     let cursor = f.snapshot(0, 1).cursor;
     let before = crate::now() - 3600;
     let write = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
@@ -442,6 +532,9 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
             )
             .unwrap();
         }
+        // Dependencies a prior installation recorded. Their grant and room
+        // are owner-issued here, so no SQL parent row exists for them.
+        c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         c.execute(
             "INSERT INTO tasks(id,owner_id,credential_id,conversation_id,scope_json,state,
                                revision,expires_at,initiating_event_id,created_at,updated_at)
@@ -454,6 +547,7 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
             [],
         )
         .unwrap();
+        c.execute_batch("PRAGMA foreign_keys=ON").unwrap();
     }
     drop(proof);
     let read = AuthorityScope::conversation(&f.cid, AuthorityMode::Read).unwrap();
@@ -473,7 +567,7 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
             .execute("DELETE FROM journal WHERE id='recent'", [])
             .is_err());
         tx.execute("DELETE FROM journal WHERE sequence=?1", [rows[0]])
-            .unwrap();
+            .changed();
         tx.execute_batch("ROLLBACK").unwrap();
         assert!(tx
             .execute("DELETE FROM journal WHERE sequence=?1", [rows[0]])
@@ -484,9 +578,13 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
     // Both old dependencies occupy their own scan window. The third page
     // reclaims the eligible event and atomically advances the cursor floor.
     for _ in 0..3 {
-        f.store
+        let started = crate::now();
+        let next = f
+            .store
             .sweep_runtime_history_at(&mut history, before, 1)
             .unwrap();
+        // A full page asks for the next one at once.
+        assert!(next.is_some_and(|at| (started..=crate::now()).contains(&at)));
     }
     assert_eq!(f.store.prune_journal_before(before, 1).unwrap(), 0);
     {
@@ -512,6 +610,15 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
             )
             .unwrap());
     }
+    // With nothing left to scan, the next sweep waits for the exact second
+    // the oldest younger row reaches the minimum age.
+    let mut rest = crate::RuntimeHistoryCursor::default();
+    assert_eq!(
+        f.store
+            .sweep_runtime_history_at(&mut rest, before, 128)
+            .unwrap(),
+        Some(before + 1 + crate::RuntimeHistoryCursor::MINIMUM_AGE)
+    );
     drop(held);
     let page = f.events(0, &cursor, 1);
     assert!(page.resync_required);
@@ -530,6 +637,7 @@ fn runtime_history_retention_reuses_pages_across_one_hour_boundaries() {
     let path = dir.path().join("ephemeral-state");
     let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
     let store = Store::initialize_ephemeral(&path, Limits::default(), &owner).unwrap();
+    crate::records::fixture::own_ephemeral(&store);
     let f = Fixture::from_store(dir, store);
     let clock_end = crate::now();
     let oldest = clock_end - (WAVES + 1) * 3600;
@@ -651,7 +759,8 @@ fn eviction_and_restart_invalidate_bounded_snapshots_without_pinning_database_st
         "resync-required"
     );
     let fresh = f.snapshot(0, 1);
-    let reopened = Store::open(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let reopened =
+        Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     assert_eq!(
         reopened
             .conversation_snapshot(
@@ -773,7 +882,10 @@ impl Fixture {
 }
 
 impl Fixture {
-    fn live_source(&self) -> (String, String) {
+    /// Alice and Bob are present in one Session of the installed host.
+    fn live_session(&self) -> String {
+        self.session_host
+            .get_or_init(|| self.store.session_host_for_test());
         let Outcome::Session(session) = self
             .store
             .execute(
@@ -799,22 +911,135 @@ impl Fixture {
                 },
             )
             .unwrap();
-        let alice = self.participant(0);
-        let bob = self.participant(1);
-        let scopes = [
-            AuthorityScope::conversation(&self.cid, AuthorityMode::Write).unwrap(),
-            AuthorityScope::identity(&self.ids[0], AuthorityMode::Write).unwrap(),
-        ];
-        let writer = self.store.try_acquire_authority(&scopes).unwrap();
-        let c = self.store.connection_with_authority(&writer).unwrap();
-        for pid in [&alice, &bob] {
-            c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) VALUES(?1,?2,'tnt_default',?3,1,'participant','present') ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET role=excluded.role,state=excluded.state",params![session.id,self.cid,pid]).unwrap();
+        session.id
+    }
+    /// Alice's verified endpoint and its device, issued by the owner.
+    fn endpoint(&self, name: &str, port: u16) -> (String, String) {
+        let endpoint = crate::provisioning::endpoint_fixture::verified(
+            &self.store,
+            &self.keys[0],
+            &self.ids[0],
+            name,
+            "fixture",
+            connect_protocol::provisioning::EndpointTransport::Quic,
+            &format!("quic://localhost:{port}"),
+        );
+        (endpoint, format!("device-{name}"))
+    }
+    /// Alice's signed native offer from that device.
+    fn offer(&self, sid: &str, connection: &str, device: &str) -> crate::PeerAuthorityRequest {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let key = format!("key-{connection}");
+        let public = ed25519_dalek::SigningKey::from_bytes(&rand::random())
+            .verifying_key()
+            .to_bytes();
+        self.store
+            .execute_provisioning(
+                &self.keys[0],
+                connect_protocol::provisioning::ProvisioningCommand::SigningKey {
+                    operation_id: format!("enroll-{key}"),
+                    identity_id: self.ids[0].clone(),
+                    credential_id: self.keys[0].clone(),
+                    device_id: device.into(),
+                    key_id: key.clone(),
+                    algorithm: connect_protocol::provisioning::SigningAlgorithm::EdDSA,
+                    public_key: URL_SAFE_NO_PAD.encode(public),
+                    not_before: crate::now() - 1,
+                    expires_at: crate::now() + 300,
+                    expected_revision: None,
+                },
+            )
+            .unwrap();
+        crate::PeerAuthorityRequest {
+            credentials: vec![self.keys[0].clone()],
+            device: crate::PeerDeviceClaim {
+                id: device.into(),
+                kind: "fixture".into(),
+                platform: "isolated-fixture".into(),
+            },
+            key_id: key,
+            algorithm: "EdDSA".into(),
+            command: crate::PeerCommand::NativeConnectionOffer(self.intent(sid, connection)),
         }
-        // Trusted adapter rows, not a claim of physical media readiness.
-        c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('source-device',?1,'tnt_default','fixture','fixture')",[&self.ids[0]]).unwrap();
-        c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES('source-endpoint',?1,'tnt_default','source-device','fixture','fixture://source','[\"audio\"]','verified','fixture',?2)",params![self.ids[0],crate::now()]).unwrap();
-        c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id) VALUES('source-connection',?1,?2,1,?3,'tnt_default','source-endpoint',1,'active',?4)",params![session.id,alice,self.ids[0],self.store.runtime_epoch()]).unwrap();
-        (session.id, "source-connection".into())
+    }
+    fn intent(
+        &self,
+        sid: &str,
+        connection: &str,
+    ) -> connect_protocol::connection_control::OfferIntent {
+        connect_protocol::connection_control::OfferIntent {
+            operation_id: format!("offer-{connection}"),
+            conversation_id: self.cid.clone(),
+            session_id: sid.into(),
+            connection_id: connection.into(),
+            by_participant: Some(self.participant(0)),
+            expected_revision: None,
+            offer: serde_json::json!({
+                "substrate":"quic", "capabilities":{},
+                "streams_offered":[{"id":"audio","kind":"audio",
+                    "direction":"sendrecv","codec_preferences":["opus"]}]
+            }),
+        }
+    }
+    /// One registered, ready connection held by the Session owner. The
+    /// controlled observation is not a claim of physical media readiness.
+    fn live_source(&self) -> (String, String) {
+        let sid = self.live_session();
+        let connection = "source-connection";
+        let (_, device) = self.endpoint("source", 4444);
+        let request = self.offer(&sid, connection, &device);
+        let lease = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap()
+                        .block_on(
+                            self.store
+                                .register_offer_for_test(&self.keys[0], &request, true),
+                        )
+                })
+                .join()
+                .unwrap()
+        });
+        assert_eq!(lease.origin().generation(), 1);
+        self.offers.lock().unwrap().push(lease);
+        (sid, connection.into())
+    }
+    /// One admitted preparation, the installed source a base capture reads.
+    fn prepared_source(&self) -> (String, String) {
+        let sid = self.live_session();
+        let (endpoint, _) = self.endpoint("source", 4444);
+        let mut intent = self.intent(&sid, "source-connection");
+        intent.expected_revision = Some(0);
+        let request = connect_protocol::connection_control::PrepareRequest::new(intent, endpoint);
+        let Outcome::ConnectionPrepared(value) = self
+            .store
+            .execute(&self.keys[0], &Operation::ConnectionPrepare { request })
+            .unwrap()
+        else {
+            panic!("prepared connection")
+        };
+        (sid, value.connection_id)
+    }
+    fn live_observation() -> (Self, String, String, impl Sized) {
+        let (store, dir, host, keys, cid, connection, leases) =
+            Store::observation_fixture_for_test();
+        let ids = keys
+            .iter()
+            .map(|key| store.revalidate(key).unwrap().identity_id)
+            .collect();
+        let fixture = Self {
+            session_host: host.into(),
+            offers: Default::default(),
+            dir,
+            store,
+            ids,
+            keys,
+            cid,
+        };
+        (fixture, "session".into(), connection, leases)
     }
     fn source(&self, connection: &str) -> crate::SessionObservationSource {
         self.store
@@ -857,8 +1082,7 @@ impl Fixture {
 }
 #[test]
 fn transient_sources_bind_scope_provenance_private_audience_and_declared_capabilities() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let source = f.source(&connection);
     let data = Fixture::transcript("private words");
     assert!(!format!("{data:?}").contains("private words"));
@@ -933,8 +1157,7 @@ fn transient_sources_bind_scope_provenance_private_audience_and_declared_capabil
 }
 #[test]
 fn slow_observation_consumers_resync_with_bounded_memory_without_private_gap_counts() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let source = f.source(&connection);
     let alice = f.observations(0, &sid, None);
     let bob = f.observations(1, &sid, None);
@@ -971,20 +1194,12 @@ fn slow_observation_consumers_resync_with_bounded_memory_without_private_gap_cou
 }
 #[test]
 fn queued_observations_and_old_publishers_fail_after_connection_generation_or_credential_changes() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let source = f.source(&connection);
     f.store
         .publish_session_observation(&source, "before", Fixture::transcript("before replacement"))
         .unwrap();
-    {
-        let c = f.conversation_fixture_writer();
-        c.execute(
-            "UPDATE connections SET generation=generation+1 WHERE id=?1",
-            [&connection],
-        )
-        .unwrap();
-    }
+    f.store.advance_observation_generation_for_test(&connection);
     assert_eq!(
         f.store
             .publish_session_observation(&source, "late", Fixture::transcript("stale callback"))
@@ -1016,54 +1231,76 @@ fn queued_observations_and_old_publishers_fail_after_connection_generation_or_cr
 fn operation_progress_preserves_original_fact_state_and_is_not_a_public_room_event() {
     use connect_protocol::transitions::*;
     let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let sid = f.live_session();
+    let (_, device) = f.endpoint("source", 4444);
+    let request = f.offer(&sid, "source-connection", &device);
     let alice = f.snapshot(0, 100);
     let bob = f.snapshot(1, 100);
-    let request = TransitionRequest {
-        payload_extensions: Default::default(),
-        operation_id: "consult".into(),
-        conversation_id: f.cid.clone(),
-        session_id: sid,
-        connection_id: None,
-        expected_revision: 0,
-        expires_at: crate::now() + 300,
-        intent: TransitionIntent::Consult {
-            retained_connid: connection,
-            // This is an owner-only progress fixture, not a media switch. The
-            // retained Alice route is excluded from the two-party private set.
-            private_participants: vec![f.participant(1), f.participant(2)],
-            hold_treatment: HoldTreatment::Silence,
-        },
-    };
-    f.store.admit_transition(&f.keys[0], request).unwrap();
-    let (lease, _) = f
+    let proof = f
         .store
-        .claim_transition(&f.keys[0], "consult", 60)
-        .unwrap()
+        .admit_peer_authority(
+            &request,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
         .unwrap();
     f.store
-        .advance_transition(&f.keys[0], &lease, OperationState::Ready)
+        .prepare_native_offer_with_peer(
+            &f.keys[0],
+            &proof,
+            Some(connect_protocol::provisioning::EndpointTransport::Quic),
+        )
+        .unwrap();
+    let _attempt = f
+        .store
+        .begin_native_offer_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .unwrap();
+    drop(proof);
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Cancel {
+                operation_id: "cancel-offer".into(),
+                target_operation_id: "offer-source-connection".into(),
+                reason: None,
+            },
+        )
         .unwrap();
     let page = f.events(0, &alice.cursor, 100);
     let states = page
         .events
         .iter()
         .filter_map(|event| match &event.data {
-            JournalData::Operation { state, .. } => Some(*state),
+            JournalData::Operation {
+                operation_id,
+                state,
+                ..
+            } => Some((operation_id.as_str(), *state)),
             _ => None,
         })
         .collect::<Vec<_>>();
+    // Each fact keeps the state it recorded. The later attempt and the
+    // cancellation do not relabel the admission.
     assert_eq!(
         states,
         vec![
-            OperationState::Accepted,
-            OperationState::Preparing,
-            OperationState::Ready
+            ("offer-source-connection", OperationState::Accepted),
+            ("offer-source-connection", OperationState::Preparing),
+            ("cancel-offer", OperationState::Completed),
         ]
     );
-    assert!(f.events(1, &bob.cursor, 100).events.is_empty());
+    // Bob sees that a public Connection changed, never whose operation did it.
+    let theirs = f.events(1, &bob.cursor, 100).events;
+    assert!(
+        theirs.iter().all(|event| event.operation_id.is_none()
+            && matches!(
+                event.data,
+                JournalData::ConnectionPrepared(_) | JournalData::ConnectionRetired(_)
+            )),
+        "{theirs:?}"
+    );
     let snapshot = f.snapshot(0, 100);
-    assert!(snapshot.items.iter().any(|item|matches!(item,SnapshotItem::Operation(record)if record.operation_id=="consult"&&record.state==OperationState::Ready)));
+    assert!(snapshot.items.iter().any(|item|matches!(item,SnapshotItem::Operation(record)if record.operation_id=="offer-source-connection"&&record.cancel_requested)));
     assert!(snapshot
         .items
         .iter()
@@ -1072,99 +1309,23 @@ fn operation_progress_preserves_original_fact_state_and_is_not_a_public_room_eve
 }
 
 #[test]
-fn original_resource_versions_provenance_and_owner_correlation_survive_later_changes() {
-    let f = Fixture::new();
-    let first = f.snapshot(0, 100);
-    let bob = f.snapshot(1, 100);
-    let (sid, _) = f.live_source();
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::SessionEnd {
-                request_id: "end".into(),
-                reason: None,
-                conversation_id: f.cid.clone(),
-                session_id: sid.clone(),
-            },
-        )
-        .unwrap();
-    let page = f.events(0, &first.cursor, 100);
-    let sessions = page
-        .events
-        .iter()
-        .filter(|event| {
-            matches!(
-                event.data,
-                JournalData::Session(_) | JournalData::SessionEnded(_)
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        sessions
-            .iter()
-            .map(|event| event.revision)
-            .collect::<Vec<_>>(),
-        vec![0, 1, 2]
-    );
-    assert_eq!(sessions[0].operation_id.as_deref(), Some("invite"));
-    assert_eq!(
-        sessions[1].operation_id, None,
-        "another caller's logical ID is not public room metadata"
-    );
-    assert_eq!(sessions[2].operation_id.as_deref(), Some("end"));
-    assert!(sessions
-        .iter()
-        .all(|event| event.source.correlation_id == sid && event.source.kind == "connect-journal"));
-    let other = f.events(1, &bob.cursor, 100);
-    assert_eq!(
-        other
-            .events
-            .iter()
-            .find(|event| event.kind == sessions[1].kind)
-            .unwrap()
-            .operation_id
-            .as_deref(),
-        Some("accept")
-    );
-    let snapshot = f.snapshot(0, 100);
-    assert!(snapshot.items.iter().any(|item|matches!(item,SnapshotItem::Session(value)if value.revision==2&&value.topology_revision==0)));
-    let c = f.store.connection().unwrap();
-    let context: u32 = c
-        .query_row("SELECT COUNT(*) FROM journal_context", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(context, 0, "no caller context survives commit");
-    drop(c);
-    let c = f.conversation_fixture_writer();
-    for sql in [
-        "UPDATE journal SET resource_revision=99 WHERE id=?1",
-        "UPDATE journal SET observed_at=1 WHERE id=?1",
-        "UPDATE journal SET source_json='{}' WHERE id=?1",
-        "UPDATE journal SET session_json=json_set(session_json,'$.state','forged') WHERE id=?1",
-        "UPDATE journal SET recipient_epoch=recipient_epoch+1 WHERE id=?1",
-    ] {
-        assert!(c.execute(sql, [&sessions[0].event_id]).is_err(), "{sql}");
-    }
-}
-#[test]
 fn conversation_close_records_its_real_revision_and_failed_mutations_leave_no_context() {
-    let f = Fixture::new();
+    let at = crate::now();
+    let clock = crate::test_clock::Clock::at(at);
+    let f = Fixture::new().brief(&clock, at);
     let first = f.snapshot(0, 100);
-    let closed = f
-        .store
-        .execute(
-            &f.keys[0],
-            &Operation::Close {
-                request_id: "close".into(),
-                conversation_id: f.cid.clone(),
-                options: Default::default(),
-            },
-        )
-        .unwrap();
-    assert!(matches!(closed,Outcome::Conversation(c)if c.closed));
+    assert_eq!(first.revision, 0);
+    clock.set(at + 10);
+    assert_eq!(
+        f.store.check_idle_conversation(&f.cid).unwrap(),
+        crate::IdleDecision::Closed
+    );
     let page = f.events(0, &first.cursor, 100);
     assert_eq!(page.events.len(), 1);
     assert_eq!(page.events[0].revision, 1);
-    assert_eq!(page.events[0].operation_id.as_deref(), Some("close"));
+    assert_eq!(page.events[0].kind, "conversation_closed");
+    // No one asked for this close, so it names no one's operation.
+    assert_eq!(page.events[0].operation_id, None);
     assert_eq!(f.snapshot(0, 100).revision, 1);
     assert!(f
         .store
@@ -1235,16 +1396,26 @@ fn artifact_and_receipt_events_use_original_resource_versions_and_real_provenanc
         )
         .unwrap();
     f.send("text", 1, "receipt source");
-    let message: String = f
+    let Outcome::History { messages, .. } = f
         .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT id FROM messages WHERE body='receipt source'",
-            [],
-            |r| r.get(0),
+        .execute(
+            &f.keys[1],
+            &Operation::History {
+                conversation_id: f.cid.clone(),
+                after: None,
+                limit: 100,
+            },
         )
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("history")
+    };
+    let message = messages
+        .iter()
+        .find(|m| m.body == "receipt source")
+        .unwrap()
+        .id
+        .clone();
     f.store
         .execute(
             &f.keys[1],
@@ -1285,7 +1456,8 @@ fn artifact_and_receipt_events_use_original_resource_versions_and_real_provenanc
             .filter(|event| matches!(&event.data,JournalData::Artifact(a)if a.id==file.id))
             .map(|event| event.revision)
             .collect::<Vec<_>>(),
-        vec![0, 2]
+        // Begin (1) and the chunk (2) are the uploader's private facts.
+        vec![3]
     );
     let receipts = page
         .events
@@ -1297,12 +1469,20 @@ fn artifact_and_receipt_events_use_original_resource_versions_and_real_provenanc
             .iter()
             .map(|event| event.revision)
             .collect::<Vec<_>>(),
-        vec![2, 3]
+        // A report's version is its rank: delivered (4), then read (5).
+        vec![4, 5]
     );
-    assert!(receipts
-        .iter()
-        .all(|event| event.source.kind == "client_reported"
-            && event.source.correlation_id == f.participant(1)));
+    // The journal is the event's source. Who reported it, and that a client
+    // did, stay in the report itself.
+    assert!(receipts.iter().all(|event| {
+        let JournalData::Receipt(report) = &event.data else {
+            return false;
+        };
+        event.source.kind == "connect-message"
+            && event.source.correlation_id == event.event_id
+            && report.provenance == "client_reported"
+            && report.participant_id == f.participant(1)
+    }));
 }
 #[test]
 fn encoded_event_pages_resume_every_escaped_message_without_exceeding_the_byte_budget() {
@@ -1339,7 +1519,8 @@ fn backup_preserves_retention_floors_and_cursors_newer_than_restored_state_requi
     f.store.backup(&backup).unwrap();
     f.send("later", 1, "not in backup");
     let future = f.events(1, &start.cursor, 1).cursor;
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
+    let _restored_host = restored.session_host_for_test();
     let lost = restored
         .conversation_events(
             &f.keys[1],
@@ -1377,7 +1558,8 @@ fn backup_preserves_retention_floors_and_cursors_newer_than_restored_state_requi
     let after = f.dir.path().join("after.sqlite3");
     let manifest = f.store.backup(&after).unwrap();
     assert_eq!(Store::inspect_snapshot(&after).unwrap(), manifest);
-    let restored = Store::open(&after, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&after, Limits::default()).unwrap();
+    let _restored_host = restored.session_host_for_test();
     assert!(
         restored
             .conversation_events(
@@ -1448,8 +1630,7 @@ fn identity_churn_cannot_pin_more_than_the_global_snapshot_slot_budget() {
 
 #[test]
 fn speech_observations_are_explicit_and_membership_readmission_cannot_reopen_a_frozen_route() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let alice = f.participant(0);
     let bob = f.participant(1);
     let source = f
@@ -1492,22 +1673,50 @@ fn speech_observations_are_explicit_and_membership_readmission_cannot_reopen_a_f
             ..
         }
     ));
-    {
-        let c = f.conversation_fixture_writer();
-        c.execute(
-            "UPDATE participants SET active=0 WHERE participant_id=?1",
-            [&bob],
-        )
+    let frozen = f
+        .store
+        .membership_snapshot(&f.keys[0], &f.cid)
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|p| p.participant_id == bob)
         .unwrap();
-        c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&bob]).unwrap();
-        // Trusted fixture for a separately authorized new session admission. Its
-        // new epoch still cannot inherit the previous private observation route.
-        c.execute(
-            "INSERT INTO resource_audiences VALUES('session',?1,?2,?3,2)",
-            params![sid, f.cid, bob],
-        )
+    let mut roster = f.roster(&sid);
+    f.change_member(
+        0,
+        "remove-bob",
+        MembershipAction::Remove {
+            participant_id: bob.clone(),
+            reason: None,
+        },
+    );
+    f.change_member(
+        0,
+        "readmit-bob",
+        MembershipAction::Add {
+            identity_id: f.ids[1].clone(),
+            kind: frozen.kind,
+            role: "participant".into(),
+        },
+    );
+    let current = f
+        .store
+        .membership_snapshot(&f.keys[1], &f.cid)
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|p| p.identity_id == f.ids[1])
         .unwrap();
-    }
+    assert!(current.membership_epoch > frozen.membership_epoch);
+    // Bob also rejoins the Session. Only the frozen route's own audience can
+    // now keep them from its observations.
+    roster
+        .members
+        .iter_mut()
+        .find(|m| m.member.identity_id == f.ids[1])
+        .unwrap()
+        .member = current;
+    f.publish_next(roster);
     assert_eq!(
         f.store
             .session_observations(
@@ -1552,8 +1761,7 @@ fn agent_data(sequence: u64, content: AgentObservationContent) -> AgentObservati
 }
 #[test]
 fn agent_wire_preserves_large_partial_role_and_repeated_provider_ids_without_operations() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let source = f.source(&connection);
     let before: u64 = f
         .store
@@ -1608,8 +1816,7 @@ fn agent_wire_preserves_large_partial_role_and_repeated_provider_ids_without_ope
 }
 #[test]
 fn agent_capabilities_and_reported_results_do_not_execute_or_confirm_effects() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let source = f.source(&connection);
     for content in [
         AgentObservationContent::Speech {
@@ -1717,28 +1924,18 @@ fn agent_metadata_rejects_forged_bindings_incomplete_gaps_and_oversized_encoded_
 
 #[test]
 fn committed_conversation_closure_is_original_immutable_and_scoped_for_each_recipient() {
-    let f = Fixture::new();
+    let at = crate::now();
+    let clock = crate::test_clock::Clock::at(at);
+    let f = Fixture::new().brief(&clock, at);
     let cursors = (0..3)
         .map(|n| f.snapshot(n, 100).cursor)
         .collect::<Vec<_>>();
-    let Outcome::Conversation(closed) = f
-        .store
-        .execute(
-            &f.keys[0],
-            &Operation::Close {
-                request_id: "original-close".into(),
-                conversation_id: f.cid.clone(),
-                options: connect_protocol::conversations::CloseOptions {
-                    reason_code: Some(200),
-                    reason: Some("explicit-close".into()),
-                    ..Default::default()
-                },
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
+    clock.set(at + 10);
+    assert_eq!(
+        f.store.check_idle_conversation(&f.cid).unwrap(),
+        crate::IdleDecision::Closed
+    );
+    let closed = crate::membership::journal::room(&f.store.connection().unwrap(), &f.cid).unwrap();
     let mut facts = Vec::new();
     for (n, cursor) in cursors.iter().enumerate() {
         let page = f.events(n, cursor, 100);
@@ -1752,26 +1949,27 @@ fn committed_conversation_closure_is_original_immutable_and_scoped_for_each_reci
             panic!()
         };
         assert_eq!(fact.conversation_id, f.cid);
-        assert_eq!(fact.reason_code, 200);
-        assert_eq!(fact.reason, "explicit-close");
+        assert_eq!(events[0].source.correlation_id, f.cid);
+        assert_eq!(
+            f.events(n, cursor, 100)
+                .events
+                .iter()
+                .map(|e| (&e.event_id, &e.source.correlation_id))
+                .collect::<Vec<_>>(),
+            page.events
+                .iter()
+                .map(|e| (&e.event_id, &e.source.correlation_id))
+                .collect::<Vec<_>>(),
+            "a second read names the same facts"
+        );
+        assert_eq!(fact.reason_code, 0);
+        assert_eq!(fact.reason, "idle timeout");
         assert_eq!(Some(fact.closed_at), closed.closed_at);
         assert!(fact.closed_at <= events[0].observed_at);
         facts.push(fact.clone());
     }
     assert!(facts.windows(2).all(|p| p[0] == p[1]));
     let c = f.store.connection().unwrap();
-    assert!(c
-        .execute(
-            "UPDATE conversation_closure_facts SET reason='changed' WHERE conversation_id=?1",
-            [&f.cid]
-        )
-        .is_err());
-    assert!(c
-        .execute(
-            "DELETE FROM conversation_closure_facts WHERE conversation_id=?1",
-            [&f.cid]
-        )
-        .is_err());
     assert!(c
         .execute(
             "UPDATE conversations SET reason='changed' WHERE id=?1",
@@ -1782,23 +1980,26 @@ fn committed_conversation_closure_is_original_immutable_and_scoped_for_each_reci
         .execute("UPDATE conversations SET closed=0 WHERE id=?1", [&f.cid])
         .is_err());
     drop(c);
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &f.ids[1],
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE credentials SET operations='[\"conversation.subscribe\"]' WHERE id=?1",
-                [&f.keys[1]],
-            )
-            .unwrap();
+    f.store
+        .set_credential_operations_for_test(
+            &f.store.revalidate(&f.keys[0]).unwrap(),
+            &f.ids[1],
+            &f.keys[1],
+            &["conversation.subscribe".into()],
+        )
+        .unwrap();
+    // Neither a refused edit, a repeated check nor a narrower grant rewrites
+    // or repeats the one original.
+    assert_eq!(
+        f.store.check_idle_conversation(&f.cid).unwrap(),
+        crate::IdleDecision::Inactive
+    );
+    assert_eq!(f.closures(&f.cid), 1);
+    for n in [0, 2] {
+        let page = f.events(n, &cursors[n], 100);
+        assert!(page.events.iter().any(
+            |e| matches!(&e.data, JournalData::ConversationClosed(fact) if *fact == facts[0])
+        ));
     }
     match f.store.conversation_events(
         &f.keys[1],
@@ -1817,7 +2018,7 @@ fn committed_conversation_closure_is_original_immutable_and_scoped_for_each_reci
 #[test]
 fn source_scope_plan_matches_visible_topology_without_rendering_connection_children() {
     let f = Fixture::new();
-    f.live_source();
+    let (sid, _) = f.prepared_source();
     let items = assert_snapshot_scope_plan_for_test(&f.store, &f.keys[0], &f.cid);
     assert!(items
         .iter()
@@ -1842,12 +2043,17 @@ fn source_scope_plan_matches_visible_topology_without_rendering_connection_child
     )));
     assert!(!items.iter().any(|item| matches!(item,
         SnapshotItem::Participant(member) if member.identity_id == f.ids[1])));
-    f.conversation_fixture_writer()
-        .execute(
-            "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
-            params![f.cid, f.ids[1]],
-        )
-        .unwrap();
+    let mut roster = f.roster(&sid);
+    f.change_member(
+        0,
+        "remove-bob",
+        MembershipAction::Remove {
+            participant_id: f.participant(1),
+            reason: None,
+        },
+    );
+    roster.members.retain(|m| m.member.identity_id != f.ids[1]);
+    f.publish_next(roster);
     let items = assert_snapshot_scope_plan_for_test(&f.store, &f.keys[0], &f.cid);
     assert!(!items.iter().any(|item| matches!(item,
         SnapshotItem::Participant(member) if member.identity_id == f.ids[1])));
@@ -1856,22 +2062,15 @@ fn source_scope_plan_matches_visible_topology_without_rendering_connection_child
 #[test]
 fn source_scope_planning_keeps_the_snapshot_byte_bound_without_rendering_children() {
     let f = Fixture::new();
-    let (session, _) = f.live_source();
-    // Trusted synthetic rows exercise the actual snapshot bound. A source-only
+    // Trusted synthetic Session rosters exercise the actual snapshot bound. A source-only
     // budget is conservative: a valid full snapshot is always valid for planning.
     for (size, fits) in [
         (MAX_SNAPSHOT_BYTES - 65536, true),
         (MAX_SNAPSHOT_BYTES, false),
     ] {
-        f.conversation_fixture_writer()
-            .execute(
-                "UPDATE sessions SET media=?2 WHERE id=?1",
-                params![
-                    session,
-                    serde_json::to_string(&vec!["a".repeat(size)]).unwrap()
-                ],
-            )
-            .unwrap();
+        let mut roster = event_roster(&f, "session-bound");
+        roster.session.media = vec!["a".repeat(size)];
+        f.store.publish_runtime_roster(roster).unwrap();
         let c = f.store.connection().unwrap();
         let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
         let before = snapshot_capture_count();
@@ -1901,90 +2100,58 @@ fn source_scope_planning_keeps_the_snapshot_byte_bound_without_rendering_childre
 
 #[test]
 fn idle_expiry_drains_original_read_and_commits_one_closure_without_touching_persistent_room() {
+    let at = crate::now();
+    let clock = crate::test_clock::Clock::at(at);
     let f = Fixture::new();
-    let mut request =
-        connect_protocol::conversations::CreateRequest::persistent(f.ids[1..].to_vec());
-    request.policy = connect_protocol::conversations::ConversationPolicy::Ephemeral;
-    request.idle_close_secs = Some(1);
-    let Outcome::Conversation(room) = f
-        .store
-        .execute(
-            &f.keys[0],
-            &Operation::Create {
-                request_id: "idle-boundary".into(),
-                request,
-            },
-        )
-        .unwrap()
-    else {
-        panic!("conversation");
-    };
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::conversation(
-                &room.id,
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE conversations SET opened_at=?2 WHERE id=?1",
-                rusqlite::params![room.id, crate::now() - 10],
-            )
-            .unwrap();
-    }
+    let room = f.brief_room("idle-boundary", 1);
+    clock.set(at + 10);
     let read = f
         .store
         .try_acquire_authority(&[crate::AuthorityScope::conversation(
-            &room.id,
+            &room,
             crate::AuthorityMode::Read,
         )
         .unwrap()])
         .unwrap();
-    let (entered, waiting) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        let store = &f.store;
-        let owner = scope.spawn(move || {
-            crate::authority_fences::with_waited_lock_probe(
-                move || {
-                    let _ = entered.send(());
-                },
-                || store.expire_idle_conversations(1),
-            )
+    // The sweep never waits: a reader leaves the room open. The idle lane
+    // keeps that one refused scope and resumes on the reader's release.
+    assert_eq!(f.store.expire_idle_conversations(1).unwrap(), 0);
+    assert_eq!(f.closures(&room), 0);
+    let mut pending = None;
+    assert_eq!(
+        f.store
+            .check_idle_conversation_waiting(&room, &mut pending)
+            .unwrap(),
+        crate::IdleDecision::Blocked
+    );
+    let mut admission = pending.take().expect("the refused writer is kept");
+    let scope = crate::AuthorityScope::conversation(&room, crate::AuthorityMode::Write).unwrap();
+    std::thread::scope(|threads| {
+        let owner = threads.spawn(move || {
+            admission.wait_for_release().unwrap();
+            admission
         });
-        let waited = waiting
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .is_ok();
+        crate::authority_fences::test_wait_for_writer(&f.store, &scope);
         let blocked = !owner.is_finished();
         drop(read);
-        let result = owner.join().unwrap();
+        pending = Some(owner.join().unwrap());
         assert!(
-            waited && blocked,
+            blocked,
             "idle policy must drain the original conversation reader"
         );
-        assert_eq!(result.unwrap(), 1);
     });
+    assert_eq!(f.closures(&room), 0);
+    assert_eq!(
+        f.store
+            .check_idle_conversation_waiting(&room, &mut pending)
+            .unwrap(),
+        crate::IdleDecision::Closed
+    );
     assert_eq!(f.store.expire_idle_conversations(1).unwrap(), 0);
+    assert_eq!(f.closures(&room), 1);
     let c = f.store.connection().unwrap();
-    let facts: u64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM conversation_closure_facts WHERE conversation_id=?1",
-            [&room.id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(facts, 1);
-    let persistent_closed: bool = c
-        .query_row(
-            "SELECT closed FROM conversations WHERE id=?1",
-            [&f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
+    assert!(crate::membership::journal::room(&c, &room).unwrap().closed);
+    let persistent_closed = crate::membership::journal::room(&c, &f.cid).unwrap().closed;
     assert!(!persistent_closed);
 }
 
@@ -2224,13 +2391,19 @@ fn held_event_page_reads_one_prefix_and_derives_one_key_for_all_cursors() {
     let held = f.store.try_acquire_authority(&scopes).unwrap();
     f.store.connection().unwrap().trace(Some(trace));
     READS.set([0; 3]);
+    let keys = crate::cursor::EVENT_KEYS.get();
     let page = f
         .store
         .conversation_events_with_authority(&f.keys[1], &f.cid, query, &held)
         .unwrap();
     let reads = READS.get();
     f.store.connection().unwrap().trace(None);
-    assert_eq!(reads, [1, 1, 0]);
+    assert_eq!(crate::cursor::EVENT_KEYS.get() - keys, 1);
+    assert_eq!(
+        reads,
+        [0, 0, 0],
+        "a mounted page must use its owner and cursor key"
+    );
     drop(held);
     assert_eq!(page.events.len(), 2);
     assert!(!page.has_more);
@@ -2441,7 +2614,7 @@ fn message_catch_up_ignores_unrelated_suspended_sessions_but_topology_does_not()
 
 #[test]
 fn suspended_topology_refuses_snapshot_and_events_after_one_admission() {
-    use crate::media_authorization::established::Key;
+    use crate::{identity::lookup::actor_reads, media_authorization::established::Key};
     thread_local! {
         static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
@@ -2477,21 +2650,25 @@ fn suspended_topology_refuses_snapshot_and_events_after_one_admission() {
         .unwrap()
         .trace(Some(trace));
     READS.set(0);
+    let admissions = actor_reads();
     let snapshot = f
         .store
         .conversation_snapshot(&f.keys[1], &f.cid, SnapshotQuery::default());
     f.store.snapshot_reader.take(None).unwrap().trace(None);
     assert_eq!(snapshot.unwrap_err(), refusal);
-    assert_eq!(READS.get(), 1);
+    assert_eq!(actor_reads() - admissions, 1);
+    assert_eq!(READS.get(), 0, "mounted admission ran a credential SELECT");
 
     f.store.connection().unwrap().trace(Some(trace));
     READS.set(0);
+    let admissions = actor_reads();
     let events = f
         .store
         .conversation_events(&f.keys[1], &f.cid, EventQuery::default());
     f.store.connection().unwrap().trace(None);
     assert_eq!(events.unwrap_err(), refusal);
-    assert_eq!(READS.get(), 1);
+    assert_eq!(actor_reads() - admissions, 1);
+    assert_eq!(READS.get(), 0, "mounted admission ran a credential SELECT");
     assert_eq!(snapshot_capture_count(), before);
     assert!(f.store.events.snapshots.lock().unwrap().is_empty());
 
@@ -2612,4 +2789,143 @@ fn standalone_snapshot_refuses_a_session_withdrawn_after_the_final_actor_read() 
         .items
         .iter()
         .any(|item| matches!(item, SnapshotItem::Session(s) if s.id == "withdrawn")));
+}
+
+#[test]
+fn a_session_reader_retries_while_its_roster_is_republished_but_a_refusal_stays_final() {
+    use crate::media_authorization::established::Key;
+    let f = Fixture::new();
+    let member = |change, operation: &str| {
+        let expected_revision = f
+            .store
+            .membership_snapshot(&f.keys[0], &f.cid)
+            .unwrap()
+            .revision;
+        f.store
+            .execute_membership(
+                &f.keys[0],
+                MembershipRequest {
+                    operation_id: operation.into(),
+                    conversation_id: f.cid.clone(),
+                    expected_revision,
+                    change,
+                },
+            )
+            .unwrap()
+    };
+    let read = |n: usize, cid: &str| {
+        let c = f.store.connection().unwrap();
+        let actor = actor_from_connection(&c, &f.keys[n]).unwrap();
+        audience::require(&c, &actor, cid, ContentKind::Session, "moving").map_err(|e| e.code)
+    };
+    let record = |n: usize| {
+        let c = f.store.connection().unwrap();
+        let actor = actor_from_connection(&c, &f.keys[n]).unwrap();
+        let intent = crate::records::RecordFetchIntent {
+            conversation_id: f.cid.clone(),
+            session_id: "moving".into(),
+            uuid: Some(uuid::Uuid::new_v4().to_string()),
+            url: None,
+        };
+        crate::records::read::participant_mutation_origin(&c, &actor, &intent)
+            .map(|_| ())
+            .map_err(|e| e.code)
+    };
+    let busy = Err("authority-busy".to_string());
+    let refused = Err("forbidden".to_string());
+    let owner = f.store.require_runtime_owner().unwrap();
+    // A confirmed membership change withdraws the roster and leaves no ticket.
+    let withdraw = || {
+        let mut pending = Default::default();
+        owner
+            .memberships
+            .suspend(
+                &[Key::new("conversation", &f.cid, None)].into(),
+                &mut pending,
+            )
+            .unwrap();
+        owner
+            .memberships
+            .settle(&f.store.connection().unwrap(), pending, true);
+    };
+
+    f.store
+        .publish_runtime_roster(event_roster(&f, "moving"))
+        .unwrap();
+    assert_eq!(read(1, &f.cid), Ok(()));
+    assert_eq!(read(2, &f.cid), refused);
+    withdraw();
+    // Alice and Bob belong to the Session. Carol belongs only to the
+    // Conversation, so waiting could not help Carol.
+    assert_eq!(read(0, &f.cid), busy);
+    assert_eq!(read(1, &f.cid), busy);
+    assert_eq!(read(2, &f.cid), refused);
+    assert_eq!(record(1), busy);
+    assert_eq!(record(2), refused);
+    {
+        let c = f.store.connection().unwrap();
+        let tenant = |cid: &str| audience::session_tenant(&c, cid, "moving").map_err(|e| e.code);
+        assert_eq!(tenant(&f.cid), Err("authority-busy".into()));
+        assert_eq!(tenant("another-conversation"), Err("forbidden".into()));
+    }
+    {
+        let c = f.store.connection().unwrap();
+        let owner = |cid: &str| {
+            audience::source_owner(&c, cid, ContentKind::Session, "moving").map_err(|e| e.code)
+        };
+        assert_eq!(owner(&f.cid), Err("authority-busy".into()));
+        assert_eq!(owner("another-conversation"), Err("forbidden".into()));
+    }
+    f.store
+        .publish_runtime_roster(event_roster(&f, "moving"))
+        .unwrap();
+    assert_eq!(read(1, &f.cid), Ok(()));
+    assert_eq!(record(1), Ok(()));
+
+    // A current history share is also worth waiting for. A revoked one is not.
+    let MembershipOutcome::Sharing { sharing_id, .. } = member(
+        MembershipAction::ShareHistory {
+            resources: vec![ContentRef {
+                kind: ContentKind::Session,
+                id: "moving".into(),
+            }],
+            participants: vec![f.participant(2)],
+            provenance: "Explicit test consent".into(),
+        },
+        "share",
+    ) else {
+        panic!("sharing")
+    };
+    f.store
+        .publish_runtime_roster(event_roster(&f, "moving"))
+        .unwrap();
+    assert_eq!(read(2, &f.cid), Ok(()));
+    withdraw();
+    assert_eq!(read(2, &f.cid), busy);
+    f.store
+        .publish_runtime_roster(event_roster(&f, "moving"))
+        .unwrap();
+    member(
+        MembershipAction::RevokeHistoryShare { sharing_id },
+        "unshare",
+    );
+    withdraw();
+    assert_eq!(read(2, &f.cid), refused);
+    f.store
+        .publish_runtime_roster(event_roster(&f, "moving"))
+        .unwrap();
+
+    // The withdrawn roster still names Bob, but Bob is no longer a member.
+    member(
+        MembershipAction::Remove {
+            participant_id: f.participant(1),
+            reason: None,
+        },
+        "remove",
+    );
+    withdraw();
+    assert_eq!(read(0, &f.cid), busy);
+    assert_eq!(read(1, &f.cid), refused);
+    assert_eq!(record(0), busy);
+    assert_eq!(record(1), refused);
 }

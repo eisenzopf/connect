@@ -83,6 +83,24 @@ impl Directory {
         }
         self.0.set(p).map_err(err)
     }
+    pub(crate) fn import_slots(&self, owner: &crate::InstallationOwnership) -> Result<()> {
+        let slots = self
+            .get()?
+            .sessions
+            .values()
+            .flat_map(|rows| rows.values().map(|p| &p.state));
+        crate::transitions::native_command::imported::restore(owner, slots)
+    }
+
+    pub(crate) fn private_session(&self, session: &str) -> Result<bool> {
+        let p = self.get()?;
+        Ok(p.sessions
+            .get(session)
+            .is_some_and(|slots| slots.keys().any(|id| p.audiences.contains_key(id))))
+    }
+    pub(crate) fn prior_candidate(&self, id: &str) -> Result<bool> {
+        Ok(self.get()?.audiences.contains_key(id))
+    }
     pub(crate) fn audience(&self, id: &str) -> Result<Option<Audience>> {
         Ok(self.get()?.audiences.get(id).cloned())
     }

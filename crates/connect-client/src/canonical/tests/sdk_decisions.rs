@@ -12,6 +12,7 @@ pub(in crate::canonical) enum Case {
     StatusForbidden,
     StatusDeadline,
     StatusCancel,
+    StatusOnce,
 }
 async fn write(
     writer: &mut quinn::SendStream,
@@ -63,6 +64,7 @@ pub(super) async fn emit(
             | Case::StatusForbidden
             | Case::StatusDeadline
             | Case::StatusCancel
+            | Case::StatusOnce
     ) {
         status_reads(case, first, writer, reader, signer).await;
         return;
@@ -168,26 +170,33 @@ async fn status_reads(
             write(writer, signer, &query, "ack", json!({})).await;
             return;
         }
-        let code = if reads > 1 && matches!(case, Case::StatusForbidden) {
-            403
-        } else {
-            503
-        };
+        if reads > 1 && matches!(case, Case::StatusForbidden) {
+            write(
+                writer,
+                signer,
+                &query,
+                "error",
+                json!({
+                    "code":403,"category":"auth","reason":"forbidden"
+                }),
+            )
+            .await;
+            return;
+        }
         write(
             writer,
             signer,
             &query,
             "error",
-            json!({"code":code,"category":"server","reason":"Controlled original status refusal"}),
+            json!({
+                "code":503,"category":"storage","reason":"storage_unavailable"
+            }),
         )
         .await;
-        if code == 403 {
-            return;
-        }
         // A signed 503 is a refusal of that read, not a retry timer. Allow
         // one further read only on a real, signed, original-scoped notice.
         // Keep the cancellation fixture completely silent.
-        if reads == 1 && !matches!(case, Case::StatusCancel) {
+        if reads == 1 && !matches!(case, Case::StatusCancel | Case::StatusOnce) {
             super::sdk_worker::operation_wait::notice(
                 writer,
                 signer,
@@ -197,10 +206,13 @@ async fn status_reads(
             .await;
         }
     }
-    assert!(matches!(case, Case::StatusDeadline | Case::StatusCancel));
+    assert!(matches!(
+        case,
+        Case::StatusDeadline | Case::StatusCancel | Case::StatusOnce
+    ));
     assert_eq!(
         reads,
-        if matches!(case, Case::StatusCancel) {
+        if matches!(case, Case::StatusCancel | Case::StatusOnce) {
             1
         } else {
             2
@@ -284,6 +296,24 @@ async fn wrong_target_receipt_and_server_failure_preserve_original_decision_unce
 }
 
 #[tokio::test]
+async fn single_status_returns_the_read_only_problem_without_waiting_or_resubmission() {
+    let (client, host) = client(Case::StatusOnce).await;
+    let operation = target(&client).cancel(mutation()).await.unwrap();
+    let error = operation.status(options()).await.unwrap_err();
+    assert_eq!(error.kind, sdk::ErrorKind::Application);
+    assert_eq!(error.certainty, sdk::Certainty::ReadOnly);
+    assert_eq!(
+        error.operation.unwrap().operation_id.as_str(),
+        "decision-one"
+    );
+    let problem = error.problem.unwrap();
+    assert_eq!(problem.code, 503);
+    assert_eq!(problem.reason, "storage_unavailable");
+    client.close(options()).await.unwrap();
+    host.await.unwrap();
+}
+
+#[tokio::test]
 async fn status_wait_recovers_signed_503_by_reading_only_the_original_decision() {
     let (client, host) = client(Case::StatusRecover).await;
     let operation = target(&client).cancel(mutation()).await.unwrap();
@@ -314,6 +344,7 @@ async fn status_wait_preserves_current_forbidden_after_a_temporary_read_refusal(
     let operation = target(&client).cancel(mutation()).await.unwrap();
     let error = operation.wait(options()).await.err().unwrap();
     assert_eq!(error.kind, sdk::ErrorKind::Authentication);
+    assert_eq!(error.certainty, sdk::Certainty::ReadOnly);
     assert_eq!(error.problem.unwrap().code, 403);
     assert_eq!(
         error.operation.unwrap().operation_id.as_str(),

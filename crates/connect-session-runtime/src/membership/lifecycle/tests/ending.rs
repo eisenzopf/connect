@@ -56,6 +56,7 @@ fn equal_grace_clocks_are_not_the_same_owner_or_deadline() {
     let expiring = || {
         let (mut m, mut routes, _) = opened("alice", &[]);
         m.attach(&mut routes, &a("alice"), c("a")).unwrap();
+        m.confirm_start(&routes, "c1", "s1", 0).unwrap();
         m.revoke(&mut routes, &revocation("alice", 1)).unwrap();
         let timer = m.grace_timer().unwrap().clone();
         routes.at(timer.at);

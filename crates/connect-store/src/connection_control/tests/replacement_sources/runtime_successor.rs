@@ -9,6 +9,13 @@ mod publication;
 
 const CORE: &str = "replace-target-exact";
 
+/// What a device needs to take over a call: it always hears it.
+fn listener() -> Scope {
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.push("stream.subscribe".into());
+    scope
+}
+
 struct Scene {
     f: Fixture,
     source: Arc<NativeMediaOrigin>,
@@ -20,18 +27,42 @@ struct Scene {
 
 impl Scene {
     fn new() -> Self {
-        Self::with_scope(Scope::collaboration(vec!["*".into()]))
+        Self::with_scope(listener())
     }
 
     fn with_scope(scope: Scope) -> Self {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-        use ring::signature::{Ed25519KeyPair, KeyPair};
         let (f, controller, endpoint, command, origins) = fixture_with_sources();
         let source = origins[0].clone();
         let retained = origins[1].clone();
+        Self::from_parts(
+            f,
+            source,
+            retained,
+            scope,
+            (controller, endpoint, command.operation_id),
+            1,
+        )
+    }
+
+    fn from_parts(
+        f: Fixture,
+        source: Arc<NativeMediaOrigin>,
+        retained: Arc<NativeMediaOrigin>,
+        scope: Scope,
+        (controller, endpoint, operation): (String, String, String),
+        retained_actor: usize,
+    ) -> Self {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let key = format!("target-signing-key-{}", source.generation());
         let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
-        let other = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-        f.store.record_identity_durable_keys(&owner, 1, 2).unwrap();
+        let other = f
+            .store
+            .revalidate(&f.keys[retained_actor])
+            .unwrap()
+            .identity_id;
+        // The fixture provisions the owner's real durable keys; use them.
+        let durable_keys = f.store.identity_durable_keys(&owner).unwrap().keys.unwrap();
         let target = f.store.issue(&owner, scope, crate::now() + 600).unwrap();
         let generation = f
             .store
@@ -45,11 +76,11 @@ impl Scene {
             .execute_provisioning(
                 &f.admin,
                 ProvisioningCommand::SigningKey {
-                    operation_id: "successor-key".into(),
+                    operation_id: format!("successor-key-{}", source.generation()),
                     identity_id: owner.clone(),
                     credential_id: target.id.clone(),
                     device_id: generation.device.clone(),
-                    key_id: "target-signing-key".into(),
+                    key_id: key.clone(),
                     algorithm: SigningAlgorithm::EdDSA,
                     public_key: URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
                     not_before: crate::now() - 1,
@@ -61,8 +92,8 @@ impl Scene {
         let original = RuntimeReplacement {
             tenant: generation.tenant.clone(),
             owner: owner.clone(),
-            durable_keys: (1, 2),
-            operation: command.operation_id,
+            durable_keys,
+            operation,
             record: "operation-record".into(),
             conversation: f.cid.clone(),
             session: source.session_id().into(),
@@ -108,7 +139,7 @@ impl Scene {
                 kind: generation.device_kind.clone(),
                 platform: generation.device_platform.clone(),
             },
-            key_id: "target-signing-key".into(),
+            key_id: key,
             algorithm: "EdDSA".into(),
             command: crate::PeerCommand::NativeConnectionOffer(intent),
         };
@@ -134,10 +165,92 @@ impl Scene {
             .unwrap()
     }
 
+    /// The Session owner's published roster, for a change it must publish.
+    fn roster(&self) -> crate::RuntimeRoster {
+        self.f
+            ._session_host
+            .as_ref()
+            .unwrap()
+            .roster_before_removal(&self.f.keys[0], &self.f.cid, &self.original.session)
+    }
+
+    /// Change one person's Session role with the normal Session command.
+    fn role(&self, operation: &str, participant: &str, role: &str) {
+        use connect_protocol::session_control::{Action, Request};
+        let store = &self.f.store;
+        let session = &self.original.session;
+        let revision = store
+            .session_view(&self.f.keys[1], &self.f.cid, session)
+            .unwrap()
+            .topology_revision;
+        let next = store
+            .run_routed_session_command(
+                &self.f.keys[0],
+                Request {
+                    operation_id: operation.into(),
+                    conversation_id: self.f.cid.clone(),
+                    session_id: session.clone(),
+                    by_participant: None,
+                    expected_revision: Some(revision),
+                    action: Action::Role {
+                        participant_id: participant.into(),
+                        role: role.into(),
+                    },
+                },
+            )
+            .unwrap()
+            .topology_revision;
+        assert!(next > revision);
+    }
+
     fn revoke(&self, id: &str) {
         let admin = self.f.store.revalidate(&self.f.admin).unwrap();
         self.f.store.revoke(&admin, id).unwrap();
     }
+}
+
+/// Install a private target using the same signed publication and authority
+/// checks as public successors. The retained leg belongs to fixture member 2.
+pub(super) async fn private(
+    f: Fixture,
+    source: Arc<NativeMediaOrigin>,
+    retained: Arc<NativeMediaOrigin>,
+    seal: &crate::NativePrivateConsultationSeal,
+    parent: &str,
+) -> (Fixture, Arc<NativeMediaOrigin>, PeerAuthorityRequest) {
+    let controller = key(&f);
+    let name = if source.runtime_successor_current().is_none() {
+        "replacement"
+    } else {
+        "replacement-2"
+    };
+    let endpoint = endpoint(&f, vec!["audio".into()], name);
+    let operation = format!("replace-private-{}", source.generation());
+    let mut s = Scene::from_parts(
+        f,
+        source,
+        retained,
+        listener(),
+        (controller, endpoint, operation),
+        2,
+    );
+    s.original.target.as_mut().unwrap().runtime_connection_id =
+        format!("{CORE}-{}", s.connection.generation);
+    let origin = publication::confirm_private(&mut s, seal, parent).await;
+    (s.f, origin, s.request)
+}
+
+/// The refusal names only the missing permission: the same scene with it is
+/// admitted by every other test here.
+#[test]
+fn a_target_without_its_own_listen_permission_is_refused() {
+    let scene = Scene::with_scope(Scope::collaboration(vec!["*".into()]));
+    let refused = scene.f.store.admit_runtime_peer(
+        &scene.request,
+        &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        &scene.original,
+    );
+    assert_eq!(refused.err().unwrap().code, "forbidden");
 }
 
 #[test]
@@ -352,9 +465,7 @@ fn an_installed_origin_tracks_session_endpoint_key_and_installation_retirement()
                     .unwrap();
             }
             "session" => {
-                let c = scene.f.change_fixture();
-                assert_eq!(c.execute("UPDATE session_participants SET role='listener' WHERE session_id=?1 AND participant_id=?2",
-                    params![scene.original.session,scene.original.participant]).unwrap(),1);
+                scene.role("listen-only", &scene.original.participant, "observer");
             }
             "owner" => store.require_runtime_owner().unwrap().retire(),
             _ => {

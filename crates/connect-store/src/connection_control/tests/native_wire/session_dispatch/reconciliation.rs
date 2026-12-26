@@ -29,17 +29,10 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
     f.store.bind_session_writer(&db).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let (host, guest) = db
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            Ok((
-                tx.provision_principal(tenant, "host")?,
-                tx.provision_principal(tenant, "guest")?,
-            ))
-        })
-        .await
-        .unwrap()
-        .value;
+    let (host, guest) = (
+        f.durable_principal(&db, 0).await,
+        f.durable_principal(&db, 1).await,
+    );
     let (host, mut signed) = role_wake::activate_signed(&f, &db, host, 0).await;
     let (other, _) = role_wake::activate_signed(&f, &db, guest, 1).await;
     let origin = host.origin();

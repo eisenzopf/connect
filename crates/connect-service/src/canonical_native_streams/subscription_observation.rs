@@ -45,42 +45,10 @@ pub(crate) fn capture(
     authorized: &AuthorizedEnvelope,
     outcome: rvoip_uctp::v2::native_subscriptions::NativeSubscriptionOutcome,
     historical: Option<UnchangedAvSubscriptionCommit>,
-    broad_projection: impl FnOnce() -> Option<Vec<connect_protocol::native_streams::CodecBinding>>,
+    bindings: Vec<connect_protocol::native_streams::CodecBinding>,
 ) -> Result<connect_store::NativeStreamCommitted> {
-    capture_parts(
-        lease,
-        authorized,
-        outcome.revision,
-        outcome.resources_changed,
-        historical,
-        broad_projection,
-    )
-}
-pub(crate) fn capture_rtc(
-    lease: connect_store::NativeStreamLease,
-    authorized: &AuthorizedEnvelope,
-    revision: u64,
-    historical: Option<UnchangedAvSubscriptionCommit>,
-    broad_projection: impl FnOnce() -> Option<Vec<connect_protocol::native_streams::CodecBinding>>,
-) -> Result<connect_store::NativeStreamCommitted> {
-    capture_parts(
-        lease,
-        authorized,
-        revision,
-        false,
-        historical,
-        broad_projection,
-    )
-}
-fn capture_parts(
-    lease: connect_store::NativeStreamLease,
-    authorized: &AuthorizedEnvelope,
-    revision: u64,
-    resources_changed: bool,
-    historical: Option<UnchangedAvSubscriptionCommit>,
-    broad_projection: impl FnOnce() -> Option<Vec<connect_protocol::native_streams::CodecBinding>>,
-) -> Result<connect_store::NativeStreamCommitted> {
-    // Called ONLY after the actual UCTP or existing RTC Core call returned success. The collector
+    let (revision, resources_changed) = (outcome.revision, outcome.resources_changed);
+    // Called ONLY after the actual UCTP call returned success. The collector
     // belongs to that same held invocation, including fresh resource activation.
     if let (Some(core), Some(conversation), Some(session), Some(operation)) = (
         historical,
@@ -96,32 +64,28 @@ fn capture_parts(
             lease.expected_revision(),
             revision,
         ) {
-            // Complete actual committed bindings, captured under Core's commit
-            // guards. No post-hoc controller revision or live binding poll.
-            if let Ok(bindings) = codec_bindings(core.bindings()) {
-                let evidence = Arc::new(Observation {
-                    core,
-                    conversation: conversation.into(),
-                    session: session.into(),
-                    operation: operation.into(),
-                    record: lease.record_id().into(),
-                    parent: lease.parent_record_id().into(),
-                    logical: lease.connection_id().into(),
-                    runtime: lease.runtime_connection_id().into(),
-                    generation: lease.generation(),
-                    expected: lease.expected_revision(),
-                    revision: revision,
-                });
-                return lease.committed_with_unchanged_av(
-                    revision,
-                    resources_changed,
-                    Some(bindings),
-                    evidence,
-                );
-            }
+            let evidence = Arc::new(Observation {
+                core,
+                conversation: conversation.into(),
+                session: session.into(),
+                operation: operation.into(),
+                record: lease.record_id().into(),
+                parent: lease.parent_record_id().into(),
+                logical: lease.connection_id().into(),
+                runtime: lease.runtime_connection_id().into(),
+                generation: lease.generation(),
+                expected: lease.expected_revision(),
+                revision: revision,
+            });
+            return lease.committed_with_unchanged_av(
+                revision,
+                resources_changed,
+                Some(bindings),
+                evidence,
+            );
         }
     }
     // Missing/changed/mismatched observations preserve the existing full Writer
     // path. Nothing reconstructs a positive witness from wire or saved fields.
-    lease.committed(revision, resources_changed, broad_projection())
+    lease.committed(revision, resources_changed, Some(bindings))
 }

@@ -26,6 +26,7 @@ impl Muted {
         Scene {
             audio: self.audio.clone(),
             phase,
+            answered: Default::default(),
         }
     }
     pub(crate) async fn attach(&self) -> Result<()> {
@@ -58,27 +59,33 @@ impl Muted {
             return Err(Error::forbidden());
         }
         let held = self.scene(Phase::Activate(plan.clone()));
+        #[cfg(feature = "test-support")]
+        runtime
+            .media
+            .await_muted_activation_for_test(
+                &pair.operation,
+                crate::canonical_media::continuation_fixture::MutedActivation::new(
+                    &runtime.media,
+                    &held,
+                    &plan,
+                ),
+                pair.deadline,
+                &pair.cancel,
+            )
+            .await?;
         let context = runtime
             .core
             .activate_staged_device_replacement_with_held(handle, plan, &held)
             .await
             .map_err(|_| Error::forbidden())?;
         permit.current()?;
-        let commit = context.commit();
-        let (_, revision) = commit
-            .revisions_for(&self.controller)
-            .map_err(|_| Error::forbidden())?;
-        if !commit.connections().eq(std::iter::once(&pair.candidate))
-            || self.controller.revision() != revision
-        {
-            return Err(Error::forbidden());
-        }
+        held.require_receipt(&runtime, context.commit(), &self.controller)?;
         let operation = context.operation_id().to_owned();
         self.audio
             .open_probe(&operation)
             .map_err(|_| Error::forbidden())?;
         let preparation = pair
-            .when_available(&handle.cancellation(), || {
+            .when_lock_released(&handle.cancellation(), || {
                 runtime.core.prepare_staged_audio_endpoint(
                     self.audio.pending.appearance().session(),
                     &pair.candidate,

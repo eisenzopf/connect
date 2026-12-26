@@ -1,0 +1,279 @@
+{
+  "RT-0": {
+    "title": "SQL measurement",
+    "transactions": [
+      "TX-005",
+      "TX-009",
+      "TX-021",
+      "TX-027"
+    ],
+    "checks": [
+      "RTEST-148",
+      "RTEST-149",
+      "RTEST-177"
+    ]
+  },
+  "RT-1": {
+    "title": "Session runtime crate",
+    "transactions": [
+      "TX-001",
+      "TX-002",
+      "TX-003",
+      "TX-004",
+      "TX-025",
+      "TX-026"
+    ],
+    "checks": [
+      "RTEST-074",
+      "RTEST-292",
+      "RTEST-509",
+      "RTEST-510",
+      "RTEST-784",
+      "RTEST-785",
+      "RTEST-1123",
+      "RTEST-1185"
+    ]
+  },
+  "RT-2": {
+    "title": "Typed move plan",
+    "transactions": [
+      "TX-009",
+      "TX-010",
+      "TX-011"
+    ],
+    "checks": [
+      "RTEST-1009",
+      "RTEST-1010",
+      "RTEST-1011",
+      "RTEST-1012",
+      "RTEST-1013",
+      "RTEST-1014"
+    ]
+  },
+  "RT-3": {
+    "title": "Readiness slots and cut",
+    "transactions": [
+      "TX-005",
+      "TX-006",
+      "TX-007",
+      "TX-008",
+      "TX-009"
+    ],
+    "checks": [
+      "RTEST-263",
+      "RTEST-287",
+      "RTEST-302",
+      "RTEST-633",
+      "RTEST-958"
+    ]
+  },
+  "RT-4": {
+    "title": "Durable journal",
+    "transactions": [
+      "TX-015",
+      "TX-016",
+      "TX-017",
+      "TX-018",
+      "TX-025",
+      "TX-027"
+    ],
+    "checks": [
+      "RTEST-001",
+      "RTEST-002",
+      "RTEST-044",
+      "RTEST-152",
+      "RTEST-155",
+      "RTEST-383",
+      "RTEST-410",
+      "RTEST-511",
+      "RTEST-806",
+      "RTEST-807",
+      "RTEST-1075",
+      "RTEST-1395"
+    ]
+  },
+  "RT-5": {
+    "title": "Exact authority fences",
+    "transactions": [
+      "TX-001",
+      "TX-002",
+      "TX-003",
+      "TX-005",
+      "TX-013",
+      "TX-023"
+    ],
+    "checks": [
+      "RTEST-019",
+      "RTEST-173",
+      "RTEST-174",
+      "RTEST-202",
+      "RTEST-203",
+      "RTEST-204",
+      "RTEST-208",
+      "RTEST-214",
+      "RTEST-215",
+      "RTEST-216",
+      "RTEST-259",
+      "RTEST-260",
+      "RTEST-261",
+      "RTEST-387",
+      "RTEST-388",
+      "RTEST-525",
+      "RTEST-976",
+      "RTEST-1077",
+      "RTEST-1123"
+    ]
+  },
+  "RT-6": {
+    "title": "connection.replace on the owner",
+    "transactions": [
+      "TX-006",
+      "TX-007",
+      "TX-008",
+      "TX-009"
+    ],
+    "checks": [
+      "RTEST-149",
+      "RTEST-180",
+      "RTEST-181",
+      "RTEST-633",
+      "RTEST-958",
+      "RTEST-1270",
+      "RTEST-1273"
+    ]
+  },
+  "RT-7": {
+    "title": "Handoff beyond the pilot",
+    "transactions": [
+      "TX-010",
+      "TX-011"
+    ],
+    "checks": [
+      "RTEST-972",
+      "RTEST-973",
+      "RTEST-1085",
+      "RTEST-1086",
+      "RTEST-1087",
+      "RTEST-1238",
+      "RTEST-1239",
+      "RTEST-1291"
+    ]
+  },
+  "RT-8": {
+    "title": "Status and selective views",
+    "transactions": [
+      "TX-015",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022"
+    ],
+    "checks": [
+      "RTEST-177",
+      "RTEST-191",
+      "RTEST-202",
+      "RTEST-203",
+      "RTEST-204",
+      "RTEST-208",
+      "RTEST-214",
+      "RTEST-215",
+      "RTEST-216",
+      "RTEST-255",
+      "RTEST-260",
+      "RTEST-261",
+      "RTEST-511"
+    ]
+  },
+  "RT-9": {
+    "title": "Old-receiver retirement",
+    "transactions": [
+      "TX-009"
+    ],
+    "checks": [
+      "RTEST-1270",
+      "RTEST-1273"
+    ]
+  },
+  "RT-10": {
+    "title": "Session end",
+    "transactions": [
+      "TX-004",
+      "TX-027"
+    ],
+    "checks": [
+      "RTEST-470",
+      "RTEST-471",
+      "RTEST-772",
+      "RTEST-831",
+      "RTEST-832",
+      "RTEST-835",
+      "RTEST-836",
+      "RTEST-839",
+      "RTEST-1240",
+      "RTEST-1246"
+    ]
+  },
+  "RT-11": {
+    "title": "Adapter parity",
+    "transactions": [
+      "TX-005",
+      "TX-009",
+      "TX-019",
+      "TX-025"
+    ],
+    "checks": [
+      "RTEST-290",
+      "RTEST-768",
+      "RTEST-1114",
+      "RTEST-1242",
+      "RTEST-1244",
+      "RTEST-1276",
+      "RTEST-1391",
+      "RTEST-1392"
+    ]
+  },
+  "RT-12": {
+    "title": "Remove duplicate authorities",
+    "transactions": [
+      "TX-012",
+      "TX-014",
+      "TX-015",
+      "TX-016",
+      "TX-017",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-026",
+      "TX-027"
+    ],
+    "checks": [
+      "RTEST-001",
+      "RTEST-044",
+      "RTEST-155",
+      "RTEST-177",
+      "RTEST-191",
+      "RTEST-255",
+      "RTEST-510",
+      "RTEST-554",
+      "RTEST-806",
+      "RTEST-807",
+      "RTEST-1075"
+    ]
+  },
+  "RT-13": {
+    "title": "Qualification",
+    "transactions": [
+      "TX-009",
+      "TX-011",
+      "TX-024",
+      "TX-027"
+    ],
+    "checks": [
+      "RTEST-148",
+      "RTEST-149",
+      "RTEST-958",
+      "RTEST-1009",
+      "RTEST-1012"
+    ]
+  }
+}

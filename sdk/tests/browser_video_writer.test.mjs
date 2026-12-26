@@ -79,7 +79,9 @@ async function joinedAfterRelease(f){
 test('browser feedback waiting for shared capacity expires without closing media', {timeout:5000},async()=>{
  const f=await fixture('ready');try{
   await pause(240);
-  assert.equal(f.readyAt.length,0,'optional feedback must not await native readiness inside the media drain');
+  assert.equal(f.readyAt.length,1,'one capacity subscription must cover the entire blocked interval');
+  assert.equal(f.peer.sending,false,'optional feedback must not block the media drain');
+  assert.equal(f.peer.feedbackWrites.size,0,'unsent feedback must expire at its original age');
   assert.equal(f.errors.length,0);assert.equal(f.writes.length,0);assert.equal(f.control.closed,false);
   f.control.emit(notice(2));f.control.incoming.enqueue(successorPacket(2));f.release.resolve();
   await until(()=>f.writes.length===1,'the active history can recover once capacity returns');
@@ -93,6 +95,38 @@ test('browser feedback ready delay discards captured history and consumes a new 
   assert.equal(f.writes[0].value.epoch,hex(2));assert.equal(f.writes[0].value.datagramSequence,1,'old captured serial is consumed even though never submitted');
   await f.peer.shutdown();assert.equal(f.errors.length,0);assert.equal(f.writes.length,1);assert.equal(f.control.datagrams.writable.locked,false);
  }finally{await f.finish();}
+});
+test('quiet receiver sends no periodic feedback and an incomplete frame expires once', {timeout:5000},async t=>{
+ const f=await fixture('open');
+ const original=Object.getOwnPropertyDescriptor(globalThis,'performance');
+ try{
+  assert.equal(f.writes.length,1);
+  let now=Math.ceil(performance.now());
+  Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
+  t.mock.timers.enable({apis:['setTimeout']});
+  const advance=async ms=>{now+=ms;t.mock.timers.tick(ms);await new Promise(setImmediate);};
+  await advance(1000);
+  assert.equal(f.writes.length,1,'silence cannot supply a recovery event');
+  const packet=successorPacket(1);
+  packet[25]&=0x7f;
+  f.control.incoming.enqueue(packet);
+  await advance(0);
+  assert.equal(f.peer.routeDiagnostics[0].incompleteFrames,1);
+  await advance(199);
+  assert.equal(f.peer.routeDiagnostics[0].counters.expired,0);
+  const atLoss=f.writes.length;
+  await advance(1);
+  assert.equal(f.peer.routeDiagnostics[0].incompleteFrames,0);
+  assert.equal(f.peer.routeDiagnostics[0].counters.expired,1);
+  assert.equal(f.writes.length,atLoss+1);
+  await advance(1000);
+  assert.equal(f.writes.length,atLoss+1,'expiry cannot continuously rearm feedback');
+  assert.equal(f.errors.length,0);
+ }finally{
+  t.mock.timers.reset();
+  Object.defineProperty(globalThis,'performance',original);
+  await f.finish();
+ }
 });
 test('browser feedback uncertain write is submitted once then closes and joins without retry', {timeout:5000},async()=>{
  const f=await fixture('write');try{

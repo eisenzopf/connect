@@ -99,6 +99,9 @@ pub(super) struct Answer {
     resources: Arc<[String]>,
 }
 pub(super) struct Upload {
+    // Keep the signed metadata and receipt addressable after expiry.
+    // The terminal access fence belongs to the exact armed revision.
+    pub retired: bool,
     pub metadata: Artifact,
     pub audience: Vec<Recipient>,
     pub revision: u64,
@@ -112,9 +115,9 @@ pub(super) struct State {
     pub uploads: HashMap<String, Upload>,
     pub receipts: HashMap<(String, String), Arc<Answer>>,
     pub names: HashMap<String, String>,
-    pub payload_expiry: BTreeMap<(i64, String), u64>,
+    pub payload_expiry: BTreeMap<(i64, String), (u64, u64)>,
     pub reserved: u64,
-    pub expiring: BTreeMap<(i64, String), u64>,
+    pub expiring: BTreeMap<(i64, String), (u64, u64)>,
     pub memory: HashMap<String, Arc<[u8]>>,
 }
 #[derive(Default)]
@@ -215,16 +218,21 @@ fn decode(e: &Entry, ids: Option<&IdCodec>) -> Result<Decision> {
     Ok(d)
 }
 impl State {
-    pub(super) fn expire(&mut self, at: i64) {
-        while self
-            .expiring
-            .first_key_value()
-            .is_some_and(|((expiry, _), _)| *expiry <= at)
-        {
-            if let Some((_, size)) = self.expiring.pop_first() {
-                self.reserved = self.reserved.saturating_sub(size);
+    pub(super) fn expire(&mut self, at: i64) -> Result<()> {
+        while let Some(((deadline, id), (size, armed))) = self.expiring.first_key_value() {
+            if *deadline > at {
+                break;
             }
+            let u = self.uploads.get_mut(id).ok_or_else(Error::storage)?;
+            super::rules::expiry(&u.metadata, u.revision, *armed, id, *deadline, at)?;
+            u.retired = true;
+            self.reserved = self
+                .reserved
+                .checked_sub(*size)
+                .ok_or_else(Error::storage)?;
+            self.expiring.pop_first();
         }
+        Ok(())
     }
 
     pub(super) fn apply(&mut self, d: Arc<Decision>, seq: i64) -> Result<()> {
@@ -232,6 +240,11 @@ impl State {
         if self.receipts.contains_key(&key) {
             return Err(Error::storage());
         }
+        super::rules::committed(
+            &d,
+            seq,
+            self.uploads.get(&d.id).map(|u| (&u.metadata, u.revision)),
+        )?;
         let private = d.addressed.is_empty();
         let result = match &d.action {
             Action::Rejected {
@@ -261,17 +274,19 @@ impl State {
                 {
                     return Err(Error::storage());
                 }
-                self.expire(d.at);
+                self.expire(d.at)?;
                 self.reserved = self
                     .reserved
                     .checked_add(a.size)
                     .ok_or_else(Error::storage)?;
                 if let Some(expiry) = a.expires_at {
-                    self.expiring.insert((expiry, a.id.clone()), a.size);
+                    self.expiring
+                        .insert((expiry, a.id.clone()), (a.size, d.revision));
                 }
                 self.uploads.insert(
                     a.id.clone(),
                     Upload {
+                        retired: false,
                         metadata: a.clone(),
                         audience: audience.clone(),
                         resources: audience.iter().map(|r| r.identity.clone()).collect(),
@@ -354,6 +369,19 @@ impl State {
                     }
                     _ => return Err(Error::storage()),
                 }
+                if matches!(action, Action::Range(_) | Action::Publish) {
+                    if u.retired || a.expires_at.is_some_and(|t| d.at >= t) {
+                        return Err(Error::storage());
+                    }
+                    if let Some(expiry) = a.expires_at {
+                        let key = (expiry, d.id.clone());
+                        let (_, armed) = self.expiring.get_mut(&key).ok_or_else(Error::storage)?;
+                        *armed = d.revision;
+                        if let Some((_, pending)) = self.payload_expiry.get_mut(&key) {
+                            *pending = d.revision;
+                        }
+                    }
+                }
                 u.revision = d.revision;
                 Ok(a.clone())
             }
@@ -407,7 +435,11 @@ impl Registry {
             .get(id)
             .filter(|v| v.metadata.conversation_id == cid)
             .ok_or_else(Error::forbidden)?;
-        Ok((current.metadata.clone(), current.revision))
+        let mut metadata = current.metadata.clone();
+        if current.retired && metadata.state != "deleted" {
+            metadata.state = "unavailable".into();
+        }
+        Ok((metadata, current.revision))
     }
     pub(crate) fn audience(&self, cid: &str, id: &str) -> Result<Vec<(String, String, u64)>> {
         let state = self.state.lock().map_err(io)?;
@@ -439,12 +471,13 @@ impl Registry {
             .names
             .get(name)
             .and_then(|id| state.uploads.get(id))
-            .is_some_and(|u| !expired(&u.metadata)))
+            .is_some_and(|u| !u.retired && !expired(&u.metadata)))
     }
     pub(crate) fn available(&self, id: &str) -> Result<bool> {
         let state = self.state.lock().map_err(io)?;
         Ok(state.uploads.get(id).is_some_and(|u| {
-            u.metadata.state == "ready"
+            !u.retired
+                && u.metadata.state == "ready"
                 && !expired(&u.metadata)
                 && !u.pieces.is_empty()
                 && u.pieces.iter().all(|p| state.memory.contains_key(&p.name))
@@ -462,7 +495,10 @@ impl Registry {
             .uploads
             .get(id)
             .filter(|u| {
-                u.revision == revision && u.metadata.state == "ready" && !expired(&u.metadata)
+                !u.retired
+                    && u.revision == revision
+                    && u.metadata.state == "ready"
+                    && !expired(&u.metadata)
             })
             .ok_or_else(Error::forbidden)?;
         let mut bytes = Vec::with_capacity(length);
@@ -520,6 +556,7 @@ fn recover(c: &Connection, ids: Option<&IdCodec>, limit: u64) -> Result<State> {
         }
         state.apply(Arc::new(decision), e.seq)?;
     }
+    state.expire(now())?;
     Ok(state)
 }
 
@@ -527,7 +564,7 @@ fn blobs(state: &State, at: i64) -> Result<Vec<crate::SnapshotBlob>> {
     let mut result = vec![];
     for u in state.uploads.values() {
         let a = &u.metadata;
-        if a.expires_at.is_some_and(|t| t <= at) {
+        if u.retired || a.expires_at.is_some_and(|t| t <= at) {
             continue;
         }
         match a.state.as_str() {

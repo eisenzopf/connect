@@ -137,4 +137,63 @@ mod tests {
         sibling.body.push(b' ');
         assert!(History::verify(Some(&expected), &sibling).is_err());
     }
+
+    // Independent review of ALIGN-011: each pairing check alone must refuse
+    // a sibling that matches the signed digest in every other respect.
+    #[test]
+    fn native_history_refuses_each_unpaired_field_alone() {
+        let sibling = Fact {
+            tenant_k: 1,
+            actor_k: 2,
+            conversation_k: Some(3),
+            session_k: None,
+            subject_k: 4,
+            subject_kind: SUBJECT_MESSAGE,
+            revision: Some(1),
+            occurred_ms: 1000,
+            phase: Phase::Immediate {
+                mutation_id: "native_data_opr_a".into(),
+                digest: [1; 32],
+            },
+            body: serde_json::to_vec(&json!({"change":{"native_record":"opr_a"}})).unwrap(),
+            deliveries: vec![
+                Delivery {
+                    recipient_k: 2,
+                    membership_epoch: Some(7),
+                    projection: 1,
+                },
+                Delivery {
+                    recipient_k: 5,
+                    membership_epoch: Some(7),
+                    projection: 1,
+                },
+            ],
+        };
+        let digest: [u8; 32] = Sha256::digest(&sibling.body).into();
+        let admission = json!({"command":"message.send","source":{"stream":{"data":{"history_digest":digest}}}});
+        let parent = Fact {
+            subject_kind: SUBJECT_NATIVE_COMMAND,
+            body: serde_json::to_vec(
+                &json!({"data":{"record":"opr_a","change":{"admit":{"admission":admission}}}}),
+            )
+            .unwrap(),
+            ..sibling.clone()
+        };
+        let expected = History::required(&parent).unwrap().unwrap();
+        assert!(History::verify(Some(&expected), &sibling).unwrap());
+        // The sender's own delivery is missing; other recipients remain.
+        let mut unsent = sibling.clone();
+        unsent
+            .deliveries
+            .retain(|d| d.recipient_k != unsent.actor_k);
+        assert!(History::verify(Some(&expected), &unsent).is_err());
+        // Another revision of the same message.
+        let mut revised = sibling.clone();
+        revised.revision = Some(2);
+        assert!(History::verify(Some(&expected), &revised).is_err());
+        // Paired with a Session, though native Data history has none.
+        let mut keyed = sibling.clone();
+        keyed.session_k = Some(6);
+        assert!(History::verify(Some(&expected), &keyed).is_err());
+    }
 }

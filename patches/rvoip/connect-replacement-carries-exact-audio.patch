@@ -1,0 +1,276 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+@@ -512,6 +512,14 @@
+         self.media = self.media.with_public_handoff(original)?;
+         Ok(self)
+     }
++    /// Carry over only these other people's audio, each as (receiver, source).
++    pub fn carrying_audio(
++        mut self,
++        carried: &BTreeSet<(ConnectionId, ConnectionId)>,
++    ) -> ControlResult<Self> {
++        self.media = self.media.carrying_audio(carried)?;
++        Ok(self)
++    }
+     pub fn with_private_consultation(
+         mut self,
+         original: &crate::staged_streams::consultation::PrivateConsultationHandle,
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+@@ -169,6 +169,39 @@
+     }
+ 
+ 
++    /// Whether this programme chose `source`, also when that person has no
++    /// audio stream yet.
++    pub(super) fn selects(&self, source: &StreamController, logical: Option<&StreamId>) -> bool {
++        match logical {
++            Some(logical) => self.0.allows(source, logical),
++            None => self.0.selections.iter().any(|selection| {
++                selection.owner_matches(source)
++                    && match &selection.request {
++                        AudioSubscription::Stream(_) => false,
++                        AudioSubscription::Connection(id) => {
++                            id == &source.connection
++                                && selection
++                                    .publisher
++                                    .upgrade()
++                                    .is_some_and(|old| std::ptr::eq(old.as_ref(), source))
++                        }
++                        AudioSubscription::Participant(id) => {
++                            id == source.origin_member.participant()
++                        }
++                    }
++            }),
++        }
++    }
++
++    /// Remove every choice that would select `source`.
++    pub(super) fn forget(&mut self, source: &StreamController) {
++        self.0.selections.retain(|selection| match &selection.request {
++            AudioSubscription::Stream(key) => key.connection != source.connection,
++            AudioSubscription::Connection(id) => id != &source.connection,
++            AudioSubscription::Participant(id) => id != source.origin_member.participant(),
++        });
++    }
++
+     /// Retarget only this exact admitted source. Participant intent, unrelated
+     /// selections and exclusions remain intact; physical IDs are never reused.
+     pub(super) fn replacing_connection(
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/device_replacement/edges.rs
+@@ -0,0 +1,152 @@
++//! Whom a device replacement carries over, one directed selection at a time.
++//! Naming a selection grants nothing. The host may leave one out, for example
++//! because that person lost the right to it, and Core then never publishes it.
++use super::*;
++use std::collections::BTreeSet;
++
++/// Audio that one connection selected from another before the switch. The
++/// moving device is always named by its replacement.
++#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub struct SelectedAudioEdge {
++    pub receiver: ConnectionId,
++    pub source: ConnectionId,
++    /// Both ends have a current port. Otherwise this is only the choice to
++    /// hear a stream that does not exist yet.
++    pub live: bool,
++}
++
++pub(super) fn selected(
++    members: &std::collections::HashMap<ConnectionId, super::media_scene::SceneMember>,
++    old: &Arc<StreamController>,
++    new: &Arc<StreamController>,
++    incoming: &SavedAudioProgram,
++    old_logical: &StreamId,
++) -> ControlResult<Vec<SelectedAudioEdge>> {
++    let has_port = |member: &super::media_scene::SceneMember, publishing| {
++        if publishing && !member.audio_consumer.role_snapshot().0 {
++            return Ok(false);
++        }
++        let state = member
++            .controller
++            .state
++            .try_lock()
++            .map_err(metadata_lock_error)?;
++        match member.current_descriptor(&state, publishing) {
++            Ok(descriptor) => Ok(descriptor.is_some()),
++            Err(StreamControlError::NotReady | StreamControlError::Cancelled) => Ok(false),
++            Err(error) => Err(error),
++        }
++    };
++    let speaks = has_port(
++        members
++            .get(&old.connection)
++            .ok_or(StreamControlError::NotReady)?,
++        true,
++    )?;
++    let mut edges = Vec::new();
++    for (id, member) in members {
++        if member.controller.origin_member.participant() == new.origin_member.participant() {
++            continue;
++        }
++        let logical = member.current_logical();
++        if incoming.selects(&member.controller, logical.as_ref()) {
++            edges.push(SelectedAudioEdge {
++                receiver: new.connection.clone(),
++                source: id.clone(),
++                live: has_port(member, true)?,
++            });
++        }
++        let outgoing = member.audio_consumer.subscriptions.saved_program();
++        if outgoing.selects(old, Some(old_logical)) {
++            edges.push(SelectedAudioEdge {
++                receiver: id.clone(),
++                source: new.connection.clone(),
++                live: speaks && has_port(member, false)?,
++            });
++        }
++    }
++    edges.sort();
++    Ok(edges)
++}
++
++impl ReplacementIntent {
++    /// The live audio that this plan's programmes join to the new device.
++    pub(super) fn carried_audio(&self) -> BTreeSet<(ConnectionId, ConnectionId)> {
++        self.selected_audio
++            .iter()
++            .filter(|edge| edge.live)
++            .map(|edge| (edge.receiver.clone(), edge.source.clone()))
++            .collect()
++    }
++}
++
++impl AudioDeviceReplacementPlan {
++    /// Every selection that joins somebody else to the moving device, in the
++    /// programmes this plan was made from.
++    pub fn selected_audio(&self) -> &[SelectedAudioEdge] {
++        &self
++            .audience
++            .replacement
++            .as_ref()
++            .expect("sealed replacement")
++            .selected_audio
++    }
++
++    /// Carry over exactly `carried`, each as (receiver, source). A selection
++    /// left out is gone from the receiver's programme, so neither a later
++    /// replacement nor a restored audience can bring it back. Only a selection
++    /// of this plan can be carried.
++    pub fn carrying_audio(
++        mut self,
++        carried: &BTreeSet<(ConnectionId, ConnectionId)>,
++    ) -> ControlResult<Self> {
++        let intent = self
++            .audience
++            .replacement
++            .as_mut()
++            .ok_or(StreamControlError::Authority)?;
++        let intent = Arc::make_mut(intent);
++        let kept = |edge: &SelectedAudioEdge| {
++            carried.contains(&(edge.receiver.clone(), edge.source.clone()))
++        };
++        if intent.selected_audio.iter().filter(|e| kept(e)).count() != carried.len() {
++            return Err(StreamControlError::Authority);
++        }
++        for edge in intent.selected_audio.iter().filter(|e| !kept(e)) {
++            let source = self
++                .audience
++                .controllers
++                .get(&edge.source)
++                .and_then(Weak::upgrade)
++                .ok_or(StreamControlError::NotReady)?;
++            // One choice to hear a person can cover two of their devices. It
++            // cannot be split, so wait until the lost device is gone.
++            if intent
++                .selected_audio
++                .iter()
++                .filter(|other| kept(other) && other.receiver == edge.receiver)
++                .filter_map(|other| self.audience.controllers.get(&other.source)?.upgrade())
++                .any(|other| {
++                    other.origin_member.participant() == source.origin_member.participant()
++                })
++            {
++                return Err(StreamControlError::NotReady);
++            }
++            let program = intent
++                .programs
++                .get_mut(&edge.receiver)
++                .ok_or(StreamControlError::Authority)?;
++            program.forget(&source);
++        }
++        intent.selected_audio.retain(kept);
++        Ok(self)
++    }
++}
++
++impl AudioDeviceReplacementOutcome {
++    /// The live audio that the completed switch joined to the new device, each
++    /// as (receiver, source).
++    pub fn carried_audio(&self) -> &BTreeSet<(ConnectionId, ConnectionId)> {
++        &self.carried_audio
++    }
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
+@@ -5,7 +5,9 @@
+     media_scene::GuardedMediaScene, *,
+ };
+ use crate::participant_transitions::PreparedParticipantReplacement;
++mod edges;
+ pub(crate) mod video;
++pub use edges::SelectedAudioEdge;
+ pub use super::direct_subscriptions::{
+     VideoReplacementPreparation, VideoReplacementPreparationAttempt,
+ };
+@@ -51,6 +53,9 @@
+     // after a plan was built (for example at the Ready marker, after the
+     // pre-cut bridge plan) still applies at that plan's cut.
+     pub(super) receive_drain: Option<super::receive_drain::ReceiveDrainSlot>,
++    // Everybody whose own audio selection joins them to the incumbent, taken
++    // from the same programmes under the same scene lock.
++    selected_audio: Vec<edges::SelectedAudioEdge>,
+ }
+ impl ReplacementIntent {
+     pub(super) fn drain(&self) -> Option<&super::receive_drain::ReceiveDrainControl> {
+@@ -231,6 +236,7 @@
+                     logical: intent.new_logical.clone(),
+                 },
+                 cleanup: ReplacementCleanupOutcome::Pending,
++                carried_audio: intent.carried_audio(),
+             },
+             AudioDeviceReplacementHandle {
+                 audience,
+@@ -395,6 +401,7 @@
+     pub old_stream: MediaStreamRef,
+     pub new_stream: MediaStreamRef,
+     pub cleanup: ReplacementCleanupOutcome,
++    carried_audio: std::collections::BTreeSet<(ConnectionId, ConnectionId)>,
+ }
+ #[derive(Clone)]
+ pub struct AudioDeviceReplacementHandle {
+@@ -668,6 +675,7 @@
+             .audio_consumer
+             .subscriptions
+             .saved_program();
++        let selected_audio = edges::selected(&members, old, new, &original, &old_logical)?;
+         let mut programs = BTreeMap::new();
+         for (id, member) in members.iter() {
+             let program = if id == &request.source {
+@@ -727,6 +735,7 @@
+             video_freeze: Arc::new(super::old_video_freeze::OldVideoFreezeSlot::default()),
+             source_program: original,
+             receive_drain: None,
++            selected_audio,
+         });
+         Ok(AudioDeviceReplacementPlan {
+             audience: AudioAudiencePlan {
+@@ -805,6 +814,7 @@
+                     logical: intent.new_logical.clone(),
+                 },
+                 cleanup: ReplacementCleanupOutcome::Pending,
++                carried_audio: intent.carried_audio(),
+             },
+             AudioDeviceReplacementHandle {
+                 audience,

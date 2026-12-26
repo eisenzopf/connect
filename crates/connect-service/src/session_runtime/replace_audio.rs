@@ -12,15 +12,15 @@ use connect_media::replace::{
 };
 
 pub(crate) struct AudioOwner {
-    root: Weak<NativeMove>,
-    owner: Weak<ServiceReplacer>,
+    root: crate::back_reference::BackRef<NativeMove>,
+    owner: crate::back_reference::BackRef<ServiceReplacer>,
 }
 
 impl AudioOwner {
     pub(crate) fn new(root: &Arc<NativeMove>, owner: &Arc<ServiceReplacer>) -> Arc<Self> {
         Arc::new(Self {
-            root: Arc::downgrade(root),
-            owner: Arc::downgrade(owner),
+            root: Arc::downgrade(root).into(),
+            owner: Arc::downgrade(owner).into(),
         })
     }
 
@@ -131,10 +131,41 @@ impl AudioOwner {
             }
             (entry.new.clone(), entry.required.clone())
         };
-        for track in &required.1 {
-            owner.ready(root.slot, &root.original, &required.0, track);
-        }
-        true
+        // The target is not known to have negotiated overlap at admission.
+        // Freeze the verified profile and satisfy the existing readiness
+        // slots in one owner turn, before the chart issues its cut.
+        let overlap = root.video_overlap();
+        owner
+            .owner()
+            .turn(root.slot, |session| {
+                let Some(generation) = session.attachment(&required.0).map(|a| a.generation) else {
+                    return (false, Vec::new());
+                };
+                if let Some((track, policy)) = overlap {
+                    if session
+                        .negotiate_video_overlap(
+                            &root.original,
+                            &required.0,
+                            generation,
+                            track,
+                            policy,
+                        )
+                        .is_err()
+                    {
+                        return (false, Vec::new());
+                    }
+                }
+                let mut effects = Vec::new();
+                for track in &required.1 {
+                    let (state, next) = session.observe_ready(&root.original, track, generation);
+                    if state == connect_session_runtime::ReadyOutcome::Stale {
+                        return (false, Vec::new());
+                    }
+                    effects.extend(next);
+                }
+                (true, effects)
+            })
+            .unwrap_or(false)
     }
 }
 

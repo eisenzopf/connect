@@ -20,7 +20,7 @@ fn preparing_one_resource_keeps_unrelated_scope_admission_live_and_own_writer_ex
     let manager = &f.store.authority;
     let (name, reserved) = admission(&f);
     let resource = manager
-        .read_resource(&name, None, || {
+        .read_resource(&name, None, &mut None, || {
             assert_eq!(
                 f.store
                     .try_acquire_authority(&[f.scope(AuthorityMode::Write)])
@@ -58,7 +58,7 @@ fn cancelled_cold_publication_releases_its_original_file_lock() {
     let manager = &f.store.authority;
     let (name, reserved) = admission(&f);
     let wait = AuthorityWait::new(Duration::from_secs(1));
-    let result = manager.read_resource(&name, Some(&wait), || {
+    let result = manager.read_resource(&name, Some(&wait), &mut None, || {
         let file = manager.lock_file(&format!("{name}.resource"))?;
         wait.cancel();
         Ok(file)
@@ -86,7 +86,7 @@ fn an_existing_owned_resource_keeps_one_shared_lock_without_reentering_preparati
     let second = f
         .store
         .authority
-        .read_resource(&name, None, || {
+        .read_resource(&name, None, &mut None, || {
             panic!("existing owned resource was reopened")
         })
         .unwrap();
@@ -174,7 +174,7 @@ fn concurrent_cold_readers_coalesce_only_the_current_owned_resource() {
     lock_admission(admission.file(), AuthorityMode::Read, None).unwrap();
     let mut sibling = None;
     let resource = manager
-        .read_resource(&name, None, || {
+        .read_resource(&name, None, &mut None, || {
             // A second reader wins publication while our first cold resource is
             // being opened. Both own shared admission; neither may admit a writer.
             sibling = Some(f.store.try_acquire_authority(&[scope.clone()])?);
@@ -356,7 +356,7 @@ fn cold_publication_prunes_expired_weak_metadata_without_unlocking_a_foreign_own
             .try_acquire_authority(&[scope.clone()])
             .unwrap_err()
             .code,
-        "authority-unavailable"
+        "authority-busy"
     );
     drop(probe);
     drop(foreign);

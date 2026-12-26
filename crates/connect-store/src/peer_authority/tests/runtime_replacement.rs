@@ -6,15 +6,16 @@ fn wait() -> AuthorityWait {
     AuthorityWait::new(Duration::from_secs(1))
 }
 
+/// The owned Store assigns principals on admission. Construct the
+/// replacement only after both live identities are bound.
 fn unloaded() -> (Fixture, RuntimeReplacement) {
     let mut scope = Scope::collaboration(vec!["*".into()]);
-    scope
-        .operations
-        .extend(["connection.replace".into(), "operation.cancel".into()]);
+    scope.operations.extend([
+        "connection.replace".into(),
+        "operation.cancel".into(),
+        "stream.subscribe".into(),
+    ]);
     let f = Fixture::with_scope(600, scope);
-    f.store
-        .record_identity_durable_keys(&f.identity, 1, 2)
-        .unwrap();
     let original = original_for(&f, "retained");
     (f, original)
 }
@@ -39,10 +40,23 @@ fn original_for(f: &Fixture, logical: &str) -> RuntimeReplacement {
     let member =
         crate::audience::member(&f.store.connection().unwrap(), &f.identity, &room.id, true)
             .unwrap();
+    let actor = f.store.credential_metadata(&f.user).unwrap();
+    let durable_keys = f
+        .store
+        .identity_durable_keys(&f.identity)
+        .unwrap()
+        .keys
+        .unwrap();
+    assert_eq!(actor.actor.identity_id, f.identity);
+    assert_eq!(actor.durable_keys, Some(durable_keys));
+    assert_ne!(
+        Some(durable_keys),
+        f.store.identity_durable_keys(&peer).unwrap().keys
+    );
     RuntimeReplacement {
-        tenant: f.store.credential_metadata(&f.user).unwrap().tenant_id,
+        tenant: actor.tenant_id,
         owner: f.identity.clone(),
-        durable_keys: (1, 2),
+        durable_keys,
         operation: "move".into(),
         record: "original".into(),
         conversation: room.id,
@@ -219,6 +233,68 @@ fn signed_and_http_replacement_operations_hold_the_exact_original_until_reply() 
 }
 
 #[test]
+fn status_read_survives_its_cut_and_grace_but_never_an_epoch_change() {
+    let (f, original) = setup();
+    let mut request = f.request.clone();
+    request.command = PeerCommand::Operation(claim(&original, false));
+    let mut cut = roster(&f, &original, 2);
+    cut.reconnect_deadline = Some(crate::now() + 20);
+    let reconnected = roster(&f, &original, 2);
+    let mut replaced = roster(&f, &original, 3);
+    actor_member(&mut replaced, &original)
+        .member
+        .membership_epoch += 1;
+    let later = roster(&f, &original, 4);
+    let peer = f
+        .store
+        .admit_runtime_peer(&request, &wait(), &original)
+        .unwrap();
+    let bearer = f
+        .store
+        .admit_runtime_operation(
+            &f.user,
+            crate::now() + 60,
+            &claim(&original, false),
+            &original,
+            &wait(),
+        )
+        .unwrap();
+    for published in [cut, reconnected] {
+        f.store.publish_runtime_roster(published).unwrap();
+        assert!(peer.current() && bearer.current());
+    }
+    f.store.publish_runtime_roster(replaced).unwrap();
+    assert!(!peer.current() && !bearer.current());
+    f.store.publish_runtime_roster(later).unwrap();
+    assert!(!peer.current() && !bearer.current());
+}
+
+#[test]
+fn status_read_does_not_preserve_cancellation_or_cross_a_skipped_revision() {
+    let (f, original) = setup();
+    let cut = roster(&f, &original, 2);
+    let later = roster(&f, &original, 4);
+    let read = |cancel| {
+        f.store
+            .admit_runtime_operation(
+                &f.user,
+                crate::now() + 60,
+                &claim(&original, cancel),
+                &original,
+                &wait(),
+            )
+            .unwrap()
+    };
+    let cancel = read(true);
+    f.store.publish_runtime_roster(cut).unwrap();
+    assert!(!cancel.current());
+    drop(cancel);
+    let status = read(false);
+    f.store.publish_runtime_roster(later).unwrap();
+    assert!(!status.current());
+}
+
+#[test]
 fn held_operation_membership_proves_the_same_http_credential_without_sql() {
     let (f, original) = setup();
     let (foreign, _) = setup();
@@ -257,11 +333,7 @@ fn held_operation_membership_proves_the_same_http_credential_without_sql() {
 #[test]
 fn installed_replacement_reads_hold_the_exact_grant_without_borrowing_the_writer() {
     let (f, original) = unloaded();
-    let first = f.store.create_identity("first").unwrap().id;
-    let _writer = crate::artifacts::bind_test_writer(
-        &f.store,
-        &[&first, &f.identity, &original.retained_owner],
-    );
+    assert!(f.store.has_session_journal());
     f.store.load_runtime_memberships().unwrap();
     f.store
         .publish_runtime_roster(roster(&f, &original, 1))
@@ -476,6 +548,45 @@ fn current_action_and_owner_retirement_apply_to_both_transports() {
 #[path = "runtime_replacement_target.rs"]
 mod target;
 
+mod lifecycle_reads;
 mod membership;
 
+mod publication_gap;
+
+mod publication_controls;
+
 mod replay;
+
+#[test]
+fn installed_missing_grant_denies_both_replacement_reads_without_the_sql_connection() {
+    let (f, original) = setup();
+    assert!(f.store.has_session_journal());
+    let held = f.store.connection().unwrap();
+    // Simulate the committed withdrawal while a prior ordinary credential
+    // still exists. The directory alone decides this generation.
+    crate::identity::direct::Directory::retire(&held, &f.user).unwrap();
+    for credential in [f.user.as_str(), "missing-grant"] {
+        let refusal = f
+            .store
+            .runtime_credential_metadata(credential, &wait())
+            .err()
+            .unwrap();
+        assert_eq!(refusal.code, "unauthorized");
+        let refusal = f
+            .store
+            .admit_runtime_operation(
+                credential,
+                crate::now() + 60,
+                &claim(&original, false),
+                &original,
+                &wait(),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(refusal.code, "unauthorized");
+        let refusal = crate::peer_credentials::credential_metadata(&held, credential)
+            .err()
+            .unwrap();
+        assert_eq!(refusal.code, "unauthorized");
+    }
+}

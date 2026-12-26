@@ -1,6 +1,7 @@
 //! Installed post-handoff routes, staged by the exact original Started attempt.
 //! Only the host's actual Core publication exposes these routes to packets.
 use super::*;
+use crate::runtime_membership::topology::{self, attempts};
 use std::sync::Weak;
 
 pub(crate) struct HandoffSeal {
@@ -16,6 +17,41 @@ pub(crate) struct HandoffSeal {
     selection: serde_json::Value,
 }
 
+struct Issued {
+    binding: Arc<attempts::Binding>,
+    parent: attempts::control::Parent,
+    observed: bool,
+    settled: bool,
+}
+
+fn issued(c: &Connection, runtime: &str, record: &str) -> Result<Option<Issued>> {
+    use connect_protocol::transitions::OperationState;
+    let Some(parent) = attempts::control::parent(c, record)? else {
+        return Ok(None);
+    };
+    let (binding, started, observed) =
+        attempts::physical(c, record)?.ok_or_else(Error::forbidden)?;
+    if !started
+        || binding.runtime != runtime
+        || parent.progress.command != "session.handoff"
+        || !matches!(
+            parent.progress.state,
+            OperationState::Accepted
+                | OperationState::Preparing
+                | OperationState::Unknown
+                | OperationState::Completed
+        )
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(Issued {
+        binding,
+        parent,
+        observed: observed.is_some(),
+        settled: topology::settled(c, record)?.is_some(),
+    }))
+}
+
 impl HandoffSeal {
     pub(super) fn settled(
         store: &Store,
@@ -26,7 +62,26 @@ impl HandoffSeal {
         let Some(current) = handoff_lifetime::current(store, c, origin)? else {
             return Ok(None);
         };
-        let saved: Option<(String, String, String, String, String, String, String)> = c
+        let saved: Option<(String, String, String, String, String, String, String)> = if let Some(
+            found,
+        ) =
+            issued(c, store.runtime_epoch(), &current.record)?
+        {
+            if !found.observed || !found.settled {
+                return Err(Error::forbidden());
+            }
+            let b = found.binding;
+            Some((
+                b.attempt.clone(),
+                b.effect.clone(),
+                b.hash.clone(),
+                b.plan.clone(),
+                b.selection.clone(),
+                found.parent.progress.operation,
+                found.parent.admission.intent.clone(),
+            ))
+        } else {
+            c
             .query_row(
                 "SELECT n.attempt_id,n.effect_id,n.plan_digest,n.plan_json,n.selection_json,
                         o.operation_id,o.intent_json
@@ -41,7 +96,8 @@ impl HandoffSeal {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
             )
             .optional()
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         let (attempt, effect, digest, plan_json, selection_json, operation, request) =
             saved.ok_or_else(Error::forbidden)?;
         let mut request: serde_json::Value =
@@ -153,6 +209,18 @@ impl HandoffSeal {
     }
 
     fn settled_for_original(&self, store: &Store, c: &Connection) -> Result<bool> {
+        if let Some(found) = issued(c, store.runtime_epoch(), &self.record)? {
+            let b = found.binding;
+            if b.attempt != self.attempt
+                || b.effect != self.effect
+                || b.hash != self.digest
+                || b.plan != self.plan_json
+                || b.selection != self.selection_json
+            {
+                return Err(Error::forbidden());
+            }
+            return Ok(found.settled);
+        }
         let settled: Option<bool> = c
             .query_row(
                 "SELECT connect_topology_at_v1(o.record_id) IS NOT NULL FROM issued_native_handoffs n
@@ -210,6 +278,7 @@ impl HandoffSeal {
         // The exact typed cut, not a fresh generic admission, replaces this
         // operation's preparation/private audience with its selected public one.
         if let Some(role) = &life.role {
+            view.session_lifetime = view.session_lifetime.given(role);
             view.presence_role.clone_from(role);
         }
         scopes.extend(life.scopes.iter().cloned());
@@ -224,10 +293,74 @@ impl HandoffSeal {
         source: Option<&NativeMediaOrigin>,
         owner: &Arc<InstallationOwnership>,
     ) -> Result<CheckedFacts> {
+        let (facts, _) = self.route(store, c, target, source, owner)?;
+        if source.is_none() && facts.target.presence_role == "observer" {
+            return Err(Error::forbidden());
+        }
+        Ok(facts)
+    }
+
+    /// The device side of an audio route to a phone. A former agent who stays
+    /// as an observer has no route of their own to publish on, but may listen.
+    /// `phone` names the call, and whether it is the one that listens, where
+    /// this handoff itself must hold that direction of the pair.
+    pub(super) fn checked_phone_peer(
+        &self,
+        store: &Store,
+        c: &Connection,
+        native: &NativeMediaOrigin,
+        phone: Option<(&str, bool)>,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<CheckedFacts> {
+        let (mut facts, life) = self.route(store, c, native, None, owner)?;
+        // A later handoff that leaves this device out ends its phone route too.
+        // That handoff seats the phone again, but no longer names this device.
+        attach_audience_keys(native, native, &mut facts.keys);
+        let retained = self.plan["handoff"]["retained"]
+            .as_str()
+            .ok_or_else(Error::storage)?;
+        if attempts::occupancy::superseded(
+            c,
+            store.runtime_epoch(),
+            native.session_id(),
+            &self.record,
+            retained,
+        )? {
+            return Err(Error::forbidden());
+        }
+        let native = native.connection_id();
+        if phone.is_some_and(|(phone, receives)| {
+            !life.pairs.contains(&if receives {
+                (phone.into(), native.into())
+            } else {
+                (native.into(), phone.into())
+            })
+        }) {
+            return Err(Error::forbidden());
+        }
+        Ok(facts)
+    }
+
+    fn route(
+        &self,
+        store: &Store,
+        c: &Connection,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<(CheckedFacts, handoff_lifetime::Current)> {
         let (target_view, mut scopes, mut expires_at, life) =
             self.physical(store, c, target, owner)?;
-        if source.is_none() && target_view.presence_role == "observer" {
-            return Err(Error::forbidden());
+        for port in std::iter::once(target).chain(source) {
+            if attempts::occupancy::superseded(
+                c,
+                store.runtime_epoch(),
+                port.session_id(),
+                &self.record,
+                port.runtime_connection_id(),
+            )? {
+                return Err(Error::forbidden());
+            }
         }
         let target_actor = subscription_actor(c, target)?;
         let may_subscribe = target_actor.permits("stream.subscribe");
@@ -258,11 +391,13 @@ impl HandoffSeal {
         attach_keys(c, target, &target_view, &mut keys)?;
         if let Some((source, view)) = source.zip(source_view.as_ref()) {
             attach_keys(c, source, view, &mut keys)?;
+            attach_audience_keys(target, source, &mut keys);
         }
         // The immutable cut record is retained for the runtime. Settling or
         // cancelling its receipt cannot revoke an already published route;
-        // live identity/credential/member/format changes still revoke exactly.
-        Ok(CheckedFacts {
+        // live identity/credential/member/format changes still revoke exactly,
+        // and so does a later handoff.
+        let facts = CheckedFacts {
             captured: Capture {
                 target: Rights::capture(&target_view)?,
                 source: source_view.as_ref().map(Rights::capture).transpose()?,
@@ -274,7 +409,8 @@ impl HandoffSeal {
             scopes: AuthorityScope::merged(&scopes)?,
             keys,
             may_subscribe,
-        })
+        };
+        Ok((facts, life))
     }
 }
 
@@ -353,6 +489,10 @@ impl Store {
         // The exact cut Writer is already held. Use one committed control
         // snapshot for the original and every staged route. Do not wait here.
         let mut reader = self.snapshot_reader.take_for_handoff_cut(None)?;
+        // Bind the cut reader to this installation's Rust projections: the
+        // seal and route projection read Session membership through them.
+        let owner = self.require_runtime_owner()?;
+        let _facts = crate::authority_facts::Interval::begin(&reader, Some(&owner));
         let c = reader.transaction().map_err(|_| Error::storage())?;
         let handoff = Arc::new(attempt.installed_seal(self, &c)?);
         let projection = if use_projection {

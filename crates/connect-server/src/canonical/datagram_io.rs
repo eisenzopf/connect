@@ -47,7 +47,7 @@ impl DatagramIo {
 
     pub(super) async fn join(&mut self) -> io::Result<()> {
         let runtime = self.0.take().expect("original canonical datagram owner");
-        tokio::task::spawn_blocking(move || drop(runtime))
+        connect_service::runtime_join::join(runtime)
             .await
             .map_err(io::Error::other)
     }

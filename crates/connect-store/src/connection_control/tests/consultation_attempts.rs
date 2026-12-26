@@ -1,36 +1,33 @@
 //! Controlled native plans/observations exercise custody; no Core media is run.
-fn fixture() -> (
+pub(super) fn fixture() -> (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
     connect_protocol::transitions::TransitionCommand,
     NativeConsultationOrigin,
 ) {
-    let (f, mut sources, command, origin) = super::consultation_reads::fixture();
+    fixture_with_deadline(None)
+}
+/// Only a person can be consulted without a private provider context.
+fn people() -> Fixture {
+    use connect_protocol::provisioning::IdentityKind;
+    Fixture::with_identity_kinds(
+        vec!["audio".into(), "video".into()],
+        [IdentityKind::Ai, IdentityKind::Human, IdentityKind::System],
+    )
+}
+fn fixture_with_deadline(
+    ttl: Option<i64>,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    connect_protocol::transitions::TransitionCommand,
+    NativeConsultationOrigin,
+) {
+    let (f, mut sources, command, origin) =
+        super::consultation_reads::fixture_with_deadline(people(), false, 3, ttl);
     // Current custody requires a freshly registered, muted private physical leg.
     // Retire the controlled old public slot instead of adopting it as private.
-    {
-        // Ordinary controlled setup; sources are metadata only. Acquire the
-        // real original actor/CID writer before changing the old slot, and pin
-        // that exact proof to SQL. No consultation/packet reader is held here.
-        let writer = f.controlled_conversation_writer(2);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        assert_eq!(
-            c.execute(
-                "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-                [sources[2].connection_id()],
-            )
-            .unwrap(),
-            1
-        );
-        assert_eq!(
-            c.execute(
-                "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-                [sources[2].connection_id()],
-            )
-            .unwrap(),
-            1
-        );
-    }
+    f.retire_offer(&sources[2]);
     sources[2] = super::consultation_audiences::candidate(&f, &origin);
     (f, sources, command, origin)
 }
@@ -41,6 +38,10 @@ use crate::{
 };
 use connect_protocol::transitions::{EffectState, OperationAction, OperationState};
 use std::sync::Arc;
+#[path = "consultation_attempts/crashes.rs"]
+mod crashes;
+#[path = "consultation_attempts/refused.rs"]
+mod refused;
 fn plan(sources: &[Arc<NativeMediaOrigin>], origin: &NativeConsultationOrigin) -> Value {
     let (p, r, c) = (
         sources[0].runtime_connection_id(),
@@ -83,7 +84,7 @@ fn begin(f: &Fixture, lease: NativeConsultationLease) -> NativeConsultationAttem
     drop(read);
     attempt
 }
-fn capture(
+pub(super) fn capture(
     f: &Fixture,
     sources: &[Arc<NativeMediaOrigin>],
     origin: &NativeConsultationOrigin,
@@ -106,6 +107,38 @@ fn status(f: &Fixture) -> connect_protocol::transitions::OperationRecord {
             },
         )
         .unwrap()
+}
+
+impl Store {
+    /// Keep the exact signed sources and the issued attempt live while
+    /// testing recovery of a possible submission. No media callback runs.
+    pub(crate) fn with_submitted_consultation_for_test(
+        check: impl FnOnce(
+            &Store,
+            &str,
+            crate::PeerAuthorityRequest,
+            connect_protocol::transitions::OperationRecord,
+            NativeConsultationAttempt,
+        ),
+    ) {
+        let (f, sources, command, origin) = fixture_with_deadline(Some(5));
+        let attempt = begin(&f, prepare(&f, &sources, &origin));
+        let pending = status(&f);
+        assert_eq!(pending.expires_at, Some(attempt.expires_at()));
+        assert_eq!(pending.effects.len(), 1);
+        assert_eq!(pending.effects[0].state, EffectState::Submitting);
+        assert_eq!(pending.effects[0].attempt, 1);
+        let mut read = f.enrolled_request(0, "consult-0");
+        read.command = crate::PeerCommand::Operation(crate::PeerOperationClaim {
+            action: OperationAction::Get {
+                operation_id: command.operation_id,
+            },
+            conversation_id: Some(command.conversation_id),
+            session_id: Some(command.session_id),
+            connection_id: command.connection_id,
+        });
+        check(&f.store, &f.admin, read, pending, attempt);
+    }
 }
 
 #[test]
@@ -153,7 +186,7 @@ fn stopped_native_preparation_releases_only_primary_floor_and_never_authorizes_a
         .unwrap()
         .is_some()
     );
-    let facts:(bool,u64)=c.query_row("SELECT n.started,e.attempt FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",[origin.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let facts:(bool,u64)=c.query_row("SELECT n.started,e.attempt FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",[origin.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(facts, (false, 0));
     drop(c);
     assert!(
@@ -211,9 +244,7 @@ fn unstarted_settlement_keeps_no_execution_grant_and_refuses_another_store() {
         .settle_native_consultation_preparation(&proof)
         .is_err());
     // The execution credential is independent of every physical media key.
-    f.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [key])
-        .unwrap();
+    f.revoke_key(&key);
     assert!(f.store.native_consultation_attempt_read(&lease).is_err());
     assert!(f
         .store
@@ -231,7 +262,7 @@ fn unstarted_settlement_rolls_back_recording_failure_and_retries_only_metadata()
     let (f, sources, _, origin) = fixture();
     let lease = prepare(&f, &sources, &origin);
     let proof = lease.preparation();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER refuse_stopped_preparation BEFORE UPDATE OF state ON operations WHEN NEW.state='failed' BEGIN SELECT RAISE(ABORT,'controlled recording outage'); END;").unwrap();
+    f.fail_native_facts();
     assert!(f
         .store
         .settle_native_consultation_preparation(&proof)
@@ -246,11 +277,7 @@ fn unstarted_settlement_rolls_back_recording_failure_and_retries_only_metadata()
             .target()
             .publication_suspended
     );
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER refuse_stopped_preparation;")
-        .unwrap();
+    f.restore_native_facts();
     assert!(f
         .store
         .settle_native_consultation_preparation(&proof)
@@ -419,14 +446,39 @@ fn native_consultation_captured_application_recovers_recording_failure_and_late_
     let (f, sources, _, origin) = fixture();
     let receipt = capture(&f, &sources, &origin);
     let before = status(&f);
-    {
-        let c = f.store.connection().unwrap();
-        c.execute_batch(&format!("CREATE TRIGGER refuse_consult_record BEFORE INSERT ON journal WHEN NEW.operation_record_id='{}' BEGIN SELECT RAISE(FAIL,'controlled record failure'); END",origin.record_id())).unwrap();
-    }
+    let applied_count = || -> u64 {
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM durable_journal_facts
+             WHERE subject_kind=?1 AND json_extract(CAST(body AS TEXT),'$.data.origin.id')=?2
+               AND json_type(CAST(body AS TEXT),'$.data.change.applied')='text'",
+                rusqlite::params![
+                    connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION,
+                    origin.record_id()
+                ],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_consult_record BEFORE INSERT ON durable_journal_facts
+         WHEN NEW.subject_kind={} AND json_extract(CAST(NEW.body AS TEXT),'$.data.origin.id')='{}'
+          AND json_type(CAST(NEW.body AS TEXT),'$.data.change.applied')='text'
+         BEGIN SELECT RAISE(ABORT,'controlled record failure'); END;",
+            connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION,
+            origin.record_id()
+        ))
+        .unwrap();
     assert!(f
         .store
         .record_native_consultation_applied(&receipt)
         .is_err());
+    assert_eq!(applied_count(), 0);
     assert_eq!(status(&f), before);
     f.store
         .execute(
@@ -446,7 +498,7 @@ fn native_consultation_captured_application_recovers_recording_failure_and_late_
             },
         )
         .unwrap();
-    // The same controlled journal fault deliberately prevents cancellation too.
+    // Only the captured media observation failed. A later cancel must still be authoritative.
     f.store
         .connection()
         .unwrap()
@@ -463,13 +515,13 @@ fn native_consultation_captured_application_recovers_recording_failure_and_late_
         )
         .unwrap();
     let cancelled = status(&f);
-    assert_eq!(cancelled.state, OperationState::Unknown);
+    assert_eq!(cancelled.state, OperationState::Preparing);
     assert!(cancelled.cancel_requested);
     let result = f
         .store
         .record_native_consultation_applied(&receipt)
         .unwrap();
-    assert_eq!(result.state, OperationState::Unknown);
+    assert_eq!(result.state, OperationState::Preparing);
     assert_eq!(result.effects.len(), 1);
     assert_eq!(result.effects[0].attempt, 1);
     assert_eq!(result.effects[0].state, EffectState::Confirmed);
@@ -479,19 +531,15 @@ fn native_consultation_captured_application_recovers_recording_failure_and_late_
             .unwrap(),
         result
     );
+    assert_eq!(applied_count(), 1);
     let c = f.store.connection().unwrap();
     assert_eq!(
-        c.query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
+        runtime_session_on(&c, "session").session.topology_revision,
         4
     );
     assert_eq!(
         c.query_row(
-            "SELECT COUNT(*) FROM connections WHERE state='ready'",
+            "SELECT COUNT(*) FROM current_native_connections WHERE state='ready'",
             [],
             |r| r.get::<_, u64>(0)
         )
@@ -521,9 +569,19 @@ fn native_consultation_restart_distinguishes_unstarted_from_possible_native_appl
         };
         let path = f.store.path().to_path_buf();
         let key = f.keys[0].clone();
-        let Fixture { _dir, store, .. } = f;
+        let Fixture {
+            _dir,
+            store,
+            offers,
+            _session_host,
+            ..
+        } = f;
+        drop(offers);
         drop(store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        // The test Session host's reader also holds this installation.
+        let saved = _session_host.unwrap().stop_for_restart();
+        let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let _host = successor.restored_session_host_for_test(saved, &key);
         let state = successor
             .execute_operation_action(
                 &key,
@@ -556,6 +614,40 @@ fn native_consultation_restart_distinguishes_unstarted_from_possible_native_appl
         }
         drop(successor);
         drop(_dir);
+    }
+}
+/// The server stops after it recorded the switch, and before it recorded that
+/// the consultation is complete. The journal knows what happened.
+#[test]
+fn a_recorded_switch_completes_its_consultation_after_a_restart() {
+    let (f, sources, _, origin) = fixture();
+    let receipt = capture(&f, &sources, &origin);
+    f.store
+        .record_native_consultation_applied(&receipt)
+        .unwrap();
+    drop(receipt);
+    let key = f.keys[0].clone();
+    let revision = f.runtime_session().session.topology_revision;
+    let next = f.restart();
+    let get = || OperationAction::Get {
+        operation_id: origin.request().operation_id.clone(),
+    };
+    let ended = next.store.execute_operation_action(&key, get()).unwrap();
+    assert_eq!(ended.state, OperationState::Completed);
+    assert_eq!(ended.problem, None);
+    assert_eq!(ended.effects[0].state, EffectState::Confirmed);
+    let result: connect_protocol::transitions::TransitionCompletion =
+        serde_json::from_value(ended.result.clone().unwrap()).unwrap();
+    let mut retained = vec![sources[0].connection_id(), sources[1].connection_id()];
+    retained.sort();
+    assert_eq!(result.retained_connection_ids, retained);
+    assert_eq!(result.admitted_connection_ids.len(), 1);
+    assert_eq!(result.session_revision, revision);
+    // It is read again as it was saved, and gives nobody their audio back.
+    let again = next.store.execute_operation_action(&key, get()).unwrap();
+    assert_eq!(again, ended);
+    for source in &sources {
+        assert!(next.store.try_native_media_read(source, None).is_err());
     }
 }
 #[test]
@@ -660,7 +752,8 @@ fn native_consultation_scene_fences_outside_routes_without_issuing_private_recei
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
+            "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,
+                json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1",
             [outside.connection_id()],
             |r| r.get::<_, u64>(0)
         )
@@ -669,7 +762,7 @@ fn native_consultation_scene_fences_outside_routes_without_issuing_private_recei
     );
     assert_eq!(
         c.query_row(
-            "SELECT COUNT(*) FROM connections WHERE state='ready'",
+            "SELECT COUNT(*) FROM current_native_connections WHERE state='ready'",
             [],
             |r| r.get::<_, u64>(0)
         )
@@ -694,7 +787,8 @@ fn native_consultation_cancel_before_begin_and_changed_receiver_revision_never_i
                 )
                 .unwrap();
         } else {
-            f.change_fixture().execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',3) WHERE id=?1",[sources[2].connection_id()]).unwrap();
+            // The receiver's physical slot moves to its next revision.
+            f.retire_offer(&sources[2]);
         }
         // State changes happen before final current admission. An active
         // read cannot be upgraded or used to write through its own fence.
@@ -714,7 +808,7 @@ fn native_consultation_cancel_before_begin_and_changed_receiver_revision_never_i
         let c = f.store.connection().unwrap();
         assert_eq!(
             c.query_row(
-                "SELECT started FROM native_consultation_attempts WHERE operation_record_id=?1",
+                "SELECT started FROM issued_native_consultations WHERE operation_record_id=?1",
                 [origin.record_id()],
                 |r| r.get::<_, u64>(0)
             )
@@ -761,6 +855,22 @@ fn native_consultation_historical_application_uses_original_epoch_and_never_revi
     else {
         panic!()
     };
+    // The grant is fenced immediately, independently of physical cleanup.
+    // This controlled host has no engine to return a retirement signal.
+    // Supply the exact retained lease observation, as the real adapter does.
+    assert!(f
+        .store
+        .authorize_session_binding(&f.keys[0], &origin.request().session_id)
+        .is_err());
+    assert!(f
+        .store
+        .try_native_consultation_read(
+            &origin,
+            &sources[1],
+            &[sources[0].clone(), sources[2].clone()]
+        )
+        .is_err());
+    f.retire_offer(&sources[0]);
     let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let MembershipOutcome::Participant { participant, .. } = f
         .store
@@ -795,10 +905,19 @@ fn native_consultation_historical_application_uses_original_epoch_and_never_revi
         )
         .is_err());
     let c = f.store.connection().unwrap();
-    assert_eq!(c.query_row("SELECT recipient_epoch FROM journal WHERE operation_record_id=?1 ORDER BY sequence DESC LIMIT 1",[origin.record_id()],|r|r.get::<_,u64>(0)).unwrap(),1);
+    // A historical observation belongs to the issuing epoch. A newer
+    // appearance of the same identity must not inherit its delivery.
+    assert_eq!(c.query_row(
+        "SELECT d.membership_epoch FROM durable_journal_facts f JOIN durable_journal_deliveries d
+            ON d.seq=f.seq AND d.recipient_k=f.actor_k
+         WHERE f.subject_kind=?1 AND json_extract(CAST(f.body AS TEXT),'$.data.origin.id')=?2
+            AND json_type(CAST(f.body AS TEXT),'$.data.change.applied')='text'",
+        rusqlite::params![connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION, origin.record_id()],
+        |r| r.get::<_,u64>(0),
+    ).unwrap(), 1);
     assert_eq!(
         c.query_row(
-            "SELECT state FROM connections WHERE id=?1",
+            "SELECT state FROM current_native_connections WHERE id=?1",
             [sources[0].connection_id()],
             |r| r.get::<_, String>(0)
         )
@@ -807,7 +926,7 @@ fn native_consultation_historical_application_uses_original_epoch_and_never_revi
     );
     assert_eq!(
         c.query_row(
-            "SELECT generation FROM connections WHERE id=?1",
+            "SELECT generation FROM current_native_connections WHERE id=?1",
             [sources[0].connection_id()],
             |r| r.get::<_, u64>(0)
         )
@@ -879,7 +998,7 @@ fn native_consultation_decoded_progress_requires_applied_custody_and_records_onc
     let record = status(&f);
     assert_eq!(record.state, OperationState::Preparing);
     assert!(record.result.is_none());
-    assert!(f.store.connection().unwrap().query_row("SELECT decoded_audio_observed FROM native_consultation_attempts WHERE operation_record_id=?1",[origin.record_id()],|r|r.get::<_,bool>(0)).unwrap());
+    assert!(f.store.connection().unwrap().query_row("SELECT decoded_audio_observed FROM issued_native_consultations WHERE operation_record_id=?1",[origin.record_id()],|r|r.get::<_,bool>(0)).unwrap());
     let before = (f.count("journal"), f.count("operation_effects"));
     f.store
         .record_native_consultation_decoded(&receipt)
@@ -893,8 +1012,8 @@ fn native_consultation_decoded_progress_requires_applied_custody_and_records_onc
     assert!(f
         .change_fixture()
         .execute(
-            "UPDATE native_consultation_attempts SET decoded_audio_observed=0",
-            []
+            "UPDATE issued_native_consultations SET decoded_audio_observed=0 WHERE operation_record_id=?1",
+            [origin.record_id()]
         )
         .is_err());
 }
@@ -914,8 +1033,9 @@ fn native_consultation_actual_media_failure_preserves_applied_effect_and_records
     f.store
         .record_native_consultation_interrupted(&receipt, "remote-ended")
         .unwrap();
+    // The switch happened. What became of the talk is recorded beside it.
     let record = status(&f);
-    assert_eq!(record.state, OperationState::Unknown);
+    assert_eq!(record.state, OperationState::Preparing);
     assert_eq!(record.effects[0].state, EffectState::Confirmed);
     let before = f.count("journal");
     f.store
@@ -931,7 +1051,58 @@ fn native_consultation_actual_media_failure_preserves_applied_effect_and_records
         .record_native_consultation_interrupted(&receipt, "provider-says-success")
         .is_err());
     let c = f.store.connection().unwrap();
-    assert!(c.execute("UPDATE native_consultation_attempts SET media_failure=NULL WHERE operation_record_id=?1",[origin.record_id()]).is_err());
+    let failure =
+        || {
+            c.query_row(
+        "SELECT media_failure FROM issued_native_consultations WHERE operation_record_id=?1",
+        [origin.record_id()], |row| row.get::<_, String>(0),
+    ).unwrap()
+        };
+    assert_eq!(failure(), "remote-ended");
+    assert!(c.execute("UPDATE issued_native_consultations SET media_failure=NULL WHERE operation_record_id=?1",[origin.record_id()]).is_err());
+    assert_eq!(failure(), "remote-ended");
+    drop(c);
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(done.state, OperationState::Completed);
+}
+
+#[test]
+fn the_pairs_audio_follows_the_recorded_switch_and_nothing_else_does() {
+    use crate::connection_control::private_consultation::active;
+    for (reason, heard) in [
+        ("timeout", true),
+        ("cancelled", true),
+        ("primary-ended", false),
+        ("consultant-ended", false),
+        ("already-restored", false),
+        ("native-confirmation-lost", false),
+    ] {
+        let (f, sources, _, origin) = fixture();
+        let receipt = capture(&f, &sources, &origin);
+        let read = |switched: bool| {
+            let c = f.store.connection().unwrap();
+            let record = origin.record_id();
+            if switched {
+                active::current_switched(&f.store, &c, record)
+            } else {
+                active::current_installed(&f.store, &c, record)
+            }
+            .map(|pair| pair.is_some())
+        };
+        // Core's own word about the switch is not its record.
+        assert!(!read(true).unwrap());
+        f.store
+            .record_native_consultation_applied(&receipt)
+            .unwrap();
+        assert!(read(true).unwrap());
+        // Moving a device still needs the completed consultation.
+        assert!(!read(false).unwrap());
+        f.store
+            .record_native_consultation_interrupted(&receipt, reason)
+            .unwrap();
+        assert_eq!(read(true).unwrap_or(false), heard, "{reason}");
+        assert!(!read(false).unwrap_or(false), "{reason}");
+    }
 }
 
 #[test]

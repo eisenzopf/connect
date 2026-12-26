@@ -1,6 +1,7 @@
 //! Participant routing fixtures use public provisioning and current credentials.
 #![allow(clippy::unwrap_used)]
 use connect_protocol::{provisioning::*, routing::*, Limits, Operation, Outcome};
+use connect_store::changed_rows::Changed as _;
 use connect_store::{
     DiscoveryRuntime, EndpointObservation, EndpointProfile, EndpointRuntime, ObservationSource,
     Scope, Store,
@@ -20,7 +21,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let mut ids = vec![];
         let mut keys = vec![];
         for alias in ["alice", "bob", "outsider"] {
@@ -587,7 +589,7 @@ fn other_tenants_are_not_discoverable_even_with_wildcard_recipient_scope() {
         "UPDATE identities SET tenant_id='tnt_other' WHERE id=?1",
         [&f.ids[2]],
     )
-    .unwrap();
+    .changed();
     for op in [
         Operation::Resolve {
             address: "connect:outsider@local".into(),

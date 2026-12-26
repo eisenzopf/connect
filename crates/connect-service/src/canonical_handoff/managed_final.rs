@@ -25,14 +25,13 @@ struct Current<'a> {
     bank: &'a FinalResourceBank,
     owners: BTreeMap<ConnectionId, MediaOwner>,
     principals: BTreeMap<ConnectionId, AuthenticatedPrincipal>,
-    candidate_lifetime: Option<&'a crate::canonical_media::PhysicalRetirement>,
+    parties: &'a super::parties::Parties,
     private_exit: Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>,
     public_rtp: crate::canonical_media::NativeQuicCut,
 }
 impl Current<'_> {
     fn current(&self, attempt: ManagedAttemptBinding<'_>) -> bool {
-        self.candidate_lifetime
-            .is_none_or(|candidate| !candidate.peer_ended())
+        !self.parties.ended()
             && self.binding == (attempt.record, attempt.attempt_id, attempt.effect_id)
             && attempt.record == self.i.read.context().operation_record_id
             && self.i.read.current()
@@ -58,9 +57,9 @@ impl HandoffFinalCurrent for Current<'_> {
     ) -> rvoip_core::staged_streams::ControlResult<
         Option<rvoip_core::orchestrator::participant_control::PeerCutPublication>,
     > {
-        if self
-            .candidate_lifetime
-            .is_none_or(|candidate| !candidate.peer_ended())
+        #[cfg(feature = "test-support")]
+        self.i.policy.switch_faults.inside()?;
+        if !self.parties.ended()
             && self.public_rtp.is_current()
             && self.private_exit.as_ref().is_none_or(|exit| exit.current())
             && self.i.read.current()
@@ -135,10 +134,71 @@ impl HandoffFinalCurrent for Current<'_> {
             && self.bank.participant_current(controller, source, None)
     }
 }
+/// What Core said about the one switch of this attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Switch {
+    /// Core was never entered, or answered that it published nothing.
+    Unchanged,
+    /// Core was entered and has not answered.
+    Entered,
+    /// Core answered that part of the switch may have happened.
+    Possible,
+}
+impl Switch {
+    /// An ended attempt changed nothing only if Core said so, its begin is
+    /// certain, and the prepared switch and its resources are gone. Until then
+    /// the same object could still switch.
+    fn proves_no_effect(self, begin_unknown: bool, retired: bool) -> bool {
+        self == Self::Unchanged && !begin_unknown && retired
+    }
+}
+/// Ends the Session when this handoff stops after Core was entered and before
+/// anybody knows and has saved what it changed. That covers a worker that
+/// panics and a Store that refuses the result for good. A stopping server
+/// ends all its Sessions anyway.
+pub(super) struct HalfSwitched {
+    runtime: Arc<Runtime>,
+    session: String,
+    switch: Switch,
+    saved: std::sync::atomic::AtomicBool,
+}
+impl HalfSwitched {
+    fn new(runtime: &Arc<Runtime>, session: &SessionId) -> Self {
+        Self {
+            runtime: runtime.clone(),
+            session: session.as_str().to_owned(),
+            switch: Switch::Unchanged,
+            saved: Default::default(),
+        }
+    }
+    /// The Store has what Core changed.
+    pub(super) fn saved(&self) {
+        self.saved.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+impl Drop for HalfSwitched {
+    fn drop(&mut self) {
+        if self.switch == Switch::Unchanged
+            || *self.saved.get_mut()
+            || self.runtime.stop.is_cancelled()
+        {
+            return;
+        }
+        tracing::error!(target: "connect_service::canonical_handoff", session = self.session,
+            switch = ?self.switch, "A handoff stopped half way, so its Session ends");
+        self.runtime.end_half_switched(&self.session);
+    }
+}
 pub(super) enum Outcome {
+    /// Nobody's audio, role or connection changed.
+    NotApplied {
+        attempt: connect_store::NativeHandoffAttempt,
+        error: Error,
+    },
     Uncertain {
         attempt: connect_store::NativeHandoffAttempt,
         error: Error,
+        half: HalfSwitched,
     },
     Published {
         attempt: connect_store::NativeHandoffAttempt,
@@ -146,6 +206,7 @@ pub(super) enum Outcome {
         handle: AudioHandoffHandle,
         observed: ObservationCustody,
         cleanup: Result<()>,
+        half: HalfSwitched,
     },
 }
 enum Turn {
@@ -230,6 +291,22 @@ impl CutTiming {
 }
 
 impl Runtime {
+    /// One pause of the final switch between two tries: for the Session role
+    /// turn when that refused the try, else for a Store event or the release
+    /// of the lock that refused it.
+    async fn handoff_pause(
+        &self,
+        until: tokio::time::Instant,
+        cancel: &tokio_util::sync::CancellationToken,
+        events: &mut crate::canonical_consultation::MovementWait<'_>,
+        roles: &RoleTurns,
+    ) -> Result<()> {
+        let other = self.managed_cut_metadata_pause(until, cancel, events);
+        if roles.pause(until, [&self.stop, cancel], other).await? {
+            events.arm()?;
+        }
+        Ok(())
+    }
     pub(super) async fn commit_prepared_handoff(
         self: &Arc<Self>,
         sid: &SessionId,
@@ -238,16 +315,13 @@ impl Runtime {
         lease: Arc<connect_store::NativeHandoffLease>,
         until: tokio::time::Instant,
         worker_pin: crate::orchestration_owner::effects::HandoffWorkerPin,
-        candidate_lifetime: Option<Arc<crate::canonical_media::PhysicalRetirement>>,
+        parties: Arc<super::parties::Parties>,
         owner_shadow: Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>>,
     ) -> Result<Outcome> {
-        if candidate_lifetime
-            .as_ref()
-            .is_some_and(|candidate| candidate.peer_ended())
-        {
+        if parties.ended() {
             return Err(Error::forbidden());
         }
-        let role_projection = self.role_scopes.session(sid.as_str())?;
+        let roles = RoleTurns::new(self.role_scopes.session(sid.as_str())?);
         let until_epoch = handoff_cutoff_epoch(
             chrono::Utc::now(),
             until.saturating_duration_since(tokio::time::Instant::now()),
@@ -266,17 +340,17 @@ impl Runtime {
                     }
                     let store = self.media.store.clone();
                     let lease = lease.clone();
-                    let (read, roles) = snapshot_after_read(
-                        &role_projection,
-                        handoff_store_call("capture_physical_facts", {
-                            let worker_pin = worker_pin.clone();
-                            move || {
-                                let _pin = worker_pin;
-                                store.native_handoff_attempt_read_until(&lease, until_epoch)
-                            }
-                        }),
-                    )
+                    // The Store read comes first, so that waiting for it
+                    // leaves the Session role free.
+                    let read = handoff_store_call("capture_physical_facts", {
+                        let worker_pin = worker_pin.clone();
+                        move || {
+                            let _pin = worker_pin;
+                            store.native_handoff_attempt_read_until(&lease, until_epoch)
+                        }
+                    })
                     .await?;
+                    let turn = roles.try_turn()?;
                     if cancel.is_cancelled()
                         || tokio::time::Instant::now() >= until
                         || !read.current()
@@ -315,14 +389,14 @@ impl Runtime {
                         });
                     let proof_expires_at = i.read.expires_at();
                     drop(i);
-                    drop(roles);
+                    drop(turn);
                     facts.map(|facts| (facts, proof_expires_at))
                 })
                 .await;
             match result {
                 Ok(facts) => break facts,
                 Err(error) if temporary(&error) => {
-                    self.managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                    self.handoff_pause(until, &cancel, &mut movement_events, &roles)
                         .await?
                 }
                 Err(error) => return Err(error),
@@ -345,6 +419,7 @@ impl Runtime {
         let mut post = PostCustody::new(self, lease.attempt_binding())?;
         let mut prepared = Some(cut);
         let mut after_unpublished = false;
+        let mut half = HalfSwitched::new(self, sid);
         let mut attempt: Option<connect_store::NativeHandoffAttempt> = None;
         let mut timing = CutTiming {
             entered: tokio::time::Instant::now(),
@@ -398,7 +473,11 @@ impl Runtime {
                         &requirements.replacement_rtp_edges,
                         &requirements.replacement_rtp_publishers,
                     )?;
+                    let phones = routes.phones();
                     let bank = FinalResourceBank::capture(requirements, |id| {
+                        if let Some(phone) = phones.get(id) {
+                            return Ok(FinalResourceOwner::RetainedSip(phone.clone()));
+                        }
                         let entry = entries.get(id).ok_or(StreamControlError::Authority)?;
                         Ok(FinalResourceOwner::Canonical {
                             activation: entry.activation()?.ok_or(StreamControlError::NotReady)?,
@@ -422,7 +501,7 @@ impl Runtime {
                     // Avoid a durable Begin if the Session role is already busy. The
                     // ephemeral guard is never carried across a Store call.
                     phase = "preflight-role-owner";
-                    drop(try_role_turn(&role_projection)?);
+                    drop(roles.try_turn()?);
                     let wait = connect_store::AuthorityWait::new(
                         until.saturating_duration_since(tokio::time::Instant::now()),
                     );
@@ -465,7 +544,7 @@ impl Runtime {
                         if cancel.is_cancelled() || tokio::time::Instant::now() >= until {
                             return Err(Error::forbidden());
                         }
-                        drop(try_role_turn(&role_projection)?);
+                        drop(roles.try_turn()?);
                         // RT-7: a followed handoff's durable Begin waits for the
                         // owner's guarded cut decision (as RT-6 step 4b does for a
                         // replacement). A handoff the owner could not follow is
@@ -482,15 +561,13 @@ impl Runtime {
                         }
                         let dispatch = post.begin_dispatch();
                         let begin_cancel = cancel.clone();
-                        let begin_candidate = candidate_lifetime.clone();
+                        let begin_parties = parties.clone();
                         let pin = worker_pin.clone();
                         let result = handoff_store_call("begin_and_seal", move || {
                             let _pin = pin;
                             let issue = || {
                                 if begin_cancel.is_cancelled()
-                                    || begin_candidate
-                                        .as_ref()
-                                        .is_some_and(|candidate| candidate.peer_ended())
+                                    || begin_parties.ended()
                                     || tokio::time::Instant::now() >= until
                                 {
                                     return Err(Error::forbidden());
@@ -542,7 +619,7 @@ impl Runtime {
                     {
                         return Err(Error::forbidden());
                     }
-                    let roles = try_role_turn(&role_projection)?;
+                    let turn = roles.try_turn()?;
                     phase = "final-activation-owners";
                     let i = HandoffInvocation {
                         policy: self.media.clone(),
@@ -558,6 +635,18 @@ impl Runtime {
                     let mut owners = BTreeMap::new();
                     let mut principals = BTreeMap::new();
                     for id in bank.connections() {
+                        if let Some(phone) = phones.get(id) {
+                            if !phone.is_current()
+                                || i.read
+                                    .sip(&i.read.context().retained_connection_id)
+                                    .is_none_or(|read| !read.current())
+                            {
+                                return Err(Error::forbidden());
+                            }
+                            owners.insert(id.clone(), phone.owner.clone());
+                            principals.insert(id.clone(), phone.principal.clone());
+                            continue;
+                        }
                         let entry = entries.get(id).ok_or_else(Error::forbidden)?;
                         let read = i
                             .read
@@ -593,7 +682,7 @@ impl Runtime {
                     phase = "stage-public-rtp";
                     let public_rtp = sealed.stage(entries, release)?;
                     let mut current = Current {
-                        candidate_lifetime: candidate_lifetime.as_deref(),
+                        parties: &parties,
                         i: &i,
                         binding,
                         bank,
@@ -629,6 +718,21 @@ impl Runtime {
                     )?;
                     let mut commit = || {
                         pilot_mark("physical_enter");
+                        half.switch = Switch::Entered;
+                        // Hold the real Session model through this one attempt.
+                        // Core itself then reports the contention.
+                        #[cfg(feature = "test-support")]
+                        let held = self
+                            .busy_handoff_cuts
+                            .fetch_update(
+                                std::sync::atomic::Ordering::AcqRel,
+                                std::sync::atomic::Ordering::Acquire,
+                                |left| left.checked_sub(1),
+                            )
+                            .ok()
+                            .and_then(|_| self.core.session(sid));
+                        #[cfg(feature = "test-support")]
+                        let _held = held.as_ref().map(|session| session.try_read());
                         pilot_scope("physical_cut", || {
                             self.core.try_commit_prepared_managed_cut(
                                 prepared.take().expect("one linear handoff cut"),
@@ -663,7 +767,10 @@ impl Runtime {
                         commit()
                     };
                     let result = match physical {
-                        ManagedCutAttempt::StillUnpublished(same) => Turn::Still(same),
+                        ManagedCutAttempt::StillUnpublished(same) => {
+                            half.switch = Switch::Unchanged;
+                            Turn::Still(same)
+                        }
                         ManagedCutAttempt::Published(ManagedCutPublished::Handoff {
                             outcome,
                             handle,
@@ -696,6 +803,7 @@ impl Runtime {
                             error,
                             post: obligation,
                         } => {
+                            half.switch = Switch::Unchanged;
                             core_failure = Some(("refused", obligation.failure_boundary(), error));
                             post.install(obligation);
                             Turn::Terminal(Error::forbidden())
@@ -704,6 +812,7 @@ impl Runtime {
                             error,
                             post: obligation,
                         } => {
+                            half.switch = Switch::Possible;
                             core_failure =
                                 Some(("effect-possible", obligation.failure_boundary(), error));
                             post.install(obligation);
@@ -713,7 +822,7 @@ impl Runtime {
                     drop(current);
                     drop(authority);
                     drop(i);
-                    drop(roles);
+                    drop(turn);
                     Ok(result)
                 })
                 .await;
@@ -769,6 +878,7 @@ impl Runtime {
                         handle,
                         observed,
                         cleanup,
+                        half,
                     });
                 }
                 result => {
@@ -793,7 +903,7 @@ impl Runtime {
                         && temporary(&error)
                         && prepared.is_some()
                         && self
-                            .managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                            .handoff_pause(until, &cancel, &mut movement_events, &roles)
                             .await
                             .is_ok()
                     {
@@ -801,20 +911,35 @@ impl Runtime {
                     }
                     let observer = post.release();
                     drop(turn_resources.take());
+                    drop(prepared.take());
                     let cleanup_confirmed = observer.wait().await.is_ok();
                     let Some(attempt) = attempt.take() else {
                         return Err(error);
                     };
                     timing.report(&attempt, phase, &error, core_failure, cleanup_confirmed);
-                    return Ok(Outcome::Uncertain { attempt, error });
+                    return Ok(
+                        if half
+                            .switch
+                            .proves_no_effect(begin_unknown, cleanup_confirmed)
+                        {
+                            Outcome::NotApplied { attempt, error }
+                        } else {
+                            Outcome::Uncertain {
+                                attempt,
+                                error,
+                                half,
+                            }
+                        },
+                    );
                 }
             }
             if let Err(error) = self
-                .managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                .handoff_pause(until, &cancel, &mut movement_events, &roles)
                 .await
             {
                 let observer = post.release();
                 drop(turn_resources.take());
+                drop(prepared.take());
                 let cleanup_confirmed = observer.wait().await.is_ok();
                 let Some(attempt) = attempt.take() else {
                     return Err(error);
@@ -826,7 +951,20 @@ impl Runtime {
                     core_failure,
                     cleanup_confirmed,
                 );
-                return Ok(Outcome::Uncertain { attempt, error });
+                return Ok(
+                    if half
+                        .switch
+                        .proves_no_effect(begin_unknown, cleanup_confirmed)
+                    {
+                        Outcome::NotApplied { attempt, error }
+                    } else {
+                        Outcome::Uncertain {
+                            attempt,
+                            error,
+                            half,
+                        }
+                    },
+                );
             }
         }
     }
@@ -835,6 +973,17 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_finished_switch_that_core_never_published_proves_no_effect() {
+        assert!(Switch::Unchanged.proves_no_effect(false, true));
+        // The begin may still commit, or the same prepared switch still act.
+        assert!(!Switch::Unchanged.proves_no_effect(true, true));
+        assert!(!Switch::Unchanged.proves_no_effect(false, false));
+        for unclear in [Switch::Entered, Switch::Possible] {
+            assert!(!unclear.proves_no_effect(false, true), "{unclear:?}");
+        }
+    }
 
     #[test]
     fn native_handoff_clock_projection_keeps_crossed_second_and_original_lease_ceiling() {

@@ -108,6 +108,8 @@ pub struct MoveRequest {
 pub enum TimerKind {
     Preparation,
     Drain,
+    /// A private consultation has to be switched by then.
+    Consultation,
 }
 
 /// The four device-change phases, plus terminal results.
@@ -244,12 +246,17 @@ pub(crate) struct Expected {
 #[derive(Clone, Debug)]
 pub(crate) struct Move {
     pub(crate) request: MoveRequest,
+    // The signed target can negotiate overlap only during preparation.
+    pub(crate) overlap: Option<Box<ReceiverOverlap>>,
     pub(crate) flow: selection::Flow,
     pub(crate) readiness: Readiness,
     pub(crate) expected: Expected,
     /// The plan handed to the adapter while the cut is in flight. Completion
     /// applies exactly this plan, never a recomputed one.
     pub(crate) plan: Option<CutPlan>,
+    /// Whether the exact issued cut had a successor sender to fence. This
+    /// survives uncertainty and is never a current grant.
+    pub(crate) issued_sender: bool,
     /// A followed Store publication may have projected its revision before
     /// the physical acknowledgement reaches this Session.
     pub(crate) projected_cut: bool,
@@ -303,4 +310,10 @@ pub enum CutOutcome {
     Unpublished,
     /// The adapter cannot say. Reconcile under the original.
     Uncertain,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ReceiverOverlap {
+    pub(crate) presentation: TrackKey,
+    pub(crate) publication: Option<(CutAttempt, u64)>,
 }

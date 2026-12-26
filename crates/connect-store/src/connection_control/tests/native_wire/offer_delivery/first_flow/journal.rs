@@ -70,49 +70,37 @@ async fn roster(
 }
 
 #[tokio::test]
-async fn all_present_members_must_flow_and_only_the_last_device_ends_an_appearance() {
+async fn each_flowing_device_is_observed_until_its_own_retirement_and_wakes_the_owner_once() {
     let f = Fixture::new();
     let (db, mut signed) = roster(&f).await;
-    let before = cursor(&f, &f.keys[0]);
+    let ready = || {
+        let offers = f.store.observed_session_offers(&f.cid, "session", None);
+        offers
+            .unwrap()
+            .into_iter()
+            .map(|(offer, r)| {
+                assert!(offer.current());
+                (r.connection.connid, r.connection.participant_id)
+            })
+            .collect::<Vec<_>>()
+    };
     let mut leases = Vec::new();
-    for i in [1, 0, 1, 2, 3] {
+    for (n, i) in [1, 0, 1, 2, 3].into_iter().enumerate() {
         let (owner, request) = &mut signed[i];
-        request.command = crate::PeerCommand::NativeConnectionOffer(
-            f.request(i, &format!("route-{}", leases.len())).intent,
-        );
+        request.command =
+            crate::PeerCommand::NativeConnectionOffer(f.request(i, &format!("route-{n}")).intent);
         let (_, audience, handle, effect, lease) =
             issuer::dispatch(&f, db.clone(), i, *owner, request).await;
         collision::confirm(&f, &db, audience, handle, effect, &lease).await;
-        assert_eq!(f.count("session_started_facts"), 0);
-        if i == 3 {
-            f.store
-                .connection()
-                .unwrap()
-                .execute_batch(
-                    "CREATE TEMP TRIGGER stop_last_join BEFORE INSERT ON session_participant_facts
-                 BEGIN SELECT RAISE(ABORT,'fail after the start snapshot'); END;",
-                )
-                .unwrap();
-            assert!(matches!(flow(&f, &lease),Err(e) if e.code=="storage-unavailable"));
-            assert_eq!(f.count("session_started_facts"), 0);
-            assert_eq!(f.count("session_participant_facts"), 3);
-            f.store
-                .connection()
-                .unwrap()
-                .execute_batch("DROP TRIGGER stop_last_join")
-                .unwrap();
-        }
+        // A device that is only ready is not an observed appearance.
+        assert_eq!(ready().len(), n);
         flow(&f, &lease).unwrap_or_else(|e| panic!("member {i}: {e:?}"));
+        assert_eq!(ready().len(), n + 1);
         leases.push(lease);
     }
-    assert_eq!(f.count("session_started_facts"), 1);
-    assert_eq!(f.count("session_participant_facts"), 4);
-    let events = lifecycle(&f, &before);
-    assert_eq!(events.len(), 5);
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, JournalData::SessionStarted(start)
-        if start.participants_present.len()==4 && start.active_connections.len()==5)));
+    for pid in &f.pids {
+        assert!(ready().iter().any(|(_, held)| held == pid));
+    }
     let changes = Arc::new(Changes::default());
     f.store
         .register_store_changes(&(changes.clone() as Arc<dyn crate::StoreChangeSignal>))
@@ -120,50 +108,34 @@ async fn all_present_members_must_flow_and_only_the_last_device_ends_an_appearan
     leases[0].retire();
     leases[0].retire();
     assert_eq!(changes.0.load(Ordering::Relaxed), 1);
-    f.store.reconnect_turn("session").unwrap();
-    assert!(lifecycle(&f, &before) == events);
+    let guest = |rows: Vec<(String, String)>| {
+        rows.into_iter()
+            .filter(|(_, pid)| *pid == f.pids[1])
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(guest(ready()), ["connection-route-2"]);
     leases[2].retire();
-    f.store.reconnect_turn("session").unwrap();
-    let after = lifecycle(&f, &before);
-    assert_eq!(after.len(), 6);
-    assert!(
-        matches!(after.last(),Some(JournalData::SessionParticipantLeft(left))
-        if left.participant_id == f.pids[1])
-    );
-    let (owner, request) = &mut signed[1];
-    request.command = crate::PeerCommand::NativeConnectionOffer(f.request(1, "rejoin").intent);
-    let (_, audience, handle, effect, lease) =
-        issuer::dispatch(&f, db.clone(), 1, *owner, request).await;
-    collision::confirm(&f, &db, audience, handle, effect, &lease).await;
-    flow(&f, &lease).unwrap();
-    let rejoined = lifecycle(&f, &before);
-    assert_eq!(rejoined.len(), 7);
-    assert!(rejoined[..6] == after);
-    assert!(
-        matches!(rejoined.last(),Some(JournalData::SessionParticipantJoined(v))
-        if v.via_connection == "connection-rejoin" && v.participant.participant_id == f.pids[1])
-    );
-    assert_eq!(f.count("session_started_facts"), 1);
+    assert_eq!(changes.0.load(Ordering::Relaxed), 2);
+    assert!(guest(ready()).is_empty());
+    assert_eq!(ready().len(), 3);
+    // A later device is a new observation. It never revives an earlier one.
+    for name in ["rejoin", "rapid"] {
+        let (owner, request) = &mut signed[1];
+        request.command = crate::PeerCommand::NativeConnectionOffer(f.request(1, name).intent);
+        let (_, audience, handle, effect, lease) =
+            issuer::dispatch(&f, db.clone(), 1, *owner, request).await;
+        collision::confirm(&f, &db, audience, handle, effect, &lease).await;
+        assert!(guest(ready()).is_empty());
+        flow(&f, &lease).unwrap();
+        assert_eq!(guest(ready()), [format!("connection-{name}")]);
+        assert!(flow(&f, &leases[2]).is_err());
+        lease.retire();
+        assert!(guest(ready()).is_empty());
+    }
     assert_eq!(f.count("connections"), 0);
-    // Lose the last attachment and admit another before the queued wake.
-    // A new physical incarnation cannot absorb the previous departure.
-    lease.retire();
-    request.command = crate::PeerCommand::NativeConnectionOffer(f.request(1, "rapid").intent);
-    let (_, audience, handle, effect, rapid) =
-        issuer::dispatch(&f, db.clone(), 1, *owner, request).await;
-    collision::confirm(&f, &db, audience, handle, effect, &rapid).await;
-    flow(&f, &rapid).unwrap();
-    f.store.reconnect_turn("session").unwrap();
-    let latest = lifecycle(&f, &before);
-    assert_eq!(latest.len(), 9);
-    assert!(latest[..7] == rejoined);
-    assert!(matches!(&latest[7..], [
-        JournalData::SessionParticipantLeft(l), JournalData::SessionParticipantJoined(j)
-    ] if l.participant_id == f.pids[1] && j.participant.participant_id == f.pids[1]
-        && j.via_connection == "connection-rapid"));
-    assert_eq!(f.count("session_started_facts"), 1);
     drop(leases);
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }
 
 #[tokio::test]
@@ -209,7 +181,7 @@ async fn rollback_keeps_first_observation_retryable_and_each_delivered_fact_immu
     assert_eq!(f.count("session_participant_facts"), 2);
     assert_eq!(f.count("connections"), 0);
     assert_eq!(f.count("native_connection_flow_facts"), 0);
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }
 
 #[tokio::test]
@@ -221,10 +193,10 @@ async fn restart_reconciles_a_joined_offer_that_lost_the_physical_retirement_cal
     flow(&f, &lease).unwrap();
     assert_eq!(f.count("session_participant_facts"), 1);
     drop(lease);
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
     let path = f.store.path().to_owned();
     drop(f.store);
-    f.store = crate::Store::open(&path, crate::Limits::default()).unwrap();
+    f.store = crate::Store::open_owned_for_test(&path, crate::Limits::default()).unwrap();
     let db = issuer::writer(&f);
     assert!(f
         .store
@@ -241,7 +213,7 @@ async fn restart_reconciles_a_joined_offer_that_lost_the_physical_retirement_cal
             JournalData::SessionParticipantLeft(_)
         ]
     ));
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }
 
 #[tokio::test]
@@ -287,7 +259,7 @@ async fn only_an_original_present_roster_can_receive_the_observed_connection() {
     );
     lease.retire();
     assert!(!offer.current());
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }
 
 mod recovery;

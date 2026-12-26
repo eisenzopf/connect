@@ -21,11 +21,49 @@ pub struct RuntimeTarget {
     pub expires_at: i64,
 }
 
+impl Store {
+    /// The moved connection carries its earlier devices, so a second move
+    /// still finds the handoff that seated this person.
+    fn observes_after_handoff(&self, original: &RuntimeReplacement) -> Result<bool> {
+        let owner = self.require_runtime_owner()?;
+        let (session, person) = (&original.session, &original.participant);
+        if !owner
+            .memberships
+            .observes(session, person, original.epoch)?
+        {
+            return Ok(false);
+        }
+        let origin = owner.session_offers.lookup(session, &original.source)?;
+        let line = origin.as_ref().map_or_else(
+            || std::slice::from_ref(&original.source).into(),
+            |origin| origin.device_line(),
+        );
+        crate::runtime_membership::topology::attempts::occupancy::left_observing(
+            &owner, session, &line, person,
+        )
+    }
+}
+
 impl RuntimeTarget {
+    pub(super) fn scopes(&self, original: &RuntimeReplacement) -> Result<Vec<AuthorityScope>> {
+        let mut scopes = original.scopes(false)?;
+        scopes.push(AuthorityScope::identity(
+            &self.route_owner,
+            AuthorityMode::Read,
+        )?);
+        if original.candidate.is_none() {
+            scopes.push(AuthorityScope::connection(
+                &format!("replacement_{}", original.record),
+                AuthorityMode::Read,
+            )?);
+        }
+        Ok(scopes)
+    }
+
     pub(super) fn check(
         &self,
         store: &Store,
-        c: &Connection,
+        standalone: Option<&Connection>,
         meta: &CredentialMetadata,
         req: &PeerAuthorityRequest,
         original: &RuntimeReplacement,
@@ -61,10 +99,31 @@ impl RuntimeTarget {
             return Err(Error::forbidden());
         }
         meta.actor.require("connection.offer")?;
+        // The moved call is audible on this device. Owning the route or
+        // replacing a listener never lends that permission.
+        meta.actor.require("stream.subscribe")?;
         let membership = original
             .original(store, meta)?
             .ok_or_else(Error::forbidden)?;
-        let controller = crate::peer_credentials::credential_metadata(c, &self.controller)?;
+        // A completed handoff left its outgoing person listening under this
+        // permission. Their next device must hold it too. A person who is an
+        // observer for any other reason needs nothing more to listen.
+        if store.observes_after_handoff(original)? {
+            meta.actor.require("session.observation")?;
+        }
+        let controller = match standalone {
+            Some(c) => crate::peer_credentials::credential_metadata(c, &self.controller)?,
+            None => {
+                let owner = store.require_runtime_owner()?;
+                let installed = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+                let (metadata, credential) =
+                    installed.direct.session_caller(store, &self.controller)?;
+                if !credential.current_in(store) {
+                    return Err(Error::forbidden());
+                }
+                metadata
+            }
+        };
         controller.actor.require("connection.replace")?;
         let until =
             sources.include_controller(store, &controller, self.controller_witness.as_ref())?;
@@ -73,7 +132,7 @@ impl RuntimeTarget {
             return Err(Error::forbidden());
         }
         // Populated at runtime startup and suspended before each affected
-        // writer commits. The outer admission repeats this under the fences.
+        // writer commits. The mounted admission holds these readers already.
         let current = store
             .endpoint_directory()?
             .verified(&self.endpoint)
@@ -93,14 +152,10 @@ impl RuntimeTarget {
         {
             return Err(Error::forbidden());
         }
-        let mut scopes = original.scopes(false)?;
-        scopes.push(AuthorityScope::identity(
-            &current.route_owner,
-            AuthorityMode::Read,
-        )?);
-        if original.candidate.is_none() {
-            scopes.push(AuthorityScope::connection(&candidate, AuthorityMode::Read)?);
-        }
-        Ok((scopes, self.expires_at.min(until), Some(membership)))
+        Ok((
+            self.scopes(original)?,
+            self.expires_at.min(until),
+            Some(membership),
+        ))
     }
 }

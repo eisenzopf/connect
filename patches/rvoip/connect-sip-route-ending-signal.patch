@@ -1,0 +1,200 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -414,9 +414,19 @@
+             && self.lifecycle_handle.get().is_some_and(|handle| self.stream.bound_writer_current(handle))
+     }
+ 
++    /// End this route for good and wake everything waiting on it. Any path
++    /// that retires the route must call this: a bare `final_cancelled` store
++    /// would leave [`Self::ended`] asleep.
+     fn cancel_route(&self) {
+         self.final_cancelled.store(true,Ordering::Release);
+         self.cancel.send_replace(true);
++    }
++
++    /// Resolve once this route has ended, also when it ended before the call.
++    /// The wait keeps no route alive: dropping the route ends it too.
++    fn ended(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
++        let mut cancel = self.cancel.subscribe();
++        async move { wait_for_route_cancel(&mut cancel).await }
+     }
+ 
+     fn lifecycle_handle(&self) -> Option<SessionRegistryHandle> {
+@@ -623,6 +633,7 @@
+     }
+ 
+     fn complete_activation_failure(&self, failure: SipActivationFailure) {
++        let mut ended = false;
+         let publish = {
+             let mut state = self
+                 .state
+@@ -638,6 +649,7 @@
+                 ) {
+                     self.final_cancelled.store(true, Ordering::Release);
+                     state.phase = SipOutboundRoutePhase::Failed;
++                    ended = true;
+                 }
+                 true
+             }
+@@ -646,6 +658,10 @@
+             self.activation
+                 .send_replace(Some(SipActivationCompletion::Failed(failure)));
+         }
++        // After the exact failure, so no waiter sees the ending without it.
++        if ended {
++            self.cancel_route();
++        }
+     }
+ 
+     /// Commit successful activation for receipt publication only if that
+@@ -764,7 +780,7 @@
+             .state
+             .lock()
+             .unwrap_or_else(|poisoned| poisoned.into_inner());
+-        self.final_cancelled.store(true, Ordering::Release);
++        self.cancel_route();
+         state.phase = SipOutboundRoutePhase::Terminated;
+         // Once local cleanup has started with an explicit cause, subsequent
+         // signaling teardown is an effect of that cause. Preserve the local
+@@ -2299,7 +2315,7 @@
+         // Exact removal is authoritative even if another Arc keeps this route
+         // alive; publish its monotonic cancellation before removing any index.
+         if let Some(route)=self.outbound_routes.get(&epoch.connection_id).filter(|r|epoch.matches_route(r.value())) {
+-            route.final_cancelled.store(true,Ordering::Release);
++            route.cancel_route();
+         }
+         self.by_connection.remove(&epoch.connection_id);
+         self.by_session.remove(&epoch.session_id);
+@@ -4177,6 +4193,10 @@
+     fn drop(&mut self) {
+         self.draining.store(true, Ordering::Release);
+         self.translator_cancel.send_replace(true);
++        // A route held elsewhere has no signaling owner after this point.
++        for route in self.outbound_routes.iter() {
++            route.value().cancel_route();
++        }
+         for stream in self.streams_cache.iter() {
+             stream.value().request_close();
+         }
+diff --git a/crates/sip/rvoip-sip/src/adapter/initial_participant.rs b/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
+--- a/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
++++ b/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
+@@ -383,6 +383,19 @@
+             })
+     }
+ 
++    /// Resolve once this exact SIP dialog has ended, whatever ended it: a
++    /// remote BYE or failure, local teardown, failed activation, removal of
++    /// its mapping, or loss of the adapter. An ending that came first is not
++    /// missed, and waiting keeps neither the route nor the adapter alive.
++    pub fn admitted_route_ended(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
++        let ended = self.inner.route.upgrade().map(|route| route.ended());
++        async move {
++            if let Some(ended) = ended {
++                ended.await;
++            }
++        }
++    }
++
+     /// Hold the real signaling mapping writer for this physical context.
+     #[cfg(feature = "test-hooks")]
+     #[doc(hidden)]
+diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+@@ -293,3 +293,94 @@
+     assert!(!replacement.admitted_route_is_live());
+     f.close().await;
+ }
++
++/// Every way a route ends must wake its waiter, whether the wait was armed
++/// before the ending or only after it.
++#[tokio::test]
++async fn each_route_ending_wakes_a_wait_armed_before_or_after_it() {
++    type End = fn(&Fixture);
++    fn terminal(f: &Fixture) -> AdapterEvent {
++        AdapterEvent::Ended { connection_id: f.route.connection_id.clone(), reason: EndReason::Normal }
++    }
++    let endings: [(&str, End); 6] = [
++        ("remote-terminal", |f| { let _ = f.route.stage_event(terminal(f)); }),
++        ("activation-failure", |f| f.route.complete_activation_failure(SipActivationFailure::InviteFailed)),
++        ("local-cleanup", |f| { assert!(f.route.request_cleanup(None)); }),
++        ("sealed-cleanup", |f| { let _ = f.route.seal_cleanup_event(); }),
++        ("mapping-removal", |f| {
++            let epoch = f.adapter.existing_mapped_epoch(&f.route.session_id).unwrap();
++            assert!(f.adapter.forget_epoch(&epoch));
++        }),
++        ("cancellation", |f| f.route.cancel_route()),
++    ];
++    for (name, end) in endings {
++        let f = Fixture::new(name).await;
++        let armed = f.route.ended();
++        tokio::pin!(armed);
++        tokio::select! { biased;
++            _ = &mut armed => panic!("{name}: woke before the route ended"),
++            _ = tokio::task::yield_now() => {}
++        }
++        assert!(f.route.admitted_route_is_live(), "{name}");
++        end(&f);
++        assert!(!f.route.admitted_route_is_live(), "{name}");
++        tokio::time::timeout(Duration::from_secs(1), armed)
++            .await
++            .unwrap_or_else(|_| panic!("{name}: an armed wait slept through the ending"));
++        tokio::time::timeout(Duration::from_secs(1), f.route.ended())
++            .await
++            .unwrap_or_else(|_| panic!("{name}: a late wait missed the ending"));
++        f.close().await;
++    }
++}
++
++#[tokio::test]
++async fn losing_the_adapter_or_the_route_itself_wakes_the_wait() {
++    let f = Fixture::new("adapter-loss").await;
++    let Fixture { coordinator, adapter, route, .. } = f;
++    let ended = route.ended();
++    let observer = Arc::downgrade(&adapter);
++    drop(adapter);
++    assert!(observer.upgrade().is_none(), "the fixture adapter outlived its last owner");
++    tokio::time::timeout(Duration::from_secs(1), ended).await.expect("adapter drop");
++    assert!(!route.admitted_route_is_live());
++    let _ = coordinator.shutdown_gracefully(Some(Duration::ZERO)).await;
++
++    let (_, alone) = local_route();
++    let ended = alone.ended();
++    drop(alone);
++    tokio::time::timeout(Duration::from_secs(1), ended).await.expect("route drop");
++}
++
++/// Looks at the activation at the very moment the ending wakes it.
++struct AtEnding {
++    activation: tokio::sync::watch::Receiver<Option<SipActivationCompletion>>,
++    failure_seen: std::sync::OnceLock<bool>,
++}
++impl std::task::Wake for AtEnding {
++    fn wake(self: Arc<Self>) {
++        let seen = matches!(
++            &*self.activation.borrow(),
++            Some(SipActivationCompletion::Failed(SipActivationFailure::EventOverflow))
++        );
++        let _ = self.failure_seen.set(seen);
++    }
++}
++
++/// An activation waiter must learn the exact failure, not a bare ending.
++#[test]
++fn activation_failure_is_published_before_the_route_ending() {
++    let (_, route) = local_route();
++    let observer = Arc::new(AtEnding {
++        activation: route.activation.subscribe(),
++        failure_seen: Default::default(),
++    });
++    let waker = std::task::Waker::from(observer.clone());
++    let ended = route.ended();
++    tokio::pin!(ended);
++    let mut context = std::task::Context::from_waker(&waker);
++    assert!(std::future::Future::poll(ended.as_mut(), &mut context).is_pending());
++    route.complete_activation_failure(SipActivationFailure::EventOverflow);
++    assert_eq!(observer.failure_seen.get(), Some(&true));
++    assert!(std::future::Future::poll(ended.as_mut(), &mut context).is_ready());
++}

@@ -1,6 +1,7 @@
 //! The public grant belongs to the target on the committed original.
 //! No field in the mutable service snapshot can confer that grant.
 use super::*;
+use crate::runtime_membership::topology::attempts::media;
 use connect_durable::{ReplacementTransport, SuccessorPublication};
 use connect_protocol::{
     provisioning::EndpointTransport,
@@ -22,6 +23,8 @@ struct Receipt {
     retained_connection_ids: [String; 1],
     retired_connection_ids: [String; 1],
     native_activation: NativeActivationBoundary,
+    private_successor: Option<serde_json::Value>,
+    private_receiver_revisions: Option<std::collections::BTreeMap<String, (u64, u64)>>,
 }
 
 impl Successor {
@@ -29,6 +32,7 @@ impl Successor {
         &self,
         writer: &connect_durable::Durable,
         proof: SuccessorPublication,
+        origin: &NativeMediaOrigin,
     ) -> Result<Receipt> {
         let answer = proof.consume(writer).map_err(|_| Error::forbidden())?;
         let source = answer.source.as_ref().ok_or_else(Error::forbidden)?;
@@ -40,6 +44,29 @@ impl Successor {
             serde_json::from_slice(answer.outcome.as_deref().ok_or_else(Error::forbidden)?)
                 .map_err(|_| Error::forbidden())?;
         let boundary = &receipt.native_activation;
+        // A public sequence boundary never installs a private grant. The
+        // signed predecessor, scoped admission and observed device must agree.
+        let private = origin.private_successor_capture();
+        let consultation = match &boundary.audience {
+            NativeActivationAudience::PrivateConsultation { original_operation } => {
+                Some(original_operation.as_str())
+            }
+            _ => None,
+        };
+        if scope.private_consultation.as_deref() != consultation
+            || private != receipt.private_successor
+            || private
+                .as_ref()
+                .and_then(|v| v["consultation_record_id"].as_str())
+                != consultation
+            || private.as_ref().is_some_and(|v| {
+                v["private_expires_at"]
+                    .as_i64()
+                    .is_none_or(|expiry| crate::now() >= expiry)
+            })
+        {
+            return Err(Error::forbidden());
+        }
         if answer.operation_id != issued.operation.as_bytes()
             || (answer.owner.tenant().get(), answer.owner.get()) != issued.owner
             || answer.journal != Some(target.session.conversation_k)
@@ -67,6 +94,7 @@ impl Successor {
                     EndpointTransport::Quic | EndpointTransport::Webtransport,
                     Some(ReplacementTransport::Native),
                     NativeActivationAudience::Public { .. }
+                        | NativeActivationAudience::PrivateConsultation { .. }
                 ) | (
                     EndpointTransport::Webrtc,
                     Some(ReplacementTransport::Webrtc),
@@ -108,9 +136,31 @@ impl NativeMediaOrigin {
             .get()
             .and_then(|s| s.durable.upgrade())
             .ok_or_else(Error::forbidden)?;
-        let receipt = runtime.activated.check(&writer, proof)?;
+        let receipt = runtime.activated.check(&writer, proof, self)?;
         let active = &runtime.activated.active;
-        owner.session_offers.publish(self, || {
+        // Validate the entire signed cut before publishing any part of it.
+        // Hold the projection lock across the Session registry change so a
+        // rejected successor can never advance a surviving receiver.
+        let (mut streams, updates) = match (&runtime.private, &receipt.private_receiver_revisions) {
+            (None, None) => (None, vec![]),
+            (Some(pair), Some(actual)) if pair.receivers.len() == actual.len() => {
+                let index = media::directory(&owner)?
+                    .write()
+                    .map_err(|_| Error::storage())?;
+                let mut updates = Vec::new();
+                for receiver in &pair.receivers {
+                    if let Some(change) = receiver.prepare(&index, actual)? {
+                        updates.push(change);
+                    }
+                }
+                (Some(index), updates)
+            }
+            _ => return Err(Error::forbidden()),
+        };
+        let private = receipt
+            .private_successor
+            .map(|capture| (receipt.session_revision, capture));
+        owner.session_offers.publish(self, private, || {
             if !owner.current()
                 || !active.current()
                 || active.phase.load(Ordering::Acquire) != PENDING
@@ -140,11 +190,29 @@ impl NativeMediaOrigin {
                 )
                 .map_err(|_| Error::forbidden())?;
             active
+                .streams()?
+                .confirm(receipt.native_activation.stream_revision);
+            active
                 .phase
                 .compare_exchange(PENDING, READY, Ordering::AcqRel, Ordering::Acquire)
                 .map_err(|_| Error::forbidden())?;
+            if let Some(index) = streams.as_mut() {
+                for (_, next) in &updates {
+                    index.insert(next.connection.clone(), next.clone());
+                }
+            }
             Ok(())
         })?;
+        drop(streams);
+        for (from, next) in updates {
+            owner.session_offers.audience_applied(
+                self.session_id(),
+                &next.connection,
+                from,
+                from + 1,
+                &[],
+            );
+        }
         active.phase_changed.notify(usize::MAX);
         Ok(())
     }

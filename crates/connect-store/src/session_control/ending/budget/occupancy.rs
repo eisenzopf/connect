@@ -8,13 +8,15 @@ use super::*;
 pub(crate) struct Delta {
     pub events: i128,
     pub receipts: i128,
+    /// Message body bytes in the ordinary table.
+    pub bytes: i128,
 }
 
 impl Delta {
     pub(super) fn ordinary(rows: u64) -> Self {
         Self {
             events: rows.into(),
-            receipts: 0,
+            ..Default::default()
         }
     }
 
@@ -28,6 +30,10 @@ impl Delta {
                 .receipts
                 .checked_add(change.receipts)
                 .ok_or_else(Error::storage)?,
+            bytes: self
+                .bytes
+                .checked_add(change.bytes)
+                .ok_or_else(Error::storage)?,
         })
     }
 }
@@ -38,8 +44,18 @@ impl std::ops::Neg for Delta {
         Self {
             events: -self.events,
             receipts: -self.receipts,
+            bytes: -self.bytes,
         }
     }
+}
+
+/// Counts folded from SQLite once, then debited with each Store commit.
+#[derive(Clone, Copy)]
+struct Counts {
+    events: u64,
+    receipts: u64,
+    bytes: u64,
+    epoch: u64,
 }
 
 #[derive(Default)]
@@ -50,7 +66,10 @@ pub(super) struct Ledger {
     finished: u64,
     handoffs: u64,
     native: (u64, u64),
-    current: Option<(u64, u64, u64)>,
+    /// Message bodies whose only durable copy is an immutable journal fact.
+    /// The table fold cannot see them, so a refold leaves them in place.
+    journaled: u64,
+    current: Option<Counts>,
     // The ordered durable writer has no Store connection owner. An epoch
     // refresh on that writer must still protect mounted task cancellation.
     work: Option<Weak<crate::tasks::journal::Work>>,
@@ -63,12 +82,14 @@ pub(crate) struct DeliveryDebit {
     book: Arc<Book>,
     rows: u64,
     receipts: u64,
+    bytes: u64,
 }
 
 impl DeliveryDebit {
     pub(crate) fn committed(mut self) {
         self.rows = 0;
         self.receipts = 0;
+        self.bytes = 0;
     }
 }
 
@@ -84,6 +105,13 @@ impl Drop for DeliveryDebit {
                 .application_receipts
                 .checked_sub(self.receipts)
                 .expect("owned application receipt debit");
+        }
+        if self.bytes != 0 {
+            let mut ledger = self.book.2.lock().unwrap_or_else(|e| e.into_inner());
+            ledger.journaled = ledger
+                .journaled
+                .checked_sub(self.bytes)
+                .expect("owned message byte debit");
         }
     }
 }
@@ -136,7 +164,60 @@ impl Store {
             book,
             rows: 0,
             receipts: 1,
+            bytes: 0,
         })
+    }
+
+    /// Charge one journaled message body to the shared byte ceiling before
+    /// its commit. Dropping the debit returns the bytes after a rollback.
+    pub(crate) fn reserve_message_bytes(
+        &self,
+        tx: &connect_durable::MovementTransaction<'_>,
+        bytes: u64,
+    ) -> Result<DeliveryDebit> {
+        let owner = self.delivery_owner(tx)?;
+        if bytes != 0
+            && !crate::tasks::budget::message_bytes(tx, self.limits.message_storage_bytes, bytes)?
+        {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Message storage capacity exhausted",
+            ));
+        }
+        let book = owner.facts().session_budget().clone();
+        {
+            let mut ledger = book.2.lock().map_err(|_| Error::storage())?;
+            ledger.journaled = ledger
+                .journaled
+                .checked_add(bytes)
+                .ok_or_else(Error::storage)?;
+        }
+        Ok(DeliveryDebit {
+            book,
+            rows: 0,
+            receipts: 0,
+            bytes,
+        })
+    }
+
+    /// Compare the incremental byte ledger with a direct fold of both
+    /// durable copies. Returns the table bytes and the journaled bytes.
+    #[cfg(test)]
+    pub(crate) fn audit_message_bytes(&self) -> (u64, u64) {
+        let owner = self.require_runtime_owner().unwrap();
+        let mut c = self.connection_for_local_mutation().unwrap();
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let book = owner.facts().session_budget();
+        book.activate(&tx).unwrap();
+        let table = crate::tasks::budget::fold(&tx).unwrap().bytes;
+        let journaled = owner
+            .session_writer
+            .get()
+            .map_or(0, |w| w.messages.body_bytes().unwrap());
+        assert_eq!(book.message_bytes().unwrap(), Some(table + journaled));
+        (table, journaled)
     }
 
     fn delivery_owner(
@@ -157,16 +238,82 @@ impl Store {
 }
 
 impl Book {
+    /// Compare the resident count with a direct count of the same rows, after
+    /// a Store SQL unit. Set `CONNECT_TEST_COUNT_AUDIT` to a file name to add
+    /// each mismatch to that file with the name of its test. Another writer can
+    /// commit between the two counts, so only a lasting difference is reported.
+    #[cfg(test)]
+    pub(crate) fn audit(&self, c: &Connection) {
+        use std::io::Write as _;
+        let Some(report) = std::env::var_os("CONNECT_TEST_COUNT_AUDIT") else {
+            return;
+        };
+        let mut found = None;
+        for _ in 0..5 {
+            let resident = self
+                .2
+                .lock()
+                .unwrap()
+                .counts()
+                .map(|n| (n.events, n.receipts));
+            let (Some(resident), Ok(stored)) = (resident, crate::tasks::budget::restore(c)) else {
+                return;
+            };
+            if resident == stored {
+                return;
+            }
+            found = Some((resident, stored));
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let thread = std::thread::current();
+        let mut report = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(report)
+            .unwrap();
+        let (resident, stored) = found.unwrap();
+        writeln!(
+            report,
+            "{}\tresident {resident:?}\tstored {stored:?}",
+            thread.name().unwrap_or("unnamed")
+        )
+        .unwrap();
+    }
+
+    /// `confirmed` rows of the Session's own fact are counted without
+    /// asking: the switch they record has happened.
     pub(crate) fn movement(
         self: &Arc<Self>,
         c: &Connection,
         limit: u64,
         rows: u64,
         released: u64,
+        confirmed: u64,
     ) -> Result<DeliveryDebit> {
         // Each settled operation releases one terminal promise. A return
         // may also cancel the pending parent consultation in this group.
-        self.deliveries(c, limit, rows, rows.saturating_sub(released))
+        // A group that settles accepted work records what has happened: it
+        // is counted and not refused, also when rows that are never refused
+        // have put the journal over its limit. Only an admission is checked.
+        let mut debit = if released != 0 {
+            self.counted(rows)?
+        } else {
+            self.deliveries(c, limit, rows, rows)?
+        };
+        if confirmed != 0 {
+            let mut totals = self.totals();
+            totals.addressed = totals
+                .addressed
+                .checked_add(confirmed)
+                .ok_or_else(Error::storage)?;
+            // Permits handed out before these rows arrived are void.
+            totals.ordinary = Default::default();
+            debit.rows = debit
+                .rows
+                .checked_add(confirmed)
+                .ok_or_else(Error::storage)?;
+        }
+        Ok(debit)
     }
 
     fn deliveries(
@@ -182,6 +329,10 @@ impl Book {
                 "Journal capacity exhausted",
             ));
         }
+        self.counted(rows)
+    }
+
+    fn counted(self: &Arc<Self>, rows: u64) -> Result<DeliveryDebit> {
         if rows != 0 {
             let mut totals = self.totals();
             totals.addressed = totals
@@ -193,6 +344,7 @@ impl Book {
             book: self.clone(),
             rows,
             receipts: 0,
+            bytes: 0,
         })
     }
 
@@ -202,13 +354,28 @@ impl Book {
 
     pub(crate) fn occupancy(&self) -> Result<Option<(u64, u64)>> {
         let ledger = self.2.lock().map_err(|_| Error::storage())?;
-        let Some((events, receipts, epoch)) = ledger.current else {
-            return Ok(None);
-        };
-        if epoch != crate::authority_facts::unowned_writes() {
-            return Ok(None);
-        }
-        ledger.effective(events, receipts).map(Some)
+        ledger
+            .counts()
+            .map(|now| ledger.effective(now.events, now.receipts))
+            .transpose()
+    }
+
+    /// Every stored message body, in the table or in the journal.
+    pub(crate) fn message_bytes(&self) -> Result<Option<u64>> {
+        let ledger = self.2.lock().map_err(|_| Error::storage())?;
+        ledger
+            .counts()
+            .map(|now| {
+                now.bytes
+                    .checked_add(ledger.journaled)
+                    .ok_or_else(Error::storage)
+            })
+            .transpose()
+    }
+
+    /// Set once, from the recovered message history, before admission.
+    pub(crate) fn restore_message_bytes(&self, bytes: u64) {
+        self.2.lock().unwrap_or_else(|e| e.into_inner()).journaled = bytes;
     }
 
     pub(crate) fn restore_native(&self, held: (u64, u64)) {
@@ -265,7 +432,11 @@ impl Book {
             return Err(Error::storage());
         }
         let epoch = crate::authority_facts::unowned_writes();
-        let (mut events, mut receipts) = crate::tasks::budget::restore(c)?;
+        let crate::tasks::budget::Fold {
+            mut events,
+            mut receipts,
+            bytes,
+        } = crate::tasks::budget::fold(c)?;
         let installed = crate::tasks::journal::installed(c);
         if installed.is_none() {
             let work = self.2.lock().map_err(|_| Error::storage())?.work.clone();
@@ -280,29 +451,33 @@ impl Book {
             ledger.work = Some(Arc::downgrade(&work));
         }
         ledger.active = true;
-        ledger.current = Some((events, receipts, epoch));
+        ledger.current = Some(Counts {
+            events,
+            receipts,
+            bytes,
+            epoch,
+        });
         ledger.effective(events, receipts)
     }
 
     pub(crate) fn adjust(&self, delta: Delta) -> Result<()> {
         let mut ledger = self.2.lock().map_err(|_| Error::storage())?;
-        let Some((events, receipts, epoch)) = ledger.current else {
-            return Ok(());
-        };
-        if epoch != crate::authority_facts::unowned_writes() {
+        let Some(now) = ledger.counts() else {
             ledger.current = None;
             return Ok(());
-        }
+        };
         let next = Delta {
-            events: events.into(),
-            receipts: receipts.into(),
+            events: now.events.into(),
+            receipts: now.receipts.into(),
+            bytes: now.bytes.into(),
         }
         .add(delta)?;
-        ledger.current = Some((
-            next.events.try_into().map_err(|_| Error::storage())?,
-            next.receipts.try_into().map_err(|_| Error::storage())?,
-            epoch,
-        ));
+        ledger.current = Some(Counts {
+            events: next.events.try_into().map_err(|_| Error::storage())?,
+            receipts: next.receipts.try_into().map_err(|_| Error::storage())?,
+            bytes: next.bytes.try_into().map_err(|_| Error::storage())?,
+            epoch: now.epoch,
+        });
         Ok(())
     }
 
@@ -313,6 +488,12 @@ impl Book {
 }
 
 impl Ledger {
+    /// No count survives an unowned commit.
+    fn counts(&self) -> Option<Counts> {
+        self.current
+            .filter(|now| now.epoch == crate::authority_facts::unowned_writes())
+    }
+
     fn effective(&self, events: u64, receipts: u64) -> Result<(u64, u64)> {
         Ok((
             events

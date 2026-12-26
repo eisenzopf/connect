@@ -66,30 +66,6 @@ pub(super) fn stage(
     ))
 }
 
-pub(super) fn accept(
-    c: &Connection,
-    store: &Store,
-    actor: &Actor,
-    wire: &Intent,
-    record: &str,
-    source: &crate::NativeStreamProjection,
-) -> Result<()> {
-    let (draft, members) = prepare(c, actor, wire, source)?;
-    let message_id = draft.msg_id.clone().ok_or_else(invalid)?;
-    crate::messages::write_native(
-        c,
-        actor,
-        &wire.conversation_id,
-        draft,
-        members.clone(),
-        store,
-    )?;
-    c.execute("INSERT INTO native_data_messages(operation_record_id,message_id,source_stream_revision) VALUES(?1,?2,?3)",params![record,message_id,source.stream_revision]).map_err(|_|Error::storage())?;
-    for member in members {
-        c.execute("INSERT INTO native_data_recipients(operation_record_id,participant_id,identity_id,membership_epoch,member_json) VALUES(?1,?2,?3,?4,?5)",params![record,member.participant_id,member.identity_id,member.membership_epoch,serde_json::to_string(&member).map_err(|_|Error::storage())?]).map_err(|_|Error::storage())?;
-    }
-    Ok(())
-}
 pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
     if let Some(cmd) = native_command::get(c, &row.record.record_id)? {
         let data = cmd.base.data().ok_or_else(Error::storage)?;

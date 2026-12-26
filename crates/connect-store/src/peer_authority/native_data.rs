@@ -27,19 +27,13 @@ fn denied() -> Error {
     )
 }
 pub(super) fn data_floor(p: &PeerConnectionProjection) -> bool {
-    let supports = |caps: &serde_json::Value| {
-        caps["data"]
-            .as_array()
-            .is_some_and(|v| v.iter().any(|n| n == "reliable-ordered"))
-    };
-    p.session.session.media.iter().any(|m| m == "data")
-        && p.endpoint_capabilities.iter().any(|m| m == "data")
-        && supports(&p.accepted_capabilities)
-        && p.session
-            .session
-            .capabilities_offer
-            .as_ref()
-            .is_some_and(supports)
+    let session = &p.session.session;
+    p.endpoint_capabilities.iter().any(|m| m == "data")
+        && crate::runtime_membership::data_permitted(
+            &session.media,
+            session.capabilities_offer.as_ref(),
+            &p.accepted_capabilities,
+        )
 }
 fn source(
     c: &Connection,
@@ -297,6 +291,10 @@ impl Store {
             // primary writer and the real-time packet observers.
             let owner = self.runtime_ownership.permit(&self.path)?;
             let mut reader = self.native_data_reader.take(None)?;
+            // Bind the reader to this installation's Rust projections: the
+            // Session projection and audience checks read them.
+            let installed = self.require_runtime_owner()?;
+            let _facts = crate::authority_facts::Interval::begin(&reader, Some(&installed));
             let projection =
                 self.project_native_data_at(&mut reader, credential, proof, intent, message)?;
             if let Some(owner) = &owner {

@@ -1,6 +1,8 @@
 //! Private record persistence. A storage reservation protects exact bytes; it
 //! grants no Identity, Session, source audience or delivery authority.
 pub(crate) mod context;
+#[cfg(test)]
+pub(crate) mod fixture;
 pub(crate) mod objects;
 pub use context::{RecordContextData, RecordContextInput, RecordContextProjector};
 
@@ -140,6 +142,9 @@ fn row(c: &Connection, s: &RecordScope, id: &str) -> Result<Option<Row>> {
                 .ok_or_else(Error::storage)?
                 .load(id, d)?,
         ));
+    }
+    if objects::installed(c).is_some() {
+        return Ok(None);
     }
     c.query_row("SELECT location,revision,body_hash,manifest_hash,body,manifest FROM session_records WHERE uuid=?1 AND tenant_id=?2 AND conversation_id=?3 AND session_id=?4",
         params![id,s.tenant_id,s.conversation_id,s.session_id], |r| {
@@ -285,7 +290,10 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let tx = crate::artifacts::Transaction::new(self, tx);
-        if objects::current(&tx, &id)?.is_some() {
+        if objects::installed(&tx).is_some() {
+            if objects::current(&tx, &id)?.is_none() {
+                return Ok(None);
+            }
             if let Some(old) = mutations::journal::original(&tx, &id, operation)? {
                 if old.scope != *scope
                     || old.public
@@ -351,8 +359,8 @@ impl Store {
         if row(&c, scope, &id)?.is_none_or(|r| r.bytes.is_some()) {
             return Ok(None);
         }
-        if let Some(fact) = mutations::journal::tombstone(&c, scope, &id)? {
-            return Ok(Some(fact));
+        if objects::installed(&c).is_some() {
+            return mutations::journal::tombstone(&c, scope, &id);
         }
         let value:Option<(String,String,String,String)>=c.query_row("SELECT operation_id,fingerprint,result_json,at FROM session_record_mutations WHERE uuid=?1 AND kind='delete'",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
         value
@@ -377,24 +385,24 @@ impl Store {
             return Err(Error::forbidden());
         }
         let c = self.connection()?;
-        let mut query=c.prepare("SELECT location,body_hash,manifest_hash,revision FROM session_records WHERE tenant_id=?1 AND conversation_id=?2 AND (?3 IS NULL OR session_id=?3) AND deleted=0 ORDER BY uuid LIMIT 4097").map_err(|_|Error::storage())?;
-        let rows = query
-            .query_map(params![tenant, conversation, session], |r| {
-                Ok(RecordHandle {
-                    location: r.get(0)?,
-                    body_hash: r.get(1)?,
-                    manifest_hash: r.get(2)?,
-                    revision: r.get(3)?,
+        let mut values = if let Some(v) = objects::installed(&c) {
+            v.list(tenant, conversation, session)?
+        } else {
+            let mut query=c.prepare("SELECT location,body_hash,manifest_hash,revision FROM session_records WHERE tenant_id=?1 AND conversation_id=?2 AND (?3 IS NULL OR session_id=?3) AND deleted=0 ORDER BY uuid LIMIT 4097").map_err(|_|Error::storage())?;
+            let rows = query
+                .query_map(params![tenant, conversation, session], |r| {
+                    Ok(RecordHandle {
+                        location: r.get(0)?,
+                        body_hash: r.get(1)?,
+                        manifest_hash: r.get(2)?,
+                        revision: r.get(3)?,
+                    })
                 })
-            })
-            .map_err(|_| Error::storage())?;
-        let mut values = rows
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|_| Error::storage())?;
-        if let Some(v) = objects::installed(&c) {
-            values.extend(v.list(tenant, conversation, session)?);
-            values.sort_by(|a, b| a.location.cmp(&b.location));
-        }
+                .map_err(|_| Error::storage())?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|_| Error::storage())?
+        };
+        values.sort_by(|a, b| a.location.cmp(&b.location));
         if values.len() > MAX_RECORDS {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -417,9 +425,7 @@ fn put(
     bytes: &RecordBytes,
     baseline: bool,
 ) -> Result<RecordHandle> {
-    let owned = crate::audience::session_runtime(c)?
-        .memberships
-        .session_tenant(&scope.conversation_id, &scope.session_id)?
+    let owned = crate::audience::session_tenant(c, &scope.conversation_id, &scope.session_id)?
         .as_deref()
         == Some(scope.tenant_id.as_str());
     if !owned {
@@ -438,6 +444,13 @@ fn put(
         }
         return Ok(d.handle);
     }
+    if objects::installed(c).is_some() {
+        if baseline {
+            return Err(Error::storage());
+        }
+        return objects::create(store, c, scope, bytes.clone(), None);
+    }
+    crate::authority_facts::refuse_retired_write(c)?;
     let reserved: bool = c
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM session_record_intents WHERE uuid=?1)",
@@ -481,9 +494,6 @@ fn put(
             "capacity-exceeded",
             "Session record capacity reached",
         ));
-    }
-    if !baseline && objects::installed(c).is_some() {
-        return objects::create(store, c, scope, bytes.clone(), None);
     }
     let (due, document) = retention::deadlines(Some(bytes))?;
     c.execute("INSERT INTO session_records(uuid,tenant_id,conversation_id,session_id,location,revision,body,manifest,body_hash,manifest_hash,retention_due,document_expires_at) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?8,?9,?10,?11)",params![bytes.uuid,scope.tenant_id,scope.conversation_id,scope.session_id,handle.location,bytes.body,bytes.manifest,handle.body_hash,handle.manifest_hash,due,document]).map_err(|_|Error::storage())?;
@@ -609,6 +619,7 @@ fn mutate_with_receipt(
             at: chrono::Utc::now(),
         }));
     }
+    crate::authority_facts::refuse_retired_write(tx)?;
     let (due, document) = retention::deadlines(next.as_ref())?;
     tx.execute("UPDATE session_records SET revision=?2,body=?3,manifest=?4,body_hash=?5,manifest_hash=?6,deleted=?7,retention_due=?8,document_expires_at=?9 WHERE uuid=?1",params![id,revision,next.as_ref().map(|b|&b.body),next.as_ref().map(|b|&b.manifest),result.body_hash,result.manifest_hash,next.is_none(),due,document]).map_err(|_|Error::storage())?;
     let at = chrono::Utc::now();
@@ -643,7 +654,7 @@ pub(crate) mod roles;
 mod writer_boundary;
 
 #[cfg(test)]
-fn record_fixture_writer<'a>(
+pub(crate) fn record_fixture_writer<'a>(
     store: &'a Store,
     conversation: &str,
     new_identities: &[&str],

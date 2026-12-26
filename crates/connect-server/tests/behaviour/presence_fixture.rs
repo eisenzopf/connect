@@ -31,6 +31,8 @@ use std::{path::Path, time::Duration};
 mod listener;
 use listener::*;
 
+#[path = "invitation_answer.rs"]
+mod invitation_answer;
 #[path = "session_grace.rs"]
 mod session_grace;
 #[path = "session_presence.rs"]
@@ -68,11 +70,10 @@ fn collaboration() -> Scope {
 /// The grace is installation policy (the same value the server config key
 /// `session_reconnect_grace_seconds` installs), applied before any invitation.
 pub async fn start(grace_seconds: u32) -> Fixture {
-    let f = Fixture::with_native_end_scope("EdDSA", 12).await;
-    f.server
-        .store
-        .configure_session_reconnect_grace(grace_seconds)
-        .unwrap();
+    let f = Fixture::with_native_end_scope("EdDSA", 12)
+        .await
+        .with_reconnect_grace(grace_seconds)
+        .await;
     verify_endpoint(&f, &f.client.identity_id, &f.client.device_id, "source");
     f
 }
@@ -266,6 +267,27 @@ async fn control(client: &mut CanonicalClient) -> Envelope {
 /// Connect a device's media to the Session: offer, answer the server's
 /// callback offer, then send real PCMU so the flow is observed.
 pub async fn connect_device(client: &mut CanonicalClient, cid: &str, connection: &str) {
+    offer_device(client, cid, connection).await.unwrap();
+}
+
+/// The same for a device that may be refused. `Err` has the server's answer.
+pub async fn offer_device(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+) -> Result<(), String> {
+    let handle = silent_device(client, cid, connection).await?;
+    flow(client, handle).await;
+    Ok(())
+}
+
+/// A device that completes its offer and sends nothing yet. `Ok` has the
+/// stream for its audio.
+pub async fn silent_device(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+) -> Result<u16, String> {
     let capabilities = json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"});
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
@@ -293,12 +315,9 @@ pub async fn connect_device(client: &mut CanonicalClient, cid: &str, connection:
         }
         break frame;
     };
-    assert_eq!(
-        answer.kind(),
-        "connection.answer",
-        "{:?}",
-        answer.original()
-    );
+    if answer.kind() != "connection.answer" {
+        return Err(format!("{:?}", answer.original()));
+    }
     assert_eq!(answer.original()["in_reply_to"], request);
     let callback = loop {
         let frame = control(client).await;
@@ -311,12 +330,9 @@ pub async fn connect_device(client: &mut CanonicalClient, cid: &str, connection:
         }
         break frame;
     };
-    assert_eq!(
-        callback.kind(),
-        "connection.offer",
-        "{:?}",
-        callback.original()
-    );
+    if callback.kind() != "connection.offer" {
+        return Err(format!("{:?}", callback.original()));
+    }
     let p = &callback.original()["payload"];
     let streams = p["substrate_setup"]["streams"]
         .as_array()
@@ -338,8 +354,8 @@ pub async fn connect_device(client: &mut CanonicalClient, cid: &str, connection:
         .unwrap();
     let handle = answer.original()["payload"]["substrate_setup"]["streams"][0]["stream_local_id"]
         .as_u64()
-        .unwrap() as u16;
-    flow(client, handle).await;
+        .unwrap();
+    Ok(handle as u16)
 }
 
 /// About 0.6 s of real PCMU datagrams on one stream.
@@ -452,10 +468,19 @@ pub async fn connections(f: &Fixture, cid: &str) -> Vec<(String, String)> {
 
 async fn items(f: &Fixture, cid: &str) -> Vec<SnapshotItem> {
     let mut http = http_source(f).await;
-    http.conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
-        .await
-        .unwrap()
-        .items
+    let until = tokio::time::Instant::now() + Duration::from_secs(2);
+    let page = loop {
+        let query = serde_json::from_value(json!({})).unwrap();
+        match http.conversation_snapshot(cid, query).await {
+            Ok(page) => break page,
+            // The answer to a reader who meets a writer: ask again.
+            Err(e) if code(&e) == "authority-busy" && tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    };
+    page.items
         .into_iter()
         .filter_map(|item| serde_json::from_value(item).ok())
         .collect()

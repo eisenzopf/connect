@@ -1,11 +1,10 @@
 //! Core control for a privately staged SIP leg. No Store reader survives
 //! setup, signaling, network waits, or entry to Core's registry.
 use super::permit::Permit;
-use crate::canonical_media::{Connection, Policy};
+use crate::canonical_media::{owner_members::active, Policy};
 use crate::canonical_runtime::current_member;
 use crate::telephone_replacement::authority::Target;
 use connect_media::replace::{live::Preparation, telephone as c4};
-use connect_protocol::{Error, Result};
 use rvoip_core::{
     orchestrator::participant_control::{
         ControlResult, ParticipantControlError, ParticipantReplacementAuthority,
@@ -17,18 +16,6 @@ use rvoip_core::{
     stream_lifecycle::Medium,
 };
 use std::sync::Arc;
-
-pub(super) fn active(entry: &Connection) -> Result<MediaOwner> {
-    let old = entry
-        .owner(&entry.original_view, &entry.principal, false)
-        .map_err(|_| Error::forbidden())?;
-    entry
-        .activation()
-        .map_err(|_| Error::forbidden())?
-        .ok_or_else(Error::forbidden)?
-        .current(old)
-        .map_err(|_| Error::forbidden())
-}
 
 pub(super) fn member(owner: &MediaOwner) -> c4::Member {
     c4::Member {

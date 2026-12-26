@@ -1,0 +1,210 @@
+diff --git a/crates/foundation/rvoip-core-traits/src/metadata_release.rs b/crates/foundation/rvoip-core-traits/src/metadata_release.rs
+--- a/crates/foundation/rvoip-core-traits/src/metadata_release.rs
++++ b/crates/foundation/rvoip-core-traits/src/metadata_release.rs
+@@ -30,10 +30,10 @@
+ }
+ 
+ impl Signal {
+-    fn epoch(&self) -> u64 {
++    pub(crate) fn epoch(&self) -> u64 {
+         self.epoch.load(Ordering::SeqCst)
+     }
+-    fn released(&self) {
++    pub(crate) fn released(&self) {
+         self.epoch.fetch_add(1, Ordering::SeqCst);
+         self.notify.notify_waiters();
+     }
+@@ -67,7 +67,15 @@
+     let _ = TASK.try_with(|log| log.lock().unwrap_or_else(|p| p.into_inner()).push(busy));
+ }
+ 
+-fn recording_active() -> bool {
++/// Record a refusal by `signal`, observed at `epoch`.
++pub(crate) fn refused_signal(signal: &Arc<Signal>, epoch: u64) {
++    record(Busy::Lock {
++        signal: signal.clone(),
++        epoch,
++    });
++}
++
++pub(crate) fn recording_active() -> bool {
+     TASK.try_with(|_| ()).is_ok()
+ }
+ 
+diff --git a/crates/foundation/rvoip-core-traits/src/peer_switch.rs b/crates/foundation/rvoip-core-traits/src/peer_switch.rs
+--- a/crates/foundation/rvoip-core-traits/src/peer_switch.rs
++++ b/crates/foundation/rvoip-core-traits/src/peer_switch.rs
+@@ -183,6 +183,7 @@
+                 return Err(PeerRouteGuardError::AlreadyPaused);
+             }
+             if ticket.gate.count() != 0 {
++                ticket.gate.refused();
+                 return Err(PeerRouteGuardError::DeliveryBusy);
+             }
+             indices.push(index);
+@@ -214,6 +215,12 @@
+         if committed {
+             Ok(())
+         } else {
++            // Wait for a delivery that is still running. If the vetoing one
++            // has already ended, any idle gate records that it is free now.
++            let gates = || indices.iter().map(|&index| &self.states[index].state.owner.gate);
++            if let Some(gate) = gates().find(|gate| gate.count() != 0).or_else(|| gates().next()) {
++                gate.refused();
++            }
+             Err(PeerRouteGuardError::DeliveryBusy)
+         }
+     }
+@@ -232,6 +239,7 @@
+         // A successful compound reservation excluded every actual delivery.
+         // A cancelled tentative reader can still be unwinding its probe.
+         if held.paused_here != Some(expected.generation) && expected.gate.count() != 0 {
++            expected.gate.refused();
+             return Err(PeerRouteGuardError::DeliveryBusy);
+         }
+         Ok(())
+@@ -772,9 +780,82 @@
+         assert_eq!(held.check_commit(&next, &original), Ok(()));
+         assert!(held.commit_from(&next, &original));
+         assert_eq!(held.check_commit(&next, &original), Err(PeerRouteGuardError::Stale));
++    }
++
++    fn released_now(wait: &mut std::pin::Pin<Box<impl std::future::Future<Output = ()>>>) -> bool {
++        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
++        std::future::Future::poll(wait.as_mut(), &mut cx).is_ready()
+     }
+ 
+     #[test]
++    fn a_cut_refused_by_a_delivery_waits_for_that_delivery_to_end() {
++        let idle = PeerRouteTicket::initial();
++        let busy = PeerRouteTicket::initial();
++        let next = busy.stage().unwrap();
++        let tickets = [idle.clone(), busy.clone()];
++        for commit in [false, true] {
++            let first = busy.try_begin_delivery().unwrap();
++            let last = busy.try_begin_delivery().unwrap();
++            let (result, refused) = crate::metadata_release::recording(|| {
++                let mut held = PeerRouteGuardSet::try_acquire(&tickets).unwrap();
++                if commit { held.check_commit(&next, &busy) } else { held.try_quiesce(&tickets) }
++            });
++            assert_eq!(result, Err(PeerRouteGuardError::DeliveryBusy));
++            assert_eq!(refused.len(), 1, "the busy delivery recorded no release signal");
++            let mut wait = Box::pin(refused.released());
++            assert!(!released_now(&mut wait));
++            drop(first);
++            assert!(!released_now(&mut wait), "a delivery is still running");
++            drop(last);
++            assert!(released_now(&mut wait));
++        }
++        // Nobody recording: a refusal arms nothing and the gate stays usable.
++        let sending = busy.try_begin_delivery().unwrap();
++        let mut held = PeerRouteGuardSet::try_acquire(&tickets).unwrap();
++        assert_eq!(held.try_quiesce(&tickets), Err(PeerRouteGuardError::DeliveryBusy));
++        drop(sending);
++        assert_eq!(held.try_quiesce(&tickets), Ok(()));
++    }
++
++    #[test]
++    fn a_delivery_that_ends_before_the_refusal_is_armed_counts_as_released() {
++        let ticket = PeerRouteTicket::initial();
++        drop(ticket.try_begin_delivery().unwrap());
++        let ((), refused) = crate::metadata_release::recording(|| ticket.gate.refused());
++        assert_eq!(refused.len(), 1);
++        assert!(released_now(&mut Box::pin(refused.released())));
++        assert!(ticket.is_active() && ticket.gate.count() == 0);
++    }
++
++    #[test]
++    fn deliveries_ending_on_other_threads_never_lose_the_release() {
++        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
++        for _ in 0..2_000 {
++            let ticket = PeerRouteTicket::initial();
++            let sending = ticket.try_begin_delivery().unwrap();
++            let start = Arc::new(std::sync::Barrier::new(2));
++            let ready = start.clone();
++            let sender = std::thread::spawn(move || {
++                ready.wait();
++                drop(sending);
++            });
++            start.wait();
++            let tickets = [ticket.clone()];
++            let (result, refused) = crate::metadata_release::recording(|| {
++                PeerRouteGuardSet::try_acquire(&tickets).unwrap().try_quiesce(&tickets)
++            });
++            if result.is_err() {
++                runtime
++                    .block_on(async {
++                        tokio::time::timeout(std::time::Duration::from_secs(5), refused.released()).await
++                    })
++                    .expect("the last delivery ended without waking the refused cut");
++            }
++            sender.join().unwrap();
++        }
++    }
++
++    #[test]
+     fn final_guard_delivery_busy_never_partially_pauses_other_peers() {
+         let a = PeerRouteTicket::initial();
+         let b = PeerRouteTicket::initial();
+diff --git a/crates/foundation/rvoip-core-traits/src/peer_switch/admission.rs b/crates/foundation/rvoip-core-traits/src/peer_switch/admission.rs
+--- a/crates/foundation/rvoip-core-traits/src/peer_switch/admission.rs
++++ b/crates/foundation/rvoip-core-traits/src/peer_switch/admission.rs
+@@ -5,11 +5,14 @@
+     atomic::{AtomicU8, AtomicUsize, Ordering},
+     Arc,
+ };
++use crate::metadata_release::{recording_active, refused_signal, Signal};
+ use tokio::sync::Notify;
+ 
+ const CLOSED: usize = 1 << (usize::BITS - 1);
+ const RESERVING: usize = CLOSED >> 1;
+-const COUNT: usize = RESERVING - 1;
++/// A refused control cut waits for this generation's last delivery to end.
++const AWAITED: usize = RESERVING >> 1;
++const COUNT: usize = AWAITED - 1;
+ 
+ const PREPARING: u8 = 0;
+ const ABORTED: u8 = 1;
+@@ -37,6 +40,8 @@
+     word: AtomicUsize,
+     reservation: ArcSwapOption<Reservation>,
+     pub(super) idle: Notify,
++    /// Wakes a refused cut. The media path reads it only when AWAITED is set.
++    drained: Arc<Signal>,
+ }
+ 
+ impl Admission {
+@@ -45,6 +50,7 @@
+             word: AtomicUsize::new(if open { 0 } else { CLOSED }),
+             reservation: ArcSwapOption::empty(),
+             idle: Notify::new(),
++            drained: Arc::default(),
+         })
+     }
+     pub(super) fn count(&self) -> usize {
+@@ -91,7 +97,25 @@
+         if previous & (CLOSED | COUNT) == CLOSED | 1 {
+             self.idle.notify_waiters();
+         }
++        if previous & (AWAITED | COUNT) == AWAITED | 1 {
++            self.word.fetch_and(!AWAITED, Ordering::AcqRel);
++            self.drained.released();
++        }
+     }
++    /// Record this gate as the reason a cut was refused. Arming shares the
++    /// delivery word, so the last delivery either sees it and signals, or
++    /// ended first and the refusal is recorded as already released.
++    pub(super) fn refused(&self) {
++        if !recording_active() {
++            return;
++        }
++        let epoch = self.drained.epoch();
++        if self.word.fetch_or(AWAITED, Ordering::AcqRel) & COUNT == 0 {
++            self.word.fetch_and(!AWAITED, Ordering::AcqRel);
++            self.drained.released();
++        }
++        refused_signal(&self.drained, epoch);
++    }
+     pub(super) fn close(&self) {
+         self.word.fetch_or(CLOSED, Ordering::AcqRel);
+     }

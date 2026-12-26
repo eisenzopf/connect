@@ -18,11 +18,13 @@ bounded waiting returns its typed completion; receipt completion does not prove
 recipient consumption or media readiness. The compiled starting example is in
 `crates/connect-client/src/sdk.rs`.
 
-`Operation::wait` and `wait_until_ready` continue reading the same original
-operation after a signed 503 status-read refusal, within the existing absolute
-deadline and cancellation signal. A single `status` call still returns that
-refusal. Other errors, including current authorization refusals and transport
-uncertainty, propagate to the caller; mutations are never resubmitted by waiting.
+`Operation::wait` and `wait_until_ready` arm an operation-specific listener
+before reading the original status. After a signed 503 they read again only
+when an `operation.updated` notice wakes that listener. The original deadline,
+authority expiry and cancellation still apply. If the deadline arrives first,
+the deadline error retains the last 503 problem. A single `status` call returns
+the signed 503 immediately with `Certainty::ReadOnly`. Current authorization
+denials and transport errors propagate. Waiting never resubmits the mutation.
 
 | Public control | Required precondition |
 | --- | --- |
@@ -58,8 +60,13 @@ reader with fixed page/byte ceilings. An expired or evicted continuation returni
 `409 state/resync_required` permits at most two fresh read attempts under the
 original deadline and cancellation signal. Each attempt discards the previous
 snapshot's partial facts; all attempts share the 256-request and 2 MiB limits.
-Initial-read resync refusals, current policy denials and unrelated conflicts propagate.
-This recovery never resubmits a mutation. The [signed recovery evidence](../evidence/gate-6/sdk-snapshot-resync-recovery.json)
+An initial resync or a third eviction returns `ErrorKind::ResyncRequired`
+with `Certainty::ReadOnly`. Current policy denials and unrelated conflicts
+propagate. A signed `503 authorization/authority_unavailable` on any page
+returns the original typed read-only problem immediately. Snapshots have no
+page-specific availability notice. The SDK discards partial facts and leaves
+the caller free to begin a fresh authorized read. This recovery never
+resubmits a mutation. The [signed recovery evidence](../evidence/gate-6/sdk-snapshot-resync-recovery.json)
 records the original counterexample and all 266 passing client library tests.
 
 Saved references contain original operation ID, command and scope, without
@@ -98,6 +105,12 @@ observed target state and disposition. `already_terminal` cannot undo a complete
 message or Session action. The target field is an Operation ID, without an
 invented command/scope. Saved decision references omit target Connection assertions
 and preserve known Conversation/Session assertions for status recovery.
+
+The one exception to evidence is a telephone call that the server lost in a
+restart. Its status then shows `custody` as `held`: it still uses a connection
+slot and keeps its Session from ending. `release_lost_call` ends that
+on the caller's word, with the revision it read and a short text, and leaves the
+recorded outcome as it is. [Operations](operations.md) has the rules.
 
 The host validates reconciliation evidence; a caller-provided ID cannot manufacture
 an outcome. Nonempty decision extensions currently refuse before I/O. Server
@@ -156,18 +169,21 @@ gaps remain distinct from local queue loss. `Client::media_stats` reports queue,
 overflow, malformed packet and unknown-handle counters. Closing the client
 clears queued media and wakes packet readers.
 
-`Stream::refresh` reads recorded native binding metadata from the authorized
-server snapshot. Ordinary offer and stream-control captures commit atomically
-with their operation. `negotiated` records bound parameters; `active` and `paused`
-record captured controls. A confirmed retired Connection exposes known streams
-as `ended`, including after normal restart. Core termination and its receipt
-can precede this separate retirement observation. A missing or mismatched capture is
+`Stream::refresh` reads the current native binding metadata from the authorized
+server snapshot. The Session owner holds it in memory with the live Connection
+and changes it together with the control revision, after the operation that
+captured the change is committed. `negotiated` records bound parameters; `active`
+and `paused` record captured controls. A confirmed retired Connection exposes
+known streams as `ended`, including after normal restart, because its retirement
+record names them. If the server stopped before it could record a retirement,
+the streams are unavailable, not `ended`. Core termination and its receipt can
+precede this separate retirement observation. A missing or mismatched capture is
 unavailable; the SDK never substitutes its local negotiation cache. Stream IDs
 are scoped by Connection. Resource observation versions are independent of
 native-control revisions and cannot be used as `expected_revision`.
 
-Schema112 stores at most32current bindings and64current/ended summaries per
-Connection. Every snapshot page checks current Connection/Session visibility,
+A Connection describes at most 32 current bindings and 64 current and ended
+summaries. No live state is written to SQLite. Every snapshot page checks current Connection/Session visibility,
 membership epoch and recipient ceilings. This metadata grants no media I/O.
 Pre-alpha existing state requires a fresh schema112 database. Transition-specific
 captures, reliable data I/O and the remaining typed controls are still G6-060
@@ -310,6 +326,10 @@ consultation reference contributes its original host record ID; an unobserved ID
 requires an authorized recovery read within the same deadline. The caller's
 `policy_ref` and other extensions keep their original values, including explicit
 nulls and array order. Typed absent optionals are omitted from the wire.
+
+A Conversation role change also lasts beyond this call. The host refuses it as
+`forbidden` unless the caller is the Conversation's creator, a member with the
+`manager` role or an administrator. Anyone else uses `HandoffRole::Session`.
 
 `HandoffResult` records the retained/admitted/retired topology and, when captured,
 the native role change. Participant authority revision, Session topology and
@@ -916,9 +936,6 @@ substrate queues are governed by the SDK separately. It is not the backend's Cor
 transport installation contract. The current public workflow is exercised in
 `crates/connect-server/tests/connector_media_stock.rs` using SDK provisioning,
 Session controls, native negotiation and actual codec bytes.
-
-Scoped snapshot readers may recover a signed `503` refusal whose category is `authorization` and reason is exactly `authority_unavailable`. The same `conversation.get` page is read again under the original timeout, cancellation, total request limit and cumulative byte bound. Each request obtains current authority; no grant survives the bounded wait and no mutation is replayed. Current policy denial, unrelated service errors and transport uncertainty remain terminal. Three new exact ARM signed QUIC cases verify initial and same-page recovery, terminal policy/unrelated refusals and the original deadline/cancellation. Fresh application workload verification remains required.
-
 
 Native video selected with `rtcp-pli-epoch/1` exposes authenticated receive history
 through `RtpPacket::video_epoch() -> Option<&VideoReceiveEpoch>`. Its epoch,

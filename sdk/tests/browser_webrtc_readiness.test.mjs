@@ -53,12 +53,12 @@ async function fixture(run,{video=false}={}) {
 test('replacement audio needs actual PCM and non-concealed receiver samples, not connection or RTP readiness',()=>fixture(async f=>{
  const work=f.begin();let done=false;void work.then(()=>done=true);await f.started();await tick();assert.equal(done,false);
  f.stats.audio.totalSamplesReceived=1920;f.stats.audio.concealedSamples=1920;f.pcm();await new Promise(r=>setTimeout(r,30));assert.equal(done,false);
- f.stats.audio.concealedSamples=0;const evidence=await work;assert.deepEqual(evidence,{audio:{stream_id:'audio',decoded_samples:960},video:null});
+ f.stats.audio.totalSamplesReceived+=960;f.pcm();const evidence=await work;assert.deepEqual(evidence,{audio:{stream_id:'audio',decoded_samples:960},video:null});
  assert.equal(f.contexts[0].closes,1);assert.equal(f.nodes[0].port.closed,true);assert.ok(f.elements.every(e=>e.srcObject===null&&e.pauses===1));assert.equal(f.audio.track.readyState,'live');assert.equal(f.peer.connectionState,'connected');
 }));
 test('replacement video needs a decoded keyframe and actual rendered frame before readiness',()=>fixture(async f=>{
  const work=f.begin();let done=false;void work.then(()=>done=true);await f.started();f.stats.audio.totalSamplesReceived=1920;f.pcm();f.stats.video.framesDecoded=1;f.frame();await new Promise(r=>setTimeout(r,30));assert.equal(done,false);
- f.stats.video.keyFramesDecoded=1;const evidence=await work;assert.deepEqual(evidence.video,{stream_id:'receive',decoded_frames:1,decoded_keyframes:1,decoder_startup:'fresh-peer-first-decoded-frame'});assert.equal(f.elements[1].srcObject,null);assert.equal(f.picture.track.readyState,'live');
+ f.stats.video.keyFramesDecoded=1;f.pcm();const evidence=await work;assert.deepEqual(evidence.video,{stream_id:'receive',decoded_frames:1,decoded_keyframes:1,decoder_startup:'fresh-peer-first-decoded-frame'});assert.equal(f.elements[1].srcObject,null);assert.equal(f.picture.track.readyState,'live');
 },{video:true}));
 test('decoder statistics without decoded video output cannot submit readiness',()=>fixture(async f=>{
  const work=f.begin();await f.started();f.stats.audio.totalSamplesReceived=960;f.pcm();f.stats.video.framesDecoded=f.stats.video.keyFramesDecoded=1;
@@ -79,7 +79,7 @@ test('RTC readiness preserves coherent decoder counters when frames decode betwe
 },{video:true}));
 test('RTC readiness waits rather than reports contradictory decoder counters',()=>fixture(async f=>{
  const work=f.begin();let done=false;void work.then(()=>done=true);await f.started();f.stats.audio.totalSamplesReceived=960;f.pcm();f.stats.video.framesDecoded=1;f.stats.video.keyFramesDecoded=2;f.frame();await new Promise(resolve=>setTimeout(resolve,30));assert.equal(done,false);
- f.stats.video.framesDecoded=3;const evidence=await work;assert.equal(evidence.video.decoded_frames,3);assert.equal(evidence.video.decoded_keyframes,2);
+ f.stats.video.framesDecoded=3;f.frame(2);const evidence=await work;assert.equal(evidence.video.decoded_frames,3);assert.equal(evidence.video.decoded_keyframes,2);
 },{video:true}));
 
 
@@ -575,3 +575,35 @@ test('activated replacement graph delivers requested volume during held audio pl
   } finally { notification.resolve(); await pending.catch(() => {}); }
  }, {video: true});
 });
+
+test('silent RTC receivers stay idle and output during a stats read wakes the original wait',()=>fixture(async f=>{
+ let calls=0,release,reading;
+ const started=new Promise(resolve=>reading=resolve);
+ f.peer.getStats=async()=>{
+  calls++;
+  const report=new Map(Object.entries(structuredClone(f.stats)));
+  if(calls===1)await new Promise(resolve=>{release=resolve;reading();});
+  return report;
+ };
+ const work=f.begin();
+ await f.started();
+ await new Promise(resolve=>setTimeout(resolve,45));
+ assert.equal(calls,0);
+ f.pcm();
+ await started;
+ f.stats.audio.totalSamplesReceived=960;
+ f.pcm();
+ release();
+ assert.equal((await work).audio.decoded_samples,960);
+ assert.equal(calls,2);
+}));
+test('silent RTC track retirement wakes the decoder and releases only the muted sink',()=>fixture(async f=>{
+ f.audio.track=Object.assign(new EventTarget(),f.audio.track);
+ const work=f.begin();
+ await f.started();
+ f.audio.track.readyState='ended';
+ f.audio.track.dispatchEvent(new Event('ended'));
+ await assert.rejects(work,{code:'closed'});
+ assert.equal(f.contexts[0].closes,1);
+ assert.equal(f.peer.connectionState,'connected');
+}));

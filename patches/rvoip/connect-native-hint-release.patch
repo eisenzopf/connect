@@ -1,0 +1,144 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/capabilities.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/capabilities.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/capabilities.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/capabilities.rs
+@@ -12,7 +12,7 @@
+     route: CancellationToken,
+     controller: Weak<StreamController>,
+     principal: AuthenticatedPrincipal,
+-    initial: Weak<dyn super::release::Held>,
++    initial: CancellationToken,
+ }
+ impl CapabilitySourceOrigin {
+     pub(in crate::v2) fn seal(
+@@ -54,7 +54,7 @@
+             route,
+             controller: Arc::downgrade(controller),
+             principal: a.principal.clone(),
+-            initial: Arc::downgrade(&a._lease._guard),
++            initial: a._lease._guard.release(),
+         };
+         if !value.current() {
+             return Err(DispatchError::Closed);
+@@ -62,7 +62,15 @@
+         Ok(value)
+     }
+     pub(in crate::v2) fn ready(&self) -> bool {
+-        self.initial.strong_count() == 0
++        self.initial.is_cancelled()
++    }
++    pub(in crate::v2) async fn wait_for_change(&self, watch_release: bool) {
++        tokio::select! {
++            _ = self.initial.cancelled(), if watch_release => {}
++            _ = self.origin.lifetime.cancelled() => {}
++            _ = self.route.cancelled() => {}
++            _ = tokio::time::sleep_until(self.origin.deadline) => {}
++        }
+     }
+     pub(in crate::v2) fn current(&self) -> bool {
+         !self.origin.lifetime.is_cancelled()
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_requests.rs b/crates/uctp/rvoip-uctp/src/v2/native_requests.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_requests.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_requests.rs
+@@ -345,6 +345,14 @@
+     pub fn ready(&self) -> bool {
+         self.origin.is_ready() && self.current()
+     }
++    /// Wake when the final original guard leaves, or this exact route retires.
++    /// Callers must recheck currency and readiness before starting any IO.
++    pub async fn initial_released_or_retired(&self) {
++        tokio::select! {
++            _ = self.origin.initial_released() => {}
++            _ = self.origin.retired() => {}
++        }
++    }
+     pub fn retire(&self) {
+         self.origin.retire()
+     }
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery.rs b/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery.rs
+@@ -93,6 +93,11 @@
+     pub fn ready(&self) -> bool {
+         self.origin.ready()
+     }
++    /// Release, route cancellation and expiry are hints. Revalidate the
++    /// same declaration and listener before constructing a delivery.
++    pub async fn wait_for_change(&self, watch_release: bool) {
++        self.origin.wait_for_change(watch_release).await;
++    }
+ }
+ 
+ pub struct NativeCapabilityRegistration {
+@@ -150,6 +155,14 @@
+     }
+     pub fn ready(&self) -> bool {
+         self.origin.is_ready()
++    }
++    /// Always observe retirement, even when this initial guard already left.
++    /// Callers must recheck currency and readiness before starting any IO.
++    pub async fn wait_for_change(&self, watch_release: bool) {
++        tokio::select! {
++            _ = self.origin.initial_released(), if watch_release => {}
++            _ = self.origin.retired() => {}
++        }
+     }
+     pub fn retire(&self) {
+         self.origin.retire();
+@@ -306,30 +319,36 @@
+                 custody.writer.as_mut().ok_or(DispatchError::Closed)?.send(bytes).await
+             };
+             tokio::pin!(sending);
+-            let mut retry = Box::pin(tokio::time::sleep(Duration::from_millis(5)));
++            use rvoip_core::staged_streams::{metadata_release, StreamControlError};
+             let mut admission = admission::Admission::default();
+-            let guarded = std::future::poll_fn(|cx| {
+-                // Domain/physical checks precede all engine locks. The only
+-                // callback under Core fences polls this exact sink future.
+-                let Some(attempt) = admission.poll(
+-                    ready() && custody.lease.current(),
+-                    || pending.policy.latest_before_write(source, target),
+-                    |io| engine.poll(&source.disclosure, &target.listener, io),
+-                    || sending.as_mut().poll(cx),
+-                ) else {
+-                    return Poll::Ready(Err(DispatchError::Authority));
+-                };
+-                match attempt {
+-                    Ok(result)=>result,
+-                    Err(ParticipantControlError::Media(rvoip_core::staged_streams::StreamControlError::NotReady))=>{
+-                        if retry.as_mut().poll(cx).is_ready() {
+-                            retry.as_mut().reset(Instant::now()+Duration::from_millis(5));cx.waker().wake_by_ref();
++            let guarded = async {
++                loop {
++                    // A lock refusal precedes the sink callback. Wait on the
++                    // exact metadata holder, then recheck the same frame.
++                    // An actual Pending sink must retain its own IO waker.
++                    let outcome = std::future::poll_fn(|cx| {
++                        let Some((attempt, blocked)) = admission.poll(
++                            ready() && custody.lease.current(),
++                            || pending.policy.latest_before_write(source, target),
++                            |io| metadata_release::recording(|| engine.poll(&source.disclosure, &target.listener, io)),
++                            || sending.as_mut().poll(cx),
++                        ) else {
++                            return Poll::Ready(Ok(Err(DispatchError::Authority)));
++                        };
++                        match attempt {
++                            Ok(result) => result.map(Ok),
++                            Err(ParticipantControlError::Media(
++                                StreamControlError::NotReady | StreamControlError::MetadataBusy,
++                            )) if !blocked.is_empty() => Poll::Ready(Err(blocked)),
++                            Err(_) => Poll::Ready(Ok(Err(DispatchError::Authority))),
+                         }
+-                        Poll::Pending
+-                    },
+-                    Err(_)=>Poll::Ready(Err(DispatchError::Authority)),
++                    }).await;
++                    match outcome {
++                        Ok(result) => return result,
++                        Err(blocked) => blocked.released().await,
++                    }
+                 }
+-            });
++            };
+             tokio::select! {biased;
+                 _=physical.cancelled()=>Err(DispatchError::Closed),
+                 _=stop.cancelled()=>Err(DispatchError::Closed),

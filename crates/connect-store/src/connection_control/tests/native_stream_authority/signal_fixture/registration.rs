@@ -11,11 +11,246 @@ pub(in crate::connection_control::tests::native_stream_authority) fn native_pair
     (Arc::try_unwrap(room.f).ok().unwrap(), request, leases)
 }
 
-fn registered(room: &Room) -> (PeerAuthorityRequest, [SessionOfferLease; 2]) {
+pub(in crate::connection_control::tests::native_stream_authority) fn signal_pair_roster() -> (
+    Fixture,
+    PeerAuthorityRequest,
+    [SessionOfferLease; 2],
+    crate::RuntimeRoster,
+) {
+    let room = open_room(RoomKind::NativePair, EndpointTransport::Quic);
+    let (request, leases) = registered(&room);
+    let proof = room
+        .f
+        .store
+        .admit_runtime_session(&room.f.keys[0], &room.invite, None)
+        .unwrap();
+    let roster = room
+        .owner
+        .lock()
+        .unwrap()
+        .projection(&proof, crate::now())
+        .unwrap();
+    drop(proof);
+    (
+        Arc::try_unwrap(room.f).ok().unwrap(),
+        request,
+        leases,
+        roster,
+    )
+}
+
+/// The same pair with its room's command handler still installed.
+pub(in crate::connection_control::tests::native_stream_authority) fn commanded_pair(
+) -> (Arc<Fixture>, [SessionOfferLease; 2]) {
+    let room = open_room(RoomKind::NativePair, EndpointTransport::Quic);
+    let (_, leases) = registered(&room);
+    (room.f, leases)
+}
+
+/// Three people, each with one ordinary connection held by the Session owner.
+pub(in crate::connection_control::tests::native_stream_authority) fn commanded_trio(
+) -> (Arc<Fixture>, [SessionOfferLease; 3]) {
+    let (f, _, leases) = signal_trio();
+    (f, leases)
+}
+
+pub(in crate::connection_control::tests::native_stream_authority) fn signal_trio(
+) -> (Arc<Fixture>, PeerAuthorityRequest, [SessionOfferLease; 3]) {
+    let room = open_room(RoomKind::NativeTrio, EndpointTransport::Quic);
+    let others = [1, 2].map(|of| room.f.enrolled_request(of, &format!("signal-{of}")));
+    let [second, third] = others;
+    let requests = [room.request.clone(), second, third];
+    let ([source, ..], leases) = registered_all(&room, requests);
+    (room.f, source, leases)
+}
+
+/// Present the third listener only after both original signed offers have
+/// frozen their pair audience. A subsequent credential rotation must continue
+/// to cover every member of that audience, even when used for signals only.
+pub(in crate::connection_control::tests::native_stream_authority) fn signal_trio_late_listener(
+) -> (Arc<Fixture>, PeerAuthorityRequest, [SessionOfferLease; 3]) {
+    let room = open_room(RoomKind::NativeTrio, EndpointTransport::Quic);
     let f = &room.f;
-    let mut request = room.request.clone();
-    let mut target = f.enrolled_request(1, "signal-recipient");
-    for request in [&mut request, &mut target] {
+    let admission = f
+        .store
+        .admit_runtime_session(&f.keys[0], &room.invite, None)
+        .unwrap();
+    let (mut pair, mut full) = {
+        let owner = room.owner.lock().unwrap();
+        (
+            owner.projection(&admission, crate::now()).unwrap(),
+            owner.projection(&admission, crate::now()).unwrap(),
+        )
+    };
+    drop(admission);
+    pair.members
+        .retain(|m| f.pids[..2].contains(&m.member.participant_id));
+    assert_eq!(pair.members.len(), 2);
+    pair.session.topology_revision += 1;
+    pair.session.revision += 1;
+    full.session.topology_revision += 2;
+    full.session.revision += 2;
+    f.store.publish_runtime_roster(pair).unwrap();
+    let (source, [first, second]) = registered(&room);
+    f.store.publish_runtime_roster(full).unwrap();
+    let mut request = f.enrolled_request(2, "signal-late");
+    let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
+        panic!("expected an offer")
+    };
+    offer.expected_revision = None;
+    offer.offer["streams_offered"][0]["codec_preferences"] = json!(["opus"]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let third = runtime.block_on(register(f, 2, &request));
+    assert!(first.current() && second.current() && third.current());
+    (room.f, source, [first, second, third])
+}
+
+/// One signed source whose signal right or readiness is missing. `ready`
+/// false stops after the durable readiness fact, before its publication.
+pub(in crate::connection_control::tests::native_stream_authority) fn withheld_source(
+    granted: bool,
+    ready: bool,
+) -> (Fixture, PeerAuthorityRequest, SessionOfferLease) {
+    let room = open_room(RoomKind::NativePair, EndpointTransport::Quic);
+    if !granted {
+        room.f.drop_operation(&room.f.keys[0], "dtmf.send");
+    }
+    let ([request], [lease]) = registered_for(&room, [0], [room.request.clone()], ready);
+    (Arc::try_unwrap(room.f).ok().unwrap(), request, lease)
+}
+
+/// One signed connection with its durable readiness record, not published.
+pub(in crate::connection_control::tests::native_stream_authority) fn unpublished(
+) -> (Fixture, SessionOfferLease, durable::OperationRecord) {
+    let room = open_room(RoomKind::NativePair, EndpointTransport::Quic);
+    let (_, [(lease, ready)]) = offered_for(&room, [0], [room.request.clone()], false);
+    (Arc::try_unwrap(room.f).ok().unwrap(), lease, ready)
+}
+
+/// A signed source and a third person's signed listener, both held by the
+/// Session owner. The second person's telephone is not answered yet.
+pub(in crate::connection_control::tests::native_stream_authority) fn gateway_room() -> (
+    Arc<Fixture>,
+    PeerAuthorityRequest,
+    [SessionOfferLease; 2],
+    Request,
+    String,
+) {
+    let room = open_room(RoomKind::Gateway, EndpointTransport::Quic);
+    let third = room.f.enrolled_request(2, "signal-third");
+    let ([request, _], leases) = registered_for(&room, [0, 2], [room.request.clone(), third], true);
+    let endpoint = room.phone.expect("provisioned telephone");
+    (room.f, request, leases, room.invite, endpoint)
+}
+
+/// The same signed source and unanswered telephone, invited alone. The first
+/// returned function registers the source once the telephone has answered. The
+/// second lets the third person join through a later invitation of their own.
+pub(in crate::connection_control::tests::native_stream_authority) fn gateway_pair_room() -> (
+    Arc<Fixture>,
+    Request,
+    String,
+    impl FnOnce() -> (PeerAuthorityRequest, SessionOfferLease),
+    impl FnOnce(),
+) {
+    let mut room = open_room(RoomKind::GatewayPair, EndpointTransport::Quic);
+    let endpoint = room.phone.take().expect("provisioned telephone");
+    let (f, owner, invite) = (room.f.clone(), room.owner.clone(), room.invite.clone());
+    let join = move || {
+        let admission = f
+            .store
+            .admit_runtime_session(&f.keys[0], &invite, None)
+            .unwrap();
+        let mut roster = owner
+            .lock()
+            .unwrap()
+            .projection(&admission, crate::now())
+            .unwrap();
+        let third = admission
+            .directory()
+            .resolve(&f.pids[2])
+            .unwrap()
+            .member
+            .clone();
+        let phone = roster
+            .members
+            .iter()
+            .find(|m| m.invitation.is_some())
+            .unwrap();
+        let first = phone.invitation.as_ref().unwrap();
+        let mut later = invite.clone();
+        later.operation_id = "invite-third".into();
+        let Action::Invite { participants, .. } = &mut later.action else {
+            panic!("expected the first invitation")
+        };
+        *participants = vec![third.participant_id.clone()];
+        let own = RuntimeInvitation {
+            request: later,
+            gateway_digest: None,
+            issuer: first.issuer.clone(),
+            participant: first.participant.clone(),
+            epoch: first.epoch,
+            record_id: format!("opr_{}", uuid::Uuid::new_v4().simple()),
+            resources: vec![first.issuer.clone(), third.identity_id.clone()],
+            targets: vec![(third.participant_id.clone(), third.membership_epoch)],
+        };
+        roster.members.push(RuntimeRosterMember {
+            invitation: Some(Arc::new(own)),
+            role: third.role.clone(),
+            member: third,
+            state: "present".into(),
+            accepted: Some(json!({"audio":["opus"]})),
+        });
+        roster.session.topology_revision += 1;
+        roster.session.revision += 1;
+        drop(admission);
+        f.store.publish_runtime_roster(roster).unwrap();
+    };
+    let (f, invite) = (room.f.clone(), room.invite.clone());
+    let register = move || {
+        let ([request], [lease]) = registered_for(&room, [0], [room.request.clone()], true);
+        (request, lease)
+    };
+    (f, invite, endpoint, register, join)
+}
+
+fn registered(room: &Room) -> (PeerAuthorityRequest, [SessionOfferLease; 2]) {
+    let target = room.f.enrolled_request(1, "signal-recipient");
+    let ([request, _], leases) = registered_all(room, [room.request.clone(), target]);
+    (request, leases)
+}
+
+fn registered_all<const N: usize>(
+    room: &Room,
+    requests: [PeerAuthorityRequest; N],
+) -> ([PeerAuthorityRequest; N], [SessionOfferLease; N]) {
+    registered_for(room, std::array::from_fn(|actor| actor), requests, true)
+}
+
+fn registered_for<const N: usize>(
+    room: &Room,
+    actors: [usize; N],
+    requests: [PeerAuthorityRequest; N],
+    ready: bool,
+) -> ([PeerAuthorityRequest; N], [SessionOfferLease; N]) {
+    let (requests, offers) = offered_for(room, actors, requests, ready);
+    (requests, offers.map(|(lease, _)| lease))
+}
+
+fn offered_for<const N: usize>(
+    room: &Room,
+    actors: [usize; N],
+    mut requests: [PeerAuthorityRequest; N],
+    ready: bool,
+) -> (
+    [PeerAuthorityRequest; N],
+    [(SessionOfferLease, durable::OperationRecord); N],
+) {
+    let f = &room.f;
+    for request in &mut requests {
         let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
             panic!("expected an offer")
         };
@@ -29,9 +264,18 @@ fn registered(room: &Room) -> (PeerAuthorityRequest, [SessionOfferLease; 2]) {
         .enable_all()
         .build()
         .unwrap();
-    let leases = [(0, &request), (1, &target)]
-        .map(|(actor, offer)| runtime.block_on(register(f, actor, offer)));
-    (request, leases)
+    let writer = f.signal_writer.as_ref().unwrap();
+    let offers = std::array::from_fn(|i| {
+        let credential = &f.keys[actors[i]];
+        runtime.block_on(register_offer(
+            &f.store,
+            writer,
+            credential,
+            &requests[i],
+            ready,
+        ))
+    });
+    (requests, offers)
 }
 
 fn event(member: &MemberView, revision: u64, data: &Value) -> RuntimeJournalEntry {
@@ -53,9 +297,43 @@ fn event(member: &MemberView, revision: u64, data: &Value) -> RuntimeJournalEntr
 }
 
 async fn register(f: &Fixture, actor: usize, request: &PeerAuthorityRequest) -> SessionOfferLease {
-    let writer = f.signal_writer.as_ref().unwrap();
-    let proof = f.admit(request);
-    let plan = f.store.plan_session_offer(&f.keys[actor], &proof).unwrap();
+    register_offer(
+        &f.store,
+        f.signal_writer.as_ref().unwrap(),
+        &f.keys[actor],
+        request,
+        true,
+    )
+    .await
+    .0
+}
+
+impl Store {
+    /// Dispatch and settle a real registration on the installed journal. A
+    /// test may stop before publication to exercise the readiness boundary.
+    pub(crate) async fn register_offer_for_test(
+        &self,
+        credential: &str,
+        request: &PeerAuthorityRequest,
+        publish: bool,
+    ) -> SessionOfferLease {
+        let writer = self.test_writer().unwrap();
+        register_offer(self, &writer, credential, request, publish)
+            .await
+            .0
+    }
+}
+
+async fn register_offer(
+    store: &Store,
+    writer: &durable::Durable,
+    credential: &str,
+    request: &PeerAuthorityRequest,
+    publish: bool,
+) -> (SessionOfferLease, durable::OperationRecord) {
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(1));
+    let proof = store.admit_peer_authority(request, &wait).unwrap();
+    let plan = store.plan_session_offer(credential, &proof).unwrap();
     let audience = plan.audience().unwrap();
     let recipients = audience.journal_recipients().unwrap();
     let (tenant, principal) = plan.keys().unwrap();
@@ -84,7 +362,7 @@ async fn register(f: &Fixture, actor: usize, request: &PeerAuthorityRequest) -> 
     };
     let until = proof.expires_at().min(crate::now() + 60) * 1000;
     let ids = writer.ids().clone();
-    let unit = f.store.runtime_journal_unit().unwrap();
+    let unit = store.runtime_journal_unit().unwrap();
     let (handle, mut body) = writer
         .write_retained(move |tx| {
             let accepted = tx.accept_device_with_source(
@@ -136,15 +414,13 @@ async fn register(f: &Fixture, actor: usize, request: &PeerAuthorityRequest) -> 
         .unwrap()
         .value;
     let dispatch = writer.claim_offer(&issued, effect).unwrap();
-    let lease = f
-        .store
-        .session_offer_lease(&plan, &proof, dispatch)
-        .unwrap();
+    let lease = store.session_offer_lease(&plan, &proof, dispatch).unwrap();
     drop(proof);
-    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(1));
-    let activation = f
-        .store
-        .resume_session_offer(&f.keys[actor], &lease, &wait)
+    // Activation acquires its own scopes after both durable checkpoints.
+    // Journal latency is not part of its one-second acquisition budget.
+    let activation_wait = crate::AuthorityWait::new(std::time::Duration::from_secs(1));
+    let activation = store
+        .resume_session_offer(credential, &lease, &activation_wait)
         .unwrap();
     assert!(activation.session_activation_for(lease.origin()));
     let generation = lease.origin().generation();
@@ -152,7 +428,7 @@ async fn register(f: &Fixture, actor: usize, request: &PeerAuthorityRequest) -> 
     let member = plan.view().session.actor.clone();
     body.as_object_mut().unwrap().remove("offer_subjects");
     body["state"] = json!("completed");
-    let unit = f.store.runtime_journal_unit().unwrap();
+    let unit = store.runtime_journal_unit().unwrap();
     let published = writer
         .write_retained(move |tx| {
             let ready = br#"{"streams":["audio"],"stream_revision":1,"participant_revision":1}"#;
@@ -168,10 +444,12 @@ async fn register(f: &Fixture, actor: usize, request: &PeerAuthorityRequest) -> 
         .unwrap()
         .value;
     drop(unit);
-    lease.publish_ready(&published).unwrap();
+    if publish {
+        lease.publish_ready(&published).unwrap();
+    }
     drop(activation);
     assert_eq!(lease.origin().session_offer_live(), Some(true));
-    lease
+    (lease, published)
 }
 
 /// The role split and both device registrations use ordinary Store grants.

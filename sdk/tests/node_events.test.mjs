@@ -91,3 +91,12 @@ test('a control and an event in one reversed reply chunk retain their own exchan
   await stream.close();
  });
 });
+test('caller cancellation ends the exact parked helper wait by reader ID and keeps control',async()=>{
+ await fixture({eventsDelayMs:1200},async(client,dir)=>{
+  const abort=new AbortController(),stream=events(client,{}, {...opts,signal:abort.signal}),next=stream.next();await sent(dir);abort.abort();await assert.rejects(next,error('cancelled'));
+  for(let i=0;i<200&&!(await calls(dir)).some(v=>v.request.action.type==='events_cancel');i++)await sleep(5);
+  const actions=(await calls(dir)).map(v=>v.request.action),poll=actions.find(v=>v.type==='events_poll'),cancel=actions.find(v=>v.type==='events_cancel');
+  assert.ok(cancel,'the parked helper wait was not cancelled');assert.deepEqual(cancel,{type:'events_cancel',reader_id:poll.reader_id,conversation_id:'room'});
+  assert.equal((await client.capabilities.refresh(opts)).runtimeRole,'node');await stream.close();
+ });
+});

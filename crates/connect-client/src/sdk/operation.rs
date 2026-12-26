@@ -319,6 +319,8 @@ pub struct OperationSnapshot {
     pub cancel_requested: Option<bool>,
     pub expires_at: Option<i64>,
     pub problem: Option<Value>,
+    /// Present only for a telephone call that the server lost in a restart.
+    pub custody: Option<CallCustody>,
 }
 impl std::fmt::Debug for OperationSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -529,6 +531,14 @@ impl<T> Operation<T> {
                     revision: update.revision,
                     record_id,
                     cancel_requested: None,
+                    custody: update.custody.map(|custody| match custody {
+                        crate::canonical::payloads::OperationUpdatedCustody::Held => {
+                            CallCustody::Held
+                        }
+                        crate::canonical::payloads::OperationUpdatedCustody::Released => {
+                            CallCustody::Released
+                        }
+                    }),
                     expires_at: None,
                     problem: update.problem.clone(),
                 },
@@ -595,7 +605,7 @@ impl<T> Operation<T> {
             .shared
             .operations
             .wait(self.reference.key.operation_id.as_str(), ready)
-            .map_err(|kind| self.wait_error(kind))?;
+            .map_err(|kind| self.end_error(kind))?;
         loop {
             if options.signal.is_cancelled() {
                 return Err(self.wait_error(ErrorKind::Cancelled));
@@ -604,7 +614,7 @@ impl<T> Operation<T> {
             if remaining.is_zero() {
                 return Err(self.wait_error(cutoff));
             }
-            hints.begin_read().map_err(|kind| self.wait_error(kind))?;
+            hints.begin_read().map_err(|kind| self.end_error(kind))?;
             let observed = tokio::select! { biased;
                 _ = options.signal.cancelled() => return Err(self.wait_error(ErrorKind::Cancelled)),
                 _ = tokio::time::sleep_until(deadline) => return Err(self.wait_error(cutoff)),
@@ -619,7 +629,9 @@ impl<T> Operation<T> {
                 // resubmitting the mutation or extending the wait.
                 Err(error)
                     if error.kind == ErrorKind::Application
-                        && error.certainty == Certainty::Refused
+                        && error.certainty == Certainty::ReadOnly
+                        && error.operation.as_ref() == Some(&self.reference.key)
+                        && error.observation.is_none()
                         && error
                             .problem
                             .as_ref()
@@ -660,6 +672,12 @@ impl<T> Operation<T> {
                 changed = hints.changed() => changed.map_err(|kind| self.wait_error(kind))?,
             }
         }
+    }
+    /// A read after the peer ended. Authority loss refuses it.
+    fn end_error(&self, kind: ErrorKind) -> Error {
+        let mut error = Error::ended(kind, None, false);
+        error.operation = Some(self.reference.key.clone());
+        error
     }
     fn wait_error(&self, kind: ErrorKind) -> Error {
         let mut error = Error::request(kind, None, false);

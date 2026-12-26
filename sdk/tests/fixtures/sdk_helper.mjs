@@ -53,7 +53,7 @@ if(config.signalDrainMs!==undefined||config.ignoreTermination){setInterval(()=>{
 if(config.mode==='hang-close')setInterval(()=>{},1000);
 const key=reference=>({operationId:reference.operation_id,command:reference.command,scope:{conversationId:reference.scope.conversation_id??null,sessionId:reference.scope.session_id??null,connectionId:reference.scope.connection_id??null}});
 const reference=(id,command,scope={},continuation)=>({schema:'connect-operation-reference/1',operation_id:id,command,scope,...(continuation?{continuation}:{})});
-let count=0;const eventReaders=new Map(),readerWaits=new Map();let coalesced;let eventPolls=0;const intents=new Map();let incomingReader=null,incomingPending=true,incomingPolls=0;
+let earlyReturn=false;let count=0;const eventReaders=new Map(),readerWaits=new Map();let coalesced;let eventPolls=0;const intents=new Map();let incomingReader=null,incomingPending=true,incomingPolls=0;
 const conn=(a,rev=null)=>({id:a.connection_id??a.reference.scope.connection_id,conversationId:a.conversation_id??a.reference.scope.conversation_id,sessionId:a.session_id??a.reference.scope.session_id,receiptStreamRevision:rev});
 const binding=()=>({parameters:{id:'audio',medium:'audio',direction:'sendrecv',codec:{name:'pcmu'},streamLocalId:1},streamGeneration:1,connectionGeneration:1});
 createInterface({input:process.stdin}).on('line',line=>{
@@ -101,7 +101,9 @@ createInterface({input:process.stdin}).on('line',line=>{
    if(config.mode==='events-duplicate')fact.eventId='event-1';
    result={Ok:{reader_id:config.mode==='events-reader'?'foreign':a.reader_id,conversation_id:a.conversation_id,ready:true,cursor:a.after??'baseline-original',event:a.ready||config.mode==='events-empty'?null:fact,done:false}};
   }
- } else if(a.type==='events_close') {eventReaders.delete(a.reader_id);result={Ok:{reader_id:a.reader_id,conversation_id:a.conversation_id,closed:true}};}
+ } else if(a.type==='events_cancel') {result={Ok:{reader_id:a.reader_id,conversation_id:a.conversation_id,cancelled:readerWaits.has(a.reader_id)}};}
+ else if(a.type==='incoming_cancel') {result={Ok:{reader_id:a.reader_id,cancelled:readerWaits.has(a.reader_id)}};}
+ else if(a.type==='events_close') {eventReaders.delete(a.reader_id);result={Ok:{reader_id:a.reader_id,conversation_id:a.conversation_id,closed:true}};}
  else if(a.type==='incoming_poll') {
   incomingPolls++;
   if(config.mode==='incoming-revoked-after-first'&&incomingPolls>1)result={Err:{kind:'authentication',certainty:'read-only',operation:null,problem:null,observation:null}};
@@ -175,6 +177,10 @@ createInterface({input:process.stdin}).on('line',line=>{
   const continuation=handoff?{kind:'handoff',retained_connection_id:i.retain,source_participant:i.from_participant,target_participant:i.to,candidate:i.candidate,role:i.role,outgoing:i.outgoing}:{kind:'replacement',retained_connection_id:i.retain,target:i.target};
   result={Ok:reference(i.mutation.operation_id,handoff?'session.handoff':'connection.replace',scope,continuation)};
  }
+ else if(a.type==='consultation_return'&&config.mode==='return-not-ready'&&!earlyReturn){
+  // The server's answer to a return sent before the consultation's completion is recorded.
+  earlyReturn=true;result={Err:{kind:'application',certainty:'refused',operation:{operationId:a.mutation.operation_id,command:'session.consult.return',scope:{conversationId:a.reference.scope.conversation_id,sessionId:a.reference.scope.session_id,connectionId:a.reference.scope.connection_id}},problem:{code:503,category:'state',reason:'temporarily_unavailable'},observation:null}};
+ }
  else if(a.type==='consultation_return')result={Ok:reference(a.mutation.operation_id,'session.consult.return',a.reference.scope,{kind:'consultation-return',retained_connection_id:a.reference.continuation.retained_connection_id,consultation_record_id:a.reference.continuation.record_id??'record-original'})};
  else if(a.type==='conversation_create')result={Ok:reference(a.mutation.operation_id,'conversation.create')};
  else if(a.type==='conversation_close')result={Ok:reference(a.mutation.operation_id,'conversation.close',{conversation_id:a.conversation_id})};
@@ -220,7 +226,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  }
  else if(a.type==='conversation_refresh')result={Ok:{id:a.conversation_id,closed:false,revision:1,participants:[]}};
  else {
-   const snap={key:key(a.reference),state:config.state??'completed',revision:1,recordId:'record-original',cancelRequested:null,expiresAt:null,problem:null};
+   const snap={key:key(a.reference),state:config.state??'completed',revision:1,recordId:'record-original',cancelRequested:null,expiresAt:null,problem:null,...(config.custody===undefined?{}:{custody:config.custody})};
    if(config.mode==='anonymous-status')snap.recordId=null;
    if(a.kind==='session_codec_reconcile')snap.recordId=config.codec?.recordId??'record-aggregate';
    if(a.action.type==='wait') {
@@ -258,10 +264,16 @@ createInterface({input:process.stdin}).on('line',line=>{
       actual={connection:conn(a),connectionGeneration:1,streamRevision:2,outcome};
      }else if(a.kind==='stream_subscribe'||a.kind==='stream_unsubscribe')actual={connection:conn(a),connectionGeneration:1,streamRevision:2,resourcesChanged:true,bindings:config.capture==='unavailable'?null:config.capture==='empty'?[]:[binding()]};
      result={Ok:{snapshot:snap,value:actual}};
-   } else if(['cancel','reconcile'].includes(a.action.type))result={Ok:reference(a.action.mutation.operation_id,'operation.'+a.action.type,Object.fromEntries(Object.entries(a.reference.scope).filter(([key])=>key!=='connection_id')))};
+   } else if(['cancel','reconcile','release_lost_call'].includes(a.action.type))result={Ok:reference(a.action.mutation.operation_id,'operation.'+(a.action.type==='cancel'?'cancel':'reconcile'),Object.fromEntries(Object.entries(a.reference.scope).filter(([key])=>key!=='connection_id')))};
    else result={Ok:snap};
  }
  if(config.mode==='admin-conflict'&&a.type==='administrative_provision'&&a.command.alias==='changed')result={Err:{kind:'conflict',certainty:'refused',operation:null,problem:null,observation:null}};
+ if(config.mode==='wait-error'&&a.type==='operation'&&['wait','wait_until_ready'].includes(a.action.type)){
+  const operation=key(a.reference);
+  const observation={key:operation,state:'failed',revision:2,recordId:'record-original',cancelRequested:null,expiresAt:null,problem:{code:'expired'},...config.snapshot};
+  if(config.omit)delete observation[config.omit];
+  result={Err:{kind:'application',certainty:'recorded',operation,problem:null,observation,...config.error}};
+ }
  if(config.mode==='refuse'&&n===1)result={Err:{kind:config.kind??'receipt-unavailable',certainty:config.certainty??'recorded',operation:config.errorOperation??null,problem:{code:410,category:'receipt-unavailable',reason:'receipt-expired'},observation:config.observation??null}};
  if(config.mode==='state-array') {const snap=result.Ok?.snapshot??result.Ok;if(snap?.state)snap.state=[snap.state];}
  if(config.mode==='decision-state-array'&&result.Ok?.value?.observedState)result.Ok.value.observedState=[result.Ok.value.observedState];
@@ -334,7 +346,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   process.stdout.write(raw+'\n'+coalesced+'\n');return;
  }
  const delay=a.type==='events_poll'?(eventPolls===1?(config.eventsDelayMs??config.delayMs):(config.eventsLaterDelayMs??config.eventsDelayMs??config.delayMs)):a.type==='incoming_poll'?(incomingPolls===1?(config.incomingDelayMs??config.delayMs):(config.incomingLaterDelayMs??config.incomingDelayMs??config.delayMs)):config.delayMs;
- if(a.type==='events_close'||a.type==='incoming_close')readerWaits.get(a.reader_id)?.('cancelled');
+ if(['events_close','incoming_close','events_cancel','incoming_cancel'].includes(a.type))readerWaits.get(a.reader_id)?.('cancelled');
  if(a.type==='events_poll'||a.type==='incoming_poll'){
   const quiet=result.Ok&&(a.type==='events_poll'?!a.ready&&result.Ok.event===null:result.Ok.invitation===null);
   if(quiet||delay){

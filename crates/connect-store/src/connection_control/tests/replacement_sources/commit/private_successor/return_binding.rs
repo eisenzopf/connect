@@ -1,15 +1,20 @@
-//! SQL provenance controls over real controlled Store replacement captures.
-//! These are metadata/authorization tests, not decoded-media evidence.
+//! Authenticated private successor return on the mounted Session owner.
+//! The historical SQL trigger is exercised separately over these same captures.
 use super::*;
 use crate::connection_control::tests::consultation_returns;
+use crate::transitions::private_execution;
 use crate::NativeConsultationReturnOrigin;
 
+mod legacy;
+mod mounted;
+use mounted::{complete, private_scene, Mounted};
+
 fn return_command(
-    m: &Movement,
+    m: &Mounted,
     parent: &str,
     target: &NativeMediaOrigin,
 ) -> (String, TransitionCommand) {
-    let identity = m.f.store.revalidate(&m.key).unwrap().identity_id;
+    let identity = m.f.store.revalidate(&m.f.keys[0]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
         .operations
@@ -19,16 +24,7 @@ fn return_command(
             .issue(&identity, scope, crate::now() + 600)
             .unwrap()
             .id;
-    let revision =
-        m.f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+    let revision = m.f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "return-current-private-successor".into(),
         conversation_id: m.f.cid.clone(),
@@ -45,7 +41,7 @@ fn return_command(
 }
 
 fn admitted_return(
-    m: &Movement,
+    m: &Mounted,
     parent: &str,
     target: &Arc<NativeMediaOrigin>,
 ) -> (String, NativeConsultationReturnOrigin) {
@@ -71,43 +67,66 @@ fn admitted_return(
     (key, origin)
 }
 
-fn history(m: &Movement, parent: &str) -> (String, String, String) {
-    m.f.store
-        .connection()
+fn history(m: &Mounted, parent: &str) -> (String, Value, String) {
+    let c = m.f.store.connection().unwrap();
+    let pair = private_execution::links::applied_lifetime(&c, parent, true)
         .unwrap()
-        .query_row(
-            "SELECT n.selection_json,v.selection_json,b.audience_json
-             FROM native_consultation_attempts n
-             JOIN native_private_lifetimes v ON v.operation_record_id=n.operation_record_id
-             JOIN consultation_candidate_bindings b ON b.operation_record_id=n.operation_record_id
-             WHERE n.operation_record_id=?1",
-            [parent],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap()
-}
-
-fn context(m: &Movement, origin: &NativeConsultationReturnOrigin) -> (Value, String) {
-    let (selection, audience): (String, String) = m
-        .f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT context_selection_json,audience_json FROM native_consultation_returns WHERE operation_record_id=?1",
-            [origin.record_id()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
         .unwrap();
-    (serde_json::from_str(&selection).unwrap(), audience)
+    let selected = private_execution::floor::selection(&c, parent, m.f.store.runtime_epoch(), true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&pair.selection).unwrap(),
+        selected
+    );
+    (pair.selection, selected, pair.audience)
 }
 
-/// Exercise the SQL trigger independently of the Rust admission validator.
-/// The original accepted return supplies the actor/runtime and bounded root
-/// deadline; this disposable row has a consistent typed request/digest. Every
-/// probe rolls back before its verdict and grants no resource or media custody.
+fn context(m: &Mounted, origin: &NativeConsultationReturnOrigin) -> (Value, String) {
+    let c = m.f.store.connection().unwrap();
+    let issued = private_execution::issued_return(&c, origin.record_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(issued.target.source, origin.consultation_record_id());
+    assert_eq!(issued.candidate, m.sources[1].connection_id());
+    (
+        serde_json::from_str(&issued.target.context).unwrap(),
+        issued.target.audience.clone(),
+    )
+}
+
+fn assert_private(m: &Mounted, target: &NativeMediaOrigin) {
+    // An active private pair has no dependency on the Store connection.
+    let _occupied = m.f.store.connection().unwrap();
+    for (a, b) in [
+        (target, m.sources[1].as_ref()),
+        (m.sources[1].as_ref(), target),
+    ] {
+        assert!(m
+            .f
+            .store
+            .try_native_media_read(a, Some(b))
+            .unwrap()
+            .current());
+    }
+    for outside in &m.sources[2..] {
+        assert!(m
+            .f
+            .store
+            .try_native_media_read(target, Some(outside))
+            .is_err());
+        assert!(m
+            .f
+            .store
+            .try_native_media_read(outside, Some(target))
+            .is_err());
+    }
+}
+
+/// Check the signed return and the current Rust owner against the exact same
+/// substitutions presented independently to migration 117.
 fn probe(
-    m: &Movement,
+    m: &Mounted,
     origin: &NativeConsultationReturnOrigin,
     selection: &Value,
     audience: &str,
@@ -115,93 +134,125 @@ fn probe(
     primary: &str,
     accepted: bool,
 ) {
-    let before = (
-        m.f.count("operations"),
-        m.f.count("native_consultation_returns"),
-        m.f.count("operation_effects"),
-    );
-    let mut request = origin.request().clone();
-    request.operation_id = "private-return-trigger-probe-operation".into();
-    request.connection_id = Some(primary.into());
-    let TransitionIntent::ConsultReturn {
-        consultation_record_id,
-        ..
-    } = &mut request.intent
-    else {
-        panic!("probe requires original return intent")
-    };
-    *consultation_record_id = parent.into();
-    let mut request_value = serde_json::to_value(&request).unwrap();
-    request_value
-        .as_object_mut()
-        .unwrap()
-        .remove("operation_id");
-    let (digest, intent) = crate::transitions::digest(&request_value).unwrap();
-    let c = m.f.change_fixture();
-    c.execute_batch("SAVEPOINT private_return_trigger_probe")
-        .unwrap();
-    assert_eq!(
-        c.execute(
-            "INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,
-             conversation_id,session_id,connection_id,expected_revision,intent_json,state,
-             created_at,updated_at,expires_at,ledger_version)
-             SELECT 'private-return-trigger-probe-record',tenant_id,owner_id,?2,?3,command_type,
-             conversation_id,session_id,?4,expected_revision,?5,'accepted',created_at,updated_at,expires_at,ledger_version
-             FROM operations WHERE record_id=?1",
-            params![origin.record_id(), request.operation_id, digest, primary, intent],
-        )
-        .unwrap(),
-        1
-    );
-    let result = c.execute(
-        "INSERT INTO native_consultation_returns(operation_record_id,consultation_record_id,
-         credential_id,runtime_epoch,original_digest,context_selection_json,audience_json)
-         SELECT 'private-return-trigger-probe-record',?2,credential_id,runtime_epoch,?3,?4,?5
-         FROM native_consultation_returns WHERE operation_record_id=?1",
-        params![
-            origin.record_id(),
-            parent,
-            digest,
-            crate::provisioning::canonical_json(selection).unwrap(),
-            audience
-        ],
-    );
-    c.execute_batch(
-        "ROLLBACK TO private_return_trigger_probe; RELEASE private_return_trigger_probe",
+    let original = origin.consultation_record_id();
+    let (saved, _, saved_audience) = history(m, original);
+    let (issued, issued_audience) = context(m, origin);
+    let c = m.f.store.connection().unwrap();
+    let current = replacement_lineage::resolve(
+        &c,
+        original,
+        &saved,
+        m.captures[0]["original_primary_connection_id"]
+            .as_str()
+            .unwrap(),
+        m.f.store.runtime_epoch(),
     )
     .unwrap();
-    drop(c);
+    assert_eq!(current.selection, issued);
+    assert_eq!(issued_audience, saved_audience);
     assert_eq!(
-        before,
-        (
-            m.f.count("operations"),
-            m.f.count("native_consultation_returns"),
-            m.f.count("operation_effects")
-        )
+        origin.request().connection_id.as_deref(),
+        Some(current.primary.as_str())
     );
-    if accepted {
-        assert_eq!(result.unwrap(), 1);
-    } else {
-        match result.unwrap_err() {
-            rusqlite::Error::SqliteFailure(code, Some(message)) => {
-                assert_eq!(code.code, rusqlite::ErrorCode::ConstraintViolation);
-                assert_eq!(message, "return context has no original typed application");
-            }
-            error => panic!("unexpected failure before return binding: {error}"),
-        }
-    }
+    assert_eq!(
+        original == parent
+            && current.primary == primary
+            && issued == *selection
+            && issued_audience == audience,
+        accepted
+    );
+    legacy::probe(
+        &saved,
+        original,
+        m.sources[1].connection_id(),
+        &saved_audience,
+        &m.captures,
+        selection,
+        audience,
+        parent,
+        primary,
+        accepted,
+    );
 }
 
-#[test]
-fn installed_private_successor_return_keeps_public_pair_before_and_after_recording() {
+#[tokio::test]
+async fn installed_private_successor_return_keeps_public_pair_before_and_after_recording() {
     let (m, parent) = private_scene();
-    let primary = complete(&m, &parent);
+    let (m, primary) = complete(m, &parent).await;
     let (_, origin) = admitted_return(&m, &parent, &primary);
     let mut actual = m.sources[1..].to_vec();
     actual.push(primary.clone());
     let store = &m.f.store;
     let _watcher = store.start_media_authorization_watcher().unwrap();
-    let plan = consultation_returns::return_plan(&m.f, &origin, &actual);
+    let mut plan = consultation_returns::return_plan(&m.f, &origin, &m.sources[1..]);
+    // The Session-owned successor publishes its stream revision with the
+    // signed activation boundary, outside the ordinary native offer view.
+    plan["expected_receiver_revisions"][primary.runtime_connection_id()] =
+        json!(primary.successor_stream_revision().unwrap());
+    {
+        // Compare both signed receivers with the independent readiness view.
+        // A stale revision or another physical port must never advance either.
+        use crate::runtime_membership::topology::attempts::media::capture;
+        thread_local! { static SQL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+        let mut c = store.connection().unwrap();
+        SQL.set(0);
+        c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+        for source in &m.sources[1..] {
+            let port = source.runtime_connection_id();
+            let prior = plan["expected_receiver_revisions"][port].as_u64().unwrap();
+            let mut leg = json!({"connection_id":source.connection_id(),
+                "generation":source.generation(),"runtime_connection_id":port});
+            let change = |leg: &Value, from: u64| {
+                capture(
+                    &c,
+                    "session",
+                    leg,
+                    store.runtime_epoch(),
+                    from,
+                    from + 1,
+                    &[],
+                )
+                .unwrap()
+            };
+            assert!(change(&leg, prior).is_some());
+            assert!(change(&leg, prior + 1).is_none());
+            leg["runtime_connection_id"] = json!(primary.runtime_connection_id());
+            assert!(change(&leg, prior).is_none());
+        }
+        let leg = &m.captures.last().unwrap()["target"];
+        let port = primary.runtime_connection_id();
+        let prior = plan["expected_receiver_revisions"][port].as_u64().unwrap();
+        let change = capture(
+            &c,
+            "session",
+            leg,
+            store.runtime_epoch(),
+            prior,
+            prior + 1,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+        let observed = json!({"receiver_revisions":{(port):prior+1}});
+        let projected = crate::runtime_membership::topology::attempts::media::project(
+            &c,
+            &Default::default(),
+            store.runtime_epoch(),
+            &plan,
+            std::slice::from_ref(leg),
+            &observed,
+            &[change],
+        )
+        .unwrap();
+        assert_eq!(projected.len(), 1);
+        assert_eq!(projected[0].connection, primary.connection_id());
+        c.trace(None);
+        assert_eq!(
+            SQL.get(),
+            0,
+            "mounted native receiver capture or projection queried SQL"
+        );
+    }
     let read = store.try_native_return_read(&origin, &actual, &[]).unwrap();
     let lease = store
         .prepare_native_consultation_return(read, plan.clone())
@@ -276,24 +327,23 @@ fn installed_private_successor_return_keeps_public_pair_before_and_after_recordi
         .record_native_consultation_return_applied(&receipt)
         .unwrap();
     assert!(installed.iter().all(|route| route.packet_epoch().current()));
-    let writer = m.f.controlled_conversation_writer(0);
-    let c = store.connection_with_authority(&writer).unwrap();
-    c.execute(
-        "UPDATE credentials SET revoked=1 WHERE id=?1",
-        [&m.target_request.credentials[0]],
-    )
-    .unwrap();
-    assert!(installed.iter().all(|route| !route.packet_epoch().current()));
     assert!(installed.iter().all(|route| !route.is_terminal()));
-    drop(c);
+    // The administrator command commits revocation before returning. Every
+    // binding depends on the successor as either the target or the source.
+    m.f.revoke_key(&m.credential);
+    assert!(installed
+        .iter()
+        .all(|route| !route.packet_epoch().current()));
+    assert!(installed.iter().all(|route| route.is_terminal()));
+    assert!(installed.iter().all(|route| route.admit().is_err()));
     assert!(installed.iter().all(|route| route.is_terminal()));
 }
 
-#[test]
-fn private_successor_return_trigger_accepts_only_exact_current_primary_substitution() {
-    let (m, parent) = private_scene();
+#[tokio::test]
+async fn private_successor_return_trigger_accepts_only_exact_current_primary_substitution() {
+    let (m, parent) = mounted::signed_scene().await;
     let saved = history(&m, &parent);
-    let target = complete(&m, &parent);
+    let (m, target) = complete(m, &parent).await;
     let (_, origin) = admitted_return(&m, &parent, &target);
     let (selected, audience) = context(&m, &origin);
     let index = selected["private"]
@@ -385,11 +435,11 @@ fn private_successor_return_trigger_accepts_only_exact_current_primary_substitut
     assert_private(&m, &target);
 }
 
-#[test]
-fn private_successor_return_uses_latest_generation_without_rewriting_original_context() {
-    let (m, parent) = private_scene();
+#[tokio::test]
+async fn private_successor_return_uses_latest_generation_without_rewriting_original_context() {
+    let (m, parent) = mounted::signed_scene().await;
     let saved = history(&m, &parent);
-    let first = complete(&m, &parent);
+    let (mut m, first) = complete(m, &parent).await;
     let first_id = first.connection_id().to_owned();
     let original_primary = m.sources[0].connection_id().to_owned();
     let first_selection = {
@@ -404,8 +454,22 @@ fn private_successor_return_uses_latest_generation_without_rewriting_original_co
         .unwrap()
         .selection
     };
-    let m = second_scene(m, first);
-    let second = complete(&m, &parent);
+    m.sources[0] = first;
+    let (m, second) = complete(m, &parent).await;
+    // Reject each stale source at real admission before any return exists.
+    // Give each request its own logical ID to exclude replay collisions.
+    for (index, stale) in [&original_primary, &first_id].into_iter().enumerate() {
+        let (key, mut command) = return_command(&m, &parent, &second);
+        command.operation_id = format!("return-stale-{index}");
+        command.connection_id = Some(stale.clone());
+        let before = (m.f.count("operations"), m.f.count("operation_effects"));
+        assert!(m.f.store.admit_transition_command(&key, command).is_err());
+        assert_eq!(
+            before,
+            (m.f.count("operations"), m.f.count("operation_effects"))
+        );
+        assert_eq!(m.f.count("issued_native_returns"), 0);
+    }
     let (_, origin) = admitted_return(&m, &parent, &second);
     let (selected, audience) = context(&m, &origin);
     assert_ne!(selected, first_selection);
@@ -442,22 +506,20 @@ fn private_successor_return_uses_latest_generation_without_rewriting_original_co
     assert_private(&m, &second);
 }
 
-#[test]
-fn private_successor_return_keeps_current_actor_and_physical_authority() {
+#[tokio::test]
+async fn private_successor_return_keeps_current_actor_and_physical_authority() {
     for revoke in ["actor", "physical-key"] {
         let (m, parent) = private_scene();
-        let target = complete(&m, &parent);
+        let (m, target) = complete(m, &parent).await;
         let saved = history(&m, &parent);
         let (key, command) = return_command(&m, &parent, &target);
         let before_effects = m.f.count("operation_effects");
         if revoke == "actor" {
             let before_operations = m.f.count("operations");
-            m.f.change_fixture()
-                .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&key])
-                .unwrap();
+            m.f.revoke_key(&key);
             assert!(m.f.store.admit_transition_command(&key, command).is_err());
             assert_eq!(m.f.count("operations"), before_operations);
-            assert_eq!(m.f.count("native_consultation_returns"), 0);
+            assert_eq!(m.f.count("issued_native_returns"), 0);
         } else {
             m.f.store
                 .admit_transition_command(&key, command.clone())
@@ -474,10 +536,14 @@ fn private_successor_return_keeps_current_actor_and_physical_authority() {
                 .try_native_return_read(&origin, &actual, &[])
                 .unwrap()
                 .current());
-            m.f.change_fixture()
-                .execute(
-                    "UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1",
-                    [&m.target_request.key_id],
+            m.f.store
+                .execute_provisioning(
+                    &m.f.admin,
+                    ProvisioningCommand::RevokeSigningKey {
+                        operation_id: "revoke-private-successor-key".into(),
+                        key_id: m.signing_key.clone(),
+                        expected_revision: 0,
+                    },
                 )
                 .unwrap();
             assert!(m
@@ -491,49 +557,173 @@ fn private_successor_return_keeps_current_actor_and_physical_authority() {
     }
 }
 
-#[test]
-fn private_successor_return_requires_recorded_departure_of_the_latest_physical_owner() {
+#[tokio::test]
+async fn private_successor_return_requires_recorded_departure_of_the_latest_physical_owner() {
     for observed in [false, true] {
         let (m, parent) = private_scene();
-        let target = complete(&m, &parent);
+        let (m, target) = complete(m, &parent).await;
         let saved = history(&m, &parent);
         let (key, command) = return_command(&m, &parent, &target);
-        let c = m.f.change_fixture();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [target.connection_id()],
-        )
-        .unwrap();
+        let id = target.connection_id().to_owned();
+        let generation = target.generation();
         if observed {
-            c.execute(
-                "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-                [target.connection_id()],
-            )
-            .unwrap();
+            let owner = m.f.store.require_runtime_owner().unwrap();
+            assert_eq!(
+                owner
+                    .session_offers
+                    .successor_session(&id)
+                    .unwrap()
+                    .as_deref(),
+                Some("session")
+            );
+            target.retire_runtime_successor();
+            assert_eq!(owner.session_offers.successor_session(&id).unwrap(), None);
+            assert!(m
+                .f
+                .store
+                .try_native_media_read(&target, Some(&m.sources[1]))
+                .is_err());
         }
-        drop(c);
+        // Losing the last live handle does not itself prove departure.
+        drop(target);
+        {
+            thread_local! { static SQL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+            let mut c = m.f.store.connection().unwrap();
+            SQL.set(0);
+            c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+            let captured = &m.captures.last().unwrap()["target"];
+            let departure = |port: &Value| {
+                crate::peer_authority::SessionOffers::private_departure(
+                    &c, "session", &parent, port,
+                )
+            };
+            if observed {
+                assert_eq!(departure(captured).unwrap(), Some(true));
+                assert!(crate::peer_authority::held_port_ended(
+                    &c,
+                    "session",
+                    &id,
+                    captured["runtime_connection_id"].as_str().unwrap()
+                )
+                .unwrap());
+                let mut crossed = captured.clone();
+                crossed["generation"] = Value::from(generation + 1);
+                assert_eq!(departure(&crossed).unwrap_err().code, "forbidden");
+            } else {
+                assert_eq!(departure(captured).unwrap_err().code, "not-ready");
+            }
+            c.trace(None);
+            assert_eq!(SQL.get(), 0, "private departure consulted SQL");
+        }
         let before = (m.f.count("operations"), m.f.count("operation_effects"));
         let outcome = m.f.store.admit_transition_command(&key, command);
         if observed {
             let accepted = outcome.unwrap();
             assert_eq!(accepted.state, OperationState::Accepted);
             assert!(accepted.effects.is_empty() && accepted.result.is_none());
-            let selected: String = m.f.change_fixture().query_row(
-                "SELECT context_selection_json FROM native_consultation_returns WHERE operation_record_id=?1",
-                [&accepted.record_id], |r| r.get(0),
-            ).unwrap();
-            let selected: Value = serde_json::from_str(&selected).unwrap();
+            let c = m.f.store.connection().unwrap();
+            let issued = private_execution::issued_return(&c, &accepted.record_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(issued.target.source, parent);
+            let selected: Value = serde_json::from_str(&issued.target.context).unwrap();
             assert!(selected["private"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|slot| slot["connection_id"] == target.connection_id()
-                    && slot["generation"] == target.generation()));
+                .any(|slot| slot["connection_id"] == id && slot["generation"] == generation));
         } else {
             assert_eq!(outcome.unwrap_err().code, "not-ready");
             assert_eq!(m.f.count("operations"), before.0);
         }
         assert_eq!(m.f.count("operation_effects"), before.1);
         assert_eq!(history(&m, &parent), saved);
+    }
+}
+
+/// The consultation and the move are both on record, so a restarted Store
+/// reads them back. That record must not put anyone on the line again: not the
+/// private pair, and not the moved device with the caller who was on hold.
+#[tokio::test]
+async fn a_restart_reopens_a_moved_consultation_neither_privately_nor_publicly() {
+    use crate::connection_control::private_consultation::active;
+    use connect_protocol::transitions::OperationAction;
+    let (m, parent) = mounted::signed_scene().await;
+    let (m, target) = complete(m, &parent).await;
+    assert_private(&m, &target);
+    let (key, command) = return_command(&m, &parent, &target);
+    let reader = m.f.keys[0].clone();
+    let consultation = |store: &Store| {
+        let operation_id = "native-consultation".into();
+        store
+            .execute_operation_action(&reader, OperationAction::Get { operation_id })
+            .unwrap()
+    };
+    let before = consultation(&m.f.store);
+    assert_eq!(before.record_id, parent);
+    assert_eq!(before.state, OperationState::Completed);
+    let sources = m.sources.clone();
+    let floors = |store: &Store| {
+        let c = store.connection().unwrap();
+        [&sources[0], &sources[1]].map(|leg| {
+            let floor = replacement_lineage::floor(&c, leg.connection_id())
+                .unwrap()
+                .unwrap();
+            assert_eq!(floor.record, parent);
+            (floor.candidate, floor.audience)
+        })
+    };
+    let restricted = floors(&m.f.store);
+    {
+        let c = m.f.store.connection().unwrap();
+        let current = active::current_installed(&m.f.store, &c, &parent)
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.primary, target.connection_id());
+    }
+
+    // The old leases outlive the restart, so only the new process refuses.
+    let next = m.f.restart();
+    let store = &next.store;
+    assert_eq!(consultation(store), before);
+    assert_eq!(floors(store), restricted);
+    let legs = || sources.iter().chain([&target]);
+    let mut open = Vec::new();
+    for to in legs() {
+        for from in std::iter::once(None).chain(legs().map(Some)) {
+            let source = from.map(|f| f.as_ref());
+            if store.try_native_media_read(to, source).is_ok() {
+                open.push((to.connection_id(), source.map(|f| f.connection_id())));
+            }
+        }
+    }
+    assert!(open.is_empty(), "{open:?}");
+    let c = store.connection().unwrap();
+    assert!(active::current_installed(store, &c, &parent).is_err());
+    let runtime = store.runtime_epoch();
+    assert!(replacement_lineage::primary_for_return(&c, &parent, runtime).is_err());
+    drop(c);
+    // A return would put the moved device back with the caller.
+    assert!(store.admit_transition_command(&key, command).is_err());
+}
+
+/// Moving a private consultation gives the new device nothing it may not hear.
+#[tokio::test]
+async fn a_moved_consultation_is_heard_only_while_the_new_device_may_listen() {
+    let (m, parent) = mounted::signed_scene().await;
+    let (m, target) = complete(m, &parent).await;
+    let _watch = m.f.store.start_media_authorization_watcher().unwrap();
+    assert_private(&m, &target);
+    m.f.drop_operation(&m.credential, "stream.subscribe");
+    let store = &m.f.store;
+    let consultant = &m.sources[1];
+    assert!(store
+        .try_native_media_read(&target, Some(consultant))
+        .is_err());
+    // Losing the private audio opens no public one.
+    for outside in &m.sources[2..] {
+        for (to, from) in [(&target, outside), (outside, &target)] {
+            assert!(store.try_native_media_read(to, Some(from)).is_err());
+        }
     }
 }

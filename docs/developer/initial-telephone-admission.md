@@ -11,7 +11,9 @@ the invited Participant. Initial calls have their own custody and purpose.
 The canonical server's `telephone.initial` list contains
 `InitialTelephonePolicy` entries: `endpoint_id`, `endpoint_credential_id`,
 `route_credential_id`, `route_reference`, `sip_authority`, and bounded
-`timeout_seconds` (1–30). Profiles share the configured canonical SIP adapter.
+`timeout_seconds` (1–30). `release_unanswered` is optional and off when absent; see
+[The server frees the space of an unanswered lost call](telephone-unanswered-release.md)
+before switching it on. Profiles share the configured canonical SIP adapter.
 The route account, tenant and Endpoint secret reference must match the selected
 policy. The Endpoint credential must authorize its own connection offer and
 Session acceptance; the route credential must authorize SIP dialing. Initial
@@ -118,7 +120,8 @@ Repeated settlement does not emit duplicate retirement or advance operation
 revision again. An unobserved submission remains unknown after local absence;
 cleanup cannot rewrite its historical outcome to failed. Captured answers remain
 confirmed, and cleanup has its own effect. Pre-submission failures can retire only their dormant reservation.
-After submission, unknown effects retain IDs and Store capacity; generic workers,
+After submission, unknown effects retain IDs, and Store capacity until an attributed
+release of a call lost in a restart ([operations.md](operations.md)); generic workers,
 operator assertions and empty restarted adapters cannot assert readiness or
 cleanup. Startup's runtime-epoch fencing prevents SQL-only media resurrection.
 

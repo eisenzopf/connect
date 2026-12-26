@@ -3,7 +3,9 @@
 //! the same attempt may attach the observed Core result after that point.
 pub(crate) mod control;
 pub(crate) mod media;
+pub(crate) mod occupancy;
 pub(crate) mod receivers;
+pub(crate) mod reporter;
 use super::*;
 use crate::transitions::native_command;
 use crate::{InstallationOwnership, OperationStateChange};
@@ -30,10 +32,50 @@ pub(super) struct Index(OnceLock<Ledger>);
 struct Ledger {
     signer: Seal,
     receivers: RwLock<receivers::Receivers>,
-    records: RwLock<HashMap<String, Arc<Attempt>>>,
+    records: RwLock<Attempts>,
     media: RwLock<media::Index>,
     controls: RwLock<control::State>,
     commands: native_command::Index,
+    reporters: reporter::Reporters,
+}
+
+// Reserving a physical handoff permanently takes the Session out of the
+// ordinary fast path for this runtime. A miss can only exclude a handoff.
+// A hit never grants media rights or establishes a successful cut.
+#[derive(Default)]
+struct Attempts {
+    by_record: HashMap<String, Arc<Attempt>>,
+    sessions: HashMap<String, HashMap<String, occupancy::Session>>,
+}
+
+impl Attempts {
+    fn publish(&mut self, record: String, attempt: Arc<Attempt>, change: occupancy::Publication) {
+        self.sessions
+            .entry(attempt.binding.runtime.clone())
+            .or_default()
+            .entry(attempt.progress.session.clone())
+            .or_default()
+            .publish(&record, change);
+        self.by_record.insert(record, attempt);
+    }
+
+    fn contains(&self, runtime: &str, session: &str) -> bool {
+        self.sessions
+            .get(runtime)
+            .is_some_and(|sessions| sessions.contains_key(session))
+    }
+}
+
+pub(crate) fn excludes_handoff(c: &Connection, runtime: &str, session: &str) -> Result<bool> {
+    let Some(names) = crate::operations::application::history::installed(c)? else {
+        return Ok(false);
+    };
+    if names.prior_handoffs(runtime) {
+        return Ok(false);
+    }
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let attempts = ledger(&owner)?.records.read().map_err(err)?;
+    Ok(!attempts.contains(runtime, session))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -91,6 +133,27 @@ struct Attempt {
     progress: Progress,
     at: i64,
     events: Vec<String>,
+}
+
+/// Everyone this handoff leaves out of its audience. No new grant lets them
+/// hear anyone in it. A grant from before must end with this same commit, or
+/// it comes back to life when a later private consultation returns.
+fn outside(binding: &Binding) -> Result<Vec<String>> {
+    let plan: serde_json::Value = serde_json::from_str(&binding.plan).map_err(err)?;
+    let slots: Vec<serde_json::Value> = serde_json::from_str(&binding.selection).map_err(err)?;
+    let audience = plan["private_connections"]
+        .as_array()
+        .ok_or_else(Error::storage)?;
+    slots
+        .iter()
+        .filter(|slot| !audience.contains(&slot["runtime_connection_id"]))
+        .map(|slot| {
+            slot["connection_id"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(Error::storage)
+        })
+        .collect()
 }
 
 impl Evidence {
@@ -248,7 +311,10 @@ impl Evidence {
             || prior.session != p.session
             || before.is_some_and(|v| {
                 v.progress.revision > p.previous
-                    || (p.state != OperationState::Unknown && v.progress.revision != p.previous)
+                    // The report can follow a cancellation or the final
+                    // `unknown`. `State::validates` checks its exact revision.
+                    || (!matches!(self.step, Step::Applied { .. })
+                        && v.progress.revision != p.previous)
             })
         {
             return Err(Error::storage());
@@ -289,6 +355,7 @@ pub(crate) fn projection(body: &[u8]) -> Result<(Progress, String)> {
 }
 
 pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<()> {
+    use crate::ephemeral_journal::recovering;
     let index = &owner.memberships.2 .2 .0;
     if index.get().is_some() {
         return Ok(());
@@ -301,7 +368,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
         )
         .map_err(err)?;
     let signer = Seal::new_from_slice(key.as_bytes()).map_err(err)?;
-    let mut records: HashMap<String, Arc<Attempt>> = HashMap::new();
+    let mut records = Attempts::default();
     let mut media = media::Index::new();
     let mut receivers = receivers::Receivers::restore(c)?;
     let mut private = crate::transitions::private_execution::Replay::default();
@@ -315,6 +382,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
         )
         .map_err(err)?;
     if present {
+        let mut joining = Vec::new();
         let mut after = 0;
         loop {
             let page = connect_durable::session_journal::native_attempts(c, after).map_err(err)?;
@@ -323,28 +391,38 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
             }
             for entry in page {
                 after = entry.seq;
+                crate::Store::observe_consultation_step(&mut joining, &entry, None)?;
+                if entry.fact.subject_kind == 7 {
+                    continue;
+                }
                 if entry.fact.subject_kind
                     == connect_durable::session_journal::SUBJECT_NATIVE_DATA_WRITE
                 {
-                    commands.replay_write(&entry)?;
+                    recovering("native-data-writes", commands.replay_write(&entry))?;
                     continue;
                 }
                 if entry.fact.subject_kind
                     == connect_durable::session_journal::SUBJECT_NATIVE_COMMAND
                 {
-                    commands.replay_into(&entry, &mut media)?;
+                    recovering("native-commands", commands.replay_into(&entry, &mut media))?;
                     continue;
                 }
                 if entry.fact.subject_kind
                     == connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION
                 {
-                    private.apply(c, &entry, &signer, &mut media, &controls)?;
+                    recovering(
+                        "private-consultations",
+                        private.apply(c, &entry, &signer, &mut media, &controls),
+                    )?;
                     continue;
                 }
                 if entry.fact.subject_kind
                     == connect_durable::session_journal::SUBJECT_NATIVE_CONTROL
                 {
-                    controls.replay(c, &signer, &entry, &records, &mut private)?;
+                    recovering(
+                        "native-controls",
+                        controls.replay(c, &signer, &entry, &records.by_record, &mut private),
+                    )?;
                     continue;
                 }
                 let env = decode(&entry)?;
@@ -352,8 +430,9 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                     return Err(Error::storage());
                 }
                 let p = &env.data.progress;
-                if !controls.validates(&env.data, records.get(&p.record).map(Arc::as_ref))?
-                    && !records.contains_key(&p.record)
+                if !controls
+                    .validates(&env.data, records.by_record.get(&p.record).map(Arc::as_ref))?
+                    && !records.by_record.contains_key(&p.record)
                 {
                     let Step::Reserve(binding) = &env.data.step else {
                         return Err(Error::storage());
@@ -376,22 +455,27 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                         return Err(Error::storage());
                     }
                 }
-                let next = env.data.advance(records.get(&p.record).map(Arc::as_ref))?;
+                let next = env
+                    .data
+                    .advance(records.by_record.get(&p.record).map(Arc::as_ref))?;
                 for projection in media::fold(c, &media, &next.binding, &env.data.step)? {
                     media.insert(projection.connection.clone(), projection);
                 }
-                if let Some(change) =
-                    receivers::Publication::from_attempt(&next, controls.parent(&p.record))?
-                {
+                let parent = controls.parent(&p.record);
+                let change = occupancy::Publication::prepare(&next, parent.as_ref())?;
+                if let Some(change) = receivers::Publication::from_attempt(&next, parent)? {
                     receivers.publish(change);
                 }
-                records.insert(p.record.clone(), Arc::new(next));
+                records.publish(p.record.clone(), Arc::new(next), change);
             }
+        }
+        if !joining.is_empty() {
+            return Err(Error::storage());
         }
     }
     commands.restore_budget(owner)?;
     controls.restore_budget(owner);
-    private.install(owner, signer.clone());
+    private.install(owner, signer.clone())?;
     let _ = index.set(Ledger {
         commands,
         signer,
@@ -399,6 +483,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
         receivers: RwLock::new(receivers),
         media: RwLock::new(media),
         controls: RwLock::new(controls),
+        reporters: reporter::Reporters::default(),
     });
     Ok(())
 }
@@ -412,7 +497,7 @@ fn get(c: &Connection, id: &str) -> Result<Option<Arc<Attempt>>> {
     }
     crate::authority_facts::used_process_state();
     let map = ledger(&owner)?.records.read().map_err(err)?;
-    Ok(map.get(id).cloned())
+    Ok(map.by_record.get(id).cloned())
 }
 
 pub(crate) fn owns(c: &Connection, id: &str) -> Result<bool> {
@@ -471,6 +556,9 @@ pub(crate) fn project(
         EffectState::Prepared
     } else if record.state == OperationState::Unknown {
         EffectState::Unknown
+    } else if record.state.terminal() {
+        // Submitted, and proved to have changed nothing.
+        EffectState::Failed
     } else {
         EffectState::Submitting
     };
@@ -503,14 +591,15 @@ pub(crate) fn project(
 pub(crate) fn recovery_worker(c: &Connection, id: &str) -> Result<()> {
     let Some(a) = get(c, id)? else { return Ok(()) };
     let b = &a.binding;
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(OperationState::Accepted),
         "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,
                   worker_generation=1,worker_runtime=?4,worker_cleanup=0
                WHERE record_id=?1 AND command_type='session.handoff' AND state='accepted'
                  AND lease_owner IS NULL AND worker_generation=0",
         params![id, b.attempt, b.until, b.worker],
-    )
-    .map_err(err)?;
+    )?;
     Ok(())
 }
 
@@ -551,7 +640,10 @@ pub(super) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> R
                 return Ok(0);
             };
             let records = index.records.read().map_err(|_| SqlError::InvalidQuery)?;
-            Ok(records.get(&id).map_or(0, |a| a.events.len() as i64))
+            Ok(records
+                .by_record
+                .get(&id)
+                .map_or(0, |a| a.events.len() as i64))
         },
     )
     .map_err(err)?;
@@ -571,7 +663,7 @@ pub(super) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> R
                 return Ok(Value::Null);
             };
             let records = index.records.read().map_err(|_| SqlError::InvalidQuery)?;
-            let Some(a) = records.get(&id) else {
+            let Some(a) = records.by_record.get(&id) else {
                 return Ok(Value::Null);
             };
             let b = &a.binding;
@@ -628,6 +720,7 @@ pub(super) fn install(db: &Connection) -> Result<()> {
                      WHEN connect_handoff_field_v1(record_id,'started')=0 THEN
                           CASE WHEN state IN ('failed','cancelled') THEN 'cancelled' ELSE 'prepared' END
                      WHEN state='unknown' THEN 'unknown'
+                     WHEN state IN ('failed','cancelled') THEN 'failed'
                      ELSE 'submitting' END,
                 connect_handoff_field_v1(record_id,'started'),
                 connect_handoff_field_v1(record_id,'started'),NULL,NULL
@@ -739,6 +832,13 @@ pub(crate) fn stage(
             consultation.as_deref(),
         )?;
     }
+    if matches!(&env.data.step, Step::Applied { .. }) {
+        for bystander in outside(&next.binding)? {
+            store
+                .authority_writer_boundary
+                .stage_outside_audience(&bystander)?;
+        }
+    }
     store
         .authority_writer_boundary
         .movement_notice(OperationStateChange {
@@ -790,17 +890,16 @@ impl Pending {
         issue()?;
         writer.append_application(&tx, &self.fact).map_err(err)?;
         let ledger = ledger(&self.owner)?;
-        let publication = receivers::Publication::from_attempt(
-            &self.next,
-            ledger
-                .controls
-                .read()
-                .map_err(err)?
-                .parent(&self.next.progress.record),
-        )?;
+        let parent = ledger
+            .controls
+            .read()
+            .map_err(err)?
+            .parent(&self.next.progress.record);
+        let change = occupancy::Publication::prepare(&self.next, parent.as_ref())?;
+        let publication = receivers::Publication::from_attempt(&self.next, parent)?;
         let mut records = ledger.records.write().map_err(err)?;
         let record = self.next.progress.record.clone();
-        let expected = match (records.get(&record), self.before.as_ref()) {
+        let expected = match (records.by_record.get(&record), self.before.as_ref()) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -829,13 +928,18 @@ impl Pending {
         tx.commit().map_err(err)?;
         debit.committed();
         if let Some(mut index) = streams {
-            for stream in self.streams {
-                index.insert(stream.connection.clone(), stream);
+            for stream in &self.streams {
+                index.insert(stream.connection.clone(), stream.clone());
             }
         }
-        records.insert(record, self.next);
+        let session = self.next.progress.session.clone();
+        records.publish(record, self.next, change);
         if let Some((mut index, change)) = receivers {
             index.publish(change);
+        }
+        drop(records);
+        for stream in &self.streams {
+            stream.publish(&self.owner, &session);
         }
         Ok(approved)
     }
@@ -898,6 +1002,17 @@ mod tests {
         let mut value = reservation();
         let reserved = value.advance(None).unwrap();
         assert!(!reserved.started);
+        // The same publication is used for replay and for a live commit.
+        let mut index = Attempts::default();
+        assert!(!index.contains("boot-a", "session"));
+        index.publish(
+            "record".into(),
+            Arc::new(value.advance(None).unwrap()),
+            occupancy::Publication::prepare(&reserved, None).unwrap(),
+        );
+        assert!(index.contains("boot-a", "session"));
+        assert!(!index.contains("boot-b", "session"));
+        assert!(!index.contains("boot-a", "unrelated"));
         assert!(value.advance(Some(&reserved)).is_err());
         next(&mut value, Step::Begin);
         assert!(value.advance(None).is_err());

@@ -6,7 +6,11 @@ mod observation_host;
 #[path = "chain/worker.rs"]
 mod worker;
 
-async fn prepare(peer: Peer, cid: &str, operation: &str) -> PreparedHandoffNativeAudio {
+pub(in super::super) async fn prepare(
+    peer: Peer,
+    cid: &str,
+    operation: &str,
+) -> PreparedHandoffNativeAudio {
     peer.client.prepare_handoff_native_audio(CommandScope {
         conversation_id:Some(cid.into()),session_id:Some("native-session".into()),
         connection_id:Some(peer.id),operation_id:Some(operation.into()),expected_revision:Some(0),
@@ -41,6 +45,21 @@ async fn run(end_wins: bool) {
         .unwrap()
         .participant_id
         .clone();
+    let mut wire = WireClock::new();
+    for source in 0..2 {
+        route_probe_many(
+            &mut clients,
+            &mut [],
+            [sh, th],
+            [true, true],
+            &[],
+            source,
+            &[1 - source],
+            &mut wire,
+        )
+        .await;
+    }
+    session_activation::observed(&f, &cid, &["codec-source", "codec-target"], "active").await;
     let ai = enroll_kind(
         &f,
         &mut clients[1],
@@ -71,8 +90,30 @@ async fn run(end_wins: bool) {
     let human_id = human.id.clone();
     let mut ai = prepare(ai, &cid, "prepare-chain-ai").await;
     let mut human = prepare(human, &cid, "prepare-chain-human").await;
+    // The Session owner returns only a published, ready, live incarnation.
     let remote_incarnation = || {
-        rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT v.generation,m.runtime_connection_id FROM connections v JOIN connection_offers m ON m.connection_id=v.id WHERE v.id='codec-source'",[],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?))).unwrap()
+        let origin = f
+            .server
+            .store
+            .held_origin_for_test("native-session", "codec-source")
+            .unwrap();
+        (
+            origin.generation(),
+            origin.runtime_connection_id().to_owned(),
+        )
+    };
+    let handoffs = || {
+        f.server
+            .store
+            .with_committed_sql_reader_for_test(|db| {
+                db.query_row(
+                    "SELECT COUNT(*) FROM issued_native_handoffs WHERE started=1",
+                    [],
+                    |r| r.get::<_, u64>(0),
+                )
+                .unwrap()
+            })
+            .unwrap()
     };
     let original_remote = remote_incarnation();
     let before = clients[1]
@@ -81,7 +122,6 @@ async fn run(end_wins: bool) {
         .unwrap();
     assert!(!serde_json::to_string(&before).unwrap().contains(&ai_id));
     assert!(!serde_json::to_string(&before).unwrap().contains(&human_id));
-    let mut wire = WireClock::new();
     // Both new targets prove duplex IO independently while the original call
     // remains intact. Neither target may hear the call or the other target.
     for source in 0..4 {
@@ -179,16 +219,6 @@ async fn run(end_wins: bool) {
                 })
                 .collect::<std::collections::BTreeSet<_>>();
             assert_eq!(providers.len(), 2);
-            let handoffs = || {
-                rusqlite::Connection::open(&f.config.database)
-                    .unwrap()
-                    .query_row(
-                        "SELECT COUNT(*) FROM native_handoffs WHERE started=1",
-                        [],
-                        |r| r.get::<_, u64>(0),
-                    )
-                    .unwrap()
-            };
             assert_eq!(
                 handoffs(),
                 1,
@@ -209,7 +239,7 @@ async fn run(end_wins: bool) {
             let mut inspect_scope = Scope::collaboration(vec!["*".into()]);
             inspect_scope
                 .operations
-                .extend(["task_get", "task_effect_get"].map(str::to_owned));
+                .extend(["task_get", "task_effect_get", "task_replies"].map(str::to_owned));
             let inspection = f
                 .server
                 .store
@@ -280,6 +310,7 @@ async fn run(end_wins: bool) {
             if end_wins {
                 // The same otherwise valid approved decision loses to an
                 // independent public Session-end before it can be admitted.
+                let mut released = host.release_on_end(&f, &cid);
                 let ended = clients[1]
                     .session_command(Request {
                         operation_id: "worker-session-end-wins".into(),
@@ -297,13 +328,15 @@ async fn run(end_wins: bool) {
                 assert!(
                     matches!(ended,connect_protocol::Outcome::SessionControl(ref outcome) if outcome.session.state=="ended")
                 );
+                released
+                    .try_recv()
+                    .expect("end completed before both providers closed");
                 assert!(external.observe(action).await.is_err());
                 assert_eq!(
                     handoffs(),
                     1,
                     "late suggestion after Session-end added a handoff"
                 );
-                host.close(&f);
                 let _ = ai.shutdown().await;
                 let _ = human.shutdown().await;
                 for client in clients {
@@ -325,32 +358,30 @@ async fn run(end_wins: bool) {
             for observation in &observations {
                 let _ = external.observe(observation).await.unwrap();
             }
-            let until = tokio::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                let observed = external.completion().await.unwrap();
-                if observed["state"] == "completed" {
-                    break;
-                }
-                assert!(
-                    tokio::time::Instant::now() < until,
-                    "public operation never completed"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            operation_watch::observe(
+                &f,
+                &key.id,
+                &command.operation_id,
+                operation_watch::Need::Completed,
+                Duration::from_secs(10),
+            )
+            .await;
+            assert_eq!(external.completion().await.unwrap()["state"], "completed");
             let reply = external.reply_completed().await.unwrap();
             assert!(
                 matches!(&reply,connect_protocol::tasks::TaskOutcome::ReplyAccepted {reply,..} if reply.task_id.as_ref()==Some(&host.work.task_id) && reply.reply_to.as_ref()==Some(&host.work.question_id))
             );
             assert_eq!(external.reply_completed().await.unwrap(), reply);
-            let replies: u64 = rusqlite::Connection::open(&f.config.database)
-                .unwrap()
-                .query_row(
-                    "SELECT COUNT(*) FROM task_replies WHERE task_id=?1 AND reply_to=?2",
-                    rusqlite::params![host.work.task_id, host.work.question_id],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(replies, 1);
+            let connect_protocol::tasks::TaskOutcome::ReplyAccepted {
+                reply: accepted, ..
+            } = &reply
+            else {
+                panic!("Expected an accepted reply")
+            };
+            assert_eq!(
+                external.answer_ids().await.unwrap(),
+                [accepted.event_id.clone()]
+            );
             let admin = f.server.store.authenticate(&f.admin).unwrap();
             f.server.store.revoke(&admin, &inspection.id).unwrap();
             assert!(
@@ -363,7 +394,7 @@ async fn run(end_wins: bool) {
                 "independent Core grant remains current"
             );
             assert_eq!(handoffs(), 2);
-            host.close(&f);
+            host.close(&f.server.store).await;
             eprintln!("agent worker public operations: actual question and effect inspected; forged arguments ignored; partial/reported results do not dispatch; explicit current Core grant; two providers and duplicate tools replay one persisted decision across worker recreation; actual completion replied to exact question once; revoked inspection refused");
         } else {
             controller.transition(command.clone()).await.unwrap();
@@ -407,26 +438,8 @@ async fn run(end_wins: bool) {
             *result
         );
     }
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let (state, generation): (String, u64) = c
-        .query_row(
-            "SELECT state,generation FROM connections WHERE id='codec-source'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert!(matches!(state.as_str(), "ready" | "active"));
-    assert_eq!(generation, original_remote.0);
     assert_eq!(remote_incarnation(), original_remote);
-    let attempts: u64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM native_handoffs WHERE started=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(attempts, 2);
-    drop(c);
+    assert_eq!(handoffs(), 2);
     // Snapshots follow the latest captured audience; the first observer must
     // not learn the next target's physical metadata through the old receipt.
     let old = clients[1]

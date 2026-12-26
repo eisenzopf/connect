@@ -1,14 +1,30 @@
 //! Disposable Core views use durable Session IDs and the dispatcher's real peer.
 mod audience_metadata;
+
+fn connection_limit(connector: bool) -> usize {
+    if connector {
+        crate::Service::CONNECTOR_CONNECTION_LIMIT
+    } else {
+        512
+    }
+}
+
+#[test]
+fn connector_ingress_limit_does_not_widen_native_media_capacity() {
+    assert_eq!(connection_limit(true), 1024);
+    assert_eq!(connection_limit(false), 512);
+}
 mod control_work;
 pub(crate) use control_work::Work as ControlWork;
+#[cfg(test)]
+mod busy_metadata_wait_tests;
 mod guarded_media;
 mod listeners;
 #[cfg(test)]
 mod packet_observers;
-mod role_scopes;
+pub(crate) mod role_scopes;
 use crate::StoreInvocationAuthority;
-pub(crate) use audience_metadata::capture_audience_metadata;
+pub(crate) use audience_metadata::{capture_audience_metadata, changed_gates};
 use connect_protocol::{Error, Result};
 use connect_store::PeerSessionProjection;
 use rvoip_core::peer_admission::PeerAdmission;
@@ -27,6 +43,31 @@ use rvoip_uctp::v2::{
 };
 use std::sync::{Arc, Mutex, Weak};
 
+/// Park a Core metadata observation refused `MetadataBusy` until the exact
+/// refusing lock is released (its epoch was captured at the refusal, so a
+/// release before this await is not lost), stop, cancellation or `until`.
+/// Every lock behind these observations records its refusal. One that names no
+/// lock has no event to wait for, so it ends this observation.
+pub(crate) async fn busy_metadata_wait(
+    refused: rvoip_core::staged_streams::metadata_release::Refused,
+    until: tokio::time::Instant,
+    stop: &tokio_util::sync::CancellationToken,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
+    if refused.is_empty() {
+        return Err(participant_observation_error(
+            rvoip_core::orchestrator::participant_control::ParticipantControlError::Media(
+                rvoip_core::staged_streams::StreamControlError::MetadataBusy,
+            ),
+        ));
+    }
+    tokio::select! { biased;
+        _ = stop.cancelled() => Err(Error::forbidden()),
+        _ = cancel.cancelled() => Err(Error::forbidden()),
+        _ = tokio::time::sleep_until(until) => Err(Error::forbidden()),
+        _ = refused.released() => Ok(()),
+    }
+}
 pub(crate) fn participant_observation_busy(
     error: &rvoip_core::orchestrator::participant_control::ParticipantControlError,
 ) -> bool {
@@ -36,6 +77,18 @@ pub(crate) fn participant_observation_busy(
             rvoip_core::staged_streams::StreamControlError::MetadataBusy
         )
     )
+}
+/// Core refused one audience switch because a lock was held for a moment. It
+/// finishes every check that can fail before its first effect, so nothing has
+/// changed and the same plan may be tried again.
+pub(crate) fn audience_switch_busy(
+    error: &rvoip_core::orchestrator::participant_control::ParticipantControlError,
+) -> bool {
+    use rvoip_core::{
+        orchestrator::participant_control::ParticipantControlError::Media,
+        staged_streams::StreamControlError::{Backpressure, MetadataBusy},
+    };
+    matches!(error, Media(Backpressure | MetadataBusy))
 }
 pub(crate) fn participant_observation_error(
     error: rvoip_core::orchestrator::participant_control::ParticipantControlError,
@@ -68,6 +121,14 @@ pub(crate) struct Runtime {
     pub(crate) native_session_observe_owner: bool,
     #[cfg(feature = "test-support")]
     pub(crate) catalog_probe: crate::session_runtime::offer_journal::catalog_probe::Slot,
+    /// Handoff switches that must first meet a really held Session model.
+    #[cfg(feature = "test-support")]
+    pub(crate) busy_handoff_cuts: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(feature = "test-support")]
+    pub(crate) tone_gate:
+        std::sync::Mutex<Option<Arc<crate::canonical_native_dtmf::gate::ToneGate>>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) held_start: crate::canonical_webrtc::HeldStart,
     #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
@@ -133,12 +194,14 @@ pub(crate) struct Runtime {
         listeners::Listeners<crate::canonical_capability_delivery::Listener>,
     pub(crate) dtmf_listeners: listeners::Listeners<crate::canonical_native_dtmf::Listener>,
     pub(crate) telephone: Mutex<Option<Arc<crate::telephone_replacement::TelephoneRuntime>>>,
-    pub(crate) initial_telephone_host: std::sync::OnceLock<Weak<crate::initial_telephone::Host>>,
+    pub(crate) initial_telephone_host:
+        std::sync::OnceLock<crate::back_reference::BackRef<crate::initial_telephone::Host>>,
     pub(crate) media: Arc<crate::canonical_media::Policy>,
     pub(crate) role_scopes: role_scopes::RoleScopes,
     pub(crate) role_projections: std::sync::atomic::AtomicUsize,
+    pub(crate) recordings: crate::canonical_recording::Recordings,
     pub(crate) consultation_returns: Mutex<
-        std::collections::BTreeMap<String, Arc<connect_store::NativeConsultationReturnApplied>>,
+        std::collections::BTreeMap<String, crate::canonical_consultation_return::AppliedReturn>,
     >,
     pub(crate) handoffs:
         Mutex<std::collections::BTreeMap<String, crate::canonical_handoff::AppliedHandoff>>,
@@ -164,6 +227,13 @@ impl connect_store::RuntimeRetirementSignal for Retirement {
         self.stop.cancel();
     }
 }
+/// Name the startup recovery step that refused. Both fields are fixed labels.
+fn recovering<T>(step: &'static str, result: Result<T>) -> Result<T> {
+    result.inspect_err(|error| {
+        tracing::error!(step, code = %error.code, "Canonical startup recovery refused");
+    })
+}
+
 impl Runtime {
     /// A stopped custodian gets one metadata-cleanup budget even when no caller
     /// invokes Service::drain_canonical_runtime (for example, server Drop).
@@ -303,8 +373,30 @@ impl Runtime {
         model: crate::RuntimeModel,
         native_session_observe_owner: bool,
     ) -> Result<Arc<Self>> {
+        Self::with_transport(
+            store,
+            control_owners,
+            model,
+            native_session_observe_owner,
+            None,
+        )
+    }
+
+    /// A connector listener registers its own UCTP QUIC adapter. It must
+    /// share the journal host's Core and never compete with a second QUIC
+    /// adapter for the original transport.
+    pub(crate) fn with_transport(
+        store: Arc<connect_store::Store>,
+        control_owners: Arc<crate::orchestration_owner::ControlOwners>,
+        model: crate::RuntimeModel,
+        native_session_observe_owner: bool,
+        connector_profile: Option<rvoip_core::Config>,
+    ) -> Result<Arc<Self>> {
         let limits = store.limits();
-        if limits.participants > 256 || limits.connections > 512 {
+        // An installed connector supplies its own wire adapter. Its
+        // listener budget is independent of the native media peer cap.
+        let connector = connector_profile.is_some();
+        if limits.participants > 256 || limits.connections > connection_limit(connector) {
             return Err(Error::new(
                 "unsupported-media-profile",
                 "Canonical media capacity exceeds the supported engine profile",
@@ -312,10 +404,8 @@ impl Runtime {
         }
         // Reject unsupported runtime journals before native recovery mutates
         // installation state or background workers begin accepting events.
-        let (durable, recovered) = crate::session_runtime::replace_wiring::open_and_recover(&store)
+        let (durable, membership_catalog) = crate::session_runtime::replace_wiring::open(&store)
             .inspect_err(|error| tracing::error!(?error, "Durable startup refused"))
-            .map_err(|_| Error::storage())?;
-        let capacity = crate::session_runtime::replace_wiring::recovered_capacity(recovered.rehold)
             .map_err(|_| Error::storage())?;
         let guarded_media = guarded_media::GuardedMediaExecutor::start()?;
         let core = Orchestrator::new_with_guarded_media_executor(
@@ -323,7 +413,7 @@ impl Runtime {
                 vcon_store: Arc::new(crate::canonical_records::Records::new(store.clone())),
                 max_concurrent_setups: limits.connections,
                 max_direct_subscribers: limits.connections,
-                ..Default::default()
+                ..connector_profile.unwrap_or_default()
             },
             guarded_media.handle(),
         );
@@ -334,8 +424,10 @@ impl Runtime {
             native_egress.handle(),
         )
         .map_err(|_| Error::storage())?;
-        core.register(native.clone())
-            .map_err(|_| Error::storage())?;
+        if !connector {
+            core.register(native.clone())
+                .map_err(|_| Error::storage())?;
+        }
         let webtransport_native = CanonicalNativeAdapter::new_with_owned_egress(
             Transport::WebTransport,
             core.media_diagnostics(),
@@ -344,32 +436,9 @@ impl Runtime {
         .map_err(|_| Error::storage())?;
         core.register(webtransport_native.clone())
             .map_err(|_| Error::storage())?;
-        store.recover_native_offer_cleanup(&crate::canonical_native::Recovery([
-            native.clone(),
-            webtransport_native.clone(),
-        ]))?;
-        store.recover_native_candidate_claims(&crate::canonical_native::Recovery([
-            native.clone(),
-            webtransport_native.clone(),
-        ]))?;
-        store.recover_native_replacement_activations(&crate::canonical_native::Recovery([
-            native.clone(),
-            webtransport_native.clone(),
-        ]))?;
-        store.recover_native_replacement_cleanup(&crate::canonical_native::Recovery([
-            native.clone(),
-            webtransport_native.clone(),
-        ]))?;
-        for _ in 0..limits.connections.div_ceil(256) {
-            if store.recover_native_streams(256)? < 256 {
-                break;
-            }
-        }
-        loop {
-            if store.recover_native_data_writes(256)? < 256 {
-                break;
-            }
-        }
+        // Recovery reads journal rows through the Session source view, which
+        // requires the installed membership owner: load it first.
+        recovering("memberships", store.load_runtime_memberships())?;
         let stop = tokio_util::sync::CancellationToken::new();
         let retirement: Arc<dyn connect_store::RuntimeRetirementSignal> = Arc::new(Retirement {
             stop: stop.clone(),
@@ -377,10 +446,61 @@ impl Runtime {
         });
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
-        store.load_runtime_memberships()?;
         // Binding recovers both signed and telephone DTMF receipts from the
         // journal before publishing the runtime, including lost custody.
-        store.bind_session_writer(&durable)?;
+        recovering("session-writer", store.bind_session_writer(&durable))?;
+        // A close-out journals to its room's current members, which only the
+        // bound writer resolves. Every intake opens after the constructor.
+        let recovered = recovering(
+            "replace-closeouts",
+            crate::session_runtime::replace_wiring::recover(
+                &store,
+                &durable,
+                membership_catalog.decisions.clone(),
+            )
+            .inspect_err(|error| tracing::error!(?error, "Replace close-out recovery refused"))
+            .map_err(|_| Error::storage()),
+        )?;
+        let capacity = crate::session_runtime::replace_wiring::recovered_capacity(recovered.rehold)
+            .map_err(|_| Error::storage())?
+            .with_lost(recovered.lost);
+        // Prepared connections are visible, and journal commands can be
+        // settled, only through the bound writer. Before it this recovery
+        // finds no offer and cannot commit, so it must follow the binding.
+        recovering(
+            "native-offer-cleanup",
+            store.recover_native_offer_cleanup(&crate::canonical_native::Recovery([
+                native.clone(),
+                webtransport_native.clone(),
+            ])),
+        )?;
+        // A begun offer is settled above by its absent transport. What is left
+        // expired before its effect, and no later pass would settle it.
+        while recovering("native-offers", store.recover_native_offers(256))? == 256 {}
+        for _ in 0..limits.connections.div_ceil(256) {
+            if recovering("native-streams", store.recover_native_streams(256))? < 256 {
+                break;
+            }
+        }
+        loop {
+            if recovering("native-data-writes", store.recover_native_data_writes(256))? < 256 {
+                break;
+            }
+        }
+        // Nothing of the old runtime may stay open unnoticed. No listener or
+        // provider can reach this runtime before the constructor returns.
+        for ((command, state), count) in recovering(
+            "native-commands-unsettled",
+            store.fence_unsettled_native_commands(),
+        )? {
+            tracing::warn!(
+                check = "native-commands-unsettled",
+                %command,
+                %state,
+                count,
+                "Startup recovery fenced commands that nothing settled"
+            );
+        }
         let control_polls = Arc::new(control_work::Polls::default());
         let runtime = Arc::new(Self {
             model,
@@ -388,9 +508,9 @@ impl Runtime {
             durable,
             replace_rehold: Mutex::new(capacity),
             codec_book: crate::canonical_session_codecs::aggregate::Book::restore(
-                &recovered.membership.codecs,
+                &membership_catalog.codecs,
             )?,
-            membership_catalog: recovered.membership,
+            membership_catalog,
             end_holds: crate::session_runtime::ending::EndHolds::new(recovered.unresolved_ends),
             replacer: Default::default(),
             native_session_observe_owner,
@@ -398,6 +518,12 @@ impl Runtime {
             session_update_pilot: std::sync::OnceLock::new(),
             #[cfg(feature = "test-support")]
             catalog_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            busy_handoff_cuts: Default::default(),
+            #[cfg(feature = "test-support")]
+            tone_gate: Default::default(),
+            #[cfg(feature = "test-support")]
+            held_start: Default::default(),
             #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
             #[cfg(feature = "test-support")]
@@ -440,6 +566,7 @@ impl Runtime {
             capacity: limits.connections,
             role_scopes: role_scopes::RoleScopes::new(limits.connections),
             role_projections: std::sync::atomic::AtomicUsize::new(0),
+            recordings: Default::default(),
             consultation_returns: Mutex::new(Default::default()),
             handoffs: Mutex::new(Default::default()),
             replacements: Mutex::new(Default::default()),
@@ -807,16 +934,15 @@ impl Runtime {
             {
                 return Err(Error::forbidden());
             }
-            match self.core.try_participant_revision(sid) {
+            let (result, refused) = rvoip_core::staged_streams::metadata_release::recording(|| {
+                self.core.try_participant_revision(sid)
+            });
+            match result {
                 Ok(revision) => return Ok(revision),
                 Err(error) if participant_observation_busy(&error) => {}
                 Err(error) => return Err(participant_observation_error(error)),
             }
-            tokio::select! { biased;
-                _ = self.stop.cancelled() => return Err(Error::forbidden()),
-                _ = cancel.cancelled() => return Err(Error::forbidden()),
-                _ = tokio::time::sleep_until(until.min(tokio::time::Instant::now()+std::time::Duration::from_millis(5))) => {},
-            }
+            busy_metadata_wait(refused, until, &self.stop, cancel).await?;
         }
     }
     /// Async setup splits the one-time container projection from an existence
@@ -856,7 +982,10 @@ impl Runtime {
             {
                 return Err(Error::forbidden());
             }
-            match self.core.try_participant_control_enabled(&sid) {
+            let (result, refused) = rvoip_core::staged_streams::metadata_release::recording(|| {
+                self.core.try_participant_control_enabled(&sid)
+            });
+            match result {
                 Ok(true) => break,
                 Ok(false) => {
                     self.enable_missing_participant_control(&sid)?;
@@ -865,11 +994,7 @@ impl Runtime {
                 Err(error) if participant_observation_busy(&error) => {}
                 Err(error) => return Err(participant_observation_error(error)),
             }
-            tokio::select! { biased;
-                _ = self.stop.cancelled() => return Err(Error::forbidden()),
-                _ = cancel.cancelled() => return Err(Error::forbidden()),
-                _ = tokio::time::sleep_until(until.min(tokio::time::Instant::now()+std::time::Duration::from_millis(5))) => {},
-            }
+            busy_metadata_wait(refused, until, &self.stop, cancel).await?;
         }
         self.core
             .attach_peer_session(peer, principal, &sid, &lease)

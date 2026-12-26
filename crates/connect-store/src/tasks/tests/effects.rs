@@ -32,7 +32,7 @@ fn matching_effect_survives_restore_and_distinct_tasks_namespace_wire_receipts()
     assert_ne!(message(&accepted), message(&other));
     let backup = f._dir.path().join("effect-backup.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(restored.execute_task(&f.key.id, &a).unwrap(), accepted);
     assert_eq!(restored.execute_task(&f.key.id, &b).unwrap(), other);
     assert_eq!(count(&f, "messages"), 2);
@@ -115,12 +115,7 @@ fn a_new_owner_credential_cannot_replay_work_from_a_revoked_backing_credential()
         f.store.execute_task(&replacement.id, &a).unwrap_err().code,
         "unauthorized"
     );
-    let id: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row("SELECT id FROM task_effects", [], |r| r.get(0))
-        .unwrap();
+    let id = effect_id(&f, &task.id);
     assert!(
         matches!(f.store.execute_task(&replacement.id,&TaskRequest::new(TaskCommand::EffectGet {task_id:task.id,effect_id:id})).unwrap(),TaskOutcome::Effect(e) if e.state==EffectState::Succeeded)
     );
@@ -265,16 +260,8 @@ fn private_task_control_receipt_cannot_escape_through_core_operation_or_request_
         outcome.as_ref(),
         Outcome::Accepted { receipt: None, .. }
     ));
-    let wire: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT a.wire_request_id FROM task_effect_authority a JOIN task_effects e ON e.id=a.effect_id WHERE e.task_id=?1",
-            [&task.id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let wire = wire_request_id(&f, &task.id);
+    assert!(!serde_json::to_string(&expected).unwrap().contains(&wire));
     assert_eq!(
         f.store
             .execute_operation_action(

@@ -1,0 +1,82 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
+@@ -732,6 +732,40 @@
+         resource.status.clone()
+     }
+ 
++    /// Classify a refused parameter answer only. This cannot authorize
++    /// activation or consume a reply. The exchange must still verify the
++    /// complete signature, replay state and the live pending request.
++    pub(in crate::v2) fn matches_replacement_answer(
++        &self,
++        request: &Envelope,
++        reply: &Envelope,
++    ) -> bool {
++        let Some(resource) = self.authority::<ResourcePreparation>() else {
++            return false;
++        };
++        let original = resource.original.original();
++        let start = &original["payload"]["replacement_preparation"];
++        let offer = &request.original()["payload"];
++        let challenge = &offer["replacement_preparation"];
++        let response = reply.original();
++        resource.kind == PreparationKind::InitialOffer
++            && resource.permits(request).is_ok()
++            && request.kind() == "connection.offer"
++            && reply.kind() == "connection.answer"
++            && reply.scope(Scope::Reply) == Some(request.id())
++            && [Scope::Conversation, Scope::Session, Scope::Connection, Scope::Operation]
++                .into_iter()
++                .all(|s| reply.scope(s) == request.scope(s))
++            && start["profile"] == "connect-replacement-media-v1"
++            && challenge["profile"] == start["profile"]
++            && start["operation_record_id"].is_string()
++            && challenge["operation_record_id"] == start["operation_record_id"]
++            && offer["substrate_setup"]["offer_id"] == resource.original.id()
++            && response["payload"]["by_participant"].as_str() == Some(resource.participant.as_str())
++            && response["signature"]["keyid"] == original["signature"]["keyid"]
++            && response["signature"]["alg"] == original["signature"]["alg"]
++    }
++
+     pub(in crate::v2) fn resource_preparation_reply(
+         &self,
+         request: &Envelope,
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+@@ -367,8 +367,14 @@
+         }
+         self.context.replay.preflight(envelope.id())?;
+         let held = self.permit.reply_authority()?;
++        let mut refused = None;
+         if let Some(resource) = held.resource_preparation_reply(&self.request, envelope) {
+-            resource?;
++            if let Err(error) = resource {
++                if !held.matches_replacement_answer(&self.request, envelope) {
++                    return Err(error);
++                }
++                refused = Some(error);
++            }
+             // Resolve the exact authenticated principal's current signing key
+             // without retaining any conversation grant over transport waits.
+             // This observation cannot activate media; the host reauthorizes the
+@@ -410,6 +416,18 @@
+         }
+         if !self.live() || !self.started.load(Ordering::Acquire) {
+             return Err(DispatchError::Closed);
++        }
++        // This exact peer signed a refusal of its original replacement
++        // parameters. End the one exchange now. An unrelated or unverifiable
++        // frame above leaves the outstanding request untouched.
++        if let Some(error) = refused {
++            self.reply
++                .lock()
++                .take()
++                .ok_or(DispatchError::Closed)?
++                .send(Err(DispatchError::ReplyMismatch))
++                .map_err(|_| DispatchError::Closed)?;
++            return Err(error);
+         }
+         self.reply
+             .lock()

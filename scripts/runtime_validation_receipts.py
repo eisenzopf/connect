@@ -1,5 +1,6 @@
 """Check regression references and, when supplied, their private execution logs."""
 import hashlib
+import json
 import re
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
@@ -30,23 +31,114 @@ def require(ok, message):
 # Registry keys are permanent. The recovered index removed even the first
 # SQL read from RTEST-255, so only the new zero-read test may prove it.
 TEST_RENAMES = {
+    # ee848bc09 removed the ledger path. A wrong or forged result before ready is refused in exercise().
+    'Regression/crates/connect-store/src/connection_control/tests/native_wire/webrtc_continuation.rs#original_native_ready_publication_rejects_read_before_observing_a_core_result':
+        'only_signed_committed_dispatch_binds_media_and_retirement_fences_reads',
+    # a03dcc758 moved the keeping of an outcome into canonical_recording.rs.
+    'Regression/crates/connect-service/src/canonical_consultation_return.rs#original_return_capture_stays_owned_through_temporary_recording_pressure':
+        'an_outcome_is_kept_through_temporary_recording_pressure',
+    # a03dcc758. The stop half. The permanent refusal is a_definite_refusal_is_not_repeated in the same file, declared beside it in the change review.
+    'Regression/crates/connect-service/src/canonical_consultation_return.rs#return_recording_stops_on_runtime_stop_or_permanent_refusal':
+        'a_stopping_server_asks_again_and_then_gives_up_within_its_drain',
+    'Regression/sdk/tests/browser_webrtc_replacement.test.mjs#RTC replacement cannot change SDP or logical ports after allocation':
+        'RTC replacement cannot change ${field} after allocation',
+    # A bound writer now excludes standalone replacement before the host mounts.
+    'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/custody.rs'
+    '#mounting_the_session_owner_invalidates_an_existing_standalone_read':
+        'writer_before_replacement_mount_refuses_standalone_work_and_preserves_the_pair',
+    'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/custody.rs'
+    '#mounting_the_session_owner_bars_an_already_reserved_preparation_from_starting':
+        'replacement_mount_serializes_with_the_last_standalone_reservation_and_bars_reentry',
     'Regression/crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs'
     '#the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path':
         'the_shared_lookup_uses_only_the_recovered_index_and_live_owners',
+    # Two handoffs in one second are ordered by the Session's turn.
+    'Regression/crates/connect-store/src/runtime_membership/topology/attempts/occupancy.rs'
+    '#confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay':
+        'confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay',
+    # An operation result and an event snapshot are different closed shapes.
+    'Regression/sdk/tests/test_python_readers.py#test_generic_session_matches_the_current_event_snapshot':
+        'test_session_result_and_event_snapshot_are_checked_as_different_shapes',
 }
 
 
+# Keep the original RTEST when an installed adapter takes ownership of a
+# Store fixture. Both the source resolver and the reverse graph use this map.
+TEST_MOVES = {
+    'Regression/crates/connect-store/src/connection_control/tests/native_wire/webrtc_continuation.rs#original_native_ready_publication_rejects_read_before_observing_a_core_result':
+        'crates/connect-store/src/connection_control/tests/native_wire/session_dispatch.rs',
+    'Regression/crates/connect-service/src/canonical_consultation_return.rs#original_return_capture_stays_owned_through_temporary_recording_pressure':
+        'crates/connect-service/src/canonical_recording.rs',
+    'Regression/crates/connect-service/src/canonical_consultation_return.rs#return_recording_stops_on_runtime_stop_or_permanent_refusal':
+        'crates/connect-service/src/canonical_recording.rs',
+    'Regression/crates/connect-store/tests/decision_journal.rs#active_cancel_links_only_the_final_target_event_at_insert':
+        'crates/connect-store/src/transitions/tests/decision_journal.rs',
+    'Regression/crates/connect-store/tests/decision_journal.rs#interrupted_and_terminal_reconcile_keep_one_original_link_each_across_restart':
+        'crates/connect-store/src/transitions/tests/decision_journal.rs',
+    'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs#allocation_only_stop_rolls_back_before_a_required_departure_writer':
+        'crates/connect-server/tests/behaviour/replacement_stop.rs',
+    'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs#candidate_cleanup_still_records_an_actual_participant_departure':
+        'crates/connect-server/tests/behaviour/replacement_stop.rs',
+    'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs#staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut':
+        'crates/connect-server/tests/behaviour/telephone.rs',
+    'Regression/crates/connect-session-runtime/src/handoff/tests.rs#linked_transfer_traces_preserve_the_floor_until_duplex_and_publish_once':
+        'crates/connect-session-runtime/tests/transfer_traces.rs',
+    'Regression/crates/connect-session-runtime/src/connection/signal.rs#signal_rows_require_the_exact_live_binding_and_named_scope':
+        'crates/connect-orchestration/src/typed/signal.rs',
+}
+
+
+# A retired test keeps its published number, which is never given to another
+# test. A rename would carry the old test's recorded outcome to a test that
+# asserts something else, so a retirement says instead:
+#   reason      why the test could not stay,
+#   successors  the tests that took over its claims, or
+#   gone        the sentence that the property it proved no longer exists,
+#   ruled       who ruled on the retirement and when. The commit that adds the
+#               entry carries this line, so no number is retired unseen.
+RETIRED_TESTS = {
+    'Regression/crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/native_finish.rs#installed_webrtc_finish_bounds_each_append_and_rolls_back_crossed_ready': {
+        'reason': "A browser offer's finish no longer appends in the Store: Attempt::Session finishes "
+                  'in one durable Writer transaction (session_runtime/offer_journal/finish.rs). '
+                  'The bound on its statements and the end of an answered offer are asserted by the successors.',
+        'ruled': 'Independent validator, 2026-12-26. Covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option "Only these three cases", recorded 2026-12-26T01:24:53Z.',
+        'successors': [
+            ('crates/connect-store/src/connection_control/tests/native_wire/session_dispatch/sql.rs',
+             'ordinary_offer_reads_during_admission_and_not_during_media_or_publication'),
+            ('crates/connect-store/src/connection_control/tests/native_wire/session_dispatch/browser.rs',
+             'every_withdrawal_ends_the_answered_offer'),
+        ],
+    },
+}
+
+
+def retired(register):
+    """The published numbers of retired tests, with their reason and successors."""
+    found = {f'RTEST-{i:03}': RETIRED_TESTS[key]
+             for i, key in enumerate(register['RTEST'], 1) if key in RETIRED_TESTS}
+    require(len(found) == len(RETIRED_TESTS), 'A retired test never had a published number')
+    for ref, entry in found.items():
+        require(set(entry) <= {'reason', 'successors', 'gone', 'ruled'}, 'Unknown field in the retirement of ' + ref)
+        require(entry.get('reason', '').strip(), 'A retired test needs a reason: ' + ref)
+        require(bool(entry.get('successors')) != bool(entry.get('gone', '').strip()),
+                'A retired test needs successors, or the sentence that its property no longer exists: ' + ref)
+        require(entry.get('ruled', '').strip(), 'A retirement names who ruled on it: ' + ref)
+    return found
+
+
 def regression_key(path, case):
-    for key, current in TEST_RENAMES.items():
-        if current == case and key.split('#')[0] == 'Regression/' + path:
+    # A test can be moved, renamed, or both.
+    for key in TEST_MOVES.keys() | TEST_RENAMES.keys():
+        former_path, former_case = key.removeprefix('Regression/').split('#', 1)
+        if TEST_MOVES.get(key, former_path) == path and TEST_RENAMES.get(key, former_case) == case:
             return key
     return 'Regression/' + path + '#' + case
 
 
 def references(register):
-    return {f'RTEST-{i:03}': (key.removeprefix('Regression/').split('#', 1)[0],
+    return {f'RTEST-{i:03}': (TEST_MOVES.get(key, key.removeprefix('Regression/').split('#', 1)[0]),
                                 TEST_RENAMES.get(key, key.split('#', 1)[1]))
-            for i, key in enumerate(register['RTEST'], 1)}
+            for i, key in enumerate(register['RTEST'], 1) if key not in RETIRED_TESTS}
 
 
 def review_digest(cases, register, manifest):
@@ -126,6 +218,10 @@ def validate_receipts(manifest, register):
 
 def node_names(name):
     """The browser fixtures expand one declaration into two or four tests."""
+    if name == 'typed replacement ${mode} cannot allocate target media':
+        return [name.replace('${mode}', mode) for mode in ('bad-flag', 'foreign-scope')]
+    if name == 'RTC replacement cannot change ${field} after allocation':
+        return [name.replace('${field}', field) for field in ('SDP', 'stream ID')]
     matrix = ' ${path}/${algorithm}'
     if name.endswith(matrix):
         return [name.removesuffix(matrix) + f' {transport}/{algorithm}'
@@ -162,10 +258,19 @@ def regression_batches(manifest, register, groups):
         if runner == 'cargo':
             args = ['cargo', 'test', '--locked', '--offline', '--no-fail-fast', '-p', area]
             if area in {'connect-durable', 'connect-store', 'connect-service', 'connect-server'}:
-                args.extend(['--features', 'test-support'])
+                # The interrupted End rehearsal is compiled out without
+                # the named local fault point. An exact filter alone runs zero.
+                features = ['test-support']
+                if area == 'connect-server' and any(
+                    tests[key][0] == 'crates/connect-server/tests/behaviour/session_end/interrupted.rs'
+                    and tests[key][1] == 'a_guest_withdrawn_before_a_recovered_end_cannot_read_it'
+                    for key in cases
+                ):
+                    features.append('fault-injection')
+                args.extend(['--features', ','.join(features)])
             for target in sorted({target for target, _ in cases.values()}):
                 args.extend(['--lib'] if target == '--lib' else ['--test', target])
-            args.extend(['--', '--exact', '--test-threads=1'])
+            args.extend(['--', '--exact', '--test-threads=1', '--show-output'])
             args.extend(sorted({name for _, name in cases.values()}))
         elif runner == 'node':
             pattern = '|'.join(re.escape(name) for names in cases.values() for name in names)
@@ -191,6 +296,31 @@ def log_result(run, key, ref, log):
         for block in blocks:
             if not prefix.match(block):
                 continue
+            # The paused audio observer writes one JSON snapshot directly to
+            # stderr during drop. Accept a split verdict only when libtest's
+            # named --show-output list independently confirms that same case.
+            if target == 'gate6_canonical_runtime' and 'G6_PAUSED_AUDIO_DIAGNOSTIC ' in block:
+                marker = 'test ' + name + ' ... G6_PAUSED_AUDIO_DIAGNOSTIC '
+                if marker in block:
+                    parts = re.findall(r'^' + re.escape(marker) +
+                                       r'([^\n]+)\n(ok|FAILED)\n(?=test |\n|\Z)', block, re.M)
+                    launches = re.findall(r'^test ' + re.escape(name) + r' \.\.\.', block, re.M)
+                    if len(parts) != 1 or block.count(marker) != 1 or len(launches) != 1:
+                        return 'Unrun'
+                    raw, status = parts[0]
+                    try:
+                        snapshot = json.loads(raw)
+                    except ValueError:
+                        return 'Unrun'
+                    if not isinstance(snapshot, dict) or not isinstance(snapshot.get('armed'), bool):
+                        return 'Unrun'
+                    lists = re.findall(r'^(successes|failures):\n((?:    [^\n]+\n)+)', block, re.M)
+                    matches = [label for label, names in lists for entry in names.splitlines()
+                               if entry == '    ' + name]
+                    if matches != ['successes' if status == 'ok' else 'failures']:
+                        return 'Unrun'
+                    hits.append(status)
+                    continue
             split = list(start.finditer(block))
             if not split:
                 hits.extend(pattern.findall(block))
@@ -200,11 +330,32 @@ def log_result(run, key, ref, log):
             # child verdict or the target total cannot stand in for the parent.
             if len(split) != 1 or pattern.search(block):
                 return 'Unrun'
-            end = re.match(r'running 1 test\nInitialized local installation: [^\n]+\n'
-                           r'(ok|FAILED)\n', block[split[0].end():])
-            if not end:
+            # A child launched with --nocapture prints its qualified name
+            # before initialization. Only that same child may interleave
+            # telemetry before it is killed at the interruption point.
+            child = re.match(r'running 1 test\n(?:test ' + re.escape(name) +
+                             r' \.\.\. )?Initialized local installation: [^\n]+\n',
+                             block[split[0].end():])
+            if not child:
                 return 'Unrun'
-            status = end[1]
+            rest = block[split[0].end() + child.end():]
+            lines = re.split(r'^(?:test |running \d+ tests?$|successes:|failures:|---- )',
+                             rest, maxsplit=1, flags=re.M)[0].rstrip().splitlines()
+            if not lines or lines[-1] not in ('ok', 'FAILED'):
+                return 'Unrun'
+            if any(line in ('ok', 'FAILED', 'ignored') or
+                   line.startswith('Initialized local installation:') for line in lines[:-1]):
+                return 'Unrun'
+            status = lines[-1]
+            # A failed installation child can print its own libtest summary
+            # before the parent reports FAILED. Discard only the qualified
+            # child's duplicate list. Require both failure lines and retain
+            # the independent parent list check below. Never promote a pass.
+            if status == 'FAILED':
+                child_failure = re.compile(
+                    r'^FAILED\n\nfailures:\n\nfailures:\n    ' + re.escape(name) +
+                    r'\n\ntest result: FAILED\. 0 passed; 1 failed; [^\n]*\n\n(?=FAILED\n)', re.M)
+                block = child_failure.sub('', block, count=1)
             # Require libtest --show-output to corroborate the *same* named
             # case in exactly one matching parent list. Reject ambiguity.
             lists = re.findall(r'^(successes|failures):\n((?:    [^\n]+\n)+)', block, re.M)

@@ -67,7 +67,12 @@ confirmed movement completion transfers local ownership. Losing the readiness
 reply leaves the possibly committed target alive while the SDK reads the
 original operation. A temporary readiness refusal or uncertain delivery permits
 bounded replay of the exact frozen readiness observation only after a fresh
-status read proves the same preparation is still pending. Readiness replies are
+status read proves the same preparation is still pending. No timer drives that
+replay. The first refusal or missed reply earns one replay. Each later one needs
+a new operation notice, up to eight sends in all. A lost status read is likewise
+repeated once, and then waits for a notice. The server holds a readiness
+message while its metadata is busy or a statement fails, until the original
+cutoff, so the target does not have to ask again. Readiness replies are
 acknowledgements; the final receipt always comes from the original operation.
 Existing candidate Connection adoption still refuses before submission.
 
@@ -948,6 +953,20 @@ signed boundary fixtures cover accepted reconciliation receipts. This checkpoint
 does not add a browser evidence-issuance API or claim a new live provider/native
 reconciliation qualification.
 
+The one exception to evidence is a telephone call that the server lost in a
+restart. Its status then shows `custody` as `held`: it still uses a connection
+slot and keeps its Session from ending. `releaseLostCall` ends that on
+the caller's word and leaves the outcome `unknown`:
+
+```ts
+const lost = await original.status(wait); // lost.custody === "held"
+await original.releaseLostCall({
+    expectedRevision: lost.revision,
+    attestation: "The trunk console shows no call",
+    withoutRingLimit: true, // only for a call dialled without a ring limit
+}, { ...wait, operationId: savedReleaseDecisionId });
+```
+
 The request asserts the original target's Conversation/Session/Connection scope.
 The decision's saved reference and status queries preserve Conversation/Session
 scope and omit Connection ID, matching the durable decision ledger. A root
@@ -1127,7 +1146,7 @@ const handingOff = await session.handoff({
     candidate: preparedCandidateId, // optional; otherwise the host selects admission
     policyRef: targetCompletedOffer.snapshot.recordId,
     outgoing: 'leave', // or 'observe'
-    role: { scope: 'conversation', expectedConversationRevision },
+    role: { scope: 'session' }, // this call only
     expectedTopologyRevision,
     consultation: originalConsultation, // optional original Operation
 }, { timeoutMs: 5000, operationId: savedHandoffId });
@@ -1147,7 +1166,9 @@ const moved = (await replacing.wait({ timeoutMs: 5000 })).value;
 
 Save full mutation intent and each original logical ID before IO. Session role
 handoff uses `role: { scope: 'session' }`; Conversation role handoff also requires
-its distinct Conversation revision. Topology and Conversation assertions must be
+its distinct Conversation revision. A Conversation role handoff changes roles for
+later calls too, so the host refuses it as `forbidden` unless the caller is the
+Conversation's creator, a member with the `manager` role or an administrator. Topology and Conversation assertions must be
 below the maximum safe integer. Source and target Participants differ, primary
 and retained Connections differ, and a prepared candidate differs from both.
 Device movement chooses exactly one nominal Endpoint or Connection target.

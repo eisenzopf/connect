@@ -53,7 +53,8 @@ pub(crate) enum Undo {
     JournalPin((i64, crate::OpKey)),
     RoomClosed((i64, i64)),
     Principal(i64),
-    Original(crate::originals::Name),
+    StoreName,
+    Original(crate::originals::Name, bool),
     Expired(
         crate::originals::Name,
         Option<crate::replacement_expiry::Witness>,
@@ -70,6 +71,8 @@ pub(crate) enum Undo {
 
 /// Live operation ownership and per-tenant operation and delivery counts.
 pub(crate) struct Live {
+    /// One-way handoff to the installation's signed provisioning directory.
+    pub(crate) store_identities: bool,
     pub(crate) moves: crate::movement_ledger::Ledger,
     pub(crate) originals: crate::originals::Originals,
     pub tenants: HashMap<i64, TenantCounts>,
@@ -105,10 +108,13 @@ impl Live {
                 Undo::Move(prior) => self.moves.undo(*prior),
                 Undo::Directory(prior) => self.moves.directory.undo(prior),
                 Undo::Invitation(prior) => self.moves.invitations.undo(*prior),
+                Undo::StoreName => {
+                    self.originals.pending.pop();
+                }
                 Undo::Principal(key) => {
                     self.originals.principals.remove(&key);
                 }
-                Undo::Original(name) => self.originals.release(name),
+                Undo::Original(name, _) => self.originals.release(name),
                 Undo::Expired(name, _) => self.originals.undo_expiry(name),
                 Undo::Tenant {
                     tenant,

@@ -73,15 +73,18 @@ class ConnectError(Exception):
     certainty: Literal['not-submitted', 'refused', 'uncertain', 'recorded', 'read-only']
     operation: OperationKey | None
     problem: CanonicalProblem | None
+    observation: Json  # Frozen helper snapshot or None.
 
 @dataclass(frozen=True)
 class OperationSnapshot:
     key: OperationKey
     state: OperationState
     revision: int
+    record_id: str | None
     cancel_requested: bool | None
     expires_at: int | None
     problem: Json
+    custody: Literal['held', 'released'] | None = None
 
 @dataclass(frozen=True)
 class Completion(Generic[T]):
@@ -105,6 +108,7 @@ class Operation(Protocol[T]):
     async def wait_until_ready(self, options: RequestOptions) -> OperationSnapshot: ...
     async def cancel(self, options: MutationOptions) -> Operation[DecisionReceipt]: ...
     async def reconcile(self, outcome: Literal['completed', 'cancelled', 'failed'], evidence_id: str, options: MutationOptions) -> Operation[DecisionReceipt]: ...
+    async def release_lost_call(self, expected_revision: int, attestation: str, options: MutationOptions, *, without_ring_limit: bool = False) -> Operation[DecisionReceipt]: ...
 
 @dataclass(frozen=True)
 class SessionSnapshot:

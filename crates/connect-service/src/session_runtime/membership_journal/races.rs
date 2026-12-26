@@ -747,3 +747,186 @@ async fn competing_invitation_decisions_observe_commit_or_rollback_before_stagin
         }
     }
 }
+
+#[tokio::test]
+async fn additional_invitation_waits_for_the_decision_then_checks_revision_and_authority() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("extend.sqlite"));
+    let d = room();
+    w.execute(
+        admission(&d, 1, true),
+        req("create", None, invite(&["id2"])),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+
+    // Hold the journal so acceptance is proposed but has no visible receipt.
+    let (entered, running) = oneshot::channel();
+    let (release, parked) = std::sync::mpsc::channel();
+    let blocker = w
+        .journal
+        .try_write(move |_| {
+            entered.send(()).unwrap();
+            parked
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    running.await.unwrap();
+    let mut decision = Box::pin(w.execute(
+        admission(&d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    ));
+    let extend = |id: &str, current: bool| {
+        Box::pin(w.execute(
+            admission(&d, 1, false),
+            req(id, Some(0), invite(&["pid3"])),
+            move || current,
+            |_, _| panic!("a stale invitation reached publication"),
+        ))
+    };
+    let mut stale = extend("extend", true);
+    let mut revoked = extend("withdrawn", false);
+    poll_fn(|cx| {
+        assert!(decision.as_mut().poll(cx).is_pending());
+        assert!(stale.as_mut().poll(cx).is_pending());
+        assert!(revoked.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    release.send(()).unwrap();
+    blocker.wait().await.unwrap();
+    let (decision, stale, revoked) = tokio::join!(decision, stale, revoked);
+    assert!(matches!(
+        decision.unwrap(),
+        Outcome::Applied {
+            revision: 1,
+            seq: 2,
+            ..
+        }
+    ));
+    assert_eq!(stale.unwrap_err(), Refusal::StaleRevision);
+    assert_eq!(revoked.unwrap_err(), Refusal::Forbidden);
+    assert!(w.views.operation("id1", "extend").is_none());
+    assert!(w.views.operation("id1", "withdrawn").is_none());
+
+    // Neither refusal spent a journal sequence. The new revision still
+    // permits a real invitation to the same third participant.
+    let fresh = w
+        .execute(
+            admission(&d, 1, false),
+            req("fresh", Some(1), invite(&["pid3"])),
+            || true,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(fresh, Outcome::Applied { revision: 2, seq: 3, cost } if cost.data_statements() <= 2)
+    );
+}
+
+// A command that finds receipt admission held by a writer queues behind it
+// instead of being refused. Close and withdrawal take the same exclusive cut.
+#[tokio::test]
+async fn a_command_waits_for_a_held_receipt_writer_then_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("wait.sqlite"));
+    let d = room();
+    let held = d.receipts.clone().write_owned().await;
+    let create = w.execute(
+        admission(&d, 1, true),
+        req("create", None, invite(&["id2", "pid3", "pid4"])),
+        || true,
+        |_, _| {},
+    );
+    tokio::pin!(create);
+    let waiting = tokio::time::timeout(std::time::Duration::from_millis(200), &mut create).await;
+    assert!(
+        waiting.is_err(),
+        "the command must wait while the writer holds receipts"
+    );
+    drop(held);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), create)
+        .await
+        .expect("released receipts admit the waiting command");
+    assert!(
+        matches!(
+            outcome,
+            Ok(Outcome::Applied {
+                revision: 0,
+                seq: 1,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+// A writer that never releases gives Deadline, not Unavailable, and the
+// waiting command records nothing: the same operation ID commits afterwards
+// as the Session's first fact.
+#[tokio::test]
+async fn a_deadline_that_passes_while_waiting_gives_deadline_and_records_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("deadline.sqlite"));
+    let d = room();
+    let held = d.receipts.clone().write_owned().await;
+    let mut late = admission(&d, 1, true);
+    late.deadline = tick(w.clock) + 150;
+    let refused = w
+        .execute(
+            late,
+            req("create", None, invite(&["id2", "pid3", "pid4"])),
+            || true,
+            |_, _| {},
+        )
+        .await;
+    assert!(matches!(refused, Err(Refusal::Deadline)), "{refused:?}");
+    assert_eq!(Refusal::Deadline.code(), "deadline-exceeded");
+    assert!(w
+        .journal
+        .read(|r| r.session_original(9, 1, "create"))
+        .await
+        .unwrap()
+        .value
+        .is_none());
+    drop(held);
+    first(&w, &d).await;
+}
+
+#[tokio::test]
+async fn local_opening_proves_only_the_original_room_and_never_recovered_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("opening.sqlite");
+    let w = writer(&path);
+    let d = room();
+    assert!(w.views.local_opening(11, "room", "call").is_none());
+    first(&w, &d).await;
+    let slot = w.views.local_opening(11, "room", "call").unwrap();
+    assert!(w
+        .runtime
+        .read(slot, |s| s.has_membership_owner()
+            && s.conversation() == Some("room"))
+        .unwrap());
+    for (key, room, session) in [
+        (12, "room", "call"),
+        (11, "other", "call"),
+        (11, "room", "other"),
+    ] {
+        assert!(w.views.local_opening(key, room, session).is_none());
+    }
+    drop(w);
+    let recovered = writer(&path);
+    recovered
+        .recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert!(recovered.views.session("call").is_some());
+    assert!(recovered.views.local_opening(11, "room", "call").is_none());
+}

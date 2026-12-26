@@ -10,6 +10,68 @@ mod movement_fixture;
 use movement_fixture::*;
 
 #[tokio::test]
+async fn live_lookup_does_not_queue_or_expose_uncommitted_movement() {
+    use movement_ledger::SessionLookup;
+    use std::time::Duration;
+    let path = db("movement-live-lookup");
+    let d = installed(&path);
+    let fx = fixture(&d).await;
+    let (ready, staged) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::sync_channel(1);
+    let pending = d
+        .try_write(move |tx| {
+            let _ = accepted(admit(tx, fx)?);
+            ready.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Err::<(), _>(Error::Invalid("refused staged admission"))
+        })
+        .unwrap();
+    staged.await.unwrap();
+    assert!(matches!(
+        d.committed_session_operation(fx.owner, b"move").unwrap(),
+        SessionLookup::Absent
+    ));
+    release.send(()).unwrap();
+    assert!(matches!(
+        pending.wait().await,
+        Err(Error::Invalid("refused staged admission"))
+    ));
+    assert!(matches!(
+        d.committed_session_operation(fx.owner, b"move").unwrap(),
+        SessionLookup::Absent
+    ));
+    let h = accepted(d.write(move |tx| admit(tx, fx)).await.unwrap().value);
+    assert!(
+        matches!(d.committed_session_operation(fx.owner, b"move").unwrap(),
+        SessionLookup::Found {row, pending_setup: false, withdrawn_cut: false} if row.state == OperationState::Accepted)
+    );
+    prepare(&d, &h).await;
+    let (h, k) = d.write(move |tx| issue(tx, &h)).await.unwrap().value;
+    assert!(
+        matches!(d.committed_session_operation(fx.owner, b"move").unwrap(),
+        SessionLookup::Found {row, ..} if row.state == OperationState::Committing)
+    );
+    let done = d.write(move |tx| finish(tx, &h, k, 9)).await.unwrap().value;
+    let verify = |writer: &Durable| {
+        assert!(
+            matches!(writer.committed_session_operation(fx.owner, b"move").unwrap(),
+            SessionLookup::Found {row, pending_setup: false, withdrawn_cut: false} if row == done)
+        );
+        assert!(matches!(
+            writer
+                .committed_session_operation(fx.owner, b"another")
+                .unwrap(),
+            SessionLookup::Absent
+        ));
+    };
+    verify(&d);
+    d.close();
+    let reopened = installed(&path);
+    verify(&reopened);
+    reopened.close();
+}
+
+#[tokio::test]
 async fn one_move_is_one_admission_one_attempt_and_one_addressed_settlement() {
     let path = db("move");
     let d = installed(&path);
@@ -83,6 +145,78 @@ async fn one_move_is_one_admission_one_attempt_and_one_addressed_settlement() {
     )
     .unwrap();
     assert!(Durable::open(&path, config()).is_err());
+}
+
+#[tokio::test]
+async fn webrtc_video_cut_replays_the_reserved_streams_and_one_session_settlement() {
+    let path = db("webrtc-video-cut");
+    let d = installed(&path);
+    let fx = fixture(&d).await;
+    let (reservation_id, nonce) = d
+        .ids()
+        .video_identifiers(fx.owner, b"move", &DIGEST)
+        .unwrap();
+    let mut scope = source();
+    let Some(OperationAuthority::Replacement(authority)) = scope.authority.as_mut() else {
+        panic!("replacement fixture")
+    };
+    authority.transport = Some(ReplacementTransport::Webrtc);
+    authority.video = Some(Arc::new(VideoReservation {
+        reservation_id,
+        nonce,
+        previous_publication: "camera".into(),
+        previous_receiver: "camera".into(),
+        preview_stream_id: "private-A".into(),
+        public_stream_id: "public-B".into(),
+        precut_bridge: true,
+    }));
+    let original = scope.clone();
+    let admission = d
+        .write(move |tx| {
+            tx.accept_with_source(
+                AcceptIntent {
+                    session: None,
+                    journal: Some(37),
+                    ..intent(fx, b"move")
+                },
+                Some(&original),
+            )
+        })
+        .await
+        .unwrap();
+    let h = Arc::new(accepted(admission.value));
+    let early = h.clone();
+    assert!(d.write(move |tx| issue(tx, &early)).await.is_err());
+    prepare(&d, &h).await;
+    let attempt = d.write(move |tx| issue(tx, &h)).await.unwrap();
+    let (h, k) = attempt.value;
+    let done = d.write(move |tx| finish(tx, &h, k, 9)).await.unwrap();
+    assert_eq!(
+        [admission.cost, attempt.cost, done.cost].map(|c| c.data_statements()),
+        [1, 1, 2]
+    );
+    d.close();
+    for table in [
+        "durable_operations",
+        "durable_operation_outcomes",
+        "durable_external_effects",
+    ] {
+        assert_eq!(count(&path, table), 0);
+    }
+    let d = installed(&path);
+    let expected = done.value;
+    let read = d
+        .read(move |r| {
+            let sid = movement_ledger::session_address(fx.owner.tenant().get(), 37, "call");
+            let rows = r.session_observations(fx.owner.tenant().get(), 37, sid, 0, 32)?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(r.verify_movement(&rows[0])?, &scope);
+            Ok(r.operation(fx.owner, b"move")?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(read.value, Some(expected));
+    d.close();
 }
 
 #[tokio::test]
@@ -168,6 +302,15 @@ async fn restart_after_issue_records_uncertainty_without_resubmission() {
     let op = h.op();
     d.close();
     let d = installed(&path);
+    let pending = d
+        .read(move |r| Ok((r.unfinished_operations()?, r.unfinished_effects()?)))
+        .await
+        .unwrap();
+    assert_eq!(pending.cost.data_statements(), 0);
+    assert_eq!(pending.value.0.len(), 1);
+    assert_eq!(pending.value.0[0].op, op);
+    assert_eq!(pending.value.1.len(), 1);
+    assert_eq!(pending.value.1[0].effect, k);
     d.write(move |tx| {
         let e = tx.reads().effect(k)?.unwrap();
         let row = tx.close_operation(op, OperationState::Committing, 2, Close::Unknown)?;
@@ -797,4 +940,124 @@ async fn movement_requires_a_provisioned_tenant_at_admission_and_recovery() {
         .unwrap();
     d.close();
     assert!(Durable::open(&path, config()).is_err());
+}
+
+#[tokio::test]
+async fn private_move_seals_its_parent_without_an_extra_write_or_a_replay_grant() {
+    let path = db("private-move");
+    let d = installed(&path);
+    let fx = fixture(&d).await;
+    let claim = move |tx: &mut Tx<'_>, name: &'static str, transport| {
+        let mut scope = source();
+        let Some(OperationAuthority::Replacement(a)) = &mut scope.authority else {
+            unreachable!()
+        };
+        a.private_consultation = Some(name.to_owned());
+        a.transport = Some(transport);
+        tx.accept_with_source(
+            AcceptIntent {
+                session: None,
+                journal: Some(37),
+                ..intent(fx, b"move")
+            },
+            Some(&scope),
+        )
+    };
+    use ReplacementTransport::{Native, Webrtc};
+    assert!(d
+        .write(move |tx| claim(tx, "consult", Webrtc))
+        .await
+        .is_err());
+    let accepted_move = d
+        .write(move |tx| claim(tx, "consult", Native))
+        .await
+        .unwrap();
+    assert_eq!(accepted_move.cost.data_statements(), 1);
+    let original = accepted(accepted_move.value);
+    let key = original.op();
+    assert!(d.write(move |tx| admit(tx, fx)).await.is_err());
+    assert!(d.write(move |tx| claim(tx, "other", Native)).await.is_err());
+    d.close();
+    let d = installed(&path);
+    let recovered = d.read(move |r| r.operation_by_key(key)).await.unwrap();
+    assert_eq!(recovered.cost.data_statements(), 0);
+    let row = recovered.value.unwrap();
+    assert_eq!(
+        row.source
+            .as_deref()
+            .unwrap()
+            .replacement()
+            .unwrap()
+            .private_consultation
+            .as_deref(),
+        Some("consult")
+    );
+    assert_ne!(row.state, OperationState::Succeeded);
+    assert_eq!(count(&path, "durable_operations"), 0);
+    d.close();
+}
+
+#[tokio::test]
+async fn installed_movement_refuses_unrecoverable_scope_before_reserving_an_original() {
+    let path = db("movement-scope");
+    let d = installed(&path);
+    let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
+    // Neither a generic private receipt nor a reserved Session key supplies
+    // the signed replacement scope required by installed recovery.
+    for session in [None, Some(fx.session)] {
+        let rejected = d
+            .write(move |tx| {
+                tx.accept(AcceptIntent {
+                    session,
+                    journal: None,
+                    ..intent(fx, b"move")
+                })
+            })
+            .await;
+        assert!(matches!(
+            rejected,
+            Err(Error::Invalid("missing movement scope"))
+        ));
+        assert_eq!(count(&path, "durable_operations"), 0);
+        assert_eq!(count(&path, "durable_journal_facts"), base);
+    }
+    let mut no_issuer = source();
+    no_issuer.authority = None;
+    let mut no_transport = source();
+    let Some(OperationAuthority::Replacement(scope)) = &mut no_transport.authority else {
+        panic!("replacement fixture")
+    };
+    scope.transport = None;
+    let mut no_base = source();
+    no_base.expected_revision = None;
+    let mut out_of_range = source();
+    out_of_range.expected_revision = Some(9_007_199_254_740_992);
+    for invalid in [
+        None,
+        Some(no_issuer),
+        Some(no_transport),
+        Some(no_base),
+        Some(out_of_range),
+    ] {
+        let denied = d
+            .write(move |tx| {
+                tx.accept_with_source(
+                    AcceptIntent {
+                        session: None,
+                        journal: Some(37),
+                        ..intent(fx, b"move")
+                    },
+                    invalid.as_ref(),
+                )
+            })
+            .await;
+        assert!(matches!(denied, Err(Error::Invalid(_))));
+        assert_eq!(count(&path, "durable_operations"), 0);
+        assert_eq!(count(&path, "durable_journal_facts"), base);
+    }
+    let live = d.write(move |tx| admit(tx, fx)).await.unwrap();
+    assert!(matches!(live.value, Accept::New(_)));
+    assert_eq!(live.cost.data_statements(), 1);
+    d.close();
 }

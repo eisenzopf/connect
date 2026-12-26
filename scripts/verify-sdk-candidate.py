@@ -158,6 +158,12 @@ def verify_rust_sources(files, manifest, sources, registry):
     for package in manifest['prepared_packages']:
         base = PurePosixPath(package['manifest_source']).parent
         prefix = 'sdk/rust/vendor/' + package['name'] + '-' + package['version'] + '/'
+        if package['name'] == 'connect-orchestration':
+            for name in ('orchestration/connect.yaml', 'orchestration/native-handoff-recovery.json',
+                         'orchestration/superseded-v2-rows.json', 'orchestration/history/v2.yaml'):
+                expected = sources.get(name, {}).get('sha256')
+                if not expected or files.get(prefix + name, {}).get('sha256') != expected:
+                    raise ValueError('Packaged chart differs from verified source ' + name)
         if (files.get(prefix + 'Cargo.toml', {}).get('sha256') != package['normalized_manifest_sha256']
                 or files.get(prefix + package['source_manifest_file'], {}).get('sha256') !=
                 sources.get(str(base / 'Cargo.toml'), {}).get('sha256')):

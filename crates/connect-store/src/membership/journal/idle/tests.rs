@@ -9,7 +9,7 @@ use connect_protocol::conversations::{
 fn setup() -> (tempfile::TempDir, Store, Arc<Durable>, String) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("expiry.sqlite3");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let writer = bind_test_writer(&store, &[]);
     crate::identity::test_installation(&path);
     let owner = store.create_identity("owner").unwrap();
@@ -85,7 +85,7 @@ fn idle_close_is_one_addressed_append_and_survives_restart() {
     let path = store.path().to_owned();
     drop(store);
     drop(writer);
-    let store = Store::open(&path, Default::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Default::default()).unwrap();
     let _writer = bind_test_writer(&store, &[]);
     let mut query = ListQuery::default();
     query.filter.state = ConversationState::Closed;
@@ -172,4 +172,170 @@ fn mounted_room_cursor_preserves_high_water_and_checks_current_scope() {
     assert!(page.next_cursor.is_none());
     query.filter.state = ConversationState::Closed;
     assert!(store.list_conversations(&key, query).is_err());
+}
+
+/// A successor replays signed work before it installs the room directory. A
+/// room opened through the journal has no parent row to read at that point.
+#[test]
+fn cold_replay_finds_a_journal_room_only_after_its_signed_opening() {
+    use crate::identity::History;
+    let (_dir, store, writer, key) = setup();
+    let cid = create(&store, &key, "cold-room");
+    let found = room(&store.connection().unwrap(), &cid).unwrap();
+    let (tenant, address) = (found.tenant.clone(), found.key);
+    let db = store.path().to_owned();
+    drop(store);
+    drop(writer);
+    let c = Connection::open(&db).unwrap();
+    assert!(!c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.conversations WHERE id=?1)",
+            [&cid],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+    let (seq, owner): (i64, i64) = c
+        .query_row(
+            "SELECT seq,tenant_k FROM durable_journal_facts WHERE subject_kind=26 AND conversation_k=?1",
+            [address],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let named = |key| crate::runtime_journal::conversation_id_in(&c, key);
+    assert_eq!(named(address).unwrap().as_deref(), Some(cid.as_str()));
+    assert_eq!(named(address + 1).unwrap(), None);
+    let mut history = History::default();
+    let at = (owner, address);
+    assert!(!history.matches_room(&c, seq, &cid, &tenant, at).unwrap());
+    let mut matches =
+        |id: &str, tenant: &str, at| history.matches_room(&c, seq + 1, id, tenant, at).unwrap();
+    assert!(matches(&cid, &tenant, at));
+    assert!(!matches("conv_other", &tenant, at));
+    assert!(!matches(&cid, "other-tenant", at));
+    assert!(!matches(&cid, &tenant, (owner, address + 1)));
+    assert!(!matches(&cid, &tenant, (owner + 1, address)));
+    assert_eq!(
+        c.execute(
+            "UPDATE durable_journal_facts SET body=CAST(json_set(CAST(body AS TEXT),
+             '$.opening.conversation.id','conv_other') AS BLOB) WHERE seq=?1",
+            [seq],
+        )
+        .unwrap(),
+        1
+    );
+    assert!(History::default()
+        .matches_room(&c, seq + 1, "conv_other", &tenant, at)
+        .is_err());
+    assert!(named(address).is_err());
+}
+
+/// A seal proves which installation wrote an opening, not that its issuer
+/// owns the addressed principal. Replay must refuse a sealed opening whose
+/// issuer is another known identity, and say so as an error, not a miss.
+#[test]
+fn cold_replay_refuses_a_sealed_opening_from_the_wrong_issuer() {
+    use crate::identity::History;
+    let (_dir, store, writer, key) = setup();
+    let other = store.create_identity("other").unwrap();
+    let cid = create(&store, &key, "wrong-issuer");
+    let found = room(&store.connection().unwrap(), &cid).unwrap();
+    let (tenant, address) = (found.tenant.clone(), found.key);
+    let db = store.path().to_owned();
+    drop(store);
+    let c = Connection::open(&db).unwrap();
+    let (seq, owner, body): (i64, i64, Vec<u8>) = c
+        .query_row(
+            "SELECT seq,tenant_k,body FROM durable_journal_facts
+             WHERE subject_kind=26 AND conversation_k=?1",
+            [address],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    let replay = || History::default().matches_room(&c, seq + 1, &cid, &tenant, (owner, address));
+    // Startup folds the same opening into the live room directory.
+    // Exercise a fresh installation for every replay. A previous writer
+    // refuses a second mount independently of the opening under test.
+    let installation = writer.installation_id();
+    drop(writer);
+    let ids = connect_durable::IdCodec::new(&[3; 32]).unwrap();
+    let starts = || Store::open_owned_for_test(&db, Default::default()).map(drop);
+    let sealed = |opening: &serde_json::Value| {
+        let mut canonical = serde_json::json!(["room-opening/v1", opening]);
+        canonical.sort_all_objects();
+        let seal = ids.close_witness(&installation, &serde_json::to_vec(&canonical).unwrap());
+        let body = serde_json::to_vec(&serde_json::json!({"opening":opening,"seal":seal})).unwrap();
+        c.execute(
+            "UPDATE durable_journal_facts SET body=?1 WHERE seq=?2",
+            rusqlite::params![body, seq],
+        )
+        .unwrap();
+    };
+    let mut opening = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["opening"].take();
+    // Control: sealing the original facts again here is accepted.
+    sealed(&opening);
+    assert!(replay().unwrap());
+    starts().unwrap();
+    // The right issuer and keys, naming a tenant the issuer is not in. Every
+    // part of the opening and the question agree on that tenant.
+    let mut elsewhere = opening.clone();
+    elsewhere["conversation"]["tenant_id"] = "tnt_elsewhere".into();
+    elsewhere["request"]["tenant_id"] = "tnt_elsewhere".into();
+    sealed(&elsewhere);
+    assert!(
+        History::default()
+            .matches_room(&c, seq + 1, &cid, "tnt_elsewhere", (owner, address))
+            .is_err(),
+        "a sealed opening moved its issuer to another tenant"
+    );
+    assert!(
+        starts().is_err(),
+        "startup moved the issuer to another tenant"
+    );
+    let issuer = opening["issuer"].as_str().unwrap().to_owned();
+    assert_ne!(issuer, other.id);
+    // Same principal, recipients and address, so only the issuer is wrong.
+    opening["issuer"] = other.id.clone().into();
+    opening["addresses"][0]["identity"] = other.id.clone().into();
+    opening["conversation"]["participants"][0]["identity_id"] = other.id.clone().into();
+    opening["request"]["initial_participants"][0]["identity_id"] = other.id.clone().into();
+    assert!(!opening.to_string().contains(&issuer));
+    sealed(&opening);
+    assert!(
+        replay().is_err(),
+        "a sealed opening from the wrong issuer recovered its room"
+    );
+    assert!(
+        starts().is_err(),
+        "startup opened a room for the wrong issuer"
+    );
+}
+
+/// A room created before the owner was installed has a row. That row decides
+/// its address: the same name in another tenant or under another key is not it.
+#[test]
+fn cold_replay_compares_a_stored_room_with_its_exact_address() {
+    use crate::identity::History;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(&dir.path().join("stored.sqlite3"), Default::default()).unwrap();
+    let alice = store.create_identity("alice").unwrap().id;
+    // Import an address from before the journal owner existed. Running
+    // Create now would either require a host or produce a journal opening.
+    let cid = String::from("stored-room");
+    super::super::parent_schema::seed_prior_room(&store, &cid, &alice, None, false);
+    let c = store.connection().unwrap();
+    let (tenant, address): (String, i64) = c
+        .query_row(
+            "SELECT tenant_id,conversation_k FROM main.conversations WHERE id=?1",
+            [&cid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let matches = |tenant: &str, address| {
+        History::default()
+            .matches_room(&c, 1, &cid, tenant, (1, address))
+            .unwrap()
+    };
+    assert!(matches(&tenant, address));
+    assert!(!matches("tnt_elsewhere", address));
+    assert!(!matches(&tenant, address + 1));
 }

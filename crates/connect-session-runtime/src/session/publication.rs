@@ -59,7 +59,17 @@ impl Session {
             } else {
                 route_generation
             },
-            drain_until: drain.map(|policy| now.saturating_add(policy.duration)),
+            drain_until: match &m.overlap {
+                Some(overlap) => Some(
+                    overlap
+                        .publication
+                        .as_ref()
+                        .filter(|(cut, _)| cut == attempt)
+                        .ok_or(MoveError::StaleAttempt)?
+                        .1,
+                ),
+                None => drain.map(|policy| now.saturating_add(policy.duration)),
+            },
             retired: Some(if revoked {
                 RetireReason::Revoked
             } else {
@@ -67,8 +77,14 @@ impl Session {
             }),
         };
         let current = self.topology_revision();
+        let reserves = self.membership_claimed
+            && matches!(
+                self.moves[original].request.variant,
+                MoveVariant::TransferResponsibility { .. }
+            );
         let m = self.moves.get_mut(original).expect("original held");
         let correlated = guards.event_custody_matches_fact_custody;
+        let drain_until = data.drain_until;
         let step = m.flow.advance(event, guards, data).map_err(|_| {
             if correlated {
                 MoveError::NotPreparing
@@ -78,6 +94,7 @@ impl Session {
         })?;
         // The physical publication changes topology exactly once, even if a
         // subsequent withdrawal prevents the successor from serving.
+        let projected = m.projected_cut;
         let revision = if m.projected_cut {
             current.max(m.request.expected_revision + 1)
         } else {
@@ -92,7 +109,13 @@ impl Session {
             }
             _ => unreachable!("unbound publication effect"),
         };
+        if drain_until.is_some_and(|until| until <= now) {
+            effects.extend(self.retire(original, RetireReason::Deadline));
+        }
         effects.extend(self.install_topology_revision(revision));
+        if reserves && !projected && revision == current + 1 {
+            self.handoff_reservation = Some((attempt.clone(), current));
+        }
         Ok(effects)
     }
 
@@ -101,6 +124,7 @@ impl Session {
         let m = self.moves.get_mut(original).expect("caller checked");
         let plan = m.plan.take().expect("a cut in flight carries its plan");
         let deferred = std::mem::take(&mut m.deferred);
+        let mut issued_sender = m.issued_sender;
         let variant = m.request.variant.clone();
         let phase = m.flow.phase().clone();
         self.work.publications += 1;
@@ -181,7 +205,12 @@ impl Session {
             }
             _ => unreachable!("invalid publication phase"),
         }
-        self.set_attachment(&successor, g_suc, true, AttachmentState::Active);
+        self.set_attachment(
+            &successor,
+            g_suc,
+            issued_sender && self.may_send(&successor),
+            AttachmentState::Active,
+        );
         self.busy.remove(&successor);
         self.receipts
             .set(original, ReceiptState::Published { route_generation });
@@ -190,7 +219,21 @@ impl Session {
             participants: self.participants_of(&touched),
         });
         for (participant, withdrawal, _) in deferred {
-            effects.extend(self.fence_participant(&participant, withdrawal));
+            // One post-cut fence for the original speaking generation. Do
+            // not open a revoked or receive-only gate to manufacture it.
+            let published = if issued_sender
+                && withdrawal.send()
+                && self
+                    .attachments
+                    .get(&successor)
+                    .is_some_and(|a| a.participant == participant)
+            {
+                issued_sender = false;
+                Some(&successor)
+            } else {
+                None
+            };
+            effects.extend(self.fence_participant(&participant, withdrawal, published));
         }
         effects
     }
@@ -214,6 +257,15 @@ impl Session {
         for edge in plan.switch_sources.iter().chain(plan.remove.iter()) {
             if self.remove_edge(edge) {
                 removed.push(edge.clone());
+            }
+        }
+        // The cut plan retains receive edges for a prospective drain.
+        // A revoked publication never enters that state.
+        if matches!(variant, MoveVariant::ReplaceAttachment { .. }) {
+            for edge in self.edges_of(&incumbent) {
+                if self.remove_edge(&edge) {
+                    removed.push(edge);
+                }
             }
         }
         // Whatever the successor still holds stops too: its send gate and
@@ -274,7 +326,7 @@ impl Session {
             },
         ];
         for (participant, withdrawal, _) in deferred {
-            effects.extend(self.fence_participant(&participant, withdrawal));
+            effects.extend(self.fence_participant(&participant, withdrawal, None));
         }
         effects
     }

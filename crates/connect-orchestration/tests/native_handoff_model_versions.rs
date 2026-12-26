@@ -19,6 +19,18 @@ const INITIAL_V3: &[u8] = include_bytes!("../../../orchestration/history/v3-init
 const PREPARATION_V3: &[u8] = include_bytes!("../../../orchestration/history/v3-preparation.yaml");
 const RECONCILIATION_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-reconciliation.yaml");
+const BEFORE_PARTY_GONE_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-before-party-gone.yaml");
+const BEFORE_HEARD_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-before-handoff-heard.yaml");
+const BEFORE_CONTACT_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-before-contact-pairing.yaml");
+const BEFORE_ABORT_APPLIED_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-before-abort-applied.yaml");
+const BEFORE_LOST_CALLS_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-before-lost-calls.yaml");
+const BEFORE_MEMBERSHIP_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-before-membership.yaml");
 const ACTIVE: &[u8] = include_bytes!("../../../orchestration/connect.yaml");
 const REVIEW: &str =
     include_str!("../../../docs/developer/orchestration-readiness/design-reviews.json");
@@ -183,6 +195,12 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
     let original_three = sha(INITIAL_V3);
     let prior = sha(PREPARATION_V3);
     let reconciliation = sha(RECONCILIATION_V3);
+    let membership_base = sha(BEFORE_MEMBERSHIP_V3);
+    let contact_base = sha(BEFORE_CONTACT_V3);
+    let abort_base = sha(BEFORE_ABORT_APPLIED_V3);
+    let party_gone_base = sha(BEFORE_PARTY_GONE_V3);
+    let heard_base = sha(BEFORE_HEARD_V3);
+    let calls_base = sha(BEFORE_LOST_CALLS_V3);
     assert_ne!(prior, three);
     assert_ne!(original_three, three);
     assert_ne!(one, two);
@@ -204,7 +222,13 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             (2, two),
             (3, original_three.as_str()),
             (3, prior.as_str()),
-            (3, reconciliation.as_str())
+            (3, reconciliation.as_str()),
+            (3, membership_base.as_str()),
+            (3, contact_base.as_str()),
+            (3, abort_base.as_str()),
+            (3, party_gone_base.as_str()),
+            (3, heard_base.as_str()),
+            (3, calls_base.as_str()),
         ]
     );
     assert!(supports_native_handoff_recovery(1, &one));
@@ -222,7 +246,37 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             assert_superset(&initial, &preparation, &BTreeSet::new());
             let before: Value = serde_json::from_slice(RECONCILIATION_V3).unwrap();
             assert_superset(&preparation, &before, &BTreeSet::new());
-            assert_superset(&before, &active, &BTreeSet::new());
+            let previous: Value = serde_json::from_slice(BEFORE_MEMBERSHIP_V3).unwrap();
+            assert_superset(&before, &previous, &BTreeSet::new());
+            let before_contact: Value = serde_json::from_slice(BEFORE_CONTACT_V3).unwrap();
+            assert_superset(&previous, &before_contact, &BTreeSet::new());
+            let before_abort: Value = serde_json::from_slice(BEFORE_ABORT_APPLIED_V3).unwrap();
+            assert_superset(&before_contact, &before_abort, &BTreeSet::new());
+            assert!(supports_native_handoff_recovery(3, &abort_base));
+            assert!(!supports_native_handoff_recovery(2, &abort_base));
+            assert!(catalog.predecessors(3, &abort_base).is_err());
+            let before_party_gone: Value = serde_json::from_slice(BEFORE_PARTY_GONE_V3).unwrap();
+            assert_superset(&before_abort, &before_party_gone, &BTreeSet::new());
+            let before_heard: Value = serde_json::from_slice(BEFORE_HEARD_V3).unwrap();
+            assert_superset(&before_party_gone, &before_heard, &BTreeSet::new());
+            let before_calls: Value = serde_json::from_slice(BEFORE_LOST_CALLS_V3).unwrap();
+            assert_superset(&before_heard, &before_calls, &BTreeSet::new());
+            assert_superset(&before_calls, &active, &BTreeSet::new());
+            assert!(supports_native_handoff_recovery(3, &heard_base));
+            assert!(!supports_native_handoff_recovery(2, &heard_base));
+            assert!(catalog.predecessors(3, &heard_base).is_err());
+            assert!(supports_native_handoff_recovery(3, &party_gone_base));
+            assert!(!supports_native_handoff_recovery(2, &party_gone_base));
+            assert!(catalog.predecessors(3, &party_gone_base).is_err());
+            assert!(supports_native_handoff_recovery(3, &calls_base));
+            assert!(!supports_native_handoff_recovery(2, &calls_base));
+            assert!(catalog.predecessors(3, &calls_base).is_err());
+            assert!(supports_native_handoff_recovery(3, &contact_base));
+            assert!(!supports_native_handoff_recovery(2, &contact_base));
+            assert!(catalog.predecessors(3, &contact_base).is_err());
+            assert!(supports_native_handoff_recovery(3, &membership_base));
+            assert!(!supports_native_handoff_recovery(2, &membership_base));
+            assert!(catalog.predecessors(3, &membership_base).is_err());
             assert!(supports_native_handoff_recovery(3, &reconciliation));
             assert!(!supports_native_handoff_recovery(2, &reconciliation));
             assert!(catalog.predecessors(3, &reconciliation).is_err());

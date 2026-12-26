@@ -89,6 +89,7 @@ impl Ledger {
             return Err(BAD);
         }
         let mut prior = Prior {
+            publication: None,
             op,
             before: self.by_key.get(&op).cloned(),
             effect: None,
@@ -112,9 +113,17 @@ impl Ledger {
                     return Err(BAD);
                 };
                 if prior.before.is_some()
+                    || !matches!(expected_revision, Some(0..=9_007_199_254_740_991))
                     || owner_epoch == 0
                     || owner_epoch > i64::MAX as u64
-                    || authority.transport != Some(ReplacementTransport::Native)
+                    || !matches!(
+                        authority.transport,
+                        Some(
+                            ReplacementTransport::Native
+                                | ReplacementTransport::Webrtc
+                                | ReplacementTransport::Telephone
+                        )
+                    )
                     || !f.deliveries.is_empty()
                     || reserve == 0
                 {
@@ -156,6 +165,7 @@ impl Ledger {
                     finished_at: None,
                     journal: f.conversation_k,
                     outcome: None,
+                    attempts: Vec::new(),
                 };
                 if self.names.contains_key(&name(&row)) {
                     return Err(BAD);
@@ -175,7 +185,7 @@ impl Ledger {
                 reserve,
                 expires_at,
             } => {
-                let mut current = prior.before.clone().ok_or(BAD)?;
+                let mut current = prior.before.as_deref().cloned().ok_or(BAD)?;
                 if current.device.is_some()
                     || current.last >= seq
                     || current.row.status()? != Status::Interrupted
@@ -214,7 +224,9 @@ impl Ledger {
                 current
             }
             change => {
-                let mut current = prior.before.clone().ok_or(BAD)?;
+                let mut current = prior.before.as_deref().cloned().ok_or(BAD)?;
+                let telephone = current.telephone();
+                let dial = current.dial();
                 let row = &mut current.row;
                 if current.device.is_some() || current.last >= seq || !row.state.is_open() {
                     return Err(BAD);
@@ -254,14 +266,37 @@ impl Ledger {
                             _ => return Err(BAD),
                         });
                     }
-                    Change::Issue { effect } => {
-                        if !matches!(&current.setup, Some(SetupState::Confirmed(setup)) if setup.step == Step::Start)
-                        {
-                            return Err(BAD);
-                        }
+                    attempt @ (Change::Issue { .. } | Change::Dial { .. }) => {
+                        let (effect, provider, provider_ref) = match attempt {
+                            Change::Dial { effect, call_id }
+                                if telephone
+                                    && row.state == OperationState::Accepted
+                                    && current.setup.is_none()
+                                    && current.active.is_none() =>
+                            {
+                                check::id(&call_id, "telephone Call-ID")?;
+                                current.setup = Some(SetupState::Dial(EffectKey(effect)));
+                                (effect, Provider::SipReplace, Some(call_id))
+                            }
+                            Change::Issue { effect }
+                                if telephone
+                                    && dial.is_some()
+                                    && current.active == dial
+                                    && row.state == OperationState::Committing =>
+                            {
+                                (effect, Provider::DeviceSignal, None)
+                            }
+                            Change::Issue { effect }
+                                if !telephone
+                                    && current.active.is_none()
+                                    && matches!(&current.setup, Some(SetupState::Confirmed(setup)) if setup.step == Step::Start) =>
+                            {
+                                (effect, Provider::DeviceSignal, None)
+                            }
+                            _ => return Err(BAD),
+                        };
                         let key = EffectKey(effect);
-                        if current.active.is_some()
-                            || effect <= 0
+                        if effect <= 0
                             || self.attempts.contains_key(&key)
                             || !f.deliveries.is_empty()
                             || f.phase != (Phase::Attempt { original_seq })
@@ -279,18 +314,25 @@ impl Ledger {
                             EffectRecord {
                                 effect: key,
                                 op,
-                                provider: Provider::DeviceSignal,
+                                provider,
                                 idempotency_key: crate::idempotency_key(installation, key),
                                 state: EffectState::Submitting,
                                 owner_epoch: row.owner_epoch,
-                                provider_ref: None,
+                                provider_ref,
                                 created_at: f.occurred_ms,
                                 settled_at: None,
                             },
                         ));
                     }
+                    Change::DialAnswer { state } => {
+                        update = Some(current.observe_dial_answer(self, f, state)?);
+                        current.setup = Some(SetupState::DialAnswer(state, f.occurred_ms));
+                    }
                     Change::Unpublished { effect } => {
-                        if current.active != Some(EffectKey(effect)) || !f.deliveries.is_empty() {
+                        if telephone
+                            || current.active != Some(EffectKey(effect))
+                            || !f.deliveries.is_empty()
+                        {
                             return Err(BAD);
                         }
                         let (attempt_seq, mut e) =
@@ -314,6 +356,7 @@ impl Ledger {
                         state,
                         code,
                         payload,
+                        withdrawn_cut,
                         projection,
                     } => {
                         check::payload(payload.as_deref(), check::MAX_OUTCOME, "movement outcome")?;
@@ -324,6 +367,33 @@ impl Ledger {
                                 && payload.as_ref().is_none_or(Vec::is_empty))
                         {
                             return Err(BAD);
+                        }
+                        if let Some(cut) = withdrawn_cut {
+                            if !telephone
+                                || state != OperationState::Unknown
+                                || payload.is_some()
+                                || current.active != Some(EffectKey(cut))
+                                || !matches!(current.setup, Some(SetupState::DialAnswer(..)))
+                            {
+                                return Err(BAD);
+                            }
+                        }
+                        if telephone {
+                            // One terminal batch owns both observations. A torn,
+                            // reordered or contradictory pair cannot certify a cut.
+                            match &current.setup {
+                                None if current.active.is_none() => {}
+                                Some(SetupState::Dial(key))
+                                    if current.active == Some(*key)
+                                        && state != OperationState::Succeeded => {}
+                                Some(SetupState::DialAnswer(answer, at))
+                                    if *answer == telephone::disposition(state)
+                                        && *at == f.occurred_ms
+                                        && current.last.checked_add(1) == Some(seq)
+                                        && current.active.is_some() => {}
+                                _ => return Err(BAD),
+                            }
+                            current.setup = withdrawn_cut.map(|_| SetupState::WithdrawnCut);
                         }
                         if let Some(key) = current.active {
                             let (attempt_seq, mut e) =
@@ -431,14 +501,15 @@ impl Ledger {
         {
             return Err(BAD);
         }
-        if let Some((attempt, e)) = update {
-            prior.effect = Some((e.effect, self.attempts.insert(e.effect, (attempt, e))));
-        }
         if prior.before.is_none() {
             self.names.insert(name(row), op);
         }
+        if let Some((attempt, e)) = update {
+            next.row.observe_attempt(&e);
+            prior.effect = Some((e.effect, self.attempts.insert(e.effect, (attempt, e))));
+        }
         next.last = seq;
-        self.by_key.insert(op, next);
+        self.by_key.insert(op, std::sync::Arc::new(next));
         Ok(prior)
     }
 }
@@ -578,6 +649,7 @@ impl Ledger {
                                 .get("cancel")
                                 .is_none();
                         if !settlement
+                            && !f.is_terminal_evidence()
                             && !continuation
                             && !native_message
                             && f.subject_kind != crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
@@ -695,6 +767,14 @@ impl Ledger {
                         return Ok(());
                     }
                     SUBJECT_MOVEMENT | SUBJECT_DEVICE | SUBJECT_RECEIPT => {}
+                    // The same rows the writer charged when they were saved.
+                    crate::session_journal::SUBJECT_SESSION
+                    | crate::session_journal::SUBJECT_LIFECYCLE => {
+                        deliveries = deliveries
+                            .checked_add(f.deliveries.len() as u64)
+                            .ok_or(BAD)?;
+                        return Ok(());
+                    }
                     _ => return Ok(()),
                 }
                 if legacy.contains(&OpKey(f.subject_k))
@@ -744,12 +824,16 @@ impl Ledger {
                         }
                     }
                     Change::Issue { effect }
+                    | Change::Dial { effect, .. }
                     | Change::Receipt(receipt::Event::Issue { effect, .. }) => {
                         keys.effect = keys.effect.max(*effect)
                     }
                     _ => {}
                 }
-                ledger.apply(entry.seq, f, change, installation)?;
+                let prior = ledger.apply(entry.seq, f, change, installation)?;
+                if let Some(value) = prior.publication {
+                    ledger.devices.publish(value);
+                }
                 deliveries = deliveries
                     .checked_add(f.deliveries.len() as u64)
                     .ok_or(BAD)?;
@@ -767,9 +851,10 @@ impl Ledger {
             return Err(Error::Invalid("inconsistent receipt retention"));
         }
         if ledger.by_key.values().any(|o| {
-            o.device
-                .as_ref()
-                .is_some_and(|d| d.requires_publication(&o.row))
+            matches!(o.setup, Some(SetupState::DialAnswer(..)))
+                || o.device
+                    .as_ref()
+                    .is_some_and(|d| d.requires_publication(&o.row))
         }) {
             return Err(BAD);
         }

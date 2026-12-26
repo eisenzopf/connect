@@ -23,6 +23,16 @@ VIEWS = {
 }
 
 
+def check_offer_history(reader):
+    """Resync discloses addressed lifetimes, while cursor paging reads the journal."""
+    if re.search(r'\b(?:SELECT|durable_journal_\w+|prepare(?:_cached)?|query(?:_\w+)?)\b|\baddressed\s*!', reader, re.I):
+        raise ValueError('SQL lookup in the offer snapshot reader')
+    if not all(marker in reader for marker in (
+            '.retired_device_offers(', 'bound.previous', 'device_inbox::authorized(',
+            'private_consultation::visible(')):
+        raise ValueError('Missing addressed lifetime or current offer authority check')
+
+
 def check_append_sql(writer):
     """Reject mutation clauses even when an UPSERT starts as a valid INSERT."""
     templates = re.findall(r'"INSERT INTO (durable_journal_\w+)', writer)
@@ -36,6 +46,13 @@ def check_append_sql(writer):
     sql = re.sub(r'/\*.*?\*/|--[^\n]*', ' ', literals, flags=re.S)
     if re.search(r'\b(?:CONFLICT|REPLACE|UPDATE|DELETE|INSERT\s+OR)\b', sql, re.I):
         raise ValueError('Unexpected mutable Session journal SQL')
+    # A third INSERT can use different case, comments, a quoted table or
+    # an existing SQL template. Check the execution sites as well as names.
+    if len(re.findall(r'\bINSERT\b', sql, re.I)) != len(templates):
+        raise ValueError('Additional Session journal INSERT')
+    calls = re.findall(r'\bexecute\s*\(\s*sqlite\s*,', writer)
+    if len(calls) != 2:
+        raise ValueError('Expected exactly two Session journal execute sites')
     return templates
 
 
@@ -355,9 +372,13 @@ def verify():
             db.create_function(name, 2, no_live_authority)
         transform = installed_declarations(lib, parents)
         for name in migrations:
-            db.executescript(transform(name, (STORE / 'migrations' / name).read_text()))
+            if name < base[1]:
+                db.executescript(transform(name, (STORE / 'migrations' / name).read_text()))
         db.execute(view[1])
         db.executescript((STORE / 'migrations' / base[1]).read_text())
+        for name in migrations:
+            if name > base[1]:
+                db.executescript((STORE / 'migrations' / name).read_text())
         db.executescript((STORE / 'src/runtime_sql_indexes/indexes.sql').read_text())
         if any(r[3] == 'creator_identity' for r in db.execute('PRAGMA foreign_key_list(conversations)')):
             raise ValueError('Conversation creation still requires the ordinary identity table')
@@ -369,8 +390,18 @@ def verify():
                     ('operations','owner_id'), ('audience_resources','owner_id')}
         if replaced.intersection((table, column) for table,column,_,_ in keys):
             raise ValueError('Ordinary media or receipt FK still blocks a runtime owner')
-        if ('journal_context','actor','identities','id') not in keys:
-            raise ValueError('Missing journal event provenance parent')
+        # 61efa376a resolves journal, pairing and mutation-context parents through the
+        # installed owner and drops these foreign keys on fresh installs; 3960cd0e1
+        # checks journal parents inside the one append and drops the actor trigger.
+        # Both are reviewed changes. parent_schema.rs refuses a schema that keeps any.
+        owner_resolved = {('agent_observation_contracts','delivery_id'),
+                          ('journal','recipient'), ('journal','conversation_id'), ('journal_context','actor'),
+                          ('contact_pairings','owner'), ('contact_pairings','peer'),
+                          ('contact_pairings','credential'), ('contact_pairings','peer_credential')}
+        if owner_resolved.intersection((table, column) for table,column,_,_ in keys):
+            raise ValueError('Runtime parent still uses an ordinary FK')
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='journal_context'").fetchone():
+            raise ValueError('Missing journal event provenance context')
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='operation_intent_immutable' AND type='trigger'").fetchone():
             raise ValueError('Missing immutable operation ownership')
         births = (STORE / 'src/authority_writer_boundary/schema.rs').read_text()
@@ -411,7 +442,7 @@ def verify():
                 raise ValueError(f'Invalid authority footprint for {table["table"]}')
         if db.execute('PRAGMA foreign_key_check').fetchone():
             raise ValueError('Invalid foreign key')
-        # Resolve the actual history reader against both Store and durable
+        # Resolve the actual cursor reader against both Store and durable
         # DDL. EXPLAIN compiles the statement without executing a query.
         durable = ROOT / 'crates/connect-durable'
         db.executescript((durable / 'migrations/013_session_journal.sql').read_text())
@@ -428,18 +459,24 @@ def verify():
         prefix = re.search(r'macro_rules! addressed\s*\{\s*\(\)\s*=>\s*\{\s*"(SELECT f\.seq,f\.subject_kind,[^"]+)"', addressed)
         if not prefix:
             raise ValueError('Missing original-address join for Session deliveries')
-        for file, name, arity in [('session_inbox.rs', 'DELIVERY_QUERY', 10),
-                                  ('publications/offers/history.rs', 'HISTORY', 4)]:
-            suffix = re.search(r'const '+name+r': &str = concat!\(\s*device_inbox::addressed!\(\),\s*"([^"]+)"\s*\);',
-                               (events / file).read_text())
-            if not suffix:
-                raise ValueError('Missing addressed Session event query '+name)
-            sql = prefix[1] + suffix[1]
-            params = (None,) * arity
-            db.execute('EXPLAIN ' + sql, params)
-            plan = [row[3] for row in db.execute('EXPLAIN QUERY PLAN '+sql, params)]
-            if not any('SEARCH d ' in step and 'journal_inbox' in step for step in plan):
-                raise ValueError('Missing recipient index seek for '+name)
+        suffix = re.search(r'const DELIVERY_QUERY: &str = concat!\(\s*device_inbox::addressed!\(\),\s*"([^"]+)"\s*\);',
+                           (events / 'session_inbox.rs').read_text())
+        if not suffix:
+            raise ValueError('Missing addressed Session event query DELIVERY_QUERY')
+        sql = prefix[1] + suffix[1]
+        params = (None,) * 10
+        db.execute('EXPLAIN ' + sql, params)
+        plan = [row[3] for row in db.execute('EXPLAIN QUERY PLAN '+sql, params)]
+        if not any('SEARCH d ' in step and 'journal_inbox' in step for step in plan):
+            raise ValueError('Missing recipient index seek for DELIVERY_QUERY')
+        history = (events / 'publications/offers/history.rs').read_text()
+        check_offer_history(history)
+        for injected in ('"SELECT f.seq FROM durable_journal_facts f"', 'c.prepare_cached(HISTORY)', 'device_inbox::addressed!()'):
+            try:
+                check_offer_history(history + '\n' + injected)
+            except ValueError:
+                continue
+            raise ValueError('Offer snapshot SQL prohibition not enforced')
         # Compile the mounted projection with exactly the registration arities.
         # Compiling SELECTs does not execute an authority lookup.
         authority = (STORE / 'src/provisioning/resources/authority.sql').read_text()
@@ -465,6 +502,9 @@ def verify():
                        'UPDATE [durable_journal_facts] SET body=?',
                        'UPDATE main . durable_journal_facts SET body=?',
                        'DELETE FROM `durable_journal_facts`',
+                       'insert /* third statement */ into [durable_journal_facts] values (?)',
+                       'INSERT INTO main.durable_journal_deliveries VALUES (?)',
+                       'execute(sqlite, &sql, params_from_iter(fields), deliveries)?',
                        'INSERT OR REPLACE INTO durable_journal_deliveries VALUES (?)'):
             try:
                 check_append_sql(writer + f'\n"{suffix}"')

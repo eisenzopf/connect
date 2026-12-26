@@ -4,7 +4,13 @@ use super::*;
 use connect_protocol::webrtc_ice_restart as wire;
 
 impl State {
-    pub(super) fn advance(&self, r: &Receipt, change: &Change, now: i64) -> Result<(Self, Phase)> {
+    pub(super) fn advance(
+        &self,
+        r: &Receipt,
+        change: &Change,
+        now: i64,
+        authority: repair::Authority<'_>,
+    ) -> Result<(Self, Phase)> {
         let mut next = self.clone();
         let b = &mut next.binding;
         let original_seq = r.original;
@@ -12,6 +18,7 @@ impl State {
             Change::Start { attempt, effect }
                 if self.status == OperationState::Accepted && now < r.source.expires =>
             {
+                next.transport = repair::begin(self, r, now, authority)?;
                 b.attempt = Some(attempt.clone());
                 b.effect = Some(effect.clone());
                 b.runtime = Some(r.source.runtime.clone());
@@ -44,11 +51,8 @@ impl State {
                     attempt_seq: self.attempt_seq.ok_or_else(Error::storage)?,
                 }
             }
-            Change::Committed(generation)
-                if b.answer.is_some()
-                    && *generation == b.expected.checked_add(1).ok_or_else(Error::storage)?
-                    && *generation <= wire::MAX_ICE_GENERATION =>
-            {
+            Change::Committed(generation) => {
+                next.transport = repair::observed(self, r, *generation)?;
                 next.status = OperationState::Completed;
                 Phase::Settlement {
                     original_seq,
@@ -136,6 +140,10 @@ impl Maps {
             }
         }
         let state = State {
+            // Both parent paths require an already usable physical attachment.
+            // Replay reconstructs this original admission, never a live handle.
+            transport:
+                connect_orchestration::typed::connection_selection::ConnectionTransport::Usable,
             binding: b.clone(),
             status: OperationState::Accepted,
             attempt_seq: None,
@@ -270,7 +278,12 @@ pub(crate) fn recover(
         let r = originals.get(&original).ok_or_else(Error::storage)?;
         let mut state = r.lock()?;
         let (mut next, phase) = state
-            .advance(r, &change, f.occurred_ms / 1000)
+            .advance(
+                r,
+                &change,
+                f.occurred_ms / 1000,
+                repair::Authority::Recorded,
+            )
             .map_err(io)?;
         let b = &next.binding;
         if f.phase != phase

@@ -79,7 +79,10 @@ class TypedPythonReaders(PythonSdkFixture):
         self.assertEqual((error.exception.kind,error.exception.certainty),('cancelled','read-only'))
         self.assertTrue(waiter.cancelled());self.assertEqual((await anext(stream)).event_id,'event-1')
         self.assertIsNotNone(client._helper._process);self.assertFalse(client._helper._closed)
-        self.assertTrue(all(v['request']['action']['acknowledged'] is None for v in self.calls()))
+        actions=[v['request']['action'] for v in self.calls()]
+        # The parked helper wait is cancelled by its reader ID; the fact stays unacknowledged.
+        self.assertEqual([v['type'] for v in actions],['events_poll','events_cancel','events_poll'])
+        self.assertTrue(all(v.get('acknowledged') is None for v in actions))
         await stream.close()
 
     async def test_cancelled_event_wait_never_returns_stale_reply_after_revocation(self):
@@ -87,7 +90,8 @@ class TypedPythonReaders(PythonSdkFixture):
         waiter=asyncio.create_task(anext(stream));await self.sent();waiter.cancel()
         with self.assertRaises(SdkCancelledError):await waiter
         await self.assert_error('authentication',anext(stream))
-        self.assertEqual([v['request']['action']['acknowledged'] for v in self.calls()],[None,None])
+        polls=[v['request']['action'] for v in self.calls() if v['request']['action']['type']=='events_poll']
+        self.assertEqual([v['acknowledged'] for v in polls],[None,None])
         await stream.close()
 
     async def test_explicit_signal_pre_cancel_and_cancelled_wait_are_read_only(self):
@@ -260,20 +264,51 @@ class TypedPythonReaders(PythonSdkFixture):
         await self.assert_error('cancelled', asyncio.wait_for(waiting, 1))
         await stream.close()
         actions = [v['request']['action'] for v in self.calls()]
-        self.assertEqual([v['type'] for v in actions], ['incoming_poll', 'incoming_close'])
-        self.assertTrue(all(v['acknowledged'] is None for v in actions))
+        self.assertEqual([v['type'] for v in actions], ['incoming_poll', 'incoming_cancel', 'incoming_close'])
+        self.assertTrue(all(v.get('acknowledged') is None for v in actions))
 
-    def test_generic_session_matches_the_current_event_snapshot(self):
+    async def test_cancelled_wait_ends_the_parked_helper_wait_so_the_next_read_is_not_held(self):
+        client=self.client({'eventsDelayMs':1200,'eventsLaterDelayMs':0});stream=self.events(client)
+        signal=Cancellation()
+        waiting=asyncio.create_task(stream.next(RequestOptions(1500,signal)))
+        await self.sent();signal.cancel()
+        await self.assert_error('cancelled',waiting)
+        loop=asyncio.get_running_loop();began=loop.time()
+        self.assertEqual((await stream.next(RequestOptions(1500))).event_id,'event-1')
+        self.assertLess(loop.time()-began,.6,'the abandoned helper wait held the next read')
+        actions=[v['request']['action'] for v in self.calls()]
+        self.assertEqual([v['type'] for v in actions],['events_poll','events_cancel','events_poll'])
+        self.assertEqual(actions[1]['reader_id'],actions[0]['reader_id'])
+        self.assertTrue(all(v.get('acknowledged') is None for v in actions))
+        await stream.close()
+
+    def test_session_result_and_event_snapshot_are_checked_as_different_shapes(self):
         from connect_sdk.protocol import valid_data
         from connect_sdk.event_validation import session_snapshot
 
-        current = dict(id='sess', conversation_id='room', state='active', media=['audio'],
-                       intent=None, capabilities_offer=None, codec_preferences=[], is_main=True,
-                       revision=2, topology_revision=3, created_at=1, updated_at=2, ended_reason=None)
-        legacy = dict(id='sess', conversation_id='room', initiator_id='a', participant_id='b',
-                      state='active', media=['audio'], created_at=1, updated_at=2, ended_reason=None)
-        for shape, expected in ((current, True), (dict(current, capabilities_offer={}), True),
-                                (legacy, False), (dict(current, capabilities_offer=[]), False),
-                                (dict(current, participant_id='legacy'), False)):
+        snapshot = dict(id='sess', conversation_id='room', state='active', media=['audio'],
+                        intent=None, capabilities_offer=None, codec_preferences=[], is_main=True,
+                        revision=2, topology_revision=3, created_at=1, updated_at=2, ended_reason=None)
+        for shape, expected in ((snapshot, True), (dict(snapshot, capabilities_offer={}), True),
+                                (dict(snapshot, capabilities_offer=[]), False),
+                                (dict(snapshot, participant_id='b'), False)):
             self.assertEqual(session_snapshot(shape), expected)
-            self.assertEqual(valid_data('session', shape), expected)
+        # connect_protocol::Session, as a task effect returns it.
+        result = dict(id='sess', conversation_id='room', initiator_id='a', participant_id='b',
+                      state='active', media=['audio'], created_at=1, updated_at=2, ended_reason=None)
+        # Tasks return it inside an effect.
+        effect = lambda data: dict(kind='effect', data=dict(
+            id='effect', task_id='task', step_id='step', request_id='mutation', state='succeeded',
+            outcome=dict(kind='session', data=data)))
+        for accepted in (result, dict(result, ended_reason='done'), dict(result, media=[])):
+            self.assertTrue(valid_data('session', accepted))
+            self.assertTrue(valid_data('task', effect(accepted)))
+            self.assertFalse(session_snapshot(accepted))
+        malformed = [{k: v for k, v in result.items() if k != field} for field in result]
+        malformed += [dict(result, **{field: value}) for field, value in (
+            ('id', 1), ('initiator_id', None), ('participant_id', 2), ('state', None), ('media', 'audio'),
+            ('media', [1]), ('created_at', -1), ('created_at', True), ('updated_at', '2'), ('ended_reason', 3))]
+        for refused in (*malformed, snapshot, None, []):
+            with self.subTest(refused=refused):
+                self.assertFalse(valid_data('session', refused))
+                self.assertFalse(valid_data('task', effect(refused)))

@@ -53,6 +53,8 @@ impl Session {
         if self.topology_revision() == revision {
             return Vec::new();
         }
+        // Any other revision ends the reservation of a published handoff.
+        self.handoff_reservation = None;
         self.view.set_revision(revision);
         let stale: BTreeSet<_> = self
             .busy
@@ -75,6 +77,36 @@ impl Session {
             .collect()
     }
 
+    /// Revision `base + 1` is held by exactly this published handoff cut.
+    pub(crate) fn reserved_for(&self, attempt: &CutAttempt, base: u64) -> bool {
+        base.checked_add(1) == Some(self.topology_revision())
+            && self.handoff_reservation.as_ref().is_some_and(|(held, at)| {
+                // The move, then its exact published attempt.
+                held.original == attempt.original
+                    && held.route_generation == attempt.route_generation
+                    && held.sequence == attempt.sequence
+                    && *at == base
+            })
+    }
+
+    /// The handoff failed after its cut was published. The media stay as they
+    /// are; the topology returns to the revision the journal holds.
+    pub fn release_handoff_reservation(&mut self, attempt: &CutAttempt) -> Vec<Effect> {
+        let Some(base) = self
+            .handoff_reservation
+            .as_ref()
+            .filter(|(held, _)| held == attempt)
+            .map(|(_, base)| *base)
+        else {
+            return Vec::new();
+        };
+        if !self.reserved_for(attempt, base) {
+            self.handoff_reservation = None;
+            return Vec::new();
+        }
+        self.install_topology_revision(base)
+    }
+
     /// Admit a device attachment for a permitted participant. Its sending is
     /// enabled only if the participant's permit allows sending.
     pub fn attach(
@@ -85,7 +117,7 @@ impl Session {
         if self.attachments.contains_key(&connection) {
             return Err(MoveError::Conflict);
         }
-        if !self.connection_authorized(&connection) {
+        if !self.connection_authorized(&connection) || self.end_reserved() {
             return Err(MoveError::NotPermitted);
         }
         let Some(permit) = self

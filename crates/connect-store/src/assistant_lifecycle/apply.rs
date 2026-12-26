@@ -28,10 +28,10 @@ impl Rows {
     fn prepare(&self, d: &Decision, a: &Admission) -> Result<Row> {
         let s = &a.seed;
         let t = &s.target;
+        let key = (t.owner.clone(), s.operation.clone());
         if self.by_id.contains_key(&d.id)
-            || self
-                .operations
-                .contains_key(&(t.owner.clone(), s.operation.clone()))
+            || self.operations.contains_key(&key)
+            || self.prior_operations.contains(&key)
         {
             return Err(conflict());
         }
@@ -53,10 +53,7 @@ impl Rows {
             || t.audience
                 .iter()
                 .any(|(id, pid, epoch)| id.is_empty() || pid.is_empty() || *epoch == 0)
-            || a.anchor
-                .checked_add(self.anchors.len() as i64 + 1)
-                .is_none()
-            || a.anchor < self.anchors.last().copied().unwrap_or_default()
+            || self.anchors.next(a.anchor).is_none()
             || !t
                 .audience
                 .iter()
@@ -74,9 +71,9 @@ impl Rows {
             if p.seed.parent.is_some()
                 || !p.delivered
                 || !p.live()
-                || &p.seed.target != t
+                || !p.seed.target.same_call(t)
                 || (p.tenant, p.actor, p.room) != (d.tenant, d.actor, d.room)
-                || *p.principals != a.principals
+                || !p.remain(&t.audience, &a.principals)
             {
                 return Err(Error::forbidden());
             }
@@ -264,13 +261,14 @@ impl Rows {
                 }
                 r.end_unknown = true;
             }
-            Closed { reference }
-                if !child && exact(reference) && r.ending.is_some() && !r.end_unknown =>
-            {
+            // The exact end can still be confirmed after its result was
+            // recorded as unknown. A closed instance never becomes live again.
+            Closed { reference } if !child && exact(reference) && r.ending.is_some() => {
                 if r.closed {
                     return Ok(None);
                 }
                 r.closed = true;
+                r.end_unknown = false;
             }
             Interrupt => {
                 if !r.recoverable() || (original && r.deadline().is_none_or(|until| d.at < until)) {
@@ -312,8 +310,7 @@ impl Rows {
                     .or_default()
                     .push(id.clone());
             }
-            self.anchors.push(r.anchor);
-            let rank = r.anchor + self.anchors.len() as i64;
+            let rank = self.anchors.push(r.anchor, seq);
             for (_, pid, epoch) in &t.audience {
                 self.contexts
                     .entry((t.conversation.clone(), pid.clone(), *epoch))

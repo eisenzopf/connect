@@ -6,7 +6,17 @@ use crate::runtime_membership::Generation;
 pub(super) fn change(
     f: &Fixture,
     original: &RuntimeReplacement,
-    action: impl FnOnce(&rusqlite::Connection),
+    action: impl FnOnce(&Arc<crate::AuthorityGuardSet>),
+) {
+    // Rejoining members are absent from the active room roster.
+    change_with(f, original, &original.owner, action);
+}
+
+pub(super) fn change_with(
+    f: &Fixture,
+    original: &RuntimeReplacement,
+    absent: &str,
+    action: impl FnOnce(&Arc<crate::AuthorityGuardSet>),
 ) {
     let scopes = f
         .store
@@ -17,16 +27,14 @@ pub(super) fn change(
                 &original.conversation,
                 AuthorityMode::Write,
             )?;
-            // Rejoining members are absent from the active room roster.
             scopes.push(crate::AuthorityScope::identity(
-                &original.owner,
+                absent,
                 AuthorityMode::Write,
             )?);
             crate::AuthorityScope::merged(&scopes)
         })
         .unwrap();
-    let c = f.store.connection_with_authority(&scopes).unwrap();
-    action(&c);
+    action(&scopes);
 }
 
 fn generation(f: &Fixture, original: &RuntimeReplacement) -> Generation {
@@ -56,27 +64,70 @@ fn allowed(f: &Fixture, original: &RuntimeReplacement) -> bool {
     signed
 }
 
-// Only Conversation provisioning uses this writer. Session membership
-// changes are published by the runtime owner after a confirmed receipt.
-pub(super) fn revoke(c: &rusqlite::Connection, original: &RuntimeReplacement) {
-    assert_eq!(
-        c.execute(
-            "UPDATE participants SET active=0 WHERE conversation_id=?1 AND participant_id=?2 AND active=1 AND membership_epoch=?3",
-            params![original.conversation, original.participant, original.epoch],
-        ).unwrap(),
-        1
-    );
+// The installed membership writer fences dependent Sessions in its
+// precommit step. Keep the actual guard until the test observes the fence.
+fn mutate(
+    store: &Store,
+    held: &Arc<crate::AuthorityGuardSet>,
+    admin: &str,
+    original: &RuntimeReplacement,
+    join: bool,
+) -> connect_protocol::Result<connect_protocol::membership::MembershipOutcome> {
+    let expected_revision =
+        crate::membership::provisioned_revision(&*store.connection()?, &original.conversation)?;
+    let change = if join {
+        MembershipAction::Add {
+            identity_id: original.owner.clone(),
+            kind: IdentityKind::Human,
+            role: "participant".into(),
+        }
+    } else {
+        MembershipAction::Remove {
+            participant_id: original.participant.clone(),
+            reason: None,
+        }
+    };
+    store.execute_membership_with_authority(
+        admin,
+        MembershipRequest {
+            operation_id: if join {
+                "rejoin".into()
+            } else {
+                "withdraw".into()
+            },
+            conversation_id: original.conversation.clone(),
+            expected_revision,
+            change,
+        },
+        held,
+    )
+}
+
+pub(super) fn revoke(
+    f: &Fixture,
+    held: &Arc<crate::AuthorityGuardSet>,
+    original: &RuntimeReplacement,
+) {
+    let connect_protocol::membership::MembershipOutcome::Participant { participant, .. } =
+        mutate(&f.store, held, &f.admin, original, false).unwrap()
+    else {
+        panic!("expected a withdrawal")
+    };
+    assert!(!participant.active);
+    assert_eq!(participant.participant_id, original.participant);
+    assert_eq!(participant.membership_epoch, original.epoch);
 }
 
 pub(super) fn rejoin(f: &Fixture, original: &RuntimeReplacement) {
-    change(f, original, |c| {
-        assert_eq!(
-            c.execute(
-                "UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE conversation_id=?1 AND participant_id=?2 AND active=0 AND membership_epoch=?3",
-                params![original.conversation, original.participant, original.epoch],
-            ).unwrap(),
-            1
-        );
+    change(f, original, |held| {
+        let connect_protocol::membership::MembershipOutcome::Participant { participant, .. } =
+            mutate(&f.store, held, &f.admin, original, true).unwrap()
+        else {
+            panic!("expected a readmission")
+        };
+        assert!(participant.active);
+        assert_eq!(participant.participant_id, original.participant);
+        assert_eq!(participant.membership_epoch, original.epoch + 1);
     });
     let mut next = roster(f, original, 2);
     assert_eq!(
@@ -108,24 +159,49 @@ fn rollback_preserves_but_commit_fences_before_the_writer_returns() {
     let prior = generation(&f, &original);
     let owner = f.store.require_runtime_owner().unwrap();
     let actor = f.store.revalidate(&f.user).unwrap();
-    change(&f, &original, |c| {
-        let tx = c.unchecked_transaction().unwrap();
-        revoke(&tx, &original);
-        tx.rollback().unwrap();
+    change(&f, &original, |held| {
+        // Inject the failure after the withdrawal fact, on the addressed
+        // insert. A rollback must preserve the exact live generation.
+        f.store
+            .connection_with_authority(held)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER fail_withdrawal BEFORE INSERT ON durable_journal_deliveries
+             WHEN EXISTS(SELECT 1 FROM durable_journal_facts WHERE seq=NEW.seq
+                AND subject_kind={} AND mutation_id='withdraw')
+             BEGIN SELECT RAISE(ABORT,'refuse withdrawal delivery'); END;",
+                connect_durable::session_journal::SUBJECT_MEMBERSHIP
+            ))
+            .unwrap();
+        let failure = mutate(&f.store, held, &f.admin, &original, false)
+            .err()
+            .unwrap();
+        assert_eq!(failure.code, "storage-unavailable");
+        let c = f.store.connection_with_authority(held).unwrap();
+        c.execute_batch("DROP TRIGGER fail_withdrawal").unwrap();
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE mutation_id='withdraw'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
         assert!(prior.current());
     });
     assert!(prior.current() && allowed(&f, &original));
     assert!(generation(&f, &original).same(&prior));
     change(&f, &original, |c| {
-        revoke(c, &original);
+        revoke(&f, c, &original);
         assert!(
             !prior.current(),
             "old grant still usable under committed writer"
         );
         let denied = owner.memberships.permit(&actor, &original).err().unwrap();
         assert_eq!(
-            denied.code, "authority-busy",
-            "no historical fallback under a dirty generation"
+            denied.code, "forbidden",
+            "committed withdrawal invalidates the resident generation before the writer returns"
         );
     });
     assert!(!allowed(&f, &original));
@@ -139,6 +215,113 @@ fn rollback_preserves_but_commit_fences_before_the_writer_returns() {
         !prior.current(),
         "revocation and regrant never revive held credentials"
     );
+}
+
+#[tokio::test]
+async fn assistant_read_waits_for_its_session_ticket_then_for_presence_publication() {
+    use crate::media_authorization::established::Key;
+    use crate::runtime_membership::Suspended;
+
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let actor = f.store.revalidate(&f.user).unwrap();
+    let presence = owner
+        .memberships
+        .presence_for_test(&original.session, &original.participant);
+    let mut next = roster(&f, &original, 2);
+    next.members
+        .retain(|m| m.member.participant_id != original.participant);
+    let suspend = |kind| {
+        let mut pending = Suspended::new();
+        let key = Key::new(kind, &original.session, None);
+        owner
+            .memberships
+            .suspend(&[key].into(), &mut pending)
+            .unwrap();
+        pending
+    };
+    let read = || Store::assistant_attempt(|| owner.memberships.permit(&actor, &original));
+    let observation = suspend("session-observation");
+    let (refusal, mut first) = read();
+    assert_eq!(refusal.err().unwrap().code, "authority-busy");
+    assert!(first.blocked());
+    let removal = suspend("session-participant");
+    // A newer ticket overtook this attempt before its first poll.
+    tokio::time::timeout(Duration::from_secs(1), first.released())
+        .await
+        .unwrap();
+    let (refusal, mut second) = read();
+    assert_eq!(refusal.err().unwrap().code, "authority-busy");
+    assert!(second.blocked());
+    let (refusal, mut media) = Store::assistant_attempt(|| presence.require_active());
+    assert_eq!(refusal.unwrap_err().code, "authority-busy");
+    assert!(media.blocked());
+    owner
+        .memberships
+        .settle(&f.store.connection().unwrap(), observation, true);
+    tokio::select! { biased;
+        _ = second.released() => panic!("stale ticket woke the new owner"),
+        _ = std::future::ready(()) => {}
+    }
+    owner
+        .memberships
+        .settle(&f.store.connection().unwrap(), removal, true);
+    tokio::time::timeout(Duration::from_secs(1), second.released())
+        .await
+        .unwrap();
+    tokio::select! { biased;
+        _ = media.released() => panic!("SQL release preceded roster publication"),
+        _ = std::future::ready(()) => {}
+    }
+    f.store.publish_runtime_roster(next).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), media.released())
+        .await
+        .unwrap();
+    let (loss, wake) = Store::assistant_attempt(|| presence.require_active());
+    assert_eq!(loss.unwrap_err().code, "forbidden");
+    assert!(!wake.blocked(), "loss of membership cannot be retried");
+}
+
+/// The commit that suspended a presence has already released SQL. Only the
+/// later publication makes it readable again, so that must wake the wait.
+#[test]
+fn installing_a_changed_roster_wakes_a_read_refused_for_the_suspended_presence() {
+    for publish in [true, false] {
+        let (f, original) = setup();
+        let owner = f.store.require_runtime_owner().unwrap();
+        let presence = owner
+            .memberships
+            .presence_for_test(&original.session, &original.participant);
+        assert!(presence.active());
+        // Read before the revocation, which also ends this reader's access.
+        let mut next = roster(&f, &original, 2);
+        next.members
+            .retain(|entry| entry.member.participant_id != original.participant);
+        change(&f, &original, |c| revoke(&f, c, &original));
+        assert!(!presence.active(), "committed change did not suspend");
+        // As a reader whose attempt starts now, after the commit's release.
+        let scope = f.store.release_scope();
+        scope.enter(|| assert!(!presence.active()));
+        let mut wait = scope.busy();
+        assert!(!wait.already_released());
+        let waker = std::task::Waker::noop();
+        let mut poll = || {
+            std::pin::Pin::new(&mut wait)
+                .poll(&mut std::task::Context::from_waker(waker))
+                .is_ready()
+        };
+        use std::future::Future;
+        assert!(!poll(), "nothing was installed");
+        if publish {
+            f.store.publish_runtime_roster(next).unwrap();
+        } else {
+            f.store.withdraw_runtime_roster(&original.session).unwrap();
+        }
+        assert!(
+            !presence.active() && poll(),
+            "publish {publish}: the settled presence woke nobody"
+        );
+    }
 }
 
 #[test]
@@ -167,7 +350,7 @@ fn first_session_after_startup_is_indexed_and_does_not_evict_an_unrelated_grant(
 fn actor_revocation_and_rejoin_cannot_reuse_the_original_epoch() {
     let (f, mut original) = setup();
     let prior = generation(&f, &original);
-    change(&f, &original, |c| revoke(c, &original));
+    change(&f, &original, |c| revoke(&f, c, &original));
     assert!(!prior.current() && !allowed(&f, &original));
     rejoin(&f, &original);
     assert!(
@@ -186,7 +369,7 @@ fn terminal_history_is_authorized_independently_of_current_devices() {
     assert!(!prior.current());
     assert!(allowed(&f, &original));
     let ended = generation(&f, &original);
-    change(&f, &original, |c| revoke(c, &original));
+    change(&f, &original, |c| revoke(&f, c, &original));
     assert!(!ended.current() && !allowed(&f, &original));
 }
 
@@ -219,7 +402,7 @@ fn closed_replacement_history_requires_the_current_original_and_distinct_legs() 
     assert!(!allowed(&f, &original));
     original.retained = retained;
     assert!(allowed(&f, &original));
-    change(&f, &original, |c| revoke(c, &original));
+    change(&f, &original, |c| revoke(&f, c, &original));
     assert!(!current.current() && !allowed(&f, &original));
     assert_no_legacy(&f);
 }
@@ -229,7 +412,7 @@ fn closing_after_owner_withdrawal_cannot_revive_replacement_access() {
     let (f, original) = setup();
     let prior = generation(&f, &original);
     let mut ended = ended_roster(&f, &original);
-    change(&f, &original, |c| revoke(c, &original));
+    change(&f, &original, |c| revoke(&f, c, &original));
     assert!(!prior.current() && !allowed(&f, &original));
     ended.closed = true;
     actor_member(&mut ended, &original).member.active = false;
@@ -327,8 +510,12 @@ fn roster_capacity_refusal_preserves_siblings_and_a_later_valid_load_recovers() 
     );
     let limits = f.store.limits().clone();
     let path = f.store.path().to_owned();
-    // Installation reserves the directory. Capacity is enforced per receipt.
-    Arc::get_mut(&mut f.store).unwrap().limits.sessions = 1;
+    // Installation copies the limits when the journal writer binds.
+    // Mutating a Store facade later cannot resize a live directory.
+    drop(f.store);
+    let mut limited = Store::open(&path, limits.clone()).unwrap();
+    limited.limits.sessions = 1;
+    f.store = Arc::new(limited.owned_for_test().unwrap());
     f.store.load_runtime_memberships().unwrap();
     f.store
         .publish_runtime_roster(roster(&f, &other, 1))
@@ -344,8 +531,9 @@ fn roster_capacity_refusal_preserves_siblings_and_a_later_valid_load_recovers() 
     assert!(!allowed(&f, &original), "no partially published Session");
     assert!(sibling.current() && allowed(&f, &other));
     drop(f.store);
-    f.store = Arc::new(Store::open(&path, limits.clone()).unwrap());
-    Arc::get_mut(&mut f.store).unwrap().limits.participants = 1;
+    let mut limited = Store::open(&path, limits.clone()).unwrap();
+    limited.limits.participants = 1;
+    f.store = Arc::new(limited.owned_for_test().unwrap());
     f.store.load_runtime_memberships().unwrap();
     assert_eq!(
         f.store
@@ -356,7 +544,7 @@ fn roster_capacity_refusal_preserves_siblings_and_a_later_valid_load_recovers() 
     );
     assert!(!allowed(&f, &original), "no partial audience");
     drop(f.store);
-    f.store = Arc::new(Store::open(&path, limits).unwrap());
+    f.store = Arc::new(Store::open_owned_for_test(&path, limits).unwrap());
     f.store.load_runtime_memberships().unwrap();
     assert!(!allowed(&f, &original), "activation alone grants no rights");
     f.store
@@ -390,10 +578,8 @@ fn joined_handle_updates_are_seen_by_the_runtime_without_a_second_installation()
             )
         })
         .unwrap();
-    let c = joined.connection_with_authority(&writer).unwrap();
-    revoke(&c, &original);
+    mutate(&joined, &writer, &f.admin, &original, false).unwrap();
     assert!(!current.current());
-    drop(c);
     drop(writer);
     assert!(!allowed(&f, &original));
 }
@@ -514,6 +700,405 @@ fn overflow_suppresses_active_duplicates_and_requires_a_positive_terminal_observ
     );
 }
 
+fn present(
+    f: &Fixture,
+    original: &RuntimeReplacement,
+    who: &str,
+) -> crate::runtime_membership::RoleGrant {
+    f.store
+        .require_runtime_owner()
+        .unwrap()
+        .memberships
+        .presence_for_test(&original.session, who)
+        .grant_for_test()
+}
+
+fn other(f: &Fixture, original: &RuntimeReplacement) -> String {
+    f.store
+        .membership_snapshot(&f.user, &original.conversation)
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|m| m.participant_id != original.participant)
+        .unwrap()
+        .participant_id
+}
+
+fn absent(f: &Fixture, original: &RuntimeReplacement, who: &str) -> bool {
+    !f.store
+        .require_runtime_owner()
+        .unwrap()
+        .memberships
+        .present_for_test(&original.session, who)
+}
+
+/// The change is saved, but its roster never arrives. The old one stays and
+/// still names the old role, so what it allowed has to end by itself.
+#[test]
+fn a_lost_roster_ends_only_what_it_would_have_narrowed() {
+    let (f, original) = setup();
+    let other = other(&f, &original);
+    let gone = present(&f, &original, &original.participant);
+    let stays = present(&f, &original, &other);
+    let demoted = || {
+        let mut next = roster(&f, &original, 2);
+        actor_member(&mut next, &original).role = "observer".into();
+        next
+    };
+    f.store.lose_next_runtime_roster_for_test();
+    assert!(f.store.publish_runtime_roster(demoted()).is_err());
+    assert!(gone.current(), "the old roster is still in place");
+
+    let lose = |next| {
+        f.store
+            .lose_runtime_roster(&original.session, next, true)
+            .unwrap()
+    };
+    lose(Some(demoted()));
+    assert!(!gone.current() && gone.terminal());
+    assert!(absent(&f, &original, &original.participant));
+    assert!(stays.current(), "nobody else loses audio");
+
+    // A second change, lost as well, computed from a projection that already
+    // holds the first. Neither loss forgets the other.
+    let mut second = roster(&f, &original, 3);
+    actor_member(&mut second, &original).role = "observer".into();
+    second
+        .members
+        .iter_mut()
+        .find(|m| m.member.participant_id == other)
+        .unwrap()
+        .state = "left".into();
+    lose(Some(second));
+    assert!(!gone.current() && !stays.current());
+    assert!(absent(&f, &original, &original.participant) && absent(&f, &original, &other));
+
+    // The change was saved, so the next roster is true. It gives a new
+    // appearance with the new role and never the old one back.
+    let mut next = demoted();
+    next.session.revision = 4;
+    next.session.topology_revision = 4;
+    f.store.publish_runtime_roster(next).unwrap();
+    assert!(!gone.current() && !stays.current());
+    assert!(present(&f, &original, &original.participant).current());
+    assert!(present(&f, &original, &other).current());
+}
+
+/// Somebody is removed during a call, added again, invited and accepts. Each
+/// of these rosters ends only what it withdrew: the person who stayed keeps
+/// one and the same appearance throughout. The old appearance of the person
+/// who comes back stays ended, and nothing of it is carried into the new one.
+#[test]
+fn a_readmission_ends_only_the_old_appearance_of_the_person_who_comes_back() {
+    let (f, original) = setup();
+    let other = other(&f, &original);
+    let stays = present(&f, &original, &original.participant);
+    let before = present(&f, &original, &other);
+    let publish = |revision, change: &dyn Fn(&mut crate::RuntimeRosterMember)| {
+        let mut next = roster(&f, &original, revision);
+        let member = next
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == other);
+        change(member.unwrap());
+        f.store.publish_runtime_roster(next).unwrap();
+    };
+    let kept = || {
+        let now = present(&f, &original, &original.participant);
+        stays.current() && now.current() && now.same(&stays)
+    };
+
+    publish(2, &|member| {
+        member.state = "removed".into();
+        member.member.active = false;
+    });
+    assert!(kept(), "a removal ends only the removed person");
+    assert!(!before.current() && before.terminal());
+    assert!(absent(&f, &original, &other));
+
+    // The same participant at the next membership epoch, not yet answering.
+    publish(3, &|member| {
+        member.state = "invited".into();
+        member.member.membership_epoch += 1;
+        member.accepted = None;
+    });
+    assert!(kept(), "an invitation withdraws nothing from the others");
+    assert!(!before.current() && absent(&f, &original, &other));
+
+    publish(4, &|member| member.member.membership_epoch += 1);
+    assert!(kept(), "an acceptance withdraws nothing from the others");
+    let again = present(&f, &original, &other);
+    assert!(again.current() && !again.same(&before));
+    assert!(!before.current() && before.terminal());
+}
+
+/// The same participant comes straight back under a new membership, and no
+/// roster in between ever showed the removal. The new membership still is a
+/// different appearance: the old one ends, and only that one.
+#[test]
+fn a_new_membership_without_a_removal_in_between_ends_the_old_appearance() {
+    for state in ["present", "invited"] {
+        let (f, original) = setup();
+        let other = other(&f, &original);
+        let stays = present(&f, &original, &original.participant);
+        let before = present(&f, &original, &other);
+        let mut next = roster(&f, &original, 2);
+        let member = next
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == other)
+            .unwrap();
+        member.member.membership_epoch += 1;
+        member.state = state.into();
+        f.store.publish_runtime_roster(next).unwrap();
+
+        assert!(!before.current() && before.terminal(), "{state}");
+        let kept = present(&f, &original, &original.participant);
+        assert!(stays.current() && kept.same(&stays), "{state}");
+        if state == "present" {
+            let again = present(&f, &original, &other);
+            assert!(again.current() && !again.same(&before));
+        } else {
+            assert!(absent(&f, &original, &other));
+        }
+    }
+}
+
+/// A handoff for the whole Conversation can leave the role in the Session as
+/// it was. Whoever loses only the Conversation role loses all the same.
+#[test]
+fn a_lost_change_of_only_the_conversation_role_ends_that_persons_grants() {
+    for projected in [true, false] {
+        let (f, original) = setup();
+        let other = other(&f, &original);
+        let gone = present(&f, &original, &original.participant);
+        let stays = present(&f, &original, &other);
+        let mut next = roster(&f, &original, 2);
+        let member = actor_member(&mut next, &original);
+        assert_ne!(member.member.role, "observer");
+        member.member.role = "observer".into();
+        f.store
+            .lose_runtime_roster(&original.session, Some(next), projected)
+            .unwrap();
+        assert!(!gone.current() && gone.terminal());
+        assert!(absent(&f, &original, &original.participant));
+        assert!(stays.current());
+    }
+}
+
+/// What was prepared under the old roster ends with it: the open sockets of
+/// the person who lost, and every command, wait and move for the old group.
+#[test]
+fn a_lost_change_ends_the_sockets_and_work_prepared_under_the_old_roster() {
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let index = &owner.memberships;
+    let people = f
+        .store
+        .membership_snapshot(&f.user, &original.conversation)
+        .unwrap()
+        .participants;
+    for member in &people {
+        index
+            .bind_socket(
+                &original.session,
+                &format!("socket-{}", member.participant_id),
+                member,
+                #[cfg(feature = "test-support")]
+                "subject",
+            )
+            .unwrap();
+    }
+    let actor = f.store.revalidate(&f.user).unwrap();
+    let control = |ending| {
+        index
+            .connection_control(
+                &actor,
+                crate::runtime_membership::ConnectionScope {
+                    tenant: &original.tenant,
+                    conversation: &original.conversation,
+                    session: &original.session,
+                    participant: &original.participant,
+                    epoch: original.epoch,
+                    subjects: std::slice::from_ref(&original.retained_owner),
+                    epochs: None,
+                },
+                ending,
+            )
+            .unwrap()
+    };
+    let (lifetime, settling) = index
+        .projection_lifetime(&original.session)
+        .unwrap()
+        .unwrap();
+    assert!(!settling);
+    let prepared = [
+        control(true),
+        control(false),
+        index.permit_status(&actor, &original).unwrap().unwrap(),
+        lifetime,
+    ];
+    assert!(prepared.iter().all(Generation::current));
+    let mut next = roster(&f, &original, 2);
+    actor_member(&mut next, &original).state = "left".into();
+    f.store
+        .lose_runtime_roster(&original.session, Some(next), true)
+        .unwrap();
+    for (i, grant) in prepared.iter().enumerate() {
+        assert!(!grant.current(), "grant {i} outlived the roster");
+    }
+    for member in &people {
+        let socket = format!("socket-{}", member.participant_id);
+        assert_eq!(
+            index.unbind_socket(&socket).unwrap().is_some(),
+            member.participant_id != original.participant,
+        );
+    }
+}
+
+/// Nobody can say if the change was saved. It counts as saved for taking a
+/// right away. A later projection of the old role does not give it back.
+#[test]
+fn an_unclear_change_takes_the_role_for_good_and_gives_none() {
+    let (f, original) = setup();
+    let other = other(&f, &original);
+    let gone = present(&f, &original, &original.participant);
+    let stays = present(&f, &original, &other);
+    let mut next = roster(&f, &original, 2);
+    actor_member(&mut next, &original).role = "observer".into();
+    f.store
+        .lose_runtime_roster(&original.session, Some(next), false)
+        .unwrap();
+    assert!(!gone.current() && stays.current());
+    f.store
+        .publish_runtime_roster(roster(&f, &original, 3))
+        .unwrap();
+    assert!(!present(&f, &original, &original.participant).current());
+    assert!(stays.current());
+}
+
+/// Narrowed media and a lost end concern everybody, and so does a change
+/// that nobody can compare.
+#[test]
+fn a_lost_narrowing_end_or_unknown_roster_ends_everybody() {
+    type Change = fn(&mut crate::RuntimeRoster);
+    let changes: [Option<Change>; 3] = [
+        Some(|next| next.session.media.clear()),
+        Some(|next| next.session.state = "ended".into()),
+        None,
+    ];
+    for change in changes {
+        let (f, original) = setup();
+        let people = [original.participant.clone(), other(&f, &original)];
+        let grants = people.each_ref().map(|who| present(&f, &original, who));
+        let next = change.map(|change| {
+            let mut next = roster(&f, &original, 2);
+            change(&mut next);
+            next
+        });
+        f.store
+            .lose_runtime_roster(&original.session, next, true)
+            .unwrap();
+        assert!(grants.iter().all(|grant| !grant.current()));
+    }
+}
+
+/// Somebody accepts and the roster naming them is lost. They are not in the
+/// call here, so an assistant that speaks to the group does not reach them.
+/// Once a roster names them, the group the assistant spoke to has ended.
+#[test]
+fn a_lost_join_gives_no_presence_and_keeps_the_group() {
+    let (f, original) = setup();
+    let joiner = other(&f, &original);
+    let mut before = roster(&f, &original, 2);
+    let state = |next: &mut crate::RuntimeRoster, state: &str| {
+        let member = next
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == joiner)
+            .unwrap();
+        member.state = state.into();
+    };
+    state(&mut before, "invited");
+    f.store.publish_runtime_roster(before).unwrap();
+    let speaking = present(&f, &original, &original.participant);
+    let group = f.store.assistant_group(&original.session).unwrap();
+    f.store.lose_next_runtime_roster_for_test();
+    assert!(f
+        .store
+        .publish_runtime_roster(roster(&f, &original, 3))
+        .is_err());
+    for saved in [true, false] {
+        f.store
+            .lose_runtime_roster(&original.session, Some(roster(&f, &original, 3)), saved)
+            .unwrap();
+        assert!(absent(&f, &original, &joiner));
+        assert!(speaking.current() && group.current());
+    }
+    f.store
+        .publish_runtime_roster(roster(&f, &original, 4))
+        .unwrap();
+    assert!(!absent(&f, &original, &joiner));
+    assert!(speaking.current() && !group.current());
+}
+
+/// A person who got in after the change was computed is not in it. An
+/// assistant that spoke to somebody who is lost has to start again.
+#[test]
+fn a_person_the_lost_roster_does_not_know_loses_too() {
+    let (f, original) = setup();
+    let late = other(&f, &original);
+    let grant = present(&f, &original, &late);
+    let stays = present(&f, &original, &original.participant);
+    let group = f.store.assistant_group(&original.session).unwrap();
+    let mut next = roster(&f, &original, 2);
+    next.members.retain(|m| m.member.participant_id != late);
+    f.store
+        .lose_runtime_roster(&original.session, Some(next), true)
+        .unwrap();
+    assert!(!grant.current() && absent(&f, &original, &late));
+    assert!(stays.current() && !group.current());
+}
+
+/// A writer still holds everybody suspended while a change is lost. Its
+/// release wakes the others, never the person who lost.
+#[test]
+fn a_lost_person_stays_silent_when_a_held_writer_releases() {
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let other = other(&f, &original);
+    let gone = present(&f, &original, &original.participant);
+    let stays = present(&f, &original, &other);
+    let mut held = Default::default();
+    owner
+        .memberships
+        .suspend(
+            &[crate::media_authorization::established::Key::new(
+                "conversation",
+                &original.conversation,
+                None,
+            )]
+            .into(),
+            &mut held,
+        )
+        .unwrap();
+    assert!(!gone.current() && !stays.current());
+    let demoted = |revision| {
+        let mut next = roster(&f, &original, revision);
+        actor_member(&mut next, &original).role = "observer".into();
+        next
+    };
+    f.store
+        .lose_runtime_roster(&original.session, Some(demoted(2)), true)
+        .unwrap();
+    owner
+        .memberships
+        .settle(&f.store.connection().unwrap(), held, true);
+    assert!(!gone.current() && gone.terminal() && !stays.terminal());
+    f.store.publish_runtime_roster(demoted(3)).unwrap();
+    assert!(!gone.current() && stays.current());
+}
+
 #[test]
 fn a_role_change_wakes_only_the_frozen_membership_generation() {
     use std::{
@@ -602,18 +1187,32 @@ fn resident_close_status_uses_the_same_pinned_roster_on_both_routes_without_sql(
             earlier_expiry,
         )
         .unwrap();
-    f.identity_fixture_writer(&f.identity)
-        .execute(
-            "INSERT INTO credential_signing_keys(credential_id,key_id) VALUES(?1,'key')",
-            [&earlier.id],
+    // Bind the second credential to the original key via the installed
+    // provisioning owner. A SQL row alone cannot grant a resident proof.
+    let signing = f
+        .store
+        .resolve_peer_signing_key(&f.user, &original.tenant, "key", "EdDSA")
+        .unwrap();
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::SigningKey {
+                operation_id: "bind-earlier".into(),
+                identity_id: f.identity.clone(),
+                credential_id: earlier.id.clone(),
+                device_id: signing.device_id,
+                key_id: "key".into(),
+                algorithm: signing.algorithm,
+                public_key: URL_SAFE_NO_PAD.encode(signing.public_key),
+                not_before: signing.not_before,
+                expires_at: signing.expires_at,
+                expected_revision: Some(0),
+            },
         )
         .unwrap();
-    // This fixture reserves principal two for the caller.
-    let first = f.store.create_identity("initial").unwrap().id;
-    let _writer = crate::artifacts::bind_test_writer(
-        &f.store,
-        &[&first, &f.identity, &original.retained_owner],
-    );
+    f.store
+        .resolve_peer_signing_key(&earlier.id, &original.tenant, "key", "EdDSA")
+        .unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store
         .publish_runtime_roster(roster(&f, &original, 1))
@@ -666,6 +1265,7 @@ fn resident_close_status_uses_the_same_pinned_roster_on_both_routes_without_sql(
         problem: None,
         effects: Vec::new(),
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
     };
     let claim = PeerOperationClaim {
@@ -761,9 +1361,14 @@ fn resident_close_status_uses_the_same_pinned_roster_on_both_routes_without_sql(
 #[test]
 fn signed_close_releases_the_only_writer_before_join_and_honors_revocation() {
     let (f, original) = setup();
-    f.store
-        .record_identity_durable_keys(&original.retained_owner, 1, 3)
+    let peer_keys = f
+        .store
+        .identity_durable_keys(&original.retained_owner)
+        .unwrap()
+        .keys
         .unwrap();
+    assert_eq!(peer_keys.0, original.durable_keys.0);
+    assert_ne!(peer_keys.1, original.durable_keys.1);
     let media: Arc<dyn crate::RuntimeSessionMedia> =
         Arc::new(Observed(roster(&f, &original, 1).session, None));
     f.store
@@ -817,4 +1422,110 @@ fn signed_close_releases_the_only_writer_before_join_and_honors_revocation() {
         .is_err());
     f.store.revoke(&admin, &f.user).unwrap();
     assert!(!admission.current() && !envelope.current() && !proof.current());
+}
+
+/// Conversation-scoped handoff seals a receive-only role, then publishes the
+/// exact movement roster before the committing writer releases its ticket.
+#[test]
+fn published_observer_survives_its_own_role_writer_but_not_a_withdrawal() {
+    handoff_publication(false, true, true);
+}
+
+#[test]
+fn unconfirmed_or_unclean_movement_cannot_resume_a_physical_role() {
+    handoff_publication(false, false, true);
+    handoff_publication(false, true, false);
+}
+
+#[test]
+fn confirmed_leave_does_not_reopen_the_outgoing_observer() {
+    handoff_publication(true, true, true);
+}
+
+fn handoff_publication(leave: bool, confirmed: bool, clean: bool) {
+    use crate::media_authorization::established::Key;
+    use crate::runtime_membership::{adapters, Suspended};
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let stale = roster(&f, &original, 1);
+    let mut next = roster(&f, &original, 2);
+    let old = &original.participant;
+    let sid = &original.session;
+    let other = next
+        .members
+        .iter()
+        .find(|m| m.member.participant_id != *old)
+        .unwrap()
+        .member
+        .clone();
+    let participant = actor_member(&mut next, &original);
+    participant.role = "observer".into();
+    if leave {
+        participant.state = "left".into();
+        participant.accepted = None;
+    }
+    let handoff = crate::ConfirmedHandoff {
+        retirements: Vec::new(),
+        conversation_revision: Some(next.conversation_revision + 1),
+        incoming: other.participant_id.clone(),
+        epoch: other.membership_epoch,
+        role: other.role.clone(),
+        outgoing: old.clone(),
+        prior_epoch: original.epoch,
+        leave,
+    };
+    let changes = [
+        Key::new("conversation-view", &original.conversation, None),
+        Key::new("participant", old, None),
+        Key::new("participant", &other.participant_id, None),
+    ]
+    .into();
+    change(&f, &original, |held| {
+        let c = f.store.connection_with_authority(held).unwrap();
+        let read = || adapters::granted(&c, sid, old, original.epoch);
+        let (_, before) = read().unwrap();
+        let observer = before.given("observer");
+        let mut ticket = Suspended::new();
+        owner.memberships.suspend(&changes, &mut ticket).unwrap();
+        assert_eq!(read().err().unwrap().code, "authority-busy");
+        let movement = ticket.get(sid).unwrap();
+        movement.committed_roles(&next.session, &handoff).unwrap();
+        assert!(movement.confirm_roles().is_err());
+        assert_eq!(
+            f.store.publish_runtime_roster(stale).unwrap_err().code,
+            "forbidden"
+        );
+        assert!(!before.current() && !observer.current());
+        f.store.publish_runtime_roster(next).unwrap();
+        assert!(!before.current() && !observer.current());
+        assert_eq!(read().err().unwrap().code, "authority-busy");
+        if confirmed {
+            movement.confirm_roles().unwrap();
+        }
+        assert!(!observer.current());
+        owner.memberships.settle(&c, ticket, clean);
+        if !confirmed || !clean || leave {
+            assert!(!before.current() && !observer.current());
+            assert!(read().is_err());
+            return;
+        }
+        let (member, current) = read().expect("confirmed movement roster must remain available");
+        assert_eq!(member.role, "observer");
+        assert!(observer.current() && observer.same(&current));
+        assert!(!before.current());
+        let mut withdrawal = Suspended::new();
+        owner
+            .memberships
+            .suspend(&changes, &mut withdrawal)
+            .unwrap();
+        assert!(!observer.current());
+        owner.memberships.settle(&c, withdrawal, true);
+        assert!(!observer.current());
+        assert_eq!(read().err().unwrap().code, "authority-busy");
+        // Without an owner to publish the next roster the loss is final.
+        f.store
+            .refuse_awaited_rosters(&original.conversation, None)
+            .unwrap();
+        assert_eq!(read().err().unwrap().code, "forbidden");
+    });
 }

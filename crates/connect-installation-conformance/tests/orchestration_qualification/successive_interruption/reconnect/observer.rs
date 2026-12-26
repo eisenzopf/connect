@@ -64,7 +64,10 @@ pub(in super::super) async fn exercise(
     let pid = data["from"].as_str().unwrap();
     let db =
         Connection::open_with_flags(&config.database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let runtime = server.store.runtime_epoch();
+    assert_ne!(
+        server.store.runtime_epoch(),
+        data["prior_runtime"].as_str().unwrap()
+    );
     let retained = serde_json::from_value(data["retained_client"].clone()).unwrap();
     let outgoing: CanonicalClientConfig =
         serde_json::from_value(read_when_ready(root, "candidate-request").await["client"].clone())
@@ -79,7 +82,7 @@ pub(in super::super) async fn exercise(
         "retained",
         Direction::Sendrecv,
         &db,
-        runtime,
+        data,
     )
     .await;
     let b = open(
@@ -89,7 +92,7 @@ pub(in super::super) async fn exercise(
         "candidate",
         Direction::Sendrecv,
         &db,
-        runtime,
+        data,
     )
     .await;
     let d = open(
@@ -99,7 +102,7 @@ pub(in super::super) async fn exercise(
         "successor",
         Direction::Sendrecv,
         &db,
-        runtime,
+        data,
     )
     .await;
     let mut subscriptions = vec![
@@ -197,7 +200,7 @@ pub(in super::super) async fn exercise(
         &active_id,
         Direction::Sendrecv,
         &db,
-        runtime,
+        data,
         "rejoin",
     )
     .await
@@ -212,7 +215,7 @@ pub(in super::super) async fn exercise(
                 &active_id,
                 Direction::Recvonly,
                 &db,
-                runtime,
+                data,
                 "listen",
             )
             .await

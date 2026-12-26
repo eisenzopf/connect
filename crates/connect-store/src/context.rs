@@ -1,11 +1,13 @@
-use crate::{Actor, Store};
+use crate::{transitions::private_execution::receipts, Actor, Store};
 use connect_protocol::{ContextDelivery, ContextItem, ContextView, Error, Result};
 use rusqlite::{params, Connection};
 
 mod delivery;
 mod installed;
+mod ranks;
 mod session;
 pub(crate) use installed::task_rank;
+pub(crate) use ranks::Ranks;
 
 const MAX_CONTEXT_BYTES: usize = 32 * 1024;
 
@@ -34,7 +36,28 @@ fn can_export(kind: &str, id: &str, cid: &str, identity: &str, exact: bool) -> S
 // read the historical source; sharing a logical AI identity alone is insufficient.
 fn private_export_refusal(kind: &str, id: &str, cid: &str, purpose: &str) -> String {
     let allowed = can_export(kind, id, cid, "json_extract(receiver.value,'$[0]')", true);
-    format!("({purpose} IS NULL OR NOT EXISTS(SELECT 1 FROM issued_native_consultation_legs target JOIN private_execution_operations target_operation ON target_operation.record_id=target.operation_record_id WHERE target.operation_record_id={purpose} AND target_operation.conversation_id={cid} AND json_array_length(target.audience_json)=2 AND ((target_operation.state IN ('accepted','preparing','ready','committing') AND connect_topology_at_v1(target_operation.record_id) IS NULL) OR (connect_topology_at_v1(target_operation.record_id) IS NOT NULL AND EXISTS(SELECT 1 FROM confirmed_private_lifetimes life WHERE life.operation_record_id=target.operation_record_id AND life.restored_at IS NULL))) AND NOT EXISTS(SELECT 1 FROM json_each(target.audience_json) receiver WHERE NOT {allowed})))")
+    format!("({purpose} IS NULL OR json_array_length({purpose})!=2 OR EXISTS(SELECT 1 FROM json_each({purpose}) receiver WHERE NOT {allowed}))")
+}
+
+type Listener = (String, String, u64);
+
+fn private_pair(c: &Connection, cid: &str, record: &str) -> Result<Vec<Listener>> {
+    let raw: String = if crate::messages::journal::index(c).is_some() {
+        crate::transitions::private_execution::links::listeners(c, cid, record)?
+    } else {
+        c.query_row("SELECT l.audience_json FROM issued_native_consultation_legs l
+            JOIN private_execution_operations o ON o.record_id=l.operation_record_id
+            WHERE l.operation_record_id=?1 AND o.conversation_id=?2 AND
+            ((o.state IN ('accepted','preparing','ready','committing') AND connect_topology_at_v1(o.record_id) IS NULL)
+            OR (connect_topology_at_v1(o.record_id) IS NOT NULL AND EXISTS(SELECT 1 FROM confirmed_private_lifetimes t
+                WHERE t.operation_record_id=o.record_id AND t.restored_at IS NULL)))",params![record,cid],|r|r.get(0))
+            .map_err(|_|Error::forbidden())?
+    };
+    let pair: Vec<Listener> = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
+    if pair.len() != 2 || pair[0].0 == pair[1].0 || pair[0].1 == pair[1].1 {
+        return Err(Error::forbidden());
+    }
+    Ok(pair)
 }
 
 pub(crate) fn authorize_export_event(
@@ -73,9 +96,21 @@ pub(crate) fn authorize_private_export_events(
     if sequences.is_empty() {
         return Ok(());
     }
+    let pair = private_record
+        .map(|id| private_pair(c, cid, id))
+        .transpose()?;
     let ordinary;
     let sequences = if crate::messages::journal::index(c).is_some() {
-        ordinary = installed::authorize(c, actor, peer, delegate, cid, sequences, private_record)?;
+        ordinary = installed::authorize(
+            c,
+            actor,
+            peer,
+            delegate,
+            cid,
+            sequences,
+            private_record,
+            pair.as_deref(),
+        )?;
         if ordinary.is_empty() {
             return Ok(());
         }
@@ -84,8 +119,13 @@ pub(crate) fn authorize_private_export_events(
         sequences
     };
     let selected = serde_json::to_string(sequences).map_err(|_| Error::storage())?;
+    let pair = pair
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| Error::storage())?;
     let private_floor = private_export_refusal("s.kind", "s.id", "s.conversation_id", "?2");
-    let wrong:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM journal_sources s LEFT JOIN private_content_sources p ON p.kind=s.kind AND p.source_id=s.id AND p.conversation_id=s.conversation_id WHERE s.sequence IN (SELECT value FROM json_each(?1)) AND (?2 IS NOT NULL OR p.kind IS NOT NULL) AND {private_floor})"),params![selected,private_record],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let wrong:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM journal_sources s LEFT JOIN private_content_sources p ON p.kind=s.kind AND p.source_id=s.id AND p.conversation_id=s.conversation_id WHERE s.sequence IN (SELECT value FROM json_each(?1)) AND (?2 IS NOT NULL OR p.kind IS NOT NULL) AND {private_floor})"),params![selected,pair],|r|r.get(0)).map_err(|_|Error::storage())?;
     if wrong {
         return Err(Error::forbidden());
     }
@@ -192,12 +232,6 @@ pub(crate) fn view_for_private_scope_at(
     through: Option<u64>,
     private_record: Option<&str>,
 ) -> Result<ContextView> {
-    let audience: Option<Vec<(String,String,u64)>> = private_record.map(|record| {
-        let raw: String = c.query_row("SELECT audience_json FROM issued_native_consultation_legs WHERE operation_record_id=?1",[record],|r|r.get(0)).map_err(|_|Error::forbidden())?;
-        let members: Vec<(String,String,u64)> = serde_json::from_str(&raw).map_err(|_|Error::storage())?;
-        if members.len()!=2 {return Err(Error::forbidden());}
-        Ok(members)
-    }).transpose()?;
     view_for_audience_scope_at(
         store,
         c,
@@ -208,7 +242,7 @@ pub(crate) fn view_for_private_scope_at(
         delegate,
         through,
         private_record,
-        audience.as_deref(),
+        None,
     )
 }
 
@@ -224,6 +258,69 @@ pub(crate) fn view_for_audience_scope_at(
     private_record: Option<&str>,
     audience: Option<&[(String, String, u64)]>,
 ) -> Result<ContextView> {
+    let pair = private_record
+        .map(|id| private_pair(c, conversation_id, id))
+        .transpose()?;
+    if let (Some(current), Some(supplied)) = (pair.as_deref(), audience) {
+        if current != supplied {
+            return Err(Error::forbidden());
+        }
+    }
+    let audience = pair.as_deref().or(audience);
+    let own = recipient.is_none() && delegate.is_none() && audience.is_none();
+    current_view(
+        store,
+        c,
+        actor,
+        conversation_id,
+        limit,
+        recipient,
+        delegate,
+        through,
+        private_record,
+        audience,
+        own,
+    )
+}
+
+/// The memory one task may read. Its worker keeps their own identity here,
+/// but no private consultation is exported into a task.
+pub(crate) fn task_view(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    conversation_id: &str,
+    limit: u32,
+) -> Result<ContextView> {
+    current_view(
+        store,
+        c,
+        actor,
+        conversation_id,
+        limit,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+}
+
+/// `own` is a member reading their own context, with no recipient or task.
+fn current_view(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    conversation_id: &str,
+    limit: u32,
+    recipient: Option<&str>,
+    delegate: Option<&Actor>,
+    through: Option<u64>,
+    private_record: Option<&str>,
+    audience: Option<&[(String, String, u64)]>,
+    own: bool,
+) -> Result<ContextView> {
     if crate::messages::journal::index(c).is_some() {
         return installed::view(
             store,
@@ -236,6 +333,7 @@ pub(crate) fn view_for_audience_scope_at(
             through,
             private_record,
             audience,
+            own,
         );
     }
     ordinary_view(
@@ -249,6 +347,7 @@ pub(crate) fn view_for_audience_scope_at(
         through,
         private_record,
         audience,
+        own,
     )
 }
 
@@ -263,6 +362,7 @@ fn ordinary_view(
     through: Option<u64>,
     private_record: Option<&str>,
     audience: Option<&[(String, String, u64)]>,
+    own: bool,
 ) -> Result<ContextView> {
     crate::audience::member(c, &actor.identity_id, conversation_id, true)?;
     if delegate.is_some_and(|a| !a.permits("context_view")) {
@@ -322,7 +422,7 @@ fn ordinary_view(
                 recipient,
                 recipient_scope,
                 through,
-                private_record,
+                private_record.and(audience_json.as_deref()),
                 audience_json
             ],
             |r| r.get(0),
@@ -339,7 +439,7 @@ fn ordinary_view(
                 recipient,
                 recipient_scope,
                 through,
-                private_record,
+                private_record.and(audience_json.as_deref()),
                 audience_json
             ],
             |r| r.get(0),
@@ -356,7 +456,7 @@ fn ordinary_view(
                 recipient,
                 recipient_scope,
                 through,
-                private_record,
+                private_record.and(audience_json.as_deref()),
                 audience_json
             ],
             |r| {
@@ -468,14 +568,19 @@ fn ordinary_view(
             next: None,
         }
     } else {
-        deliveries(c, actor, conversation_id, None, 100)?
+        deliveries(c, actor, conversation_id, None, 100, own)?
     };
     let delivery_count: u64 = if recipient.is_some() {
         0
     } else {
         let current =
             crate::messages::journal::providers::contexts(c, actor, conversation_id, 0, 0)?.0;
-        current+crate::assistant_lifecycle::contexts(c,actor,conversation_id,0,0)?.0+c.query_row::<u64,_,_>("SELECT COUNT(*) FROM context_deliveries d JOIN content_audiences a ON a.kind='context_delivery' AND a.id=d.id JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 WHERE d.conversation_id=?1 AND p.identity_id=?2 AND (d.owner_id=?2 OR EXISTS(SELECT 1 FROM json_each(?3) WHERE value IN(d.owner_id,'*')))",params![conversation_id,actor.identity_id,recipients],|r|r.get(0)).map_err(|_|Error::storage())?
+        let private = if own {
+            receipts::contexts(c, actor, conversation_id, 0, 0)?.0
+        } else {
+            0
+        };
+        private+current+crate::assistant_lifecycle::contexts(c,actor,conversation_id,0,0)?.0+c.query_row::<u64,_,_>("SELECT COUNT(*) FROM context_deliveries d JOIN content_audiences a ON a.kind='context_delivery' AND a.id=d.id JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 WHERE d.conversation_id=?1 AND p.identity_id=?2 AND (d.owner_id=?2 OR EXISTS(SELECT 1 FROM json_each(?3) WHERE value IN(d.owner_id,'*')))",params![conversation_id,actor.identity_id,recipients],|r|r.get(0)).map_err(|_|Error::storage())?
     };
     Ok(ContextView {
         conversation_id: conversation_id.into(),
@@ -775,16 +880,40 @@ impl Store {
     }
 }
 
-/// Page by immutable insertion order, newest first. Cursor binds identity and conversation.
+/// Page by immutable insertion order, newest first. Cursor binds identity and
+/// conversation. A private receipt lies directly after the ranked receipts
+/// that its journal entry follows. It takes no rank, so nobody else's page or
+/// cursor changes, and a cursor at one names the receipt itself. `own` is a
+/// member reading their own receipts; a task never lists private ones.
 pub(crate) fn deliveries(
     c: &Connection,
     actor: &Actor,
     cid: &str,
     before: Option<&str>,
     limit: u32,
+    own: bool,
 ) -> Result<connect_protocol::ContextDeliveryPage> {
     let resource = format!("context-deliveries:{cid}");
-    let boundary = crate::cursor::decode(c, &actor.identity_id, &resource, before)?;
+    let private_resource = format!("private-context-deliveries:{cid}");
+    let ranked = crate::cursor::decode(c, &actor.identity_id, &resource, before);
+    let (boundary, private_before) = match ranked {
+        Ok(rank) if own && before.is_some() => (
+            rank,
+            receipts::number_after(c, crate::assistant_lifecycle::ranked_entry(c, rank)?)?,
+        ),
+        Ok(rank) => (rank, i64::MAX),
+        Err(invalid) if own => {
+            let Ok(number) =
+                crate::cursor::decode(c, &actor.identity_id, &private_resource, before)
+            else {
+                return Err(invalid);
+            };
+            let entry = receipts::sequence(c, number)?.ok_or(invalid)?;
+            let older = crate::assistant_lifecycle::ranked_before(c, entry)?;
+            (older.checked_add(1).ok_or_else(Error::storage)?, number)
+        }
+        Err(invalid) => return Err(invalid),
+    };
     let (_, boundary, assistants) =
         crate::assistant_lifecycle::contexts(c, actor, cid, boundary, limit + 1)?;
     let (_, boundary, dispatches) =
@@ -823,6 +952,18 @@ pub(crate) fn deliveries(
         .map_err(|_| Error::storage())?;
     crate::messages::journal::providers::merge_contexts(c, &mut rows, dispatches)?;
     crate::assistant_lifecycle::merge(c, &mut rows, assistants)?;
+    // A ranked receipt sorts before any private one that directly follows it.
+    let mut rows: Vec<((i64, i64), ContextDelivery)> = rows
+        .into_iter()
+        .map(|(rank, receipt)| ((rank, 0), receipt))
+        .collect();
+    if own {
+        for entry in receipts::contexts(c, actor, cid, private_before, limit + 1)?.1 {
+            let older = crate::assistant_lifecycle::ranked_before(c, entry.sequence)?;
+            rows.push(((older, entry.number), entry.receipt));
+        }
+        rows.sort_by_key(|row| std::cmp::Reverse(row.0));
+    }
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     for (_, receipt) in &mut rows {
@@ -835,7 +976,14 @@ pub(crate) fn deliveries(
 
     let next = if more {
         rows.last()
-            .map(|(seq, _)| crate::cursor::encode(c, &actor.identity_id, &resource, *seq))
+            .map(|((rank, number), _)| {
+                let (resource, position) = if *number == 0 {
+                    (&resource, *rank)
+                } else {
+                    (&private_resource, *number)
+                };
+                crate::cursor::encode(c, &actor.identity_id, resource, position)
+            })
             .transpose()?
     } else {
         None

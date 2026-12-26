@@ -69,7 +69,7 @@ impl Policy {
                     route
                         .native
                         .as_ref()
-                        .is_some_and(|captured| captured.ptr_eq(&Arc::downgrade(entry)))
+                        .is_some_and(|captured| captured.is(entry))
                         && route.lease.epoch.current()
                 })
             };
@@ -77,6 +77,9 @@ impl Policy {
         }))
     }
 
+    /// Some means the exact installed SIP edge was handled, even when
+    /// the successor lost receive permission and keeps no route. None
+    /// leaves the ordinary native lookup and all its refusals intact.
     pub(in crate::canonical_media) fn stage_sip_credential_routes(
         &self,
         core: &Orchestrator,
@@ -88,19 +91,19 @@ impl Policy {
         peer_id: &ConnectionId,
         target: &ConnectionId,
         source: &ConnectionId,
-    ) -> connect_protocol::Result<Vec<StagedSipRoute>> {
+    ) -> connect_protocol::Result<Option<Vec<StagedSipRoute>>> {
         if !rotation.previous.has_ordinary_established_rtp() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let leg = match self.initial_target(peer_id).map_err(packet_prepare_error)? {
             Some(leg) if leg.uses_installed_rtp() => CutLeg::Initial(leg),
-            Some(_) => return Ok(Vec::new()),
+            Some(_) => return Ok(None),
             None => match self
                 .telephone_target(peer_id)
                 .map_err(packet_prepare_error)?
             {
                 Some(leg) if leg.uses_installed_rtp() => CutLeg::Established(leg),
-                _ => return Ok(Vec::new()),
+                _ => return Ok(None),
             },
         };
         let (routes, origin, principal) = match &leg {
@@ -119,11 +122,14 @@ impl Policy {
             ),
         };
         if routes.private_audio_is_retired() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let edges = core
             .try_selected_rtp_pair(session, target, source)
             .map_err(crate::canonical_runtime::participant_observation_error)?;
+        if edges.is_empty() {
+            return Ok(None);
+        }
         let mut staged = Vec::new();
         for edge in edges {
             let old = Requested::pair(&rotation.previous, &edge);
@@ -185,6 +191,6 @@ impl Policy {
                     .map_err(packet_prepare_error)?,
             );
         }
-        Ok(staged)
+        Ok(Some(staged))
     }
 }

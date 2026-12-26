@@ -77,6 +77,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Person> {
 struct State {
     installation: String,
     people: HashMap<String, Arc<Person>>,
+    // Only these principals could have a credential before activation.
+    // Journal-created identities never acquire a legacy SQL parent.
+    bootstrap: std::collections::HashSet<String>,
     aliases: HashMap<String, String>,
     tenants: HashMap<String, i64>,
     tenant_names: HashMap<i64, String>,
@@ -134,6 +137,22 @@ impl State {
 #[derive(Default)]
 pub(crate) struct Directory(RwLock<State>);
 impl Directory {
+    #[cfg(test)]
+    pub(crate) fn person_for_test(&self, alias: &str) -> Person {
+        let state = self.0.read().unwrap();
+        let mut found = state.people.values().filter(|p| p.alias == alias);
+        let person = Person::clone(found.next().unwrap());
+        assert!(found.next().is_none());
+        person
+    }
+    /// Only the person's own state. Memberships and credentials stay as they
+    /// are, which no provisioning command leaves behind.
+    #[cfg(test)]
+    pub(crate) fn revoke_person_for_test(&self, id: &str) {
+        let mut state = self.0.write().unwrap();
+        Arc::make_mut(state.people.get_mut(id).unwrap()).revoked = true;
+    }
+
     pub(crate) fn bootstrap(&self, c: &Connection) -> Result<()> {
         let mut state = self.0.write().map_err(err)?;
         state.installation = c
@@ -163,6 +182,7 @@ impl Directory {
         let mut q=c.prepare("SELECT id,alias,capabilities,tenant_id,kind,display_name,revoked,revision,durable_tenant_k,durable_principal_k FROM main.identities").map_err(err)?;
         for p in q.query_map([], row).map_err(err)? {
             let person = p.map_err(err)?;
+            state.bootstrap.insert(person.id.clone());
             if let Some((t, k)) = person.keys {
                 if state.tenants.get(&person.tenant_id) != Some(&t)
                     || state.principals.get(&k) != Some(&(t, person.id.clone()))
@@ -183,6 +203,9 @@ impl Directory {
             }
         }
         Ok(())
+    }
+    pub(crate) fn has_bootstrap_identity(&self, id: &str) -> Result<bool> {
+        Ok(self.0.read().map_err(err)?.bootstrap.contains(id))
     }
     pub(crate) fn tenant_address(&self, name: &str) -> Result<i64> {
         self.0
@@ -207,6 +230,17 @@ impl Directory {
         result.sort_unstable_by(|a, b| (&a.tenant_id, &a.id).cmp(&(&b.tenant_id, &b.id)));
         Ok(result)
     }
+    /// Whether this identity was ever installed, in `tenant` when given. A
+    /// withdrawn identity still owns the history it produced.
+    pub(crate) fn contains(&self, id: &str, tenant: Option<&str>) -> Result<bool> {
+        Ok(self
+            .0
+            .read()
+            .map_err(err)?
+            .people
+            .get(id)
+            .is_some_and(|p| tenant.is_none_or(|tenant| p.tenant_id == tenant)))
+    }
     pub(crate) fn get(&self, id: &str) -> Result<Person> {
         let state = self.0.read().map_err(err)?;
         state
@@ -215,14 +249,21 @@ impl Directory {
             .map(|p| p.as_ref().clone())
             .ok_or_else(Error::forbidden)
     }
-    pub(crate) fn resolve(&self, alias: &str) -> Result<Person> {
+    /// Read both principals under one guard. A withdrawn or out-of-tenant
+    /// alias is indistinguishable from an unknown one.
+    pub(crate) fn resolve(&self, issuer: &str, alias: &str) -> Result<Identity> {
         let state = self.0.read().map_err(err)?;
-        let id = state.aliases.get(alias).ok_or_else(Error::forbidden)?;
-        state
+        let owner = state
             .people
-            .get(id)
-            .map(|p| p.as_ref().clone())
-            .ok_or_else(Error::storage)
+            .get(issuer)
+            .filter(|p| !p.revoked)
+            .ok_or_else(Error::forbidden)?;
+        let id = state.aliases.get(alias).ok_or_else(Error::forbidden)?;
+        let target = state.people.get(id).ok_or_else(Error::storage)?;
+        if target.revoked || target.tenant_id != owner.tenant_id {
+            return Err(Error::forbidden());
+        }
+        Ok(target.as_ref().clone().identity())
     }
     // The caller serializes key and alias proposals with resources.writer
     // from this check through the post-commit install, or holds activation.
@@ -339,6 +380,9 @@ impl crate::Store {
         }
         let _activation = owner.session_activation.lock().map_err(err)?;
         owner.check_physical(&self.path)?;
+        // Order the handoff ahead of the initial snapshot, even when an
+        // installation has already loaded its identities for another handle.
+        writer.seal_identity_setup().map_err(err)?;
         if owner.identities.get().is_some() {
             return Ok(());
         }

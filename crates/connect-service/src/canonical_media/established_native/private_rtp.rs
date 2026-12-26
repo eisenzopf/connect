@@ -5,7 +5,9 @@ use connect_store::{NativeConsultationRead, NativePrivateConsultationSeal, Nativ
 use rvoip_core::staged_streams::{audience::AudioAudiencePlan, PrivateAudioPublication};
 
 mod credential_refresh;
+mod movement;
 mod registry;
+pub(in crate::canonical_media) use movement::PrivateMove;
 mod sip;
 
 type Pair = (ConnectionId, Option<ConnectionId>);
@@ -235,10 +237,10 @@ impl PrivateGroup {
 
 enum Stage {
     Start {
-        policy: Weak<Policy>,
+        policy: crate::back_reference::BackRef<Policy>,
     },
     Exit {
-        policy: Weak<Policy>,
+        policy: crate::back_reference::BackRef<Policy>,
         exit: Arc<Exit>,
     },
 }
@@ -308,7 +310,7 @@ impl Drop for Staged {
     }
 }
 
-struct Reselection {
+pub(in crate::canonical_media) struct Reselection {
     next: Staged,
     previous: Staged,
 }
@@ -507,7 +509,7 @@ impl Policy {
             let source = source
                 .map(|(entry, _)| ConnectionId::from_string(entry.origin.runtime_connection_id()));
             cut.routes.push(StagedRoute {
-                target: Arc::downgrade(&target),
+                target: Arc::downgrade(&target).into(),
                 source: source.clone(),
                 ports: ports.clone(),
                 route: route.clone(),
@@ -546,7 +548,7 @@ impl Policy {
             return Err(StreamControlError::Authority);
         }
         let stage = match &invocation.read {
-            AudienceRead::Consult(read, Some(seal)) => {
+            AudienceRead::Consult(read, seal) => {
                 self.stage_private_start(invocation, edges, read, seal)?
             }
             AudienceRead::Return(read) => {
@@ -558,7 +560,7 @@ impl Policy {
                     None => return Ok(None),
                 }
             }
-            AudienceRead::Consult(_, None) | AudienceRead::Handoff(_) => return Ok(None),
+            AudienceRead::Handoff(_) => return Ok(None),
         };
         Ok(Some(Box::new(stage)))
     }
@@ -682,7 +684,7 @@ impl Policy {
         Ok(Staged {
             group,
             stage: Stage::Start {
-                policy: Arc::downgrade(self),
+                policy: Arc::downgrade(self).into(),
             },
         })
     }
@@ -836,8 +838,7 @@ impl Policy {
         record: &str,
     ) -> connect_protocol::Result<()> {
         let groups = self.private_rtp.snapshot();
-        let Some(group) = groups.for_record(record).find(|group| group.selected())
-        else {
+        let Some(group) = groups.for_record(record).find(|group| group.selected()) else {
             return Ok(());
         };
         if group.successor || group.previous.get().is_some() {
@@ -890,6 +891,49 @@ impl Policy {
             *publication = routes;
         }
         Ok(())
+    }
+
+    /// This connection is entering or holds a private consultation. A
+    /// returned or cancelled one no longer counts.
+    pub(in crate::canonical_media) fn in_private_audio(&self, id: &ConnectionId) -> bool {
+        use registry::Registration;
+        self.private_rtp.snapshot().get(id).is_some_and(|groups| {
+            groups
+                .iter()
+                .any(|group| group.staged() && !group.restored())
+        })
+    }
+
+    /// Register a real private group that never reached its Core cut. Its
+    /// detached seal and empty routes cannot admit a packet.
+    #[cfg(feature = "test-support")]
+    pub(in crate::canonical_media) fn consult_for_test(
+        self: &Arc<Self>,
+        pair: [&Arc<Connection>; 2],
+    ) -> ControlResult<Box<dyn Any + Send>> {
+        let id = |c: &Connection| ConnectionId::from_string(c.origin.runtime_connection_id());
+        let staged = self.register_private_group(
+            PrivateGroup {
+                record: "private-for-test".into(),
+                primary: id(pair[0]),
+                members: pair.map(|c| (id(c), Member::new(c))).into(),
+                cut: Arc::new(CutVisibility {
+                    publication: PeerCutPublication::default(),
+                    staged: AtomicBool::new(true),
+                }),
+                restoration: Arc::new(ArcSwapOption::empty()),
+                routes: Published::new(BTreeMap::new()),
+                previous: std::sync::OnceLock::new(),
+                seal: Arc::new(NativePrivateConsultationSeal::detached_for_test(
+                    "private-for-test",
+                )),
+                successor: false,
+                alive: Arc::new(AtomicBool::new(true)),
+            },
+            None,
+            || true,
+        )?;
+        Ok(Box::new(staged))
     }
 
     pub(crate) fn published_private_replacement(&self, id: &ConnectionId) -> Option<bool> {
@@ -945,8 +989,7 @@ impl Policy {
                 != context.source_connection_id.as_deref()
             || Some(self.entry(&request.admitted)?.origin.connection_id())
                 != context.target_connection_id.as_deref()
-            || self.entry(&request.retained)?.origin.connection_id()
-                != context.retained_connection_id
+            || self.scene_connection_id(&request.retained)? != context.retained_connection_id
         {
             return Err(StreamControlError::Authority);
         }
@@ -983,7 +1026,7 @@ impl Policy {
         Ok(Staged {
             group,
             stage: Stage::Exit {
-                policy: Arc::downgrade(self),
+                policy: Arc::downgrade(self).into(),
                 exit,
             },
         })
@@ -1010,6 +1053,17 @@ impl Policy {
     }
 
     pub(in crate::canonical_media) fn remove_private_rtp_member(&self, id: &ConnectionId) {
+        self.remove_private_groups(id, |_| true);
+    }
+
+    /// Stop the private audio of a port whose consultation is ending, before
+    /// its connection is closed. A packet already being handled sees this too.
+    pub(crate) fn close_private_audio(&self, id: &ConnectionId) {
+        if let Some(groups) = self.private_rtp.snapshot().get(id) {
+            for member in groups.iter().filter_map(|group| group.members.get(id)) {
+                member.retired.store(true, Ordering::Release);
+            }
+        }
         self.remove_private_groups(id, |_| true);
     }
 

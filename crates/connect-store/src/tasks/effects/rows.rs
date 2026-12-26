@@ -203,13 +203,10 @@ pub(super) fn prepare(
     else {
         return Err(Error::forbidden());
     };
-    let installed = super::journal::installed(c);
-    let count: u64 = if let Some(index) = &installed {
-        index.count()?
-    } else {
-        c.query_row("SELECT COUNT(*) FROM task_effects", [], |r| r.get(0))
-            .map_err(|_| Error::storage())?
-    };
+    crate::authority_facts::require_session_writer(c)?;
+    let count = super::journal::installed(c)
+        .ok_or_else(Error::storage)?
+        .count()?;
     if count >= store.limits.operation_receipts {
         return Err(Error::new(
             "capacity-exceeded",
@@ -219,8 +216,8 @@ pub(super) fn prepare(
     let id = uuid::Uuid::new_v4().to_string();
     let intent = storage::digest(request)?;
     let wire = wire_request_id(request)?;
-    if installed.is_some() {
-        return Ok(StoredEffect {
+    {
+        Ok(StoredEffect {
             effect: TaskEffect {
                 id,
                 task_id: task_id.clone(),
@@ -239,42 +236,6 @@ pub(super) fn prepare(
             wait_for_reply: *wait_for_reply,
             result: None,
             job_ids: Vec::new(),
-        });
+        })
     }
-    c.execute("INSERT INTO task_effects(id,task_id,step_id,request_id,digest,operation_json,state,reply_to,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,'prepared',?7,?8,?8)",params![id,task_id,step_id,request_id,intent,storage::json(operation)?,reply_to,timestamp]).map_err(|_|Error::storage())?;
-    c.execute("INSERT INTO task_effect_authority(effect_id,credential_id,grant_id,wire_request_id,wait_for_reply) VALUES(?1,?2,?3,?4,?5)",params![id,actor.credential_id,grant,wire,wait_for_reply]).map_err(|_|Error::storage())?;
-    load(c, &id, task_id)
-}
-pub(super) fn save_result(c: &Connection, effect: &StoredEffect) -> Result<()> {
-    if super::journal::installed(c).is_some() {
-        return Ok(());
-    }
-    c.execute(
-        "UPDATE task_effects SET outcome_json=?1 WHERE id=?2",
-        params![
-            effect
-                .effect
-                .outcome
-                .as_ref()
-                .map(storage::json)
-                .transpose()?,
-            effect.effect.id
-        ],
-    )
-    .map_err(|_| Error::storage())?;
-    c.execute(
-        "UPDATE task_effect_authority SET result_json=?1,error_json=?2 WHERE effect_id=?3",
-        params![
-            effect.result.as_ref().map(storage::json).transpose()?,
-            effect
-                .effect
-                .error
-                .as_ref()
-                .map(storage::json)
-                .transpose()?,
-            effect.effect.id
-        ],
-    )
-    .map_err(|_| Error::storage())?;
-    Ok(())
 }

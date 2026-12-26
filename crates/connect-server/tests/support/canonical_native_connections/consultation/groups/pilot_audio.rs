@@ -2,14 +2,14 @@
 use super::*;
 use crate::canonical_native_connections::cleanup::pcmu_marker::decode_ulaw;
 use futures_util::FutureExt;
-use rvoip_uctp::substrate::{RtpDatagram, RtpMediaPayload, pack_rtp_datagram, unpack_rtp_datagram};
+use rvoip_uctp::substrate::{pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload};
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, resume_unwind};
+use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::time::Instant;
 
 #[path = "../../../native_pcmu_sequence.rs"]
 mod sequence;
-use sequence::{LIMIT, SAMPLES, calibrate, ordinal, payload};
+use sequence::{calibrate, ordinal, payload, LIMIT, SAMPLES};
 
 const NAMES: [&str; 3] = ["retained", "outgoing", "incoming"];
 
@@ -240,7 +240,9 @@ impl Capture {
                     && after_cut.is_some()
                     && std::env::var_os("CONNECT_NATIVE_SESSION_UPDATE_MODE").is_some()
                 {
-                    connect_store::native_handoff_pilot_for_test::mark("slow_observer_audio_decoded_across_publication");
+                    connect_store::native_handoff_pilot_for_test::mark(
+                        "slow_observer_audio_decoded_across_publication",
+                    );
                 }
                 public_only_before_first_enter += public_only_pre_enter;
                 legs.push(json!({

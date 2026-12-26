@@ -3,10 +3,10 @@
 use super::*;
 #[path = "replacement_av/established.rs"]
 mod established;
-#[path = "replacement_av/pair.rs"]
-mod pair;
 #[path = "replacement_av/owner.rs"]
 mod owner;
+#[path = "replacement_av/pair.rs"]
+mod pair;
 #[path = "replacement_av/private_marker.rs"]
 mod private_marker;
 #[cfg(feature = "test-support")]
@@ -30,7 +30,16 @@ async fn target_av(f: &Fixture, may_end: bool) -> (CanonicalClientConfig, String
         .operations
         .extend(["connection.replace".into(), "stream.subscribe".into()]);
     if may_end {
-        scope.operations.push("connection.end".into());
+        for name in [
+            "connection.end",
+            "connection.update",
+            "stream.unsubscribe",
+            "capability.advertise",
+        ] {
+            if !scope.operations.iter().any(|known| known == name) {
+                scope.operations.push(name.into());
+            }
+        }
     }
     let issued = f
         .server
@@ -90,6 +99,13 @@ fn connection_state(f: &Fixture, id: &str) -> (String, u64) {
     .unwrap()
 }
 fn runtime_id(f: &Fixture, id: &str) -> rvoip_core::ids::ConnectionId {
+    if let Ok(origin) = f
+        .server
+        .store
+        .held_origin_for_test("http3-media-session", id)
+    {
+        return rvoip_core::ids::ConnectionId::from_string(origin.runtime_connection_id());
+    }
     let raw: String = rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -182,7 +198,11 @@ async fn decode_original_public_video(
                 let status =
                     super::super::replacement::signed_original_status(target, cid, operation).await;
                 assert_eq!(status["record_id"], record);
-                assert_eq!(status["state"], "preparing");
+                // The cut is recorded beside the media, so either is right.
+                assert!(
+                    matches!(status["state"].as_str(), Some("preparing" | "committing")),
+                    "{status}"
+                );
                 match serde_json::from_value::<Phase>(status["webrtc_public_video_phase"].clone())
                     .unwrap()
                 {
@@ -315,7 +335,8 @@ async fn submit_original_ready(
     let request = target.send(ready, true).await;
     for _ in 0..128 {
         let event = target.read().await;
-        assert_eq!(event.original()["in_reply_to"], request);
+        let frame = event.original();
+        assert_eq!(frame["in_reply_to"], request, "{frame:?}");
         match event.kind() {
             "error" => {
                 let problem = public_problem(&event.original()["payload"]);
@@ -355,8 +376,8 @@ fn same_problem(
         && actual.reason == expected.reason
 }
 fn is_public_refusal_shape(problem: &connect_protocol::canonical_http::Problem) -> bool {
-    // Exact public shapes only. Public400/state/operation_rejected also covers
-    // unknown internal errors; no internal class can be recovered from it.
+    // Exact public shapes only. Unknown internal errors answer 500 internal,
+    // which is not a refusal shape.
     // Qualification separately requires the original domain-boundary witness.
     [
         "not-ready",
@@ -435,14 +456,21 @@ fn readiness_refusal_problems_and_progress_require_closed_exact_semantics() {
     }
     let unknown = Problem::from_error(&Error::new("unrecognized-private-error", "fixture"));
     let not_ready = Problem::from_error(&Error::new("not-ready", "fixture"));
-    assert!(
-        same_problem(&unknown, &not_ready),
-        "publicstate400 intentionally hides internal class"
+    // An unknown code is an internal failure, not a refusal shape, and it no
+    // longer shares a shape with "not-ready".
+    assert_eq!(
+        (
+            unknown.code,
+            unknown.category.as_str(),
+            unknown.reason.as_str()
+        ),
+        (500, "internal", "internal_error")
     );
-    assert!(is_public_refusal_shape(&unknown));
+    assert!(!same_problem(&unknown, &not_ready));
+    assert!(!is_public_refusal_shape(&unknown));
     assert!(
         !qualified_negative(&unknown, None),
-        "genericpublic400ALONE is not negative qualification"
+        "an internal failure is not negative qualification"
     );
     assert!(
         !qualified_negative(&not_ready, None),
@@ -561,9 +589,24 @@ async fn full_replacement_case(
 ) {
     let check_established = contention == Some(established::CASE);
     let pair::Pair {
-        f, host, cid, initiator, mut first, mut second, peers, mut senders,
-        red, blue, green, directory, mut a, mut b, retained_marker, established_markers,
-    } = pair::connected(algorithm, delay_after_admit, check_established).await;
+        f,
+        host,
+        cid,
+        initiator,
+        recipient: _,
+        mut first,
+        mut second,
+        peers,
+        mut senders,
+        red,
+        blue,
+        green,
+        directory,
+        mut a,
+        mut b,
+        retained_marker,
+        established_markers,
+    } = pair::connected(algorithm, delay_after_admit, check_established, false).await;
     if check_established {
         let result = established::verify(
             &f,

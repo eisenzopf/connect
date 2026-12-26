@@ -77,5 +77,10 @@ pub(super) fn create(
     })
 }
 pub(super) fn decision(f: &Fixture) -> (String, Option<String>, Option<String>) {
-    f.store.connection().unwrap().query_row("SELECT state,sms_decision,sms_grant_id FROM provider_jobs ORDER BY sequence DESC LIMIT 1", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap()
+    crate::messages::journal::providers::test_projection(&f.store.connection().unwrap())
+        .unwrap()
+        .jobs
+        .last()
+        .unwrap()
+        .sms_decision()
 }

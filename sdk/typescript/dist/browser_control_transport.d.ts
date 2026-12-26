@@ -1,3 +1,7 @@
+import { ConnectError } from "./errors.js";
+/** This transport refused an envelope before sending any of it. */
+export declare class UnsentEnvelope extends ConnectError {
+}
 export interface BrowserControlTransport {
     readonly ready: Promise<void>;
     readonly closed: Promise<void>;

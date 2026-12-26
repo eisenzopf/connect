@@ -1,6 +1,7 @@
 //! Signed Session signals are scheduling hints. A wait must neither retain
 //! a Store grant nor let an unrelated device wake the original custodian.
 use super::*;
+use connect_protocol::{provisioning::ProvisioningCommand, session_control::Action};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -11,20 +12,47 @@ enum Change {
     OtherRole,
     Credential,
     Endpoint,
+    SigningKey,
+    Permission,
 }
 
 impl Change {
     fn apply(self, f: &Fixture, lease: &crate::SessionOfferLease) {
-        let (sql, key) = match self {
-            Self::Retirement => return lease.retire(),
-            Self::Member => ("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1", &f.pids[1]),
-            Self::OtherRole => ("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1", &f.pids[2]),
-            Self::Endpoint => ("UPDATE endpoints SET verification_state='revoked' WHERE id=?1", &f.endpoints[1]),
-            Self::Credential => ("UPDATE credentials SET revoked=1 WHERE id=?1", &f.keys[1]),
-        };
-        let c = f.change_fixture();
-        assert_eq!(c.execute(sql, [key]).unwrap(), 1);
+        match self {
+            Self::Retirement => lease.retire(),
+            // Session membership is owned by the runtime host.
+            Self::Member => f.leave_session(1),
+            Self::OtherRole => {
+                let participant_id = f.pids[2].clone();
+                let role = "observer".into();
+                let action = Action::Role {
+                    participant_id,
+                    role,
+                };
+                f.session_control(0, "other-role", 3, action).unwrap();
+            }
+            Self::Endpoint => withdraw_endpoint(f, 1),
+            Self::Credential => f.revoke_key(&f.keys[1]),
+            Self::SigningKey => {
+                f.store
+                    .execute_provisioning(
+                        &f.admin,
+                        ProvisioningCommand::RevokeSigningKey {
+                            operation_id: "revoke-pending-key".into(),
+                            key_id: "native-key-1".into(),
+                            expected_revision: 0,
+                        },
+                    )
+                    .unwrap();
+            }
+            Self::Permission => f.set_operations(&f.keys[1], &["session_get".into()]),
+        }
     }
+}
+
+/// The installation owner withdraws an endpoint through its real command.
+fn withdraw_endpoint(f: &Fixture, n: usize) {
+    crate::provisioning::endpoint_fixture::withdraw(&f.store, &f.admin, &f.endpoints[n]);
 }
 
 async fn sign(
@@ -39,14 +67,7 @@ async fn sign(
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    let owner = writer
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "guest")
-        })
-        .await
-        .unwrap()
-        .value;
+    let owner = f.durable_principal(&writer, 1).await;
     f.store
         .record_identity_durable_keys(&guest, owner.tenant().get(), owner.get())
         .unwrap();
@@ -71,16 +92,7 @@ async fn check(change: Change) {
         _=&mut armed=>panic!("premature wake"),
         _=tokio::task::yield_now()=>{},
     }
-    let c = f.change_fixture();
-    assert_eq!(
-        c.execute(
-            "UPDATE endpoints SET verification_state='revoked' WHERE id=?1",
-            [&f.endpoints[0]]
-        )
-        .unwrap(),
-        1
-    );
-    drop(c);
+    withdraw_endpoint(&f, 0);
     assert!(lease.current());
     tokio::select! {biased;
         _=&mut armed=>panic!("foreign endpoint woke this offer"),
@@ -117,6 +129,38 @@ async fn only_the_exact_endpoint_withdrawal_is_latched() {
 #[tokio::test]
 async fn retirement_wakes_even_an_unpolled_or_late_listener() {
     check(Change::Retirement).await;
+}
+
+// An expired reconnect grace ends the Session unless an offer is still being
+// negotiated. The Session owner takes the credentials of this lease as the
+// proof (canonical_native::transport), and asks them again at expiry; see
+// `only_a_current_unexpired_offer_defers_reconnect_expiry` in its own crate.
+async fn pending_offer_until(change: Change) {
+    let f = Fixture::new();
+    let writer = open(&f);
+    let (lease, _, _) = sign(&f, &writer).await;
+    assert!(lease.expires_at() > crate::now());
+    // An endpoint is part of the physical binding, which its own wake stops
+    // (`only_the_exact_endpoint_withdrawal_is_latched`). Every other change
+    // ends the credentials themselves.
+    let current = || match change {
+        Change::Endpoint => lease.current(),
+        _ => lease.credentials().current(),
+    };
+    assert!(current(), "{change:?}");
+    change.apply(&f, &lease);
+    assert!(!current(), "{change:?}");
+}
+#[tokio::test]
+async fn reconnect_current_pending_offer_preserves_session_after_grace_until_permission_is_revoked()
+{
+    pending_offer_until(Change::SigningKey).await;
+}
+#[tokio::test]
+async fn reconnect_revoked_credential_ceiling_endpoint_and_stale_runtime_cannot_extend_grace() {
+    for change in [Change::Credential, Change::Permission, Change::Endpoint] {
+        pending_offer_until(change).await;
+    }
 }
 
 #[tokio::test]

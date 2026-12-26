@@ -4,10 +4,14 @@ import { type Envelope } from "./uctp_wire.js";
 export function operationNotice(frame: Envelope): string | undefined {
     return frame.type === "operation.updated" &&
         frame.in_reply_to === undefined &&
-        frame.payload.journal_hint === undefined &&
-        frame.payload.record_id === undefined &&
         typeof frame.operation_id === "string" &&
-        frame.payload.operation_id === frame.operation_id
+        frame.payload.operation_id === frame.operation_id &&
+        typeof frame.payload.state === "string" &&
+        frame.payload.state.length > 0 &&
+        typeof frame.payload.revision === "number" &&
+        Number.isSafeInteger(frame.payload.revision) &&
+        frame.payload.revision >= 0 &&
+        Object.keys(frame.payload).length === 3
         ? frame.operation_id
         : undefined;
 }
@@ -34,8 +38,8 @@ export class OperationWatch {
         this.moved = false;
         return moved;
     }
-    async next(maximumMs: number): Promise<void> {
-        await this.waitForChange(maximumMs);
+    async next(maximumMs: number): Promise<Wake> {
+        return this.waitForChange(maximumMs);
     }
     /** @internal A local decoder wake or cancellation is never a server hint. */
     async waitForChange(maximumMs: number, signal?: AbortSignal): Promise<Wake> {
@@ -62,12 +66,6 @@ export class OperationWatch {
         this.release(this);
         for (const wake of this.waits) wake("closed");
     }
-}
-
-/** The next replay time, unless it already passed: then only news helps. */
-export function until(next: number): number {
-    const left = next - performance.now();
-    return left > 0 ? left : Infinity;
 }
 
 /** One client's watches, keyed by operation. */

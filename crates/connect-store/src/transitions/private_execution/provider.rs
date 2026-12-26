@@ -74,7 +74,9 @@ pub(super) struct Provider {
 }
 impl Provider {
     pub(super) fn state(&self) -> OperationState {
-        if self.closed.is_some() || self.uncertain || self.export_uncertain {
+        // An uncertain export is a fact of the context delivery. Only an
+        // unconfirmed creation leaves the provider itself unknown.
+        if self.uncertain {
             OperationState::Unknown
         } else if self.start.is_some() {
             OperationState::Preparing
@@ -82,8 +84,45 @@ impl Provider {
             OperationState::Accepted
         }
     }
+    pub(super) fn unavailable(&self) -> bool {
+        self.closed.is_some()
+            || ((self.uncertain || self.export_uncertain) && self.delivered.is_none())
+    }
+
+    fn delivered(&self, runtime: &str) -> bool {
+        self.receipt.runtime == runtime
+            && self.start.is_some()
+            && self.reference.is_some()
+            && self.delivered.is_some()
+            && self.closed.is_none()
+    }
+
     pub(super) fn spent(&self) -> bool {
         self.start.is_some() && self.closed.is_none()
+    }
+    /// An unconfirmed creation has no captured instance whose end could be
+    /// observed, so a later close is evidence only.
+    pub(super) fn outstanding(&self) -> bool {
+        self.start.is_some() && (self.closed.is_none() || self.uncertain)
+    }
+    pub(super) fn closing(&self) -> bool {
+        self.spent() && !self.uncertain
+    }
+    pub(super) fn receipt(&self) -> Result<connect_protocol::ContextDelivery> {
+        super::receipts::Observed {
+            reservation: &self.receipt,
+            session: &self.session,
+            reference: self.reference.as_deref(),
+            reserved: self.reserved,
+            updated: self.updated,
+            started: self.start.is_some(),
+            created: self.created.is_some(),
+            exported: self.export.is_some(),
+            delivered: self.delivered.is_some(),
+            uncertain: self.uncertain || self.export_uncertain,
+            closed: self.closed.is_some(),
+        }
+        .view()
     }
     fn adapter(&self, kind: &str) -> Option<Value> {
         let r = &self.receipt;
@@ -119,13 +158,10 @@ impl Provider {
                 "vapi",
                 r.watermark,
                 r.view,
-                if self.delivered.is_some() {
-                    "delivered"
-                } else if self.uncertain || self.export_uncertain {
-                    "uncertain"
-                } else {
-                    "pending"
-                },
+                super::receipts::Observed::state(
+                    self.delivered.is_some(),
+                    self.uncertain || self.export_uncertain,
+                ),
                 self.reference.as_ref().filter(|_| self.delivered.is_some()),
                 self.reserved,
                 self.updated,
@@ -378,6 +414,11 @@ impl State {
             next.events.push((p.revision, d.event()));
         }
         next.seal = v.seal;
+        if matches!(d.observation, Observation::Reserve(_)) {
+            let pair = self.receipts.check(&next.receipt.audience, entry.seq)?;
+            self.receipts
+                .install(&next.conversation, &next.root, pair, entry.seq);
+        }
         self.providers.insert(d.origin.id, Arc::new(next));
         Ok(())
     }
@@ -449,6 +490,10 @@ pub(crate) fn commit(
     let starting = matches!(env.provider.observation, Observation::Start(_));
     let closing = matches!(env.provider.observation, Observation::Closed(_));
     let claim = format!("private-voice:{}", next.receipt.id);
+    let reserved = matches!(env.provider.observation, Observation::Reserve(_))
+        .then(|| writer.next_application_sequence(&tx))
+        .transpose()
+        .map_err(err)?;
     let tx = MovementTransaction::new(tx);
     let debit = store.reserve_journal_deliveries(&tx, fact.deliveries.len())?;
     writer.append_application(&tx, &fact).map_err(err)?;
@@ -460,11 +505,18 @@ pub(crate) fn commit(
     {
         return Err(Error::forbidden());
     }
+    let listed = reserved
+        .map(|seq| Ok::<_, Error>((s.receipts.check(&next.receipt.audience, seq)?, seq)))
+        .transpose()?;
     if starting {
         store.hold_voice_provider(&next.conversation, &next.session, claim.clone())?;
     }
     tx.commit().map_err(err)?;
     debit.committed();
+    if let Some((pair, seq)) = listed {
+        s.receipts
+            .install(&next.conversation, &next.root, pair, seq);
+    }
     s.providers.insert(id.into(), Arc::new(next));
     drop(s);
     if closing {
@@ -490,8 +542,34 @@ pub(super) fn find(c: &Connection, id: &str) -> Result<Option<Arc<Provider>>> {
     let s = index.0.read().map_err(err)?;
     Ok(s.providers.get(id).cloned())
 }
+/// The delivery and provider projection come from one signed observation.
+/// Re-read the same receipt after checking endpoint, credentials and export.
+pub(crate) struct Delivered(Arc<Provider>);
+impl Delivered {
+    pub(crate) fn receipt(&self) -> (&Reservation, &str) {
+        (&self.0.receipt, &self.0.conversation)
+    }
+    pub(crate) fn current(&self, c: &Connection) -> Result<bool> {
+        Ok(find(c, &self.0.root)?.is_some_and(|now| Arc::ptr_eq(&now, &self.0)))
+    }
+}
+
+pub(crate) fn delivered(c: &Connection, root: &str, runtime: &str) -> Result<Option<Delivered>> {
+    crate::authority_facts::used_process_state();
+    Ok(find(c, root)?
+        .filter(|p| p.root == root && p.delivered(runtime))
+        .map(Delivered))
+}
+
 pub(crate) fn spent(c: &Connection, id: &str) -> Result<bool> {
-    Ok(find(c, id)?.is_some_and(|p| p.spent()))
+    Ok(find(c, id)?.is_some_and(|p| p.outstanding()))
+}
+/// The provider's owner still has time to report a creation, or holds the
+/// created instance until it reports that instance's end.
+pub(crate) fn owned(c: &Connection, id: &str) -> Result<bool> {
+    Ok(find(c, id)?.is_some_and(|p| {
+        p.closing() && (p.created.is_some() || p.start.is_some_and(|until| until > crate::now()))
+    }))
 }
 pub(super) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> Result<()> {
     let owner = owner.clone();
@@ -563,4 +641,78 @@ impl Index {
         pending.extend(s.sip.releases());
         Ok(pending)
     }
+}
+
+#[test]
+fn provider_readiness_requires_exact_delivery_and_observes_closure_without_sql() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+            .unwrap();
+    let mut c = store.connection().unwrap();
+    let owner = crate::authority_facts::active_owner(&c).unwrap();
+    let index = owner.private_executions.get().unwrap();
+    let runtime = store.runtime_epoch();
+    let mut context = Provider {
+        receipt: Arc::new(Reservation {
+            id: "delivery".into(),
+            digest: "digest".into(),
+            attempt: "a".into(),
+            candidate: "peer".into(),
+            credential: "key".into(),
+            delegate: "delegate".into(),
+            endpoint: "endpoint".into(),
+            description: "{}".into(),
+            audience: "[]".into(),
+            selection: "{}".into(),
+            view: "{}".into(),
+            watermark: 1,
+            runtime: runtime.into(),
+        }),
+        root: "root".into(),
+        conversation: "room".into(),
+        session: "call".into(),
+        issuer: "alice".into(),
+        reserved: 1,
+        updated: 2,
+        revision: 3,
+        seal: [0; 32],
+        start: Some(2),
+        created: Some(3),
+        reference: Some("ref".into()),
+        uncertain: false,
+        export: Some(4),
+        export_uncertain: true,
+        delivered: None,
+        closed: None,
+        events: Vec::new(),
+    };
+    let publish = |p: &Provider| {
+        index
+            .0
+            .write()
+            .unwrap()
+            .providers
+            .insert(p.root.clone(), Arc::new(p.clone()));
+    };
+    thread_local! {static READS:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};}
+    c.trace(Some(|_| READS.set(READS.get() + 1)));
+    READS.set(0);
+    publish(&context);
+    assert!(context.unavailable());
+    assert!(delivered(&c, "root", runtime).unwrap().is_none());
+    context.delivered = Some(5);
+    publish(&context);
+    assert!(!context.unavailable());
+    assert!(delivered(&c, "root", "old").unwrap().is_none());
+    assert!(delivered(&c, "other", runtime).unwrap().is_none());
+    let receipt = delivered(&c, "root", runtime).unwrap().unwrap();
+    assert!(receipt.current(&c).unwrap());
+    context.closed = Some(6);
+    publish(&context);
+    assert!(context.unavailable());
+    assert!(!receipt.current(&c).unwrap());
+    assert!(delivered(&c, "root", runtime).unwrap().is_none());
+    c.trace(None);
+    assert_eq!(READS.get(), 0);
 }

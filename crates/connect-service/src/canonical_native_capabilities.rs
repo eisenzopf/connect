@@ -24,7 +24,7 @@ impl Received {
     pub(crate) fn prepare(
         runtime: &Arc<Runtime>,
         a: Arc<AuthorizedEnvelope>,
-        source: Source<'_>,
+        control: &connect_store::PreparedControl,
         physical: &Physical,
         deadline: Instant,
     ) -> Result<Self> {
@@ -43,7 +43,14 @@ impl Received {
                 "Advertised assurance differs from the authenticated peer",
             ));
         }
-        let held = Held::prepare(runtime, a.clone(), source, &wire, physical, deadline)?;
+        let held = Held::prepare(
+            runtime,
+            a.clone(),
+            Source::Session(control),
+            &wire,
+            physical,
+            deadline,
+        )?;
         let id = ConnectionId::from_string(held.entry.origin.runtime_connection_id());
         let adapter = runtime.connection_native_adapter(&id)?;
         let bound = adapter

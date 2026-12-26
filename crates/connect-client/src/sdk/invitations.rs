@@ -155,7 +155,7 @@ impl Inbox {
         self.changed.notify_waiters();
     }
     pub(in crate::sdk) fn end(&self, kind: ErrorKind) {
-        self.fail(failure(kind));
+        self.fail(Error::ended(kind, None, false));
     }
     pub(in crate::sdk) fn frame(&self, frame: &Envelope) -> bool {
         if frame.kind() == "session.invite" && frame.scope(Scope::Reply).is_none() {

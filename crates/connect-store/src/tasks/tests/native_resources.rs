@@ -261,3 +261,59 @@ fn stored_task_resource_binding_survives_store_reopen() {
         session
     );
 }
+
+#[test]
+fn media_lifetimes_wake_for_exact_grant_task_and_session_without_periodic_reads() {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+    let m = MediaFixture::new();
+    let session = m.accepted_outbound("bound", true);
+    let operations = vec![TaskPermission::SessionGet, TaskPermission::SessionInvite];
+    let first = m.grant(&m.task, "first", operations.clone());
+    let second = m.grant(&m.task, "second", operations);
+    let store = &m.f.store;
+    let projection = store
+        .media_projection_lifetime(&session.id)
+        .unwrap()
+        .unwrap();
+    assert!(!projection.settling());
+    let a = store.media_binding_lifetime(&first).unwrap();
+    let b = store.media_binding_lifetime(&second).unwrap();
+    assert_eq!(a.expires_at(), m.f.now + 120);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut listener = pin!(a.changed());
+    let mut sibling = pin!(b.changed());
+    assert!(listener.as_mut().poll(&mut cx).is_pending());
+    assert!(sibling.as_mut().poll(&mut cx).is_pending());
+    store
+        .revoke_task_grant(&m.f.key.id, task_grant_id(&first).unwrap())
+        .unwrap();
+    assert!(listener.as_mut().poll(&mut cx).is_ready());
+    assert!(pin!(a.changed()).poll(&mut cx).is_ready());
+    assert!(store.media_binding_lifetime(&first).is_err());
+    assert!(sibling.as_mut().poll(&mut cx).is_pending());
+    m.f.run(&TaskRequest::new(TaskCommand::Cancel {
+        request_id: "cancel".into(),
+        task_id: m.task.id.clone(),
+        reason: None,
+    }))
+    .unwrap();
+    assert!(sibling.as_mut().poll(&mut cx).is_ready());
+    assert!(store.media_binding_lifetime(&second).is_err());
+    // Lose the socket first. Only an actual projection withdrawal, not
+    // idleness, can be used as the retirement observation.
+    let current = store
+        .media_projection_lifetime(&session.id)
+        .unwrap()
+        .unwrap();
+    assert!(pin!(current.changed()).poll(&mut cx).is_pending());
+    store.withdraw_runtime_roster(&session.id).unwrap();
+    assert!(pin!(current.changed()).poll(&mut cx).is_ready());
+    assert!(store
+        .media_projection_lifetime(&session.id)
+        .unwrap()
+        .is_none());
+}

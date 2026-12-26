@@ -11,6 +11,10 @@ const CA: usize = 2;
 const PB: usize = 3;
 const RB: usize = 4;
 const CB: usize = 5;
+fn audio_probe_ssrc(index: usize) -> u32 {
+    0x4736_8000 + u32::try_from(index).expect("fixture media source")
+}
+
 struct Peer {
     client: CanonicalClient,
     config: Option<CanonicalClientConfig>,
@@ -31,24 +35,19 @@ struct Group {
     candidate: usize,
 }
 fn revision(f: &Fixture) -> u64 {
-    rusqlite::Connection::open(&f.config.database)
+    session_now(f).topology_revision
+}
+/// Where the live Session has a consultation. `None` once it is over.
+#[cfg(feature = "test-support")]
+fn live_state(f: &Fixture, record: &str) -> Option<&'static str> {
+    f.server
+        .service
+        .live_consultation_for_test("native-session", record)
         .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='native-session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
+        .map(|(at, _)| at)
 }
 fn stream_revision(f: &Fixture, id: &str) -> u64 {
-    rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
-            [id],
-            |r| r.get(0),
-        )
-        .unwrap()
+    connection_stream_revision(f, id)
 }
 fn capabilities() -> Value {
     json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
@@ -143,6 +142,44 @@ async fn enroll_kind_with_scope(
     else {
         panic!()
     };
+    let config = if let Some(scope) = scope {
+        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
+    } else if handoff {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.extend([
+            "stream.subscribe".into(),
+            "stream.unsubscribe".into(),
+            "session.handoff".into(),
+        ]);
+        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
+    } else {
+        party_with_capabilities(f, &identity, index, true, vec!["audio".into()])
+    };
+    admit(
+        f,
+        owner,
+        cid,
+        name,
+        index,
+        public_media,
+        kind,
+        identity,
+        config,
+    )
+    .await
+}
+/// Add an existing identity to the conversation and its call.
+async fn admit(
+    f: &Fixture,
+    owner: &mut CanonicalClient,
+    cid: &str,
+    name: &str,
+    index: usize,
+    public_media: bool,
+    kind: IdentityKind,
+    identity: String,
+    config: CanonicalClientConfig,
+) -> Peer {
     let room = owner
         .list_conversations(Default::default())
         .await
@@ -167,69 +204,84 @@ async fn enroll_kind_with_scope(
     else {
         panic!()
     };
-    let config = if let Some(scope) = scope {
-        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
-    } else if handoff {
-        let mut scope = Scope::collaboration(vec!["*".into()]);
-        scope.operations.extend([
-            "stream.subscribe".into(),
-            "stream.unsubscribe".into(),
-            "session.handoff".into(),
-        ]);
-        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
-    } else {
-        party_with_capabilities(f, &identity, index, true, vec!["audio".into()])
-    };
     let mut client = CanonicalClient::open(config.clone()).await.unwrap();
     // Existing invitations preserve their original Session intent/capabilities.
     // Initial SIP fixtures use "call" and a narrower codec set than the older
     // all-native conference fixture; enrollment must not renegotiate either.
-    let (intent, invitation_capabilities): (String, String) = rusqlite::Connection::open(
-        &f.config.database,
-    )
-    .unwrap()
-    .query_row(
-        "SELECT intent,capabilities_json FROM session_control WHERE session_id='native-session'",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .unwrap();
-    let invitation_capabilities: Value = serde_json::from_str(&invitation_capabilities).unwrap();
-    owner
-        .session_command(Request {
-            operation_id: format!("invite-{name}"),
-            conversation_id: cid.into(),
-            session_id: "native-session".into(),
-            by_participant: None,
-            expected_revision: Some(revision(f)),
-            action: Action::Invite {
-                participants: vec![participant.participant_id.clone()],
-                medium: "voice".into(),
-                intent,
-                capabilities: invitation_capabilities.clone(),
-            },
-        })
+    let session = session_now(f);
+    let intent = session.intent.expect("invited Session has an intent");
+    let invitation_capabilities = session
+        .capabilities_offer
+        .expect("invited Session has an offer");
+    // Correlate both signed deliveries with this invitation before further
+    // commands can read a pending acceptance as their own control response.
+    use sha2::{Digest, Sha256};
+    let invitation = Request {
+        operation_id: format!("invite-{name}"),
+        conversation_id: cid.into(),
+        session_id: "native-session".into(),
+        by_participant: None,
+        expected_revision: Some(revision(f)),
+        action: Action::Invite {
+            participants: vec![participant.participant_id.clone()],
+            medium: "voice".into(),
+            intent,
+            capabilities: invitation_capabilities.clone(),
+        },
+    };
+    // One bounded exchange. Neither a queued invitation on a different
+    // endpoint nor a previous participant's reply can extend its deadline.
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let sent = tokio::time::timeout_at(until, signed_invite(owner, &invitation))
         .await
+        .unwrap_or_else(|_| panic!("missing signed invitation receipt for {name}"));
+    let incoming = tokio::time::timeout_at(until, client.receive_session_invitation())
+        .await
+        .unwrap_or_else(|_| panic!("missing directed invitation for {name}"))
         .unwrap();
-    client
-        .session_command(Request {
+    let wire = incoming.original();
+    assert_eq!(wire["cid"], cid);
+    assert_eq!(wire["sid"], invitation.session_id);
+    let digest = Sha256::digest(sent.record.as_bytes());
+    assert_eq!(
+        wire["operation_id"],
+        format!("sinv_{}", hex::encode(&digest[..16]))
+    );
+    assert_eq!(wire["payload"]["to"], json!([participant.participant_id]));
+    assert_eq!(
+        wire["payload"]["capabilities_offer"],
+        invitation_capabilities
+    );
+    tokio::time::timeout_at(
+        until,
+        client.session_command(Request {
             operation_id: format!("accept-{name}"),
             conversation_id: cid.into(),
             session_id: "native-session".into(),
             by_participant: None,
             expected_revision: Some(revision(f)),
             action: Action::Accept {
-                capabilities: invitation_capabilities,
+                capabilities: invitation_capabilities.clone(),
             },
-        })
-        .await
-        .unwrap();
+        }),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("missing acceptance receipt for {name}"))
+    .unwrap();
+    tokio::time::timeout_at(
+        until,
+        acceptance_relay(
+            owner,
+            &invitation,
+            &participant.participant_id,
+            &invitation_capabilities,
+            vec![sent.request],
+        ),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("missing acceptance relay for {name}"));
     let h = if public_media {
-        let op = format!("offer-{name}");
-        let answer = negotiate_media(&mut client, cid, &op, name,
-            json!([{"id":format!("{name}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),capabilities()).await;
-        wait_native_operation(f, &config.credential, cid, &op).await;
-        handle(&answer)
+        offer_public_audio(f, &mut client, cid, name, &config.credential).await
     } else {
         0
     };
@@ -251,6 +303,19 @@ async fn enroll_kind_with_scope(
         live: true,
     }
 }
+async fn offer_public_audio(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    cid: &str,
+    name: &str,
+    credential: &str,
+) -> u16 {
+    let op = format!("offer-{name}");
+    let answer = negotiate_media(client, cid, &op, name,
+            json!([{"id":format!("{name}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),capabilities()).await;
+    wait_native_operation(f, credential, cid, &op).await;
+    handle(&answer)
+}
 async fn select(f: &Fixture, peers: &mut [Peer], cid: &str, target: usize, source: usize) {
     let source = peers[source].participant.clone();
     let id = peers[target].id.clone();
@@ -265,78 +330,10 @@ async fn select(f: &Fixture, peers: &mut [Peer], cid: &str, target: usize, sourc
     )
     .await;
 }
-async fn status(f: &Fixture, key: &str, operation: &str) -> OperationRecord {
-    let until = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        // Ruling B: a runtime connection.replace lives in owner memory and
-        // connect-durable, not the Store; read it through the one operation
-        // dispatch. Other operations still answer from the Store.
-        if let Some(record) = f
-            .server
-            .service
-            .replace_operation_for_test(
-                key,
-                OperationAction::Get {
-                    operation_id: operation.to_owned(),
-                },
-            )
-            .await
-            .expect("replace operation observation")
-        {
-            return record;
-        }
-        let store = f.server.store.clone();
-        let key = key.to_owned();
-        let operation = operation.to_owned();
-        let result = tokio::task::spawn_blocking(move || {
-            store.execute_operation_action(
-                &key,
-                OperationAction::Get {
-                    operation_id: operation,
-                },
-            )
-        })
-        .await
-        .unwrap();
-        match result {
-            Ok(record) => return record,
-            // A current role write may briefly fence this read. Poll the same
-            // original record under fresh current authority; never replay an effect.
-            Err(error) if error.code == "authority-busy" && tokio::time::Instant::now() < until => {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Err(error) => panic!("original operation observation refused: {error:?}"),
-        }
-    }
-}
-async fn wait_state(f: &Fixture, key: &str, operation: &str, complete: bool) -> OperationRecord {
-    let until = tokio::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let record = status(f, key, operation).await;
-        if if complete {
-            record.state == OperationState::Completed
-        } else {
-            record
-                .effects
-                .first()
-                .is_some_and(|e| e.state == EffectState::Confirmed)
-        } {
-            return record;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "{operation} did not settle: {record:?}"
-        );
-        assert!(
-            !matches!(
-                record.state,
-                OperationState::Failed | OperationState::Cancelled
-            ),
-            "{record:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
+#[path = "groups/operation_watch.rs"]
+pub(super) mod operation_watch;
+use operation_watch::{status, wait_state};
+
 // A running call continues real authenticated input while its independent
 // controller awaits metadata. Silence cannot satisfy any marked-audio probe.
 async fn with_live_media<F: std::future::Future>(
@@ -354,7 +351,7 @@ async fn with_live_media<F: std::future::Future>(
             _=tick.tick()=>{
                 for (index,peer) in peers.iter_mut().enumerate().filter(|(_,p)|p.live && p.handle!=0) {
                     peer.sequence+=1;
-                    let packet=pack_rtp_datagram(&RtpDatagram {flags:0,stream_local_id:peer.handle,seq:peer.sequence,rtp:RtpMediaPayload {payload:vec![0xff;160].into(),payload_type:0,sequence_number:peer.sequence as u16,timestamp:(peer.clock.elapsed().as_micros()*8/1000)as u32,ssrc:0x4736_8000+index as u32}}).unwrap();
+                    let packet=pack_rtp_datagram(&RtpDatagram {flags:0,stream_local_id:peer.handle,seq:peer.sequence,rtp:RtpMediaPayload {payload:vec![0xff;160].into(),payload_type:0,sequence_number:peer.sequence as u16,timestamp:(peer.clock.elapsed().as_micros()*8/1000)as u32,ssrc:audio_probe_ssrc(index)}}).unwrap();
                     if let Err(error)=peer.client.send_native_media_datagram(&packet) {
                         if may_retire==Some(index) {peer.live=false;}else{panic!("live media input failed before transition completion: {error:?}");}
                     }
@@ -420,6 +417,71 @@ async fn begin_connection_request(
     retained: &str,
     candidate: usize,
 ) -> (TransitionCommand, connect_store::IssuedCredential, String) {
+    let asked = send_connection_request(
+        f,
+        peers,
+        cid,
+        name,
+        primary_identity,
+        primary_participant,
+        primary_connection,
+        retained,
+        candidate,
+    )
+    .await;
+    wait_state(f, &asked.1.id, name, false).await;
+    asked
+}
+/// Everything that asking in private takes, up to the server's decision.
+#[allow(clippy::too_many_arguments)]
+async fn send_connection_request(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    name: &str,
+    primary_identity: &str,
+    primary_participant: &str,
+    primary_connection: &str,
+    retained: &str,
+    candidate: usize,
+) -> (TransitionCommand, connect_store::IssuedCredential, String) {
+    let mut ready = prepare_connection_request(
+        f,
+        peers,
+        cid,
+        name,
+        primary_identity,
+        primary_participant,
+        primary_connection,
+        retained,
+        candidate,
+    )
+    .await;
+    ready
+        .controller
+        .transition(ready.command.clone())
+        .await
+        .unwrap();
+    (ready.command, ready.key, ready.record)
+}
+/// The consultant's own leg is up. Sending the command once more starts it.
+struct Ready {
+    controller: CanonicalHttpClient,
+    command: TransitionCommand,
+    key: connect_store::IssuedCredential,
+    record: String,
+}
+async fn prepare_connection_request(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    name: &str,
+    primary_identity: &str,
+    primary_participant: &str,
+    primary_connection: &str,
+    retained: &str,
+    candidate: usize,
+) -> Ready {
     let mut grant = Scope::collaboration(vec!["*".into()]);
     grant.operations.extend([
         "session.consult".into(),
@@ -466,14 +528,7 @@ async fn begin_connection_request(
     let offer = json!({"substrate":"quic","capabilities":capabilities(),
         "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},
         "streams_offered":[{"id":format!("{id}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    let endpoint: String = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&cfg.device_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let endpoint = endpoint_of(f, &cfg.device_id);
     // Trusted invitation registration; actual allocation/confirmation below is
     // signed by the independent current native peer, through the public SDK.
     f.server
@@ -495,9 +550,12 @@ async fn begin_connection_request(
     let answer = negotiate_media_payload(&mut peers[candidate].client, cid, &op, &id, offer).await;
     wait_native_operation(f, &cfg.credential, cid, &op).await;
     peers[candidate].handle = handle(&answer);
-    controller.transition(command.clone()).await.unwrap();
-    wait_state(f, &key.id, &command.operation_id, false).await;
-    (command, key, origin.record_id().into())
+    Ready {
+        controller,
+        command,
+        key,
+        record: origin.record_id().into(),
+    }
 }
 async fn restore(f: &Fixture, peers: &mut [Peer], cid: &str, group: &Group) {
     let mut cfg = canonical_http_config(f);
@@ -548,8 +606,29 @@ fn audio_probe_category(name: &str) -> &'static str {
         _ => "other",
     }
 }
+/// Samples in one 20 ms frame, and in each of its seven number marks.
+const FRAME: usize = 160;
+const MARK: usize = 16;
+/// Loud audio that carries the number of its frame, so a receiver can tell
+/// which frames are missing. The marks survive the server's resampling.
+fn numbered_frame(number: usize) -> Vec<u8> {
+    let loud = |high: bool| if high { 0x80 } else { 0x00 };
+    (0..FRAME)
+        .map(|at| match at / MARK {
+            bit if bit < 7 => loud(number >> bit & 1 == 1),
+            _ => loud(at % MARK < MARK / 2),
+        })
+        .collect()
+}
+fn frame_number(payload: &[u8]) -> usize {
+    (0..7)
+        .filter(|bit| payload[MARK * bit + MARK / 2] >= 0x80)
+        .fold(0, |number, bit| number | 1 << bit)
+}
 struct NativeProbeSequence {
     receiver: usize,
+    /// Its place in the talk, counted by the sender from zero.
+    number: usize,
     handle: u16,
     sequence: u32,
     decoded_samples: usize,
@@ -573,7 +652,20 @@ async fn probe_sequences_with_video(
     allowed: &[usize],
     name: &str,
     capture: bool,
+    video: Option<(usize, &mut replacement::decoded_readiness::VideoTail)>,
+) -> Vec<NativeProbeSequence> {
+    observe_audio(peers, source, allowed, name, capture, video, 11).await
+}
+/// Talk for two seconds and require at least `minimum` marked frames at each
+/// allowed receiver. Pass zero to judge the returned frames yourself.
+async fn observe_audio(
+    peers: &mut [Peer],
+    source: usize,
+    allowed: &[usize],
+    name: &str,
+    capture: bool,
     mut video: Option<(usize, &mut replacement::decoded_readiness::VideoTail)>,
+    minimum: usize,
 ) -> Vec<NativeProbeSequence> {
     use rvoip_uctp::substrate::{
         pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
@@ -638,14 +730,17 @@ async fn probe_sequences_with_video(
                     stream_local_id: p.handle,
                     seq: p.sequence,
                     rtp: RtpMediaPayload {
-                        payload: (0..160)
-                            .map(|i| if i % 16 < 8 { 0x80 } else { 0x00 })
-                            .collect::<Vec<_>>()
-                            .into(),
+                        payload: numbered_frame(sent_packets).into(),
                         payload_type: 0,
                         sequence_number: p.sequence as u16,
                         timestamp: {
-                            let timestamp = (p.clock.elapsed().as_micros() * 8 / 1000) as u32;
+                            // A device counts samples, so its stamps are whole
+                            // frames apart. A new talk moves on to the time
+                            // that passed in silence.
+                            let timestamp = previous_timestamp.map_or_else(
+                                || (p.clock.elapsed().as_millis() / 20) as u32 * FRAME as u32,
+                                |last: u32| last.wrapping_add(FRAME as u32),
+                            );
                             if let Some(previous) = previous_timestamp {
                                 let step = timestamp.wrapping_sub(previous);
                                 timestamp_steps = Some(match timestamp_steps {
@@ -658,7 +753,7 @@ async fn probe_sequences_with_video(
                             previous_timestamp = Some(timestamp);
                             timestamp
                         },
-                        ssrc: 0x4736_8000 + source as u32,
+                        ssrc: audio_probe_ssrc(source),
                     },
                 })
                 .unwrap();
@@ -707,6 +802,7 @@ async fn probe_sequences_with_video(
                     assert!(original_sequences.len() < 2048);
                     original_sequences.push(NativeProbeSequence {
                         receiver: i,
+                        number: frame_number(&packet.rtp.payload),
                         handle: packet.stream_local_id,
                         sequence: packet.seq,
                         decoded_samples: pcm.len(),
@@ -750,13 +846,16 @@ async fn probe_sequences_with_video(
     );
     eprintln!("private-group audio {name}: source={source} allowed={allowed:?} frames={counts:?} sent={sent_packets} received={received_packets:?} source_timestamp_steps={timestamp_steps:?}");
     for i in allowed {
-        if counts[*i] <= 10 {
+        if counts[*i] < minimum {
             eprintln!(
                 "native-audio-minimum-failure {}",
                 json!({"probe":audio_probe_category(name),"source_index":source,"receiver_index":i,"allowed_indices":allowed,"sent_packets":sent_packets,"received_packets":received_packets[*i],"non_silent_packets":counts[*i],"timestamp_step_min":timestamp_steps.map(|v|v.0),"timestamp_step_max":timestamp_steps.map(|v|v.1)})
             );
         }
-        assert!(counts[*i] > 10, "{name}: too few marked frames: {counts:?}");
+        assert!(
+            counts[*i] >= minimum,
+            "{name}: too few marked frames: {counts:?}"
+        );
     }
     original_sequences
 }
@@ -833,14 +932,63 @@ async fn production_private_candidate_revocation_stops_exact_audio_keeps_disjoin
 #[path = "groups/credential_refresh.rs"]
 mod credential_refresh;
 
-async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
-    let codecs::Running {
-        f,
-        mut clients,
-        cid,
-        sh,
-        th,
-    } = codecs::setup().await;
+#[cfg(feature = "test-support")]
+#[path = "groups/lost_roster.rs"]
+mod lost_roster;
+
+/// Agent B asks the person who talks privately with A, and then A's caller on
+/// hold. Neither may be asked, on whatever device, and nothing is recorded.
+#[cfg(feature = "test-support")]
+async fn nobody_is_asked_twice(f: &Fixture, peers: &[Peer], open: &Group) {
+    let mut grant = Scope::collaboration(vec!["*".into()]);
+    grant.operations.push("session.consult".into());
+    let expires = chrono::Utc::now().timestamp() + 600;
+    let key = f
+        .server
+        .store
+        .issue(&peers[PB].identity, grant, expires)
+        .unwrap();
+    let mut config = canonical_http_config(f);
+    config.credential = key.token.clone();
+    let mut asker = CanonicalHttpClient::open(config).await.unwrap();
+    for (person, name) in [(CA, "asked-in-a-talk"), (RA, "asked-on-hold")] {
+        let mut command = open.command.clone();
+        command.operation_id = name.into();
+        command.connection_id = Some(peers[PB].id.clone());
+        command.expected_revision = revision(f);
+        command.intent = TransitionIntent::Consult {
+            retained_connid: peers[RB].id.clone(),
+            private_participants: vec![
+                peers[PB].participant.clone(),
+                peers[person].participant.clone(),
+            ],
+            hold_treatment: HoldTreatment::Silence,
+        };
+        let refused = asker.transition(command).await.unwrap_err();
+        assert!(
+            matches!(refused, connect_client::ClientError::Application(ref e)
+                if e.code == "forbidden"),
+            "{name}: {refused:?}"
+        );
+        let recorded = f.server.store.execute_operation_action(
+            &key.id,
+            OperationAction::Get {
+                operation_id: name.into(),
+            },
+        );
+        assert!(recorded.is_err(), "{name} was recorded");
+    }
+    assert_eq!(live_state(f, &open.record), Some("private"));
+}
+
+/// The two devices of the original call, in the order `RA`, `PA`.
+async fn original_pair(
+    f: &Fixture,
+    mut clients: Vec<CanonicalClient>,
+    cid: &str,
+    sh: u16,
+    th: u16,
+) -> Vec<Peer> {
     let room = clients[1]
         .list_conversations(Default::default())
         .await
@@ -870,7 +1018,7 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         sequence: 1,
         live: true,
     };
-    let mut peers = vec![
+    vec![
         make(
             ra,
             f.peer.identity_id.clone(),
@@ -885,15 +1033,45 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
             "codec-target",
             th,
         ),
-    ];
-    for (index, name, public) in [
-        (201, "groups-candidate-a", false),
-        (202, "groups-primary-b", true),
-        (203, "groups-remote-b", true),
-        (204, "groups-candidate-b", false),
+    ]
+}
+
+/// A running call between two people who hear each other: `RA` and `PA`.
+async fn public_call() -> (Fixture, Vec<Peer>, String) {
+    let codecs::Running {
+        f,
+        clients,
+        cid,
+        sh,
+        th,
+    } = codecs::setup().await;
+    let peers = original_pair(&f, clients, &cid, sh, th).await;
+    (f, peers, cid)
+}
+async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
+    let (mut f, mut peers, cid) = public_call().await;
+    // Both ends of B accept before either offer is admitted, so each offer
+    // addresses the other.
+    for (index, name) in [
+        (201, "groups-candidate-a"),
+        (202, "groups-primary-b"),
+        (203, "groups-remote-b"),
+        (204, "groups-candidate-b"),
     ] {
-        let peer = enroll(&f, &mut peers[PA].client, &cid, name, index, public).await;
+        let peer = enroll(&f, &mut peers[PA].client, &cid, name, index, false).await;
         peers.push(peer);
+    }
+    for (index, id) in [(PB, "groups-primary-b"), (RB, "groups-remote-b")] {
+        let peer = &mut peers[index];
+        peer.id = id.into();
+        peer.handle = offer_public_audio(
+            &f,
+            &mut peer.client,
+            &cid,
+            id,
+            &peer.config.as_ref().unwrap().credential,
+        )
+        .await;
     }
     select(&f, &mut peers, &cid, PB, RB).await;
     select(&f, &mut peers, &cid, RB, PB).await;
@@ -922,15 +1100,19 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         matches!(error,connect_client::ClientError::Application(ref e) if e.code=="conflict"),
         "{error:?}"
     );
-    let n: u64 = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='overlapping-held-remote'",
+    let n: u64 = f.server.store.with_committed_sql_reader_for_test(|db| {
+        db.query_row(
+            "SELECT COUNT(*) FROM private_execution_operations WHERE operation_id='overlapping-held-remote'",
             [],
             |r| r.get(0),
-        )
-        .unwrap();
+        ).unwrap()
+    }).unwrap();
     assert_eq!(n, 0);
+    #[cfg(feature = "test-support")]
+    {
+        assert_eq!(live_state(&f, &a.record), Some("private"));
+        nobody_is_asked_twice(&f, &peers, &a).await;
+    }
     let b = begin(&f, &mut peers, &cid, "disjoint-consult-b", PB, RB, CB).await;
     for (source, target, name) in [
         (PA, CA, "both-a"),
@@ -944,6 +1126,9 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
     #[cfg(feature = "test-support")]
     {
         assert_eq!(installed_private_endpoints(&f), 4);
+        for group in [&a, &b] {
+            assert_eq!(live_state(&f, &group.record), Some("private"));
+        }
         with_private_writer_and_sql_held(&f, &cid, async {
             // Cross the legacy five-second Reader horizon while the real
             // matching Writer and SQL are still held. No media clock restart.
@@ -971,9 +1156,9 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         .await;
     }
     if refresh_private {
-        credential_refresh::rotate(&f, &mut peers, PA).await;
-        credential_refresh::rotate(&f, &mut peers, CA).await;
-        credential_refresh::rotate(&f, &mut peers, CB).await;
+        credential_refresh::rotate(&mut f, &mut peers, PA).await;
+        credential_refresh::rotate(&mut f, &mut peers, CA).await;
+        credential_refresh::rotate(&mut f, &mut peers, CB).await;
         for (source, receiver, name) in [
             (PA, CA, "credential-refreshed-private-a"),
             (CA, PA, "credential-refreshed-private-a-reverse"),
@@ -1027,7 +1212,11 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
     }
     restore(&f, &mut peers, &cid, &a).await;
     #[cfg(feature = "test-support")]
-    assert_eq!(installed_private_endpoints(&f), 2);
+    {
+        assert_eq!(installed_private_endpoints(&f), 2);
+        assert_eq!(live_state(&f, &a.record), None);
+        assert_eq!(live_state(&f, &b.record), Some("private"));
+    }
     for (source, target, name) in [
         (PA, RA, "return-a-public"),
         (RA, PA, "return-a-public-reverse"),
@@ -1065,13 +1254,22 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         .expect("revoked private physical connection remained readable");
         peers[CB].live = false;
         wait_slots(&f, 4).await;
-        probe(
-            &mut peers,
-            PB,
-            &[],
-            "revoked-private-primary-cannot-fall-through",
-        )
-        .await;
+        // The server ends a consultation without its consultant itself. Its
+        // own original pair hears each other again, and nobody else does.
+        #[cfg(feature = "test-support")]
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while installed_private_endpoints(&f) != 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the consultation outlived its consultant");
+        for (source, receiver, name) in [
+            (PB, RB, "revoked-private-primary-returns-to-its-own-remote"),
+            (RB, PB, "revoked-private-remote-returns-to-its-own-primary"),
+        ] {
+            probe(&mut peers, source, &[receiver], name).await;
+        }
         probe(&mut peers, PA, &[RA], "revoked-private-disjoint-public").await;
         probe(
             &mut peers,
@@ -1170,3 +1368,6 @@ mod replacement;
 
 #[path = "groups/sdk_movements.rs"]
 mod sdk_movements;
+
+#[path = "groups/later_guest.rs"]
+mod later_guest;

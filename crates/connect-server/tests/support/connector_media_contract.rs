@@ -25,6 +25,10 @@ async fn connector_media_checks_real_sip_and_vapi_adapters_without_conflating_na
         }
     );
     assert_eq!(runtime.codecs, LiveCodecs::Negotiated);
+    assert!(
+        runtime.device_replacement,
+        "SIP must observe exact route loss"
+    );
     let vapi = rvoip_vapi::VapiAdapter::new(connect_server::media_profile::vapi_config(
         rvoip_vapi::VapiApiKey::new(String::from("isolated-unused-fixture-key")).unwrap(),
     ))
@@ -41,6 +45,7 @@ async fn connector_media_checks_real_sip_and_vapi_adapters_without_conflating_na
         Err(ContractError::MediaRuntime)
     );
     let observed = adapter_runtime(vapi.as_ref()).unwrap();
+    assert!(!observed.device_replacement);
     let mut independent = Manifest::messaging(Descriptor::one_way("independent-transport"));
     independent.messaging = false;
     independent.operations = [ConnectorOperation::LiveMedia].into();
@@ -142,6 +147,9 @@ impl connect_connector_api::dispatch::Authority for FixtureGate {
     }
     fn deadline(&self) -> std::time::Instant {
         std::time::Instant::now() + Duration::from_secs(5)
+    }
+    fn ended(&self) -> tokio_util::sync::CancellationToken {
+        Default::default()
     }
 }
 fn fixture_request(

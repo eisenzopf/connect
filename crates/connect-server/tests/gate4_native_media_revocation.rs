@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 mod gate3_support;
 #[path = "support/native_grants.rs"]
@@ -73,8 +74,21 @@ async fn current_grant_revoke_cancel_and_expiry_close_actual_task_audio_peers() 
             }
             "expiry" => {}
             "session-end" => {
-                f.h.owner
-                    .session_end("end-leg", &f.h.cid, &session.id, None)
+                use connect_protocol::session_control::{Action, Request};
+                let mut owner =
+                    native_tasks::control::control(&f.h.server, &f.h.owner_config).await;
+                owner
+                    .session_command(Request {
+                        operation_id: "end-leg".into(),
+                        conversation_id: f.h.cid.clone(),
+                        session_id: session.id.clone(),
+                        by_participant: None,
+                        expected_revision: Some(session.topology_revision),
+                        action: Action::End {
+                            reason_code: 200,
+                            reason: "finished".into(),
+                        },
+                    })
                     .await
                     .unwrap();
             }

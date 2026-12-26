@@ -1,11 +1,12 @@
 //! Resolve an initiating lifetime signal against the installed entry itself.
 //! There can be a delay between installation and the adopter's notification.
-use std::sync::{Arc, OnceLock, Weak};
+use crate::back_reference::BackRef;
+use std::sync::{Arc, OnceLock};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-pub(super) async fn resolve<T>(
-    installed: &OnceLock<Weak<T>>,
+pub(super) async fn resolve<T: std::any::Any + Send + Sync>(
+    installed: &OnceLock<BackRef<T>>,
     adopted: &CancellationToken,
     cancelled: &CancellationToken,
     deadline: Instant,
@@ -17,7 +18,7 @@ pub(super) async fn resolve<T>(
     }
     // The winner either installed the exact entry, or sealed the inbox
     // before activation. Never reevaluate the initiating deadline afterward.
-    installed.get_or_init(Weak::new).upgrade()
+    installed.get_or_init(Default::default).upgrade()
 }
 
 #[cfg(test)]
@@ -35,7 +36,7 @@ mod tests {
                 let stop = CancellationToken::new();
                 let until = Instant::now() + Duration::from_secs(1);
                 if install_first {
-                    installed.set(Arc::downgrade(&original)).unwrap();
+                    assert!(installed.set(Arc::downgrade(&original).into()).is_ok());
                 }
                 if cancelled {
                     stop.cancel();
@@ -46,7 +47,7 @@ mod tests {
                     entry.is_some_and(|e| Arc::ptr_eq(&e, &original)),
                     install_first
                 );
-                assert!(installed.set(Arc::downgrade(&original)).is_err());
+                assert!(installed.set(Arc::downgrade(&original).into()).is_err());
                 adopted.cancel();
                 assert_eq!(
                     resolve(&installed, &adopted, &stop, until).await.is_some(),

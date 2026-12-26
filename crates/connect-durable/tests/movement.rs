@@ -64,11 +64,24 @@ async fn shared_sequence_survives_movement_rollback_adoption_and_reopen_without_
             inserts + usize::from(sql.starts_with("INSERT INTO durable_journal_")),
         ));
     }));
+    assert!(d.next_application_sequence(&c).is_err());
+    {
+        let tx = c.transaction().unwrap();
+        assert!(d.next_application_sequence(&tx).is_err());
+    }
+    {
+        let mut foreign = Connection::open_in_memory().unwrap();
+        let tx = foreign
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        assert!(d.next_application_sequence(&tx).is_err());
+    }
     let mut provisional = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     provisional.set_drop_behavior(rusqlite::DropBehavior::Commit);
     let tx = connect_durable::MovementTransaction::new(provisional);
+    assert_eq!(d.next_application_sequence(&tx).unwrap(), base + 1);
     tx.execute("INSERT INTO journal DEFAULT VALUES", [])
         .unwrap();
     d.append_confirmed_movement(&tx, &movement("topology_first"))
@@ -83,6 +96,7 @@ async fn shared_sequence_survives_movement_rollback_adoption_and_reopen_without_
         tx.execute("INSERT INTO journal DEFAULT VALUES", [])
             .unwrap();
         COUNTS.set((0, 0));
+        assert_eq!(d.next_application_sequence(&tx).unwrap(), base + expected);
         d.append_confirmed_movement(&tx, &movement(id)).unwrap();
         assert_eq!(COUNTS.get(), (2, 2));
         tx.execute("INSERT INTO journal DEFAULT VALUES", [])
@@ -103,6 +117,7 @@ async fn shared_sequence_survives_movement_rollback_adoption_and_reopen_without_
         c.transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap(),
     );
+    assert_eq!(d.next_application_sequence(&tx).unwrap(), base + 4);
     d.append_confirmed_movement(&tx, &movement("topology_third"))
         .unwrap();
     assert_eq!(tx.commit().unwrap(), base + 4);
@@ -344,5 +359,240 @@ async fn incoming_decisions_never_escape_as_deliveries_or_cross_provider_groups(
         durable.append_application_group(&tx, &group).unwrap();
         assert_eq!(INSERTS.get(), count);
         drop(tx);
+    }
+}
+
+#[tokio::test]
+async fn dials_that_nobody_answered_are_freed_by_one_append() {
+    use connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION;
+    use sha2::{Digest, Sha256};
+    let path = db("freed-dials");
+    let durable = Durable::open(&path, config()).unwrap();
+    let _fx = fixture(&durable).await;
+    let mut db = Connection::open(&path).unwrap();
+    let freed = |call: i64| {
+        let mut fact = movement(&format!("private_exec_sip_{call}_5"));
+        fact.session_k = None;
+        fact.subject_kind = SUBJECT_PRIVATE_CONSULTATION;
+        fact.subject_k = call;
+        fact.revision = Some(5);
+        fact.deliveries.truncate(1);
+        fact.deliveries[0].recipient_k = fact.actor_k;
+        sealed(&mut fact, br#"{"sip":{"action":{"free":{}}}}"#);
+        fact
+    };
+    fn sealed(fact: &mut Fact, body: &[u8]) {
+        fact.body = body.to_vec();
+        let Phase::Immediate { digest, .. } = &mut fact.phase else {
+            panic!()
+        };
+        *digest = Sha256::digest(body).into();
+    }
+    for flaw in 0..6 {
+        let mut group = vec![freed(11), freed(12), freed(13)];
+        match flaw {
+            0 => group[1].tenant_k += 1,
+            1 => group[1].subject_k = 11,
+            // Nothing but this decision may cross rooms.
+            2 => sealed(&mut group[1], br#"{"sip":{"action":{"release":{}}}}"#),
+            3 => group[1].revision = Some(1),
+            4 => group[1].deliveries.clear(),
+            _ => group[1].session_k = Some(1),
+        }
+        let tx = connect_durable::MovementTransaction::new(
+            db.transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap(),
+        );
+        assert!(
+            durable.append_application_group(&tx, &group).is_err(),
+            "{flaw}"
+        );
+    }
+    let tx = connect_durable::MovementTransaction::new(
+        db.transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap(),
+    );
+    let group = [freed(11), freed(12), freed(13)];
+    durable.append_application_group(&tx, &group).unwrap();
+}
+
+/// A two-statement trace alone cannot see a SELECT nested in the facts
+/// INSERT. Refuse those reads at prepare time on both actual writers.
+fn reject_legacy_reads(c: &Connection, armed: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    c.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name:
+                "operations" | "durable_operations" | "durable_tenants" | "durable_principals",
+            ..
+        } if armed.load(std::sync::atomic::Ordering::Acquire) => Authorization::Deny,
+        _ => Authorization::Allow,
+    }));
+}
+
+#[tokio::test]
+async fn mounted_originals_refuse_legacy_reads_inside_both_inserts_and_preserve_names() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let path = db("mounted-originals");
+    let armed = Arc::new(AtomicBool::new(false));
+    let worker = armed.clone();
+    let mut cfg = config();
+    cfg.transition_journal = cfg.transition_journal.take().map(|journal| {
+        journal.with_writer_setup(move |db| {
+            reject_legacy_reads(db, worker.clone());
+            true
+        })
+    });
+    let d = Durable::open(&path, cfg).unwrap();
+    let fx = fixture(&d).await;
+    let mut c = Connection::open(&path).unwrap();
+    let stale = Connection::open(&path).unwrap();
+    let mut cached = stale
+        .prepare("INSERT INTO operations VALUES('tenant-1','identity-1',?1)")
+        .unwrap();
+    cached.execute(["topology_prior"]).unwrap();
+    let base = fixture_tip(&d, fx).await;
+    // A failed inventory must not publish a truncated index or fence imports.
+    assert!(d.mount_store_originals(0).is_err());
+    cached.execute(["topology_prior_2"]).unwrap();
+    d.mount_store_originals(12).unwrap();
+    assert!(cached.execute(["topology_stale"]).is_err());
+    assert!(stale
+        .execute("UPDATE operations SET owner_id='new'", [])
+        .is_err());
+    assert!(stale.execute("DELETE FROM operations", []).is_err());
+    reject_legacy_reads(&c, armed.clone());
+    armed.store(true, Ordering::Release);
+    assert!(c.prepare("SELECT operation_id FROM operations").is_err());
+    assert!(matches!(
+        d.write(|tx| tx.append_session_facts(&[movement("topology_prior")]))
+            .await,
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        d.write(move |tx| tx.accept(intent(fx, b"topology_prior_2")))
+            .await,
+        Err(Error::Conflict(_))
+    ));
+    let worker = d
+        .write(|tx| tx.append_session_facts(&[movement("topology_worker")]))
+        .await
+        .unwrap();
+    assert_eq!(worker.value, vec![base + 1]);
+    assert_eq!(worker.cost.data_statements(), 2);
+    for id in ["topology_prior", "topology_worker"] {
+        let tx = connect_durable::MovementTransaction::new(
+            c.transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap(),
+        );
+        assert!(matches!(
+            d.append_confirmed_movement(&tx, &movement(id)),
+            Err(Error::Conflict(_))
+        ));
+    }
+    let tx = connect_durable::MovementTransaction::new(
+        c.transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap(),
+    );
+    d.append_confirmed_movement(&tx, &movement("topology_store"))
+        .unwrap();
+    assert_eq!(tx.commit().unwrap(), base + 2);
+    assert!(matches!(
+        d.write(|tx| tx.append_session_facts(&[movement("topology_store")]))
+            .await,
+        Err(Error::Conflict(_))
+    ));
+    armed.store(false, Ordering::Release);
+    d.close();
+    let reopened = Durable::open(&path, config()).unwrap();
+    reopened.mount_store_originals(12).unwrap();
+    for id in [
+        "topology_prior",
+        "topology_prior_2",
+        "topology_worker",
+        "topology_store",
+    ] {
+        assert!(matches!(
+            reopened
+                .write(move |tx| tx.append_session_facts(&[movement(id)]))
+                .await,
+            Err(Error::Conflict(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn mounted_originals_bind_late_principals_and_undo_failed_reservations() {
+    let path = db("mounted-alias");
+    let d = Durable::open(&path, config()).unwrap();
+    let mut c = Connection::open(&path).unwrap();
+    c.execute(
+        "INSERT INTO operations VALUES('tenant-1','identity-1','topology_prior')",
+        [],
+    )
+    .unwrap();
+    d.mount_store_originals(20).unwrap();
+    // The same numeric keys will be issued again. A rolled back alias must
+    // never let the next principal borrow the first owner's scope.
+    let failed: connect_durable::Result<_> = d
+        .write(|tx| {
+            let tenant = tx.provision_tenant("wrong")?;
+            tx.provision_principal(tenant, "wrong")?;
+            Err::<(), _>(Error::Forbidden("forced rollback"))
+        })
+        .await;
+    assert!(matches!(failed, Err(Error::Forbidden(_))));
+    let fx = fixture(&d).await;
+    assert!(matches!(
+        d.write(|tx| tx.append_session_facts(&[movement("topology_prior")]))
+            .await,
+        Err(Error::Conflict(_))
+    ));
+    let other = provisioned(&d, "tenant-1", "identity-2").await;
+    let mut other_fact = movement("topology_prior");
+    other_fact.actor_k = other.get();
+    other_fact.deliveries[0].recipient_k = other.get();
+    d.write(move |tx| tx.append_session_facts(&[other_fact]))
+        .await
+        .unwrap();
+    let mut crossed = movement("topology_crossed");
+    crossed.tenant_k += 1;
+    assert!(matches!(
+        d.write(move |tx| tx.append_session_facts(&[crossed])).await,
+        Err(Error::Conflict(_))
+    ));
+    // A non-journal owner uses a binary key. It blocks a matching physical
+    // movement after commit, while its rolled back sibling releases the ID.
+    for (id, rollback) in [("topology_kept", false), ("topology_released", true)] {
+        let result = d
+            .write(move |tx| {
+                let mut request = intent(fx, id.as_bytes());
+                request.journal = Some(fx.conversation.get());
+                tx.accept(request)?;
+                if rollback {
+                    return Err(Error::Forbidden("forced rollback"));
+                }
+                Ok(())
+            })
+            .await;
+        if rollback {
+            assert!(matches!(result, Err(Error::Forbidden(_))));
+        } else {
+            result.unwrap();
+        }
+        let tx = connect_durable::MovementTransaction::new(
+            c.transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap(),
+        );
+        let attempt = d.append_confirmed_movement(&tx, &movement(id));
+        if rollback {
+            attempt.unwrap();
+            tx.commit().unwrap();
+        } else {
+            assert!(matches!(attempt, Err(Error::Conflict(_))));
+        }
     }
 }

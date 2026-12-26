@@ -149,16 +149,9 @@ async fn completed_rust(f: &Fixture, probe: &RustProbe, revision: u64) {
         refused.operation.as_ref().unwrap().operation_id.as_str(),
         "sdk-return-without-grant"
     );
-    let rows: i64 = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='sdk-return-without-grant'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
     assert_eq!(
-        rows, 0,
+        evidence::reservations(f, "sdk-return-without-grant"),
+        0,
         "consult permission cannot reserve a return operation"
     );
 
@@ -179,15 +172,7 @@ async fn completed_rust(f: &Fixture, probe: &RustProbe, revision: u64) {
         .unwrap()
         .is_none());
     fresh.close(options()).await.unwrap();
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let attempts: i64 = db
-        .query_row(
-            "SELECT SUM(attempt) FROM operation_effects WHERE operation_record_id=?1",
-            [record.as_str()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(attempts, 1);
+    evidence::attempt(f, record.as_str(), evidence::Observation::Decoded);
     println!("SDK consultation {}:completed_topology={revision},original_record,fresh_observation_without_custody,one_native_attempt",f.client.signing_algorithm);
 }
 async fn restore_rust(
@@ -213,9 +198,8 @@ async fn restore_rust(
         .await
         .unwrap_or_else(|error|{
             let actor=f.server.store.authenticate(token);
-            let db=rusqlite::Connection::open(&f.config.database).unwrap();
-            let rows:Vec<(String,String)>=db.prepare("SELECT command_type,state FROM operations WHERE operation_id='return-private-native'").unwrap().query_map([],|r|Ok((r.get(0)?,r.get(1)?))).unwrap().map(Result::unwrap).collect();
-            panic!("SDK return refused:kind={:?},certainty={:?},problem={:?},fresh_credential_active={},operation_rows={rows:?}",error.kind,error.certainty,error.problem,actor.is_ok());
+            let rows = evidence::reservations(f, "return-private-native");
+            panic!("SDK return refused:kind={:?},certainty={:?},problem={:?},fresh_credential_active={},journal_admissions={rows}",error.kind,error.certainty,error.problem,actor.is_ok());
         });
     let saved = operation.reference_json();
     let result = operation.wait(options()).await.unwrap_or_else(|error| {

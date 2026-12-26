@@ -2,7 +2,10 @@
 #![allow(clippy::unwrap_used, dead_code)]
 use super::{grants, native_tasks::Harness};
 use connect_client::{tasks::*, ClientConfig, ConnectClient};
-use connect_protocol::{Operation, Outcome, Session};
+use connect_protocol::{
+    session_control::{Action, Request, SessionView},
+    Operation, Outcome,
+};
 use connect_store::Scope;
 use std::time::Duration;
 
@@ -10,6 +13,8 @@ pub(crate) struct Fixture {
     pub h: Harness,
     pub task: TaskRecord,
     pub peer_config: ClientConfig,
+    bindings:
+        tokio::sync::watch::Receiver<std::collections::HashMap<String, (String, String, bool)>>,
 }
 impl Fixture {
     pub async fn start() -> Self {
@@ -59,10 +64,12 @@ impl Fixture {
                 .await
                 .unwrap(),
         );
+        let bindings = h.server.store.session_socket_trace_for_test().unwrap();
         Self {
             h,
             task,
             peer_config,
+            bindings,
         }
     }
     pub async fn grant(
@@ -90,7 +97,7 @@ impl Fixture {
             TaskPermission::History,
         ]
     }
-    pub async fn session(&mut self, client: &mut ConnectClient, id: &str) -> Session {
+    pub async fn session(&mut self, client: &mut ConnectClient, id: &str) -> SessionView {
         client.negotiate_task(&self.task.id).await.unwrap();
         let result = client
             .task(grants::wrapped(
@@ -111,35 +118,48 @@ impl Fixture {
         let Outcome::Session(session) = *outcome else {
             panic!("session")
         };
-        self.h
-            .peer
-            .session_accept(&format!("accept-{id}"), &self.h.cid, &session.id)
+        let mut peer =
+            super::native_tasks::control::control(&self.h.server, &self.peer_config).await;
+        let Outcome::SessionControl(accepted) = peer
+            .session_command(Request {
+                operation_id: format!("accept-{id}"),
+                conversation_id: self.h.cid.clone(),
+                session_id: session.id.clone(),
+                by_participant: None,
+                expected_revision: Some(0),
+                action: Action::Accept {
+                    capabilities: serde_json::json!({"audio":["g.711-mu"]}),
+                },
+            })
             .await
             .unwrap()
+        else {
+            panic!("canonical task Session acceptance")
+        };
+        assert_eq!(accepted.session.id, session.id);
+        accepted.session
     }
     pub async fn binding(&self, grant: &str, expected: &str) {
-        let c = rusqlite::Connection::open_with_flags(
-            self.h.server.store.path(),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        let subject = connect_protocol::tasks::task_grant_subject(grant).unwrap();
+        let ready = match expected {
+            "ready" => true,
+            "ended" => false,
+            _ => panic!("unknown socket expectation"),
+        };
+        // A second peer may legitimately keep the Session ready. Only a
+        // socket actually bound under this grant can witness its release.
+        let mut trace = self.bindings.clone();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            trace.wait_for(|sockets| {
+                sockets
+                    .values()
+                    .any(|(_, owner, live)| owner == &subject && *live == ready)
+            }),
         )
-        .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let count: u64 = c
-                    .query_row(
-                        "SELECT COUNT(*) FROM session_bindings WHERE task_grant_id=?1 AND state=?2",
-                        [grant, expected],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                if count > 0 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
         .await
-        .unwrap();
+        .expect("missing task socket transition")
+        .expect("session owner stopped before the socket transition");
     }
     pub async fn revoke(&self, grant: &str) {
         let response: TaskAccessResponse = grants::http()

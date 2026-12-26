@@ -157,6 +157,7 @@ os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONN
         } else {
             tokio::process::Command::new("node")
         };
+        crate::warm_connect_helper().await;
         let mut child = command
             .arg(&script)
             .arg(input)

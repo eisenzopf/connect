@@ -9,9 +9,14 @@ use tracing_subscriber::layer::{Context, Layer};
 pub(super) const TARGET: &str = "rvoip_core::receive_drain";
 
 #[derive(Clone, Default)]
-pub(super) struct DrainEnds(Arc<Mutex<Vec<Value>>>);
+pub(super) struct DrainEnds(Arc<Mutex<Vec<Value>>>, Arc<tokio::sync::Notify>);
 
 impl DrainEnds {
+    pub(super) async fn ended(&self) {
+        if self.0.lock().unwrap().is_empty() {
+            self.1.notified().await;
+        }
+    }
     pub(super) fn ends(&self) -> Vec<Value> {
         self.0.lock().unwrap().clone()
     }
@@ -28,7 +33,8 @@ impl Visit for Fields {
         self.0.insert(field.name().into(), json!(value));
     }
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), json!(format!("{value:?}")));
+        self.0
+            .insert(field.name().into(), json!(format!("{value:?}")));
     }
 }
 
@@ -38,6 +44,7 @@ impl<S: Subscriber> Layer<S> for DrainEnds {
         event.record(&mut fields);
         if fields.0.contains_key("end") {
             self.0.lock().unwrap().push(Value::Object(fields.0));
+            self.1.notify_one();
         }
     }
 }

@@ -299,11 +299,12 @@ pub(super) fn cancel(
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::cancelled(row.record.cancel_requested),
         "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
         [&row.record.record_id],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     if started {
         c.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
         if row.record.state == OperationState::Unknown {
@@ -412,6 +413,10 @@ impl Store {
         }
         let owner = self.runtime_ownership.permit(&self.path)?;
         let mut reader = self.native_data_reader.take(None)?;
+        // Bind the reader to this installation's Rust projections: the
+        // Session projection and audience checks read them.
+        let installed = self.require_runtime_owner()?;
+        let _facts = crate::authority_facts::Interval::begin(&reader, Some(&installed));
         let snapshot = reader.transaction().map_err(|_| Error::storage())?;
         let record = self.native_stream_record_at(&snapshot, credential, proof)?;
         if let Some(owner) = &owner {
@@ -644,29 +649,10 @@ impl Store {
             )
             .map(Some);
         }
-        crate::operations::namespace::insert!(
-            tx,
-            "digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at",
-            "?5,?6,?7,?8,?9,?10,?11,'accepted',?12,?12,?13",
-            params![record,tenant,actor.identity_id,wire.operation_id,hash,wire.command.name(),wire.conversation_id,wire.session_id,wire.connection_id,wire.expected_revision,json,created,expires],
-        )?;
-        let connection = &source.connection.connection;
-        tx.execute("INSERT INTO native_stream_operations(operation_record_id,parent_record_id,credential_id,key_id,device_id,participant_id,membership_epoch,generation,resources_json,source_expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record,source.parent_record_id,credential,proof.request.key_id,proof.key.device_id,connection.participant_id,connection.membership_epoch,connection.generation,resources,source_expiry]).map_err(|_|Error::storage())?;
-        tx.execute("INSERT INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)",params![record,connection.participant_id,actor.identity_id,connection.membership_epoch]).map_err(|_|Error::storage())?;
-        if wire.command == Command::Data {
-            data::accept(&tx, self, &actor, wire, &record, &source)?;
-        }
-        rows::event(&tx, &record, "operation_accepted", self)?;
-        if wire
-            .expected_revision
-            .is_some_and(|r| r != source.stream_revision)
-        {
-            fail_before_effect(&tx, &rows::by_record(&tx, &record)?, &conflict(), self)?;
-        }
-        self.require_peer_source(&tx, proof, credential)?;
-        let result = rows::view(&tx, &actor, rows::by_record(&tx, &record)?)?;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(Some(result))
+        Err(Error::new(
+            "authority-unavailable",
+            "No Session owner is installed; nothing was recorded",
+        ))
     }
     /// Mark the one local attempt before calling Core. Only the same current
     /// native owner can execute; a metadata retry under another key cannot.

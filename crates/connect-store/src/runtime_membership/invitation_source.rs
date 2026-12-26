@@ -117,3 +117,11 @@ impl Index {
         .ok_or_else(Error::forbidden)
     }
 }
+
+impl Index {
+    /// Includes invited appearances that do not yet admit physical media.
+    /// The caller checks the actual invitation or duplex role after arming.
+    pub(crate) fn provider_generation(&self, sid: &str) -> Result<Generation> {
+        self.resolve(sid, |_| true)?.ok_or_else(Error::forbidden)
+    }
+}

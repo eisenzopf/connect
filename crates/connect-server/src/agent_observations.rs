@@ -10,7 +10,6 @@ use rvoip_core::agent as engine;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
-
 /// Explicit protected host configuration, separate from context/history grants.
 #[derive(Clone)]
 pub struct AgentObservationConfig {
@@ -141,38 +140,30 @@ impl Capture {
             return Ok(None);
         };
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        let source = loop {
-            let s = service.clone();
-            let c = config.clone();
-            let m = memory.clone();
-            let result = tokio::task::spawn_blocking(move || match m {
-                Memory::Public(ctx, receipt) => s.bind_assistant_observation_source_with_work(
-                    &c.publisher,
-                    &ctx,
-                    receipt,
-                    c.capabilities,
-                    c.work,
-                ),
-                Memory::Private(ctx, receipt) => s.bind_private_observation_source_with_work(
-                    &c.publisher,
-                    &ctx,
-                    receipt,
-                    c.capabilities,
-                    c.work,
-                ),
-            })
-            .await
-            .map_err(|_| Error::storage())?;
-            match result {
-                Err(e)
-                    if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
-                        && tokio::time::Instant::now() < until =>
-                {
-                    tokio::time::sleep(Duration::from_millis(20)).await
+        // Retry only after the exact busy holder released, within the bind deadline.
+        let source =
+            crate::store_wait::until_released(&CancellationToken::new(), Some(until), || {
+                let s = service.clone();
+                let c = config.clone();
+                let m = memory.clone();
+                move || match m {
+                    Memory::Public(ctx, receipt) => s.bind_assistant_observation_source_with_work(
+                        &c.publisher,
+                        &ctx,
+                        receipt,
+                        c.capabilities,
+                        c.work,
+                    ),
+                    Memory::Private(ctx, receipt) => s.bind_private_observation_source_with_work(
+                        &c.publisher,
+                        &ctx,
+                        receipt,
+                        c.capabilities,
+                        c.work,
+                    ),
                 }
-                value => break value?,
-            }
-        };
+            })
+            .await?;
         let source = Arc::new(source);
         let stop = CancellationToken::new();
         let (sender, receiver) = mpsc::channel(32);
@@ -280,7 +271,7 @@ async fn publish(
         let event = format!("agent-{}", observation.local_sequence);
         let sequence = observation.local_sequence;
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
+        let result = crate::store_wait::until_released(&stop, Some(until), || {
             let s = service.clone();
             let m = memory.clone();
             let origin = source.clone();
@@ -288,7 +279,7 @@ async fn publish(
             let data = ObservationDraft::Agent {
                 observation: observation.clone(),
             };
-            let attempt = tokio::task::spawn_blocking(move || match m {
+            move || match m {
                 Memory::Public(ctx, receipt) => {
                     let read = s.try_assistant_memory_read(&ctx, &receipt)?;
                     s.publish_assistant_observation(&origin, &read, &event, data)
@@ -297,22 +288,13 @@ async fn publish(
                     let read = s.store.try_private_provider_media_read(&ctx, &receipt).map_err(|e|{tracing::debug!(phase="private-read",code=%e.code,"Agent observation refused");e})?;
                     s.publish_private_observation(&origin, &read, &event, data).map_err(|e|{tracing::debug!(phase="private-publish",code=%e.code,"Agent observation refused");e})
                 }
-            });
-            let result = attempt.await;
-            match result {
-                Ok(Ok(_)) => {
-                    previous = sequence;
-                    break;
-                }
-                Ok(Err(e))
-                    if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
-                        && tokio::time::Instant::now() < until =>
-                {
-                    tokio::select! {biased;_=stop.cancelled()=>return,_=tokio::time::sleep(Duration::from_millis(20))=>{}}
-                }
-                Err(_) => return,
-                _ => break,
             }
+        })
+        .await;
+        match result {
+            Ok(_) => previous = sequence,
+            // A refused observation leaves a sequence gap for the next one.
+            Err(_) => {}
         }
     }
 }

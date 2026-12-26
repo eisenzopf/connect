@@ -1,5 +1,6 @@
 //! Domain admission of the exact in-flight attempt; no physical route is granted.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 fn immutable(error: rusqlite::Error, expected: &str) {
     assert!(matches!(error,
@@ -254,14 +255,14 @@ fn pending_pair_refuses_foreign_worker_attempt_and_current_authority_loss() {
                     "UPDATE operations SET worker_runtime=?2 WHERE record_id=?1",
                     params![record, m.f.store.runtime_epoch()],
                 )
-                .unwrap();
+                .changed();
             }
             "foreign-worker" => {
                 c.execute(
                     "UPDATE operations SET worker_runtime='another-process' WHERE record_id=?1",
                     [record],
                 )
-                .unwrap();
+                .changed();
             }
             "foreign-installation" => {
                 let sql = "UPDATE native_replacements SET runtime_epoch='another-installation' WHERE operation_record_id=?1";
@@ -286,7 +287,7 @@ fn pending_pair_refuses_foreign_worker_attempt_and_current_authority_loss() {
                     "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                     [record],
                 )
-                .unwrap();
+                .changed();
             }
             "expired-lease" => {
                 let until = crate::now() - 1;
@@ -306,40 +307,40 @@ fn pending_pair_refuses_foreign_worker_attempt_and_current_authority_loss() {
                     "UPDATE native_replacements SET expires_at=?2 WHERE operation_record_id=?1",
                     params![record, until],
                 )
-                .unwrap();
+                .changed();
                 c.execute(
                     "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
                     params![record, until],
                 )
-                .unwrap();
+                .changed();
             }
             "target-credential" => {
                 c.execute(
                     "UPDATE credentials SET revoked=1 WHERE id=?1",
                     [&m.target_request.credentials[0]],
                 )
-                .unwrap();
+                .changed();
             }
             "target-key" => {
                 c.execute(
                     "UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1",
                     [&m.target_request.key_id],
                 )
-                .unwrap();
+                .changed();
             }
             "original-credential" => {
                 c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&m.key])
-                    .unwrap();
+                    .changed();
             }
             "retained-endpoint" => {
-                c.execute("UPDATE endpoints SET verification_state='unverified' WHERE id=(SELECT endpoint_id FROM connections WHERE id=?1)", [m.sources[1].connection_id()]).unwrap();
+                c.execute("UPDATE endpoints SET verification_state='unverified' WHERE id=(SELECT endpoint_id FROM connections WHERE id=?1)", [m.sources[1].connection_id()]).changed();
             }
             "source-generation" => {
                 c.execute(
                     "UPDATE connections SET generation=generation+1 WHERE id=?1",
                     [m.sources[1].connection_id()],
                 )
-                .unwrap();
+                .changed();
             }
             "target-generation" => {
                 // The reservation is immutable; corrupt this disposable fixture
@@ -359,21 +360,21 @@ fn pending_pair_refuses_foreign_worker_attempt_and_current_authority_loss() {
                     "UPDATE credentials SET expires_at=?2 WHERE id=?1",
                     params![credential, crate::now() - 1],
                 )
-                .unwrap();
+                .changed();
             }
             "target-expiry" => {
                 c.execute(
                     "UPDATE credentials SET expires_at=?2 WHERE id=?1",
                     params![m.target_request.credentials[0], crate::now() - 1],
                 )
-                .unwrap();
+                .changed();
             }
             "accepted-media" => {
                 c.execute(
                     "DELETE FROM session_presence_capabilities WHERE participant_id=?1",
                     [&m.f.pids[0]],
                 )
-                .unwrap();
+                .changed();
             }
             _ => unreachable!(),
         }
@@ -428,7 +429,7 @@ fn pending_receiver_metadata_observes_subscribe_withdrawal_on_the_same_actor() {
             serde_json::to_string(&operations).unwrap()
         ],
     )
-    .unwrap();
+    .changed();
     drop(c);
     drop(writer);
     let actor =
@@ -669,7 +670,7 @@ fn pending_continuation_separates_phase_source_and_observes_external_commits() {
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![m.target_request.credentials[0], crate::now() - 1],
         )
-        .unwrap();
+        .changed();
     });
     assert_eq!(read().err().unwrap().code, "unauthorized");
     fixture_write(&m, &admin, &activation, |c| {
@@ -677,7 +678,7 @@ fn pending_continuation_separates_phase_source_and_observes_external_commits() {
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![m.target_request.credentials[0], original_expiry],
         )
-        .unwrap();
+        .changed();
     });
     drop(admin);
     fresh_continuation_read(&activation, || read());

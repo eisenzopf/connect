@@ -273,7 +273,10 @@ impl Preparation {
     }
 }
 impl Runtime {
-    pub(super) fn public_video_probe_root(&self, operation_id: &str) -> Result<Arc<PreparedReplacement>> {
+    pub(super) fn public_video_probe_root(
+        &self,
+        operation_id: &str,
+    ) -> Result<Arc<PreparedReplacement>> {
         if operation_id.is_empty() || operation_id.len() > 256 {
             return Err(Error::forbidden());
         }
@@ -338,11 +341,18 @@ impl Runtime {
 }
 impl crate::Service {
     /// Observe the original physically verified receiver acknowledgment without entering Store.
-    pub fn canonical_publication_receipt_for_test(&self,operation_id:&str)->Result<serde_json::Value> {
-        let runtime=self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
-        let root=runtime.public_video_probe_root(operation_id)?;
-        root.public_video.release_origin.get().and_then(|owner|owner.dispatch.receipt())
-            .map(|receipt|receipt.snapshot()).ok_or_else(Error::forbidden)
+    pub fn canonical_publication_receipt_for_test(
+        &self,
+        operation_id: &str,
+    ) -> Result<serde_json::Value> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let root = runtime.public_video_probe_root(operation_id)?;
+        root.public_video
+            .release_origin
+            .get()
+            .and_then(|owner| owner.dispatch.receipt())
+            .map(|receipt| receipt.snapshot())
+            .ok_or_else(Error::forbidden)
     }
     /// Read the same negotiated receipt after the prepared root or socket leaves.
     /// The observer retains only the dispatch origin, never the installed media
@@ -353,10 +363,19 @@ impl crate::Service {
     ) -> Result<Box<dyn Fn() -> serde_json::Value + Send + Sync>> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         let root = runtime.public_video_probe_root(operation_id)?;
-        let origin = root.public_video.release_origin.get().ok_or_else(Error::forbidden)?.dispatch.clone();
+        let origin = root
+            .public_video
+            .release_origin
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .dispatch
+            .clone();
         origin.receipt().ok_or_else(Error::forbidden)?;
         Ok(Box::new(move || {
-            origin.receipt().expect("original receipt is write-once").snapshot()
+            origin
+                .receipt()
+                .expect("original receipt is write-once")
+                .snapshot()
         }))
     }
     /// Same probe plus an optional FIRST-capture pause holding actual signed

@@ -280,15 +280,10 @@ impl CanonicalHandler {
                 observation.project_preparation(&mut payload);
             }
             let record = observation.record;
-            if let Some(subscription) = record.subscription_record_id {
+            if let Some(subscription) = &record.subscription_record_id {
                 payload["subscription_record_id"] = json!(subscription);
             }
-            if let Some(result) = record.result {
-                payload["result"] = result;
-            }
-            if let Some(problem) = record.problem {
-                payload["problem"] = problem;
-            }
+            crate::canonical_operations::project_outcome(&mut payload, record);
             return Ok(vec![reply(request, "operation.updated", payload)?]);
         }
         if let Some(command) = crate::canonical_sessions::command(request)? {
@@ -343,12 +338,7 @@ impl CanonicalHandler {
                 )
                 .await?;
             let mut payload = json!({"operation_id":record.operation_id,"record_id":record.record_id,"command_type":record.command_type,"expected_revision":record.expected_revision,"state":record.state,"revision":record.revision});
-            if let Some(result) = record.result {
-                payload["result"] = result;
-            }
-            if let Some(problem) = record.problem {
-                payload["problem"] = problem;
-            }
+            crate::canonical_operations::project_outcome(&mut payload, record);
             return Ok(vec![reply(request, "operation.updated", payload)?]);
         }
         if let Some(change) = crate::canonical_membership::request(request)? {

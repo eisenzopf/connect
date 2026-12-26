@@ -4,18 +4,7 @@
 //! Neither SQL results nor granted authority survive an attempt here.
 use crate::{AuthorityGuardSet, AuthorityScope, NativeRecoveryWait, Store};
 use connect_protocol::Result;
-use std::{cell::RefCell, sync::Arc};
-
-thread_local! {
-    static ATTEMPT: RefCell<Option<NativeRecoveryWait>> = const { RefCell::new(None) };
-}
-
-struct Restore(Option<NativeRecoveryWait>);
-impl Drop for Restore {
-    fn drop(&mut self) {
-        ATTEMPT.replace(self.0.take());
-    }
-}
+use std::sync::Arc;
 
 impl Store {
     /// Run one blocking metadata operation. A retry is legal only for
@@ -23,18 +12,13 @@ impl Store {
     pub fn assistant_attempt<T>(
         work: impl FnOnce() -> Result<T>,
     ) -> (Result<T>, NativeRecoveryWait) {
-        let _restore = Restore(ATTEMPT.replace(Some(NativeRecoveryWait::default())));
-        let result = work();
-        (result, ATTEMPT.take().unwrap_or_default())
+        Self::contended_attempt(work)
     }
 
     pub(super) fn assistant_connection(
         &self,
     ) -> Result<crate::installation_ownership::ConnectionGuard<'_>> {
-        ATTEMPT.with(|slot| match slot.borrow_mut().as_mut() {
-            Some(wake) => wake.signal_sql(self),
-            None => self.try_connection(),
-        })
+        self.try_connection()
     }
 
     /// The Store mutex is independent of the ordered Session writer. A
@@ -45,43 +29,14 @@ impl Store {
         &self,
         connection: &'a mut rusqlite::Connection,
     ) -> Result<rusqlite::Transaction<'a>> {
-        let activity = ATTEMPT.with(|slot| {
-            slot.borrow().as_ref()?;
-            let owner = self.require_runtime_owner().ok()?;
-            let writer = owner.session_writer.get()?.durable.upgrade()?;
-            Some(writer.write_progress().watch_turn())
-        });
-        connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| {
-                if matches!(
-                    error.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                ) {
-                    if let Some(turn) = activity.filter(|turn| turn.overlapped()) {
-                        ATTEMPT.with(|slot| {
-                            if let Some(wake) = slot.borrow_mut().as_mut() {
-                                wake.signal_journal(turn);
-                            }
-                        });
-                        return connect_protocol::Error::new(
-                            "authority-busy",
-                            "Session writer is finishing a transaction",
-                        );
-                    }
-                }
-                connect_protocol::Error::storage()
-            })
+        self.recording_immediate_transaction(connection)
     }
 
     pub(super) fn assistant_authority(
         &self,
         scopes: &[AuthorityScope],
     ) -> Result<Arc<AuthorityGuardSet>> {
-        ATTEMPT.with(|slot| match slot.borrow_mut().as_mut() {
-            Some(wake) => wake.signal_authority(self, scopes),
-            None => self.try_acquire_authority(scopes),
-        })
+        self.try_acquire_authority(scopes)
     }
 }
 

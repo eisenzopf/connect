@@ -48,11 +48,40 @@ impl AdmissionFacts {
             established: BTreeSet::new(),
         };
         for src in sources {
-            let (identity, state, revision) = c.query_row(
-                "SELECT n.identity_id,n.state,e.revision FROM current_native_connections n JOIN endpoints e ON e.id=n.endpoint_id AND e.identity_id=n.identity_id JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE n.id=?1 AND n.session_id=?2 AND n.observed_runtime_id=?3 AND n.endpoint_id=?4 AND n.participant_id=?5 AND n.generation=?6 AND n.membership_epoch=?7 AND e.verification_state='verified' AND i.revoked=0",
+            let held = held_connection(c, session, src.connection_id())?;
+            let issued = if held.is_none() {
+                authority::issued_connection(c, src.connection_id(), store.runtime_epoch())?
+            } else {
+                None
+            };
+            let retained = issued.as_ref().map(|slot| slot.retained);
+            let (identity, state) = match (&held, issued) {
+                (Some(live), _) if live.origin().is_same_rtp_incarnation(src) => {
+                    (live.identity()?.to_owned(), "active".to_owned())
+                }
+                (Some(_), _) => return Err(Error::forbidden()),
+                (None, Some(slot)) => {
+                    let person = crate::identity::directory::lookup(c, &slot.identity)?;
+                    if slot.session != session
+                        || slot.runtime.as_deref() != Some(store.runtime_epoch())
+                        || slot.endpoint != src.endpoint_id
+                        || slot.participant != src.participant_id()
+                        || slot.generation != src.generation()
+                        || slot.epoch != src.membership_epoch()
+                        || person.tenant_id != slot.tenant
+                        || person.revoked
+                    {
+                        return Err(Error::forbidden());
+                    }
+                    (slot.identity, slot.state)
+                }
+                (None, None) => c.query_row(
+                "SELECT n.identity_id,n.state FROM current_native_connections n JOIN identities i ON i.id=n.identity_id AND i.tenant_id=n.tenant_id WHERE n.id=?1 AND n.session_id=?2 AND n.observed_runtime_id=?3 AND n.endpoint_id=?4 AND n.participant_id=?5 AND n.generation=?6 AND n.membership_epoch=?7 AND i.revoked=0",
                 params![src.connection_id(), session, store.runtime_epoch(), src.endpoint_id, src.participant_id, src.generation, src.membership_epoch],
-                |r| Ok((r.get::<_, String>(0)?,r.get::<_,String>(1)?,r.get::<_,u64>(2)?)),
-            ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?;
+                |r| Ok((r.get::<_, String>(0)?,r.get::<_,String>(1)?)),
+            ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?,
+            };
+            let (revision, _) = authority::verified_endpoint(c, &src.endpoint_id, &identity)?;
             facts
                 .endpoint_revisions
                 .insert(src.endpoint_id.clone(), revision);
@@ -65,7 +94,11 @@ impl AdmissionFacts {
             )? {
                 facts.original_members.insert(identity);
             }
-            if authority::retained_ready(c, src.connection_id(), &state, store)? {
+            let established = match retained {
+                Some(ready) => ready,
+                None => authority::retained_ready(c, src.connection_id(), &state, store)?,
+            };
+            if established {
                 facts.established.insert(src.connection_id().to_owned());
             }
         }
@@ -139,9 +172,6 @@ impl NativeSessionOwner {
         {
             return Err(Error::forbidden());
         }
-        if request.expected_revision != frozen.topology {
-            return Err(Error::new("conflict", "Session topology changed"));
-        }
         let state = self.decisions.lock().map_err(|_| Error::storage())?;
         if state.revoked || state.published {
             return Err(Error::forbidden());
@@ -172,6 +202,11 @@ impl NativeSessionOwner {
                 (member.identity_id.clone(), member.membership_epoch),
             );
             connections.insert(source.connection_id().to_owned(), source.generation);
+        }
+        // Whether the revision is current is the call's state: told only
+        // after the caller was found to reach all three devices.
+        if request.expected_revision != frozen.topology {
+            return Err(Error::new("conflict", "Session topology changed"));
         }
         Ok(Sources::from_session_owner(
             members,

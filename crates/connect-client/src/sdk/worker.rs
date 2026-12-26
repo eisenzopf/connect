@@ -9,6 +9,8 @@ pub(super) mod media_routes;
 mod native_io;
 #[cfg(test)]
 mod native_retirement_tests;
+#[cfg(test)]
+mod operation_wait_tests;
 mod reconciliations;
 #[cfg(feature = "test-support")]
 pub use reconciliations::ReconciliationAnswerProbe;
@@ -16,6 +18,7 @@ mod selections;
 pub(super) mod session_end;
 mod session_offers;
 mod video_epochs;
+use super::lifetime::Lifetime;
 use crate::canonical::{CanonicalClient, CommandScope, ReplyBatch};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -50,7 +53,7 @@ pub(super) struct Shared {
     pub(super) operations: Arc<super::operation_hints::Hints>,
     requests: mpsc::Sender<Command>,
     stop: CancellationToken,
-    pub(super) closed: Arc<AtomicBool>,
+    pub(super) closed: Arc<Lifetime>,
     slots: Arc<Semaphore>,
     abandoned: Arc<tokio::sync::Notify>,
     native: Arc<std::sync::Mutex<NativeCache>>,
@@ -155,8 +158,8 @@ impl Shared {
         cid: &ConversationId,
         sid: &SessionId,
     ) -> Result<bool> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(Error::request(ErrorKind::Cancelled, None, false));
+        if self.closed.is_closed() {
+            return Err(self.closed.error(None, false));
         }
         let cache = self
             .native
@@ -190,7 +193,7 @@ impl Shared {
         let owned_slots = slots.clone();
         let abandoned = Arc::new(tokio::sync::Notify::new());
         let owned_abandoned = abandoned.clone();
-        let closed = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(Lifetime::default());
         let owned_closed = closed.clone();
         let native = Arc::new(std::sync::Mutex::new(NativeCache::new()));
         let owned_native = native.clone();
@@ -202,6 +205,7 @@ impl Shared {
                 owned_media.clone(),
                 media_receiver,
                 stopping.clone(),
+                owned_closed.clone(),
             ));
             let mut media_joined = false;
             let mut media_join_failed = false;
@@ -209,6 +213,13 @@ impl Shared {
             // Keep only the original signed correlations for late settlement.
             // Their existing permits bound active and late entries together.
             let mut late: Vec<InFlight> = Vec::new();
+            // One request whose write stopped or failed: whether any byte was
+            // sent. Like every other request it learns the one settled cause.
+            let mut interrupted: Option<(
+                Option<OperationKey>,
+                oneshot::Sender<Result<ReplyBatch>>,
+                bool,
+            )> = None;
             let mut reconciliations = reconciliations::Driver::default();
             let mut events = events::Driver::default();
             let work = native_io::catch_work(async { loop {
@@ -253,6 +264,7 @@ impl Shared {
                         }
                         match video_epochs::frame(&owned_native,&owned_media,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         if owned_invitations.frame(&frame) {continue;}
+                        reconciliations.notice(&frame);
                         if owned_operations.frame(&frame) {continue;}
                         match events.frame(&mut peer,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         match owned_data.frame(&owned_native,&owned_media.routes,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
@@ -302,7 +314,7 @@ impl Shared {
                         }
                         let reconciliation=tokio::select! {biased;_=stopping.cancelled()=>break ErrorKind::Cancelled,result=reconciliations.offer(&mut peer,&owned_native,&owned_slots,&frame)=>result};
                         match reconciliation {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
-                        let reply_id=frame.scope(crate::canonical::Scope::Reply);
+                        let reply_id=crate::canonical::exchange::reply_to(&frame);
                         let pending_list = if late.iter().any(|pending|reply_id==Some(pending.exchange.id.as_str())) {
                             &mut late
                         } else { &mut active };
@@ -385,20 +397,20 @@ impl Shared {
                         } else {None};
                         // Only explicit close may interrupt a started write. Local caller
                         // cancellation leaves its correlation/limits/deadline owned here.
+                        let mut sent=false;
                         let result=tokio::select! { biased;
-                            _=stopping.cancelled()=> {
-                                let _=command.reply.send(Err(Error::request(ErrorKind::Cancelled,command.key.as_ref(),true)));
-                                break ErrorKind::Cancelled;
-                            },
-                            result=peer.begin_exchange(&command.kind,command.payload,command.scope)=>result
+                            _=stopping.cancelled()=>None,
+                            result=peer.begin_exchange(&command.kind,command.payload,command.scope,&mut sent)=>Some(result)
+                        };
+                        let Some(result)=result else {
+                            interrupted=Some((command.key,command.reply,sent));
+                            break ErrorKind::Cancelled;
                         };
                         match result {
                             Ok(exchange)=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
                             Err(error)=> {
-                                let error=Error::transport(peer.with_owned_signaling_cause(error),command.key.as_ref());
-                                let kind=error.kind;
-                                let _=command.reply.send(Err(error));
-                                break kind;
+                                interrupted=Some((command.key,command.reply,sent));
+                                break Error::transport(error,None).kind;
                             }
                         }
                     }
@@ -408,8 +420,26 @@ impl Shared {
             // Fence a definitive control failure immediately. The media reader
             // also cancels this token to interrupt a blocked write, so cancellation
             // alone cannot establish the failure retained for late waiters.
-            let control_failure = work.as_ref().copied().unwrap_or(ErrorKind::Protocol);
+            let mut control_failure = work.as_ref().copied().unwrap_or(ErrorKind::Protocol);
+            if matches!(
+                control_failure,
+                ErrorKind::TransportUncertain | ErrorKind::Deadline
+            ) {
+                // Any control path can see the close before the signed cause. A
+                // request deadline never outlasts this peer's authority, so the
+                // two can also expire together.
+                let cause = peer
+                    .with_owned_signaling_cause(crate::ClientError::Transport)
+                    .await;
+                let cause = Error::transport(cause, None).kind;
+                if cause == ErrorKind::Authentication
+                    || control_failure == ErrorKind::TransportUncertain
+                {
+                    control_failure = cause;
+                }
+            }
             if control_failure != ErrorKind::Cancelled {
+                owned_closed.record(control_failure);
                 owned_operations.end(control_failure);
             }
             // Every path, including a caught control panic, retains the SAME
@@ -434,7 +464,7 @@ impl Shared {
             } else {
                 control_failure
             };
-            owned_closed.store(true, Ordering::Release);
+            owned_closed.close(failure);
             owned_media.end();
             owned_data.end();
             owned_invitations.end(failure);
@@ -443,17 +473,19 @@ impl Shared {
             // Retire the physical peer on an incomplete exchange, preserving all
             // submitted logical IDs. Unwritten queued commands remain unsubmitted.
             peer.close();
+            if let Some((key, reply, sent)) = interrupted {
+                let _ = reply.send(Err(Error::ended(failure, key.as_ref(), sent)));
+            }
             for pending in active {
                 if let Some(reply) = pending.reply {
-                    let _ = reply.send(Err(Error::request(failure, pending.key.as_ref(), true)));
+                    let _ = reply.send(Err(Error::ended(failure, pending.key.as_ref(), true)));
                 }
             }
             receiver.close();
             while let Some(command) = receiver.recv().await {
-                let _ =
-                    command
-                        .reply
-                        .send(Err(Error::request(failure, command.key.as_ref(), false)));
+                let _ = command
+                    .reply
+                    .send(Err(Error::ended(failure, command.key.as_ref(), false)));
             }
             let shutdown = peer.shutdown().await;
             if let Err(panic) = work {
@@ -519,8 +551,8 @@ impl Shared {
         options: RequestOptions,
     ) -> Result<MediaPacket> {
         options.validate()?;
-        if self.closed.load(Ordering::Acquire) {
-            return Err(Error::request(ErrorKind::Cancelled, None, false));
+        if self.closed.is_closed() {
+            return Err(self.closed.error(None, false));
         }
         let binding = self
             .media
@@ -535,7 +567,9 @@ impl Shared {
         {
             return Err(Error::request(ErrorKind::Unsupported, None, false));
         }
-        self.media.receive(key, options).await
+        let signal = options.signal.clone();
+        let result = self.media.receive(key, options).await;
+        self.closed.explain(result, signal.is_cancelled())
     }
     pub(super) async fn send_media(
         &self,
@@ -544,8 +578,11 @@ impl Shared {
         options: RequestOptions,
     ) -> Result<LocalMediaSubmission> {
         options.validate()?;
-        if self.closed.load(Ordering::Acquire) || options.signal.is_cancelled() {
+        if options.signal.is_cancelled() {
             return Err(Error::media(ErrorKind::Cancelled, false));
+        }
+        if self.closed.is_closed() {
+            return Err(self.closed.media_error(false));
         }
         let expires = self.media_deadline(&options);
         // Encode ONCE under the exact current binding, before channel capacity
@@ -560,8 +597,11 @@ impl Shared {
         options: RequestOptions,
     ) -> Result<LocalMediaSubmission> {
         options.validate()?;
-        if self.closed.load(Ordering::Acquire) || options.signal.is_cancelled() {
+        if options.signal.is_cancelled() {
             return Err(Error::media(ErrorKind::Cancelled, false));
+        }
+        if self.closed.is_closed() {
+            return Err(self.closed.media_error(false));
         }
         let expires = self.media_deadline(&options);
         let route = self.media.routes.get_for_packet_send(&key)?;
@@ -575,18 +615,20 @@ impl Shared {
         options: RequestOptions,
     ) -> Result<VideoKeyframeRequest> {
         options.validate()?;
-        if self.closed.load(Ordering::Acquire) {
-            return Err(Error::media(ErrorKind::Cancelled, false));
+        if self.closed.is_closed() {
+            return Err(self.closed.media_error(false));
         }
         self.media.routes.get_for_receive(key)?;
-        self.media.receive_feedback(key, options).await
+        let signal = options.signal.clone();
+        let result = self.media.receive_feedback(key, options).await;
+        self.closed.explain(result, signal.is_cancelled())
     }
     pub(super) fn video_feedback_is_current(
         &self,
         key: &streams::StreamKey,
         request: &VideoKeyframeRequest,
     ) -> Result<bool> {
-        if self.closed.load(Ordering::Acquire) {
+        if self.closed.is_closed() {
             return Ok(false);
         }
         let binding = match self.media.routes.get(key) {
@@ -619,7 +661,7 @@ impl Shared {
     ) -> Result<LocalMediaSubmission> {
         let permit = tokio::select! {biased;
             _=options.signal.cancelled()=>return Err(Error::media(ErrorKind::Cancelled,false)),
-            result=tokio::time::timeout_at(expires,self.media_requests.reserve())=>result.map_err(|_|Error::media(ErrorKind::Deadline,false))?.map_err(|_|Error::media(ErrorKind::Cancelled,false))?
+            result=tokio::time::timeout_at(expires,self.media_requests.reserve())=>result.map_err(|_|Error::media(ErrorKind::Deadline,false))?.map_err(|_|self.closed.media_error(false))?
         };
         let (reply, response) = oneshot::channel();
         permit.send(MediaCommand {
@@ -630,7 +672,7 @@ impl Shared {
         });
         tokio::select! {biased;
             _=options.signal.cancelled()=>Err(Error::media(ErrorKind::Cancelled,true)),
-            result=tokio::time::timeout_at(expires,response)=>result.map_err(|_|Error::media(ErrorKind::Deadline,true))?.map_err(|_|Error::media(ErrorKind::TransportUncertain,true))?
+            result=tokio::time::timeout_at(expires,response)=>result.map_err(|_|Error::media(ErrorKind::Deadline,true))?.map_err(|_|self.closed.media_error(true))?
         }
     }
     pub(super) fn native_negotiation(
@@ -639,8 +681,8 @@ impl Shared {
         sid: &SessionId,
         cid: &ConversationId,
     ) -> Result<Option<NativeNegotiation>> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(Error::local(ErrorKind::Cancelled));
+        if self.closed.is_closed() {
+            return Err(self.closed.media_error(false));
         }
         let cache = self
             .native
@@ -727,8 +769,8 @@ impl Shared {
         options: RequestOptions,
     ) -> Result<ReplyBatch> {
         options.validate()?;
-        if self.closed.load(Ordering::Acquire) {
-            return Err(Error::request(ErrorKind::Cancelled, key, false));
+        if self.closed.is_closed() {
+            return Err(self.closed.error(key, false));
         }
         if options.signal.is_cancelled() {
             return Err(Error::request(ErrorKind::Cancelled, key, false));
@@ -760,11 +802,11 @@ impl Shared {
         let pending = events::PendingSlot::new(&self.abandoned);
         let slot = tokio::select! {biased;
             _=options.signal.cancelled()=>return Err(Error::request(ErrorKind::Cancelled,key,false)),
-            result=tokio::time::timeout_at(expires,self.slots.clone().acquire_owned())=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,false))?.map_err(|_|Error::request(ErrorKind::Cancelled,key,false))?
+            result=tokio::time::timeout_at(expires,self.slots.clone().acquire_owned())=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,false))?.map_err(|_|self.closed.error(key,false))?
         };
         let permit = tokio::select! {biased;
             _=options.signal.cancelled()=>return Err(Error::request(ErrorKind::Cancelled,key,false)),
-            result=tokio::time::timeout_at(expires,self.requests.reserve())=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,false))?.map_err(|_|Error::request(ErrorKind::TransportUncertain,key,false))?
+            result=tokio::time::timeout_at(expires,self.requests.reserve())=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,false))?.map_err(|_|self.closed.error(key,false))?
         };
         let (reply, response) = oneshot::channel();
         let native = native
@@ -786,12 +828,12 @@ impl Shared {
         // Acceptance is conservatively uncertain once ownership entered the queue.
         tokio::select! { biased;
             _=options.signal.cancelled()=>Err(Error::request(ErrorKind::Cancelled,key,true)),
-            result=tokio::time::timeout_at(expires,response)=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,true))?.map_err(|_|Error::request(ErrorKind::TransportUncertain,key,true))?
+            result=tokio::time::timeout_at(expires,response)=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,true))?.map_err(|_|self.closed.error(key,true))?
         }
     }
     pub(super) async fn close(&self, options: RequestOptions) -> Result<()> {
         options.validate()?;
-        self.closed.store(true, Ordering::Release);
+        self.closed.close(ErrorKind::Cancelled);
         self.operations.end(ErrorKind::Cancelled);
         self.stop.cancel();
         let expires = tokio::time::Instant::now() + options.timeout;

@@ -2,6 +2,11 @@
 use super::*;
 #[path = "av.rs"]
 mod av;
+#[cfg(feature = "test-support")]
+#[path = "consultation.rs"]
+mod consultation;
+#[path = "executor.rs"]
+mod executor;
 #[path = "gates.rs"]
 mod gates;
 #[path = "ice.rs"]
@@ -10,6 +15,8 @@ mod ice;
 mod opus;
 #[path = "replacement.rs"]
 mod replacement;
+#[path = "session_start.rs"]
+mod session_start;
 use rvoip_core::participant::ParticipantRole;
 use rvoip_core::{adapter::ConnectionAdapter, ids::StreamId, stream::MediaStream};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -30,59 +37,150 @@ fn record(
     c: &CanonicalClientConfig,
     op: &str,
 ) -> connect_protocol::transitions::OperationRecord {
-    f.server
-        .store
-        .execute_operation_action(
-            &f.server
-                .store
-                .authenticate(&c.credential)
-                .unwrap()
-                .credential_id,
-            OperationAction::Get {
-                operation_id: op.into(),
+    original_record(f, &c.credential, op)
+}
+/// A role change belongs to the running Session, which answers its issuer.
+/// The Store has no row for it. Returns the whole completed answer.
+async fn role_receipt(f: &Fixture, cid: &str, op: &str) -> String {
+    let mut http = connect_client::canonical::CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    session_start::settled(&mut http, cid, op).await;
+    let row = http
+        .operation_get(
+            op,
+            connect_client::canonical::CommandScope {
+                conversation_id: Some(cid.into()),
+                session_id: Some("http3-media-session".into()),
+                ..Default::default()
             },
         )
-        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(row.state, rvoip_uctp::v2::OperationState::Completed);
+    format!("{row:?}")
 }
 async fn completed(
     f: &Fixture,
     c: &CanonicalClientConfig,
     op: &str,
 ) -> connect_protocol::transitions::OperationRecord {
+    struct Wake {
+        owner: String,
+        operation: String,
+        changed: tokio::sync::Notify,
+    }
+    impl connect_store::StoreChangeSignal for Wake {
+        fn changed(&self, event: &connect_store::StoreChange) {
+            use connect_store::StoreChange;
+            if matches!(event, StoreChange::Operation(row) | StoreChange::OperationLost(row)
+                if row.owner_id == self.owner && row.operation_id == self.operation)
+            {
+                self.changed.notify_one();
+            }
+        }
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let wake = std::sync::Arc::new(Wake {
+        owner: f
+            .server
+            .store
+            .authenticate(&c.credential)
+            .unwrap()
+            .identity_id,
+        operation: op.to_owned(),
+        changed: Default::default(),
+    });
+    let listener: std::sync::Arc<dyn connect_store::StoreChangeSignal> = wake.clone();
+    f.server.store.register_store_changes(&listener).unwrap();
+    let mut last = false;
+    let mut pinned = None;
+    loop {
+        let r = record(f, c, op);
+        assert_eq!(
+            r.record_id,
+            *pinned.get_or_insert_with(|| r.record_id.clone())
+        );
+        if r.state == OperationState::Completed {
+            return r;
+        }
+        if !matches!(
+            r.state,
+            OperationState::Accepted | OperationState::Preparing | OperationState::Committing
+        ) {
+            let checkpoint = match op {
+                "rtc-ice-restart-0" => "restart-0",
+                "rtc-ice-restart-1" => "restart-1",
+                "rtc-offer-0" | "rtc-offer-1" => "initial-offer",
+                _ => "other",
+            };
+            let code = r
+                .problem
+                .as_ref()
+                .and_then(|p| p.get("code"))
+                .and_then(Value::as_str);
+            let code = match code {
+                None => "none",
+                Some(
+                    code @ ("forbidden"
+                    | "conflict"
+                    | "reconciliation-required"
+                    | "authority-busy"
+                    | "storage"
+                    | "unsupported-media-profile"
+                    | "webrtc-failed"),
+                ) => code,
+                _ => "other",
+            };
+            let effects: Vec<_> = r
+                .effects
+                .iter()
+                .take(4)
+                .map(|effect| json!({"state":effect.state.as_str(),"attempt":effect.attempt}))
+                .collect();
+            eprintln!(
+                "rtc-operation-failure {}",
+                json!({"checkpoint":checkpoint,"state":r.state.as_str(),"problem_code":code,"result_present":r.result.is_some(),"cancel_requested":r.cancel_requested,"effects":effects})
+            );
+        }
+        assert!(
+            matches!(
+                r.state,
+                OperationState::Accepted | OperationState::Preparing | OperationState::Committing
+            ),
+            "{r:?}"
+        );
+        assert!(
+            !last,
+            "original WebRTC operation {op} still {:?} at deadline",
+            r.state
+        );
+        // A matching change is a hint. Always do one final authorized
+        // read at the original deadline in case notifications coalesced.
+        last = tokio::time::Instant::now() >= until
+            || tokio::time::timeout_at(until, wake.changed.notified())
+                .await
+                .is_err();
+    }
+}
+/// The outcome of an offer whose media is already gone. The Session owner
+/// releases the media first and then records how the offer ended.
+async fn settled(
+    f: &Fixture,
+    c: &CanonicalClientConfig,
+    op: &str,
+) -> connect_protocol::transitions::OperationRecord {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let r = record(f, c, op);
-            if r.state == OperationState::Completed {
-                return r;
+            let ended = record(f, c, op);
+            if ended.state.terminal() {
+                return ended;
             }
-            if !matches!(r.state, OperationState::Accepted | OperationState::Preparing) {
-                let checkpoint = match op {
-                    "rtc-ice-restart-0" => "restart-0",
-                    "rtc-ice-restart-1" => "restart-1",
-                    "rtc-offer-0" | "rtc-offer-1" => "initial-offer",
-                    _ => "other",
-                };
-                let code = r.problem.as_ref().and_then(|p| p.get("code")).and_then(Value::as_str);
-                let code = match code {
-                    None => "none",
-                    Some(code @ ("forbidden" | "conflict" | "reconciliation-required" | "authority-busy" | "storage" | "unsupported-media-profile" | "webrtc-failed")) => code,
-                    _ => "other",
-                };
-                let effects: Vec<_> = r.effects.iter().take(4).map(|effect| json!({"state":effect.state.as_str(),"attempt":effect.attempt})).collect();
-                eprintln!("rtc-operation-failure {}", json!({"checkpoint":checkpoint,"state":r.state.as_str(),"problem_code":code,"result_present":r.result.is_some(),"cancel_requested":r.cancel_requested,"effects":effects}));
-            }
-            assert!(
-                matches!(
-                    r.state,
-                    OperationState::Accepted | OperationState::Preparing
-                ),
-                "{r:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .unwrap()
+    .expect("a released offer is settled")
 }
 async fn command(ws: &mut Peer, value: Value) {
     let id = ws.send(value, true).await;
@@ -532,7 +630,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
     command(&mut first, replay).await;
     assert_eq!(record(&f, &f.client, "rtc-select-a"), original);
     assert_eq!(controllers[0].revision(), 2);
-    assert_eq!(original.effects.len(), 1);
+    nothing_stored(&original);
     assert_eq!(host.adapter().total_allocations(), 2);
     command(
         &mut first,
@@ -596,7 +694,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
         audible(&mut audio_b, 1).await;
         let observer = role_command(&cid, &recipient, "observer", "rtc-observe-b", topology);
         command(&mut first, observer.clone()).await;
-        let receipt = completed(&f, &f.client, "rtc-observe-b").await;
+        let receipt = role_receipt(&f, &cid, "rtc-observe-b").await;
         let (observer_topology, role) = session_role_snapshot(&mut first, &cid, &recipient).await;
         assert_eq!(role, "observer");
         assert_eq!(observer_topology, topology + 1);
@@ -617,7 +715,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
         let mut replay = observer.clone();
         replay["id"] = json!(uuid::Uuid::new_v4().to_string());
         command(&mut first, replay).await;
-        assert_eq!(record(&f, &f.client, "rtc-observe-b"), receipt);
+        assert_eq!(role_receipt(&f, &cid, "rtc-observe-b").await, receipt);
         assert_eq!(
             session_role_snapshot(&mut first, &cid, &recipient).await,
             (observer_topology, "observer".into())
@@ -633,7 +731,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
             ),
         )
         .await;
-        completed(&f, &f.client, "rtc-restore-b").await;
+        role_receipt(&f, &cid, "rtc-restore-b").await;
         projected_role(&f, &recipient, &original_core_role).await;
         assert_eq!(
             session_role_snapshot(&mut first, &cid, &recipient).await,
@@ -652,7 +750,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
         let mut replay = observer;
         replay["id"] = json!(uuid::Uuid::new_v4().to_string());
         command(&mut first, replay).await;
-        assert_eq!(record(&f, &f.client, "rtc-observe-b"), receipt);
+        assert_eq!(role_receipt(&f, &cid, "rtc-observe-b").await, receipt);
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(
             f.server
@@ -721,7 +819,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
         command(&mut first, request.clone()).await;
         let ended = completed(&f, &f.client, "rtc-end-a").await;
         assert_eq!(ended.result.as_ref().unwrap()["ended"], true);
-        assert_eq!(ended.effects.len(), 1);
+        nothing_stored(&ended);
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if host.adapter().route_count() == 1

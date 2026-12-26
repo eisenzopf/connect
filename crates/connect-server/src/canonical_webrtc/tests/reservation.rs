@@ -300,8 +300,8 @@ async fn original_binding_cleanup_survives_retired_core_lookup_race() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rtc_offer_witness_names_only_the_issued_origin_and_physical_reservation() {
-    let first = Fixture::new("v=0\r\ns=local-attribution\r\n".into());
-    let other = Fixture::new("v=0\r\ns=local-attribution\r\n".into());
+    let first = Fixture::new("v=0\r\ns=local-attribution\r\n".into()).await;
+    let other = Fixture::new("v=0\r\ns=local-attribution\r\n".into()).await;
     let lease = first.attempt.as_ref().unwrap();
     let foreign = other.attempt.as_ref().unwrap();
     assert_eq!(lease.operation_id(), foreign.operation_id());
@@ -330,6 +330,8 @@ async fn rtc_offer_witness_names_only_the_issued_origin_and_physical_reservation
     new.close().await.unwrap();
     assert_eq!(slots.available_permits(), 2);
     assert_eq!(witness.operation_id(), "original-offer");
+    first.drain().await;
+    other.drain().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

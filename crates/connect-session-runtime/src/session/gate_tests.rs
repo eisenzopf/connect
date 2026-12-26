@@ -178,7 +178,14 @@ fn floors_refuse_moves_except_the_consultations_own_transfer() {
         disposition: Disposition::Observe,
         scope: RoleScope::Session,
     };
-    assert!(s.admit(req(transfer, "h1")).is_ok());
+    // Nobody has said yet that the consultant was ever heard.
+    let silent = s.admit(req(transfer.clone(), "h1"));
+    assert_eq!(silent, Err(MoveError::NotPermitted));
+    let silent = s.admit_move(req(transfer.clone(), "h1"), Some((&k, false)));
+    assert_eq!(silent, Err(MoveError::NotPermitted));
+    assert!(!s.in_move(&c("a")) && !s.in_move(&c("b")));
+    let heard = s.admit_move(req(transfer, "h1"), Some((&k, true)));
+    assert!(heard.is_ok());
     assert!(s.in_move(&c("a")) && s.in_move(&c("b")));
 }
 
@@ -344,6 +351,33 @@ fn a_successor_revoked_during_the_cut_stops_receiving_in_the_revoking_turn() {
 }
 
 #[test]
+fn repeated_send_withdrawal_fences_the_published_successor_once_and_keeps_receive() {
+    let (mut s, view, attempt) = transfer_cut_in_flight();
+    let participant = p("consultant");
+    for _ in 0..2 {
+        let next = s.epoch(&participant) + 1;
+        s.withdraw(&participant, Withdrawal::Send, next);
+        assert!(!s.attachment(&c("b")).unwrap().sends);
+    }
+    let effects = s.complete_cut(&attempt, CutOutcome::Published, 2).unwrap();
+    let senders: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::FenceRoutes { senders, .. } => Some(senders),
+            _ => None,
+        })
+        .flatten()
+        .cloned()
+        .collect();
+    assert_eq!(senders, vec![c("b")]);
+    s.publish_routes();
+    let audio = TrackId::new("audio").unwrap();
+    assert!(view.current().admits(&c("r"), &c("b"), &audio));
+    assert!(!view.current().admits(&c("b"), &c("r"), &audio));
+    assert!(!s.attachment(&c("b")).unwrap().sends);
+}
+
+#[test]
 fn a_policy_receive_withdrawal_during_the_cut_fences_the_successor_now() {
     let (mut s, view, attempt) = transfer_cut_in_flight();
     let next = s.epoch(&p("consultant")) + 1;
@@ -424,6 +458,102 @@ fn a_binding_fence_clears_the_connection_for_every_caller() {
     // Another device of the same participant is unaffected.
     s.attach(c("a2"), p("agent")).unwrap();
     s.subscribe(e("a2", "r")).unwrap();
+}
+
+#[test]
+fn observer_replacement_moves_only_the_held_receive_edge_and_never_opens_a_sender() {
+    observer_replacement(false, false);
+}
+
+#[test]
+fn deferred_send_withdrawal_for_an_observer_never_invents_a_sender() {
+    observer_replacement(true, false);
+}
+
+#[test]
+fn later_speaker_permission_cannot_extend_a_receive_only_issued_cut() {
+    observer_replacement(false, true);
+}
+
+fn observer_replacement(deferred: bool, promote: bool) {
+    let mut s = session();
+    s.subscribe(e("a", "r")).unwrap();
+    s.subscribe(e("r", "a")).unwrap();
+    let original = o("observer-move");
+    let rx = TrackKey {
+        track: TrackId::new("audio").unwrap(),
+        direction: Direction::Receive,
+    };
+    let request = MoveRequest {
+        engagement: crate::SessionEngagement::Active,
+        expected_revision: 1,
+        original: original.clone(),
+        digest: "intent".into(),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("agent"),
+            old: c("a"),
+            new: c("phone"),
+        },
+        required: vec![rx.clone()],
+        deadline: 10,
+        drain: None,
+        durable: true,
+        successor_may_receive: BTreeSet::new(),
+    };
+    s.withdraw(&p("agent"), Withdrawal::Send, 1);
+    assert_eq!(
+        s.admit_replacement(request.clone()),
+        Err(MoveError::NotPermitted)
+    );
+    assert!(s.attachment(&c("phone")).is_none());
+    s.permit(
+        &p("agent"),
+        Some(Permit {
+            epoch: 1,
+            may_send: false,
+            may_receive: true,
+        }),
+    );
+    assert!(matches!(
+        s.admit_replacement(request).unwrap(),
+        AdmitOutcome::Accepted(_)
+    ));
+    let generation = s
+        .reserved(&original)
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::Prepare { generation, .. } => Some(generation),
+            _ => None,
+        })
+        .unwrap();
+    assert!(s.permits_replacement_receive(&original, &c("r"), &c("phone"), &rx.track));
+    assert!(!s.permits_replacement_receive(&original, &c("phone"), &c("r"), &rx.track));
+    s.observe_ready(&original, &rx, generation);
+    let plan = s.begin_cut(&original, 1).unwrap();
+    assert!(plan.switch_sources.is_empty());
+    assert_eq!(plan.add_receivers, vec![e("r", "phone")]);
+    assert!(s.current_edge(&e("r", "a")));
+    if promote {
+        s.permit(&p("agent"), full(1));
+        s.publish_routes();
+        let view = s.route_view();
+        assert!(view.pending(&plan.attempt).unwrap().fences_send("phone"));
+    }
+    if deferred {
+        let next = s.epoch(&p("agent")) + 1;
+        s.withdraw(&p("agent"), Withdrawal::Send, next);
+    }
+    let published = s
+        .complete_cut(&plan.attempt, CutOutcome::Published, 2)
+        .unwrap();
+    assert!(!published.iter().any(|effect| matches!(effect,
+        Effect::FenceRoutes { senders, .. } if senders.contains(&c("phone"))
+    )));
+    assert!(s.current_edge(&e("r", "phone")));
+    assert!(!s.current_edge(&e("r", "a")));
+    assert!(!s.attachment(&c("phone")).unwrap().sends);
+    assert!(!s.senders().contains(&c("phone")));
+    assert_eq!(s.subscribe(e("phone", "r")), Err(MoveError::NotPermitted));
 }
 
 #[test]

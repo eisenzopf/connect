@@ -79,6 +79,22 @@ impl Scene {
             .unwrap();
         receipt
     }
+    /// The recorded switch, and the seal that its audio was let in with.
+    pub(super) fn captured_and_sealed(
+        &self,
+    ) -> (
+        crate::NativeConsultationApplied,
+        Arc<crate::NativePrivateConsultationSeal>,
+    ) {
+        let plan = self.plan();
+        let (attempt, read) = self.start(plan.clone());
+        let store = &self.f.store;
+        let seal = store.seal_native_private_consultation(&attempt, &read);
+        drop(read);
+        let receipt = self.capture_application(attempt, &plan);
+        store.record_native_consultation_applied(&receipt).unwrap();
+        (receipt, seal.unwrap())
+    }
     fn current(&self) -> Result<Option<active::Established>> {
         let c = self.f.store.connection()?;
         active::current(&self.f.store, &c, self.root.record_id())
@@ -86,25 +102,16 @@ impl Scene {
 }
 
 #[test]
-fn private_sip_lifetime_requires_recorded_application_decoded_audio_and_original_quarantine() {
+fn private_sip_lifetime_requires_recorded_application_and_original_quarantine() {
     let s = Scene::with_controller(Some("sip-lifetime-observed"));
     assert!(s.current().unwrap().is_none());
     let receipt = s.applied();
     assert!(s.f.store.complete_native_consultation(&receipt).is_err());
-    assert_eq!(s.f.count("native_private_lifetimes"), 0);
+    assert_eq!(s.f.count("confirmed_private_lifetimes"), 0);
     s.f.store
         .record_native_consultation_applied(&receipt)
         .unwrap();
-    assert!(s.f.store.complete_native_consultation(&receipt).is_err());
-    assert_eq!(s.f.count("native_private_lifetimes"), 0);
-    s.f.store
-        .record_native_consultation_decoded(&receipt)
-        .unwrap();
-    let done =
-        s.f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+    let done = s.f.store.complete_native_consultation(&receipt).unwrap();
     assert_eq!(done.state, OperationState::Completed);
     let result: connect_protocol::transitions::TransitionCompletion =
         serde_json::from_value(done.result.unwrap()).unwrap();
@@ -116,23 +123,24 @@ fn private_sip_lifetime_requires_recorded_application_decoded_audio_and_original
     assert_eq!(current.remote, s.native[1].connection_id());
     let c = s.f.store.connection().unwrap();
     assert_eq!(
-        c.query_row("SELECT count(*) FROM native_consultation_legs", [], |r| r
-            .get::<_, u64>(
-            0
-        ))
+        c.query_row(
+            "SELECT count(*) FROM issued_native_consultation_legs",
+            [],
+            |r| r.get::<_, u64>(0)
+        )
         .unwrap(),
         0
     );
     assert_eq!(
         c.query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
+            "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1",
             [s.phone.connection_id()],
             |r| r.get::<_, u64>(0)
         )
         .unwrap(),
         3
     );
-    assert_eq!(c.query_row("SELECT json_extract(connected_json,'$.stream_revision') FROM initial_telephone_answers WHERE operation_record_id=?1", [s.phone.record_id()], |r|r.get::<_,u64>(0)).unwrap(), 2);
+    assert_eq!(c.query_row("SELECT json_extract(connected_json,'$.stream_revision') FROM issued_initial_telephone_answers WHERE operation_record_id=?1", [s.phone.record_id()], |r|r.get::<_,u64>(0)).unwrap(), 2);
 }
 
 #[test]
@@ -143,24 +151,14 @@ fn private_sip_lifetime_outlives_separate_execution_credential_without_reopening
             let s = Scene::with_controller(Some("sip-lifetime-ended-controller"));
             let receipt = s.captured();
             if !before_completion {
-                s.f.store
-                    .complete_native_consultation(&receipt)
-                    .unwrap()
-                    .unwrap();
+                s.f.store.complete_native_consultation(&receipt).unwrap();
             }
-            let sql = if revoke {
-                "UPDATE credentials SET revoked=1 WHERE id=?1"
+            if revoke {
+                s.f.revoke_key(&s.root.credential);
             } else {
-                "UPDATE credentials SET expires_at=0 WHERE id=?1"
-            };
-            s.change_fixture()
-                .execute(sql, [&s.root.credential])
-                .unwrap();
-            let done =
-                s.f.store
-                    .complete_native_consultation(&receipt)
-                    .unwrap()
-                    .unwrap();
+                s.restrict(&s.root.credential, true);
+            }
+            let done = s.f.store.complete_native_consultation(&receipt).unwrap();
             assert_eq!(done.state, OperationState::Completed);
             assert!(s.current().unwrap().is_some());
             assert!(s.read().is_err());
@@ -182,7 +180,7 @@ fn private_sip_lifetime_outlives_separate_execution_credential_without_reopening
                     crate::InitialTelephoneSignalDirection::FromTelephone
                 )
                 .is_err());
-            assert_eq!(s.f.count("native_private_lifetimes"), 1);
+            assert_eq!(s.f.count("confirmed_private_lifetimes"), 1);
             drop(
                 s.f.store
                     .try_acquire_authority(&[AuthorityScope::conversation(
@@ -201,68 +199,27 @@ fn private_sip_sealed_lifetime_rechecks_current_physical_and_private_recipient_a
     for fault in 0..12 {
         let s = Scene::with_controller(Some("sip-lifetime-current-physical"));
         let receipt = s.captured();
-        s.f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        s.f.store.complete_native_consultation(&receipt).unwrap();
         assert!(s.current().unwrap().is_some());
-        let (sql, key) = match fault {
-            0 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.policy.endpoint_credential_id.as_str(),
-            ),
-            1 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-            2 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.f.keys[0].as_str(),
-            ),
-            3 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.f.keys[1].as_str(),
-            ),
-            4 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.policy.endpoint_credential_id.as_str(),
-            ),
-            5 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-            6 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.f.keys[0].as_str(),
-            ),
-            7 => (
-                "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                s.phone.connection_id(),
-            ),
-            8 => (
-                "UPDATE connections SET observed_runtime_id='other' WHERE id=?1",
-                s.phone.connection_id(),
-            ),
-            9 => (
-                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                s.policy.endpoint_id.as_str(),
-            ),
-            10 => (
-                "UPDATE participants SET active=0 WHERE participant_id=?1",
-                s.f.pids[2].as_str(),
-            ),
-            _ => (
-                "UPDATE credentials SET operations='[]' WHERE id=?1",
-                s.policy.endpoint_credential_id.as_str(),
-            ),
-        };
-        s.change_fixture().execute(sql, [key]).unwrap();
+        match fault {
+            0 => s.f.revoke_key(&s.policy.endpoint_credential_id),
+            1 => s.f.revoke_key(&s.policy.route_credential_id),
+            2 => s.f.revoke_key(&s.f.keys[0]),
+            3 => s.f.revoke_key(&s.f.keys[1]),
+            4 => s.restrict(&s.policy.endpoint_credential_id, false),
+            5 => s.restrict(&s.policy.route_credential_id, false),
+            6 => s.restrict(&s.f.keys[0], false),
+            7 => s.invalidate_phone("generation"),
+            8 => s.invalidate_phone("runtime"),
+            9 => faults::endpoint(&s.f, &s.policy),
+            10 => faults::remove(&s.f, 2),
+            _ => s.f.set_operations(&s.policy.endpoint_credential_id, &[]),
+        }
         assert!(s.current().is_err(), "fault {fault}");
         // Replaying historical completion never recreates current authority.
         assert_eq!(
             s.f.store
                 .complete_native_consultation(&receipt)
-                .unwrap()
                 .unwrap()
                 .state,
             OperationState::Completed
@@ -276,12 +233,9 @@ fn private_sip_lifetime_refuses_foreign_root_public_kind_and_public_sibling_in_c
 {
     let s = Scene::with_controller(Some("sip-lifetime-captured-binding"));
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     let c = s.f.store.connection().unwrap();
-    let (selection,audience): (String,String) = c.query_row("SELECT selection_json,audience_json FROM native_private_lifetimes WHERE operation_record_id=?1", [s.root.record_id()], |r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let (selection,audience): (String,String) = c.query_row("SELECT selection_json,audience_json FROM confirmed_private_lifetimes WHERE operation_record_id=?1", [s.root.record_id()], |r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     let original: serde_json::Value = serde_json::from_str(&selection).unwrap();
     for fault in 0..7 {
         let mut selected = original.clone();
@@ -320,13 +274,13 @@ fn private_sip_lifetime_refuses_foreign_root_public_kind_and_public_sibling_in_c
     }
     assert!(c
         .execute(
-            "UPDATE native_private_lifetimes SET selection_json='{}' WHERE operation_record_id=?1",
+            "UPDATE confirmed_private_lifetimes SET selection_json='{}' WHERE operation_record_id=?1",
             [s.root.record_id()]
         )
         .is_err());
     assert!(c
         .execute(
-            "DELETE FROM native_private_lifetimes WHERE operation_record_id=?1",
+            "DELETE FROM confirmed_private_lifetimes WHERE operation_record_id=?1",
             [s.root.record_id()]
         )
         .is_err());
@@ -336,15 +290,12 @@ fn private_sip_lifetime_refuses_foreign_root_public_kind_and_public_sibling_in_c
 fn private_sip_lifetime_backup_preserves_capture_and_refuses_new_runtime_authority() {
     let s = Scene::with_controller(Some("sip-lifetime-backup"));
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     let backup = s.f._dir.path().join("private-sip-lifetime.sqlite3");
     let recorded = s.f.store.backup(&backup).unwrap();
     assert_eq!(recorded.schema, crate::SCHEMA_VERSION);
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), recorded);
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = open_backup(&s.f, &backup).unwrap();
     assert!(active::current(
         &restored,
         &restored.connection().unwrap(),
@@ -357,7 +308,7 @@ fn private_sip_lifetime_backup_preserves_capture_and_refuses_new_runtime_authori
             .connection()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM native_private_lifetimes WHERE operation_record_id=?1",
+                "SELECT count(*) FROM confirmed_private_lifetimes WHERE operation_record_id=?1",
                 [s.root.record_id()],
                 |r| r.get::<_, u64>(0)
             )
@@ -367,7 +318,7 @@ fn private_sip_lifetime_backup_preserves_capture_and_refuses_new_runtime_authori
 }
 
 #[test]
-fn private_sip_lifetime_sql_checks_typed_binding_even_when_attempt_and_lifetime_json_match() {
+fn private_sip_audio_checks_typed_binding_even_when_attempt_and_lifetime_json_match() {
     for fault in 0..8 {
         let s = Scene::with_controller(Some("sip-lifetime-sql-binding"));
         let mut selected = s.read().unwrap().selection().snapshot();
@@ -392,36 +343,36 @@ fn private_sip_lifetime_sql_checks_typed_binding_even_when_attempt_and_lifetime_
             5 => phone["membership_epoch"] = json!(999),
             _ => (),
         }
-        let c = s.change_fixture();
-        // Isolate the SQL consistency boundary: model captured flags directly,
-        // with equal attempt/lifetime JSON, so equality alone cannot reject it.
-        c.execute(
-            "UPDATE operations SET state='preparing' WHERE record_id=?1",
-            [s.root.record_id()],
-        )
-        .unwrap();
-        c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state) VALUES('typed-sql-effect',?1,'native-consultation',?1,'none','prepared')", [s.root.record_id()]).unwrap();
-        c.execute("INSERT INTO native_consultation_attempts(operation_record_id,attempt_id,runtime_epoch,credential_id,effect_id,source_expires_at,selection_json,plan_json,plan_digest) VALUES(?1,'typed-sql-attempt',?2,?3,'typed-sql-effect',?4,?5,?6,?7)",
-            params![s.root.record_id(),s.f.store.runtime_epoch(),s.root.credential,s.root.request().expires_at,selected.to_string(),s.plan().to_string(),"0".repeat(64)]).unwrap();
-        c.execute("UPDATE native_consultation_attempts SET started=1,applied_json='{}',decoded_audio_observed=?2 WHERE operation_record_id=?1", params![s.root.record_id(),fault!=6]).unwrap();
-        c.execute(
-            "UPDATE operation_effects SET state='confirmed' WHERE id='typed-sql-effect'",
-            [],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE operations SET state='committing' WHERE record_id=?1",
-            [s.root.record_id()],
-        )
-        .unwrap();
-        let audience: String=c.query_row("SELECT audience_json FROM sip_consultation_reservations WHERE operation_record_id=?1", [s.root.record_id()], |r|r.get(0)).unwrap();
-        let inserted=c.execute("INSERT INTO native_private_lifetimes(operation_record_id,runtime_epoch,selection_json,audience_json,established_at) VALUES(?1,?2,?3,?4,?5)", params![s.root.record_id(),s.f.store.runtime_epoch(),selected.to_string(),audience,crate::now()]);
-        assert_eq!(inserted.is_ok(), fault == 7, "fault {fault}: {inserted:?}");
+        // The issued plan is now the single source of the attempt and
+        // lifetime selection. Corrupt both together, keeping the actual
+        // signed call, application and decoded observation independent.
+        let receipt = s.applied();
+        s.f.store
+            .record_native_consultation_applied(&receipt)
+            .unwrap();
+        if fault != 6 {
+            s.f.store
+                .record_native_consultation_decoded(&receipt)
+                .unwrap();
+        }
+        if fault < 6 {
+            let _writer = s.f.controlled_conversation_writer(2);
+            crate::transitions::private_execution::fixture::replace_phone_selection(
+                &s.f.store,
+                s.root.record_id(),
+                &selected,
+            );
+        }
+        let completed = s.f.store.complete_native_consultation(&receipt);
+        // The switch happened, with or without a sound. A binding that doesn't
+        // match the actual call still gives nobody its audio.
+        assert_eq!(completed.unwrap().state, OperationState::Completed);
+        assert_eq!(s.packets().is_ok(), fault >= 6, "fault {fault}");
     }
 }
 
 #[test]
-fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confirmation() {
+fn installed_private_sip_epochs_keep_independent_live_rights_after_the_recorded_switch() {
     let s = Scene::with_controller(Some("private-installed-checked-pair"));
     let store = &s.f.store;
     let _watch = store.start_media_authorization_watcher().unwrap();
@@ -454,23 +405,26 @@ fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confi
     assert!(store
         .install_confirmed_sip_private_audio(&request, &seal)
         .is_err());
-    let staged = store
-        .stage_sip_private_audio(&request, &seal, &read)
-        .unwrap()
-        .into_binding(());
+    // Core selects the private audio ports synchronously. That cut must not
+    // wait for, or fail on, the connection that storage work is holding.
+    let staged = {
+        let _sql = store.connection().unwrap();
+        store
+            .stage_sip_private_audio(&request, &seal, &read)
+            .expect("held SQL refused the prepared private phone route")
+            .into_binding(())
+    };
     assert!(staged.expires_at() <= s.root.request().expires_at);
     drop(read);
 
     let applied = s.capture_application(attempt, &plan);
+    // The recorded switch is enough. Neither the answer to the consultation nor
+    // a first sound is waited for.
     store.record_native_consultation_applied(&applied).unwrap();
     assert!(store
         .install_confirmed_sip_private_audio(&request, &seal)
-        .is_err());
-    store.record_native_consultation_decoded(&applied).unwrap();
-    store
-        .complete_native_consultation(&applied)
-        .unwrap()
-        .unwrap();
+        .is_ok());
+    store.complete_native_consultation(&applied).unwrap();
     let installed = store
         .install_confirmed_sip_private_audio(&request, &seal)
         .unwrap()
@@ -489,23 +443,22 @@ fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confi
         assert!(installed.admit().is_ok());
         sql.execute_batch("ROLLBACK").unwrap();
     }
-    s.change_fixture()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&s.root.credential],
-        )
-        .unwrap();
+    s.f.revoke_key(&s.root.credential);
     assert!(
         packet.current(),
         "original control credential still gated confirmed private media"
     );
     let mut changed = s.change_fixture();
     let tx = changed.transaction().unwrap();
-    tx.execute(
-        "UPDATE credentials SET revoked=1 WHERE id=?1",
-        [&s.policy.endpoint_credential_id],
+    tx.execute_batch(
+        "CREATE TEMP TABLE private_writer_probe (id INTEGER PRIMARY KEY);
+                      INSERT INTO private_writer_probe DEFAULT VALUES;",
     )
     .unwrap();
+    store
+        .authority_writer_boundary
+        .stage_credential_revoke(&s.policy.endpoint_credential_id)
+        .unwrap();
     assert!(
         packet.current(),
         "an uncommitted withdrawal changed the selected route"
@@ -516,12 +469,7 @@ fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confi
         packet.current(),
         "rolled-back phone withdrawal retired the selected route"
     );
-    s.change_fixture()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&s.policy.endpoint_credential_id],
-        )
-        .unwrap();
+    s.f.revoke_key(&s.policy.endpoint_credential_id);
     assert!(
         !packet.current(),
         "committed original phone revocation left packet authority"

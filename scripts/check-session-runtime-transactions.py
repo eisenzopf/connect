@@ -3,6 +3,7 @@
 
 from collections import Counter
 from functools import lru_cache
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -55,11 +56,101 @@ REVIEWED = {
 }
 
 
+# Link each reviewed wire claim to the exact regression identities in both directions.
+# Missing evidence stays visible as a gap. A definition or a source reference alone
+# cannot promote a profile, including the reserved signed observation family.
+WIRE_CHECKS = {
+    'conversation.close': ['RTEST-510', 'RTEST-976'],
+    'session.invite': ['RTEST-510'],
+    'session.accept': ['RTEST-509', 'RTEST-1110', 'RTEST-508'],
+    'session.cancel': ['RTEST-509', 'RTEST-1110', 'RTEST-508'],
+    'message.read': ['RTEST-511', 'RTEST-976'],
+    'message.history': ['RTEST-511', 'RTEST-976'],
+    'session.update': ['RTEST-292', 'RTEST-293', 'RTEST-294'],
+    'session.reject': ['RTEST-1081', 'RTEST-1077'],
+    'session.consult': [
+        'RTEST-1085', 'RTEST-1086', 'RTEST-1087', 'RTEST-972', 'RTEST-973',
+        'RTEST-1238', 'RTEST-1239',
+    ],
+    'session.consult.return': ['RTEST-1085', 'RTEST-1087', 'RTEST-1238', 'RTEST-1239'],
+    'session.handoff': [
+        'RTEST-1086', 'RTEST-1009', 'RTEST-1010', 'RTEST-1011', 'RTEST-1012',
+        'RTEST-1013', 'RTEST-1014', 'RTEST-1238', 'RTEST-1239',
+    ],
+}
+
+
+
+# These paths exercise the installed media and authorization boundary, in addition
+# to the indexed command/response checks. Both return branches must be observed.
+RETURN_MEDIA = {
+    'production_public_rust_sdk_consultation_return_retains_actual_private_and_restored_audio',
+    'production_public_rust_sdk_consultation_return_after_remote_eof_reports_no_continuing_call',
+}
+MEDIA_PROOFS = {
+    'session.consult': ('gate6_canonical_runtime', RETURN_MEDIA),
+    'session.consult.return': ('gate6_canonical_runtime', RETURN_MEDIA),
+    'session.handoff': ('orchestration_qualification', {
+        'co_r025_native_session_owner_handoff',
+        'co_r026_candidate_revocation_refuses_publication',
+        'co_r026_candidate_revocation_at_public_completion_refuses_publication',
+    }),
+}
+
+
+def check_media(verb, records):
+    binary, required = MEDIA_PROOFS[verb]
+    module = 'canonical_native_connections::consultation::sdk_controls::' if binary == 'gate6_canonical_runtime' else ''
+    for name in required:
+        hits = [(case, group) for group in records.values() for case in group['checks']
+                if case['binary'] == binary and case['symbol'] == module + name]
+        check(len(hits) == 1 and hits[0][0]['result'] == 'Passed',
+              f'Missing unique installed media result for {verb} {name}')
+        case, group = hits[0]
+        check(case['path'] in group['sources'] and group['sources']
+              and re.fullmatch(r'[a-f0-9]{64}', group['sha256']), 'Missing media proof inputs')
+        for path, sha in group['sources'].items():
+            check(hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == sha,
+                  'Stale media input ' + path)
+
+
+def check_receipts(wire):
+    from runtime_validation_receipts import references, validate_receipts
+    register = read('docs/developer/connect-validation-ids.json')
+    manifest = read('docs/developer/connect-runtime-change-review.json')
+    refs = references(register)
+    outcomes = validate_receipts(manifest, register)
+    hashes = manifest['sha256'] | manifest['unchanged_inputs']
+    same('Wire check assignments', (w['verb'] for w in wire if 'checks' in w.get('profile', {})),
+         WIRE_CHECKS.keys())
+    for row in wire:
+        verb, profile = row['verb'], row.get('profile', {})
+        if verb == 'session.observation':
+            check(row['gaps'] and not profile.get('verification'), 'Missing signed observation proof')
+        if verb not in WIRE_CHECKS:
+            continue
+        ids = profile['checks']
+        same('Required checks for ' + verb, ids, WIRE_CHECKS[verb])
+        proof = profile['proof']
+        check((proof['path'], proof['symbol']) in [refs[key] for key in ids], 'Wrong proof for ' + verb)
+        check(bool(row['gaps']) != bool(profile.get('verification', '').strip()),
+              'Wire evidence must specify either a verified result or an unresolved gap for ' + verb)
+        if not row['gaps']:
+            if verb in MEDIA_PROOFS:
+                check_media(verb, read('docs/developer/connect-runtime-supplemental.json'))
+            for key in ids:
+                path, _ = refs[key]
+                check(outcomes[key][0] == 'Passed', 'Missing passing case ' + key + ' for ' + verb)
+                check(hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == hashes.get(path),
+                      'Stale test source for ' + key)
+
+
 def wire_fields(wire):
     """Match the complete registry and HTTP mirror, including nested variants.
 
     A named source test is a review link. It never grants a behavior pass.
     """
+    check_receipts(wire)
     schema = read('contracts/schemas/uctp-envelope-2.schema.json')
     mirror = read('contracts/openapi-canonical-http.json')['components']['schemas']
 
@@ -119,8 +210,73 @@ def wire_fields(wire):
     return output
 
 
+def check_contact(operation):
+    """Bind each application variant to its live owner and commit path."""
+    name = operation['name']
+    store = 'crates/connect-store/src/'
+    ledger = store + 'participant_routes/bindings/journal.rs'
+    contacts = store + 'contacts.rs'
+    if name == 'contact_state':
+        expected = [(store + 'conversations.rs', 'if let Operation::ContactState'),
+                    (contacts, 'fn state('), (store + 'conversations.rs', '?.finish(view)?'),
+                    (contacts, 'fn disclose(')]
+    elif name in {'contact_pairing_start', 'contact_pairing_complete', 'contact_pairing_revoke'}:
+        variant = 'Operation::ContactPairing' + name.split('_')[-1].title()
+        expected = [(store + 'operations/mod.rs', variant), (ledger, 'fn stage_pairing('),
+                    (contacts, variant), (contacts, 'fn reduce('),
+                    (store + 'artifacts/command.rs', 'fn stage_application('),
+                    (store + 'artifacts/command.rs', '.append_application_group('),
+                    ('crates/connect-durable/src/movement.rs', 'fn append_application_group('),
+                    (ledger, 'fn publish_pairing(')]
+    else:
+        return
+    anchors = re.findall(r'([\w./-]+\.rs):(\d+)', operation['implementation'])
+    check([path for path, _ in anchors] == [path for path, _ in expected],
+          f'Wrong contact path for {name}')
+    for (path, line), (_, symbol) in zip(anchors, expected):
+        reference(path, line)
+        check(symbol in source(path)[int(line) - 1], f'Stale contact reference for {name}')
+    if name != 'contact_state':
+        lines = source(anchors[0][0])
+        start = int(anchors[0][1]) - 1
+        check(any('bindings::stage_pairing(' in line for line in lines[start:start + 12]),
+              f'Expected live pairing dispatch for {name}')
+
+
+def check_contact_ownership(data, chart, audit):
+    # ORCH-OPERATION is shared. Its default transaction is cancellation.
+    ids = {f"ORCH-OPERATION/contact-{suffix}" for suffix in (
+        "start", "verify", "expire", "revoke", *(f"miss-{i}" for i in range(1, 6)))}
+    selected = {rule["id"] for rule in chart["transitions"] if "Contact.pairing" in rule["from"]}
+    check(selected == ids and data.get("ruleFlows") == dict.fromkeys(ids, "admin"),
+          "Each contact transition must select TX-026")
+    contract = source("contracts/connect-operations.md")
+    lines = []
+    for heading in ("**Ownership.**", "**One atomic append.**"):
+        found = [n for n, text in enumerate(contract, 1) if text.startswith(heading)]
+        check(len(found) == 1, f"Expected one {heading} paragraph in connect-operations.md")
+        lines += found
+    for key, row in audit["transactions"].items():
+        for line in lines:
+            check(f"contracts/connect-operations.md:{line}" in row["refs"],
+                  "Missing C009-009 journal ownership link for " + key)
+
+
+def check_transaction_coverage(rows, audit):
+    # CO-R038 follows the same Conversation from the initial Message through
+    # consultation, transfer, device movement, End and recipient history.
+    expected = set("invite reply end offer select replace consult handoff room member message read history".split())
+    actual = {row[0] for row in rows if '38' in row[3].split()}
+    check(expected <= actual, 'Missing CO-R038 transaction links ' + ', '.join(sorted(expected - actual)))
+    for name, line in [('read', 10), ('admin', 7)]:
+        ref = f'contracts/contact-pairing-v1.md:{line}'
+        check(ref in audit['transactions'][name]['refs'], f'Missing C021-001 link for {name}')
+
+
 def verify(data):
+    check_transaction_coverage(data['tx'], read('docs/developer/connect-runtime-contract-audit.json'))
     chart = read('orchestration/connect.yaml')
+    check_contact_ownership(data, chart, read('docs/developer/connect-runtime-contract-audit.json'))
     rules = [(r['family'].removeprefix('ORCH-'), r['id'], r['on'], r['proof']) for r in chart['transitions']]
     check(chart['model_version'] == 3 and len(rules) >= 234, 'Expected the full v3 chart')
     same('YAML rows', map(tuple, data['rules']), rules)
@@ -195,6 +351,8 @@ def verify(data):
         else:
             check(len(choices) == 1, f'Unexpected variants for {oid}')
         for operation in choices:
+            if oid == 'executeNamedApplicationOperation':
+                check_contact(operation)
             if oid == 'canonicalCommand':
                 check(canonical[operation['name']] == operation['flow'], f'Divergent HTTP flow {operation}')
             for row in [operation, *operation.get('actions', [])]:

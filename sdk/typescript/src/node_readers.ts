@@ -61,14 +61,26 @@ export function readerWait<T>(
 }
 
 // An abandoned response is never delivered from Node memory. A completed
-// helper deadline belongs to the old wait, not to the new caller's budget.
+// helper deadline or a cancelled wait belongs to the old caller.
 export async function discardReaderReply(
     original: Promise<unknown>, expires: number,
     signal: AbortSignal | undefined, closed: AbortSignal,
 ): Promise<void> {
     await readerWait(original.catch((error: unknown) => {
-        if (!(error instanceof NodeSdkError) || error.kind !== "deadline") throw error;
+        if (!(error instanceof NodeSdkError) ||
+            (error.kind !== "deadline" && error.kind !== "cancelled")) throw error;
     }), expires, signal, closed);
+}
+// Caller cancellation ends the helper's parked wait by its reader ID. The
+// reply is only a hint; the abandoned original still settles on its own.
+export function cancelReaderWait(
+    send: () => Promise<unknown>,
+): void {
+    try {
+        void send().catch(() => undefined);
+    } catch {
+        // A closed or saturated helper has no wait left to cancel.
+    }
 }
 export function readerBudget(expires: number): CanonicalRequestOptions {
     const remaining = expires - performance.now();

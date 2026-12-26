@@ -13,7 +13,7 @@ use rvoip_core::{capability::CodecInfo, ids::StreamId, staged_streams::*, stream
 use std::{
     any::Any,
     collections::BTreeSet,
-    sync::{Mutex, OnceLock, Weak},
+    sync::{Mutex, OnceLock},
 };
 
 fn refused(stage: &'static str, error: StreamControlError) -> Error {
@@ -82,7 +82,7 @@ impl Policy {
         }
         Ok(())
     }
-    pub(super) fn physical_current(&self) -> bool {
+    pub(crate) fn physical_current(&self) -> bool {
         self.leg.upgrade().is_some_and(|leg| {
             leg.context
                 .negotiated_audio_codec()
@@ -461,6 +461,10 @@ impl MediaPolicy for Policy {
         {
             self.established_scope(scope)?;
             return i.telephone_control(self, scope, intent);
+        }
+        if let Some(i) = held.downcast_ref::<crate::canonical_media::handoff::HandoffInvocation>() {
+            self.established_scope(scope)?;
+            return i.audience().telephone_control(self, scope, intent);
         }
         if let Some(i) =
             held.downcast_ref::<crate::canonical_replacement::continuation::Invocation>()

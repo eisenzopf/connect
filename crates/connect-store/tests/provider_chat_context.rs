@@ -14,8 +14,11 @@ struct Fixture {
 
 fn fixture(history_allowed: bool) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
-    let store =
-        Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(
+        &directory.path().join("state.sqlite3"),
+        Limits::default(),
+    )
+    .unwrap();
     let caller = store.create_identity("caller").unwrap();
     let assistant = store.create_identity("assistant").unwrap();
     let expiry = chrono::Utc::now().timestamp() + 3600;
@@ -162,7 +165,8 @@ fn voice_history_survives_restart_and_is_journaled_before_chat_dispatch() {
     f.voice_fact();
     f.send();
     let reopened =
-        Store::open(&f.directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+        Store::open_owned_for_test(&f.directory.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     let job = reopened.claim_provider_job().unwrap().unwrap();
     let selected: ContextView = serde_json::from_str(job.context.as_ref().unwrap()).unwrap();
     assert_eq!(selected.conversation_id, f.conversation);
@@ -208,7 +212,8 @@ fn interrupted_chat_context_delivery_is_uncertain_and_not_replayed() {
         .unwrap();
     drop(permit); // Model an admitted possible effect before interruption.
     let reopened =
-        Store::open(&f.directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+        Store::open_owned_for_test(&f.directory.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     assert_eq!(reopened.recover_provider_jobs().unwrap(), 1);
     assert_eq!(f.context(&reopened).deliveries[0].state, "uncertain");
     assert!(reopened.claim_provider_job().unwrap().is_none());

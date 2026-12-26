@@ -83,11 +83,30 @@ pub(in super::super) fn private_facts(
         .connection_id
         .as_deref()
         .ok_or_else(Error::forbidden)?;
-    let (candidate, kind): (String, String) = c.query_row(
-        "SELECT connection_id,candidate_kind FROM consultation_candidate_bindings WHERE operation_record_id=?1 AND primary_connection_id=?2 AND credential_id=?3 AND original_digest=?4 AND runtime_epoch=?5",
-        params![origin.record_id(),primary,origin.credential,origin.digest,store.runtime_epoch()],
-        |r| Ok((r.get(0)?,r.get(1)?)),
-    ).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    use crate::transitions::private_execution::links::media::registration;
+    let (candidate, kind): (String, String) = if let Some(saved) =
+        registration(c, origin.record_id(), store.runtime_epoch())?
+    {
+        let leg = saved.candidate;
+        if saved.digest != origin.digest
+            || leg.credential != origin.credential
+            || leg.primary != primary
+        {
+            return Err(Error::forbidden());
+        }
+        let kind = match (leg.offer.is_some(), leg.sip_policy.is_some()) {
+            (true, false) => "native",
+            (false, true) => "sip",
+            _ => return Err(Error::forbidden()),
+        };
+        (leg.connection, kind.to_owned())
+    } else {
+        c.query_row(
+                "SELECT connection_id,candidate_kind FROM consultation_candidate_bindings WHERE operation_record_id=?1 AND primary_connection_id=?2 AND credential_id=?3 AND original_digest=?4 AND runtime_epoch=?5",
+                params![origin.record_id(),primary,origin.credential,origin.digest,store.runtime_epoch()],
+                |r| Ok((r.get(0)?,r.get(1)?)),
+            ).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?
+    };
     let expected = [primary, candidate.as_str()]
         .into_iter()
         .collect::<BTreeSet<_>>();
@@ -127,11 +146,10 @@ pub(in super::super) fn private_facts(
     let mut scopes = vec![];
     let mut expiry = i64::MAX;
     let mut principals = Vec::new();
+    // selected_views verified both participant epochs against the original
+    // consultation. current_native_members describes offer ownership and
+    // cannot prove either membership of an installed consultation.
     for source in private {
-        let original: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)",params![origin.record_id(),source.participant_id(),source.membership_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !original {
-            return Err(Error::forbidden());
-        }
         match source {
             ConsultationMediaOrigin::Native(native) => {
                 if !subscription_permission(c, native)? {
@@ -202,33 +220,40 @@ pub(in super::super) fn edges(
         for (id, phone) in phones {
             let new_pair =
                 selected.contains(native.connection_id()) && selected.contains(id.as_str());
-            let preserved_pair = outside_natives.contains(native.connection_id())
+            if new_pair {
+                use crate::transitions::private_execution::links::media::candidate_matches;
+                let sip = origin.request().connection_id.as_deref() == Some(native.connection_id());
+                let candidate = if sip {
+                    id.as_str()
+                } else {
+                    native.connection_id()
+                };
+                let registered = match candidate_matches(c, origin, candidate, sip)? {
+                    Some(matched) => matched,
+                    None => c.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1 AND runtime_epoch=?4 AND ((connection_id=?2 AND primary_connection_id=?3) OR (connection_id=?3 AND primary_connection_id=?2)))",params![origin.record_id(),native.connection_id(),id,store.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?,
+                };
+                if !registered
+                    || !sip && origin.request().connection_id.as_deref() != Some(id.as_str())
+                {
+                    return Err(Error::forbidden());
+                }
+            } else if outside_natives.contains(native.connection_id())
                 && outside_phones.contains(id.as_str())
-                && crate::connection_control::private_consultation::private_partner(
-                    c,
-                    native.connection_id(),
-                )?
-                .as_deref()
-                    == Some(id.as_str())
-                && crate::connection_control::private_consultation::private_partner(c, id)?
-                    .as_deref()
-                    == Some(native.connection_id());
-            if !new_pair && !preserved_pair {
+            {
+                use crate::connection_control::private_consultation::replacement_lineage::floor;
+                let Some(bound) = floor(c, native.connection_id())?.filter(|f| f.partner == *id)
+                else {
+                    continue;
+                };
+                let record = bound.candidate.then_some(bound.record.as_str());
+                store.require_sip_native_pair_context(c, id, native, record)?;
+            } else {
                 continue;
             }
             let native_read = reads
                 .get(&(native.connection_id().into(), None))
                 .ok_or_else(Error::forbidden)?;
             let view = native_read.target();
-            let record = if new_pair {
-                origin.record_id().to_owned()
-            } else {
-                c.query_row("SELECT operation_record_id FROM native_private_content_floors WHERE connection_id=?1 AND partner_connection_id=?2", params![native.connection_id(),id], |r|r.get::<_,String>(0)).map_err(|_|Error::storage())?
-            };
-            let registered: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1 AND runtime_epoch=?4 AND ((connection_id=?2 AND primary_connection_id=?3) OR (connection_id=?3 AND primary_connection_id=?2)))",params![record,native.connection_id(),id,store.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if !registered {
-                return Err(Error::forbidden());
-            }
             let actor = store.native_media_route_actor(c, native)?;
             if !phone.current()
                 || !native_read.current()

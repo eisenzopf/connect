@@ -167,6 +167,10 @@ impl Credentials {
             .map(|id| s.ids.get(id).cloned().ok_or_else(Error::storage))
             .transpose()
     }
+    #[cfg(test)]
+    pub(crate) fn count_for_test(&self) -> u64 {
+        self.0.read().unwrap().ids.len() as u64
+    }
     pub(crate) fn delegation_count(&self) -> Result<u64> {
         Ok(self.0.read().map_err(err)?.delegated.len() as u64)
     }
@@ -207,6 +211,27 @@ impl Credentials {
             return Err(Error::storage());
         }
         Arc::make_mut(grant).revoked = true;
+        Ok(())
+    }
+    /// Change only what the mounted owner observes of one grant. The issue
+    /// fact stays as written. There is no command that narrows recipients
+    /// or moves an expiry, so a fixture cannot use a real one.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn observe_for_test(
+        &self,
+        id: &str,
+        identity: &str,
+        scope: Option<Scope>,
+        expires: Option<i64>,
+    ) -> Result<()> {
+        let mut state = self.0.write().map_err(err)?;
+        let grant = state.ids.get_mut(id).ok_or_else(Error::storage)?;
+        if grant.identity != identity {
+            return Err(Error::forbidden());
+        }
+        let grant = Arc::make_mut(grant);
+        grant.scope = scope.unwrap_or_else(|| grant.scope.clone());
+        grant.expires = expires.unwrap_or(grant.expires);
         Ok(())
     }
     pub(crate) fn withdraw_bootstrap(&self, id: &str, identity: &str) -> Result<()> {
@@ -266,6 +291,16 @@ pub(crate) fn recover(
     envelope.change.install(index)
 }
 
+/// Unexpired, unrevoked grants the installed owner holds for one identity.
+#[cfg(test)]
+pub(crate) fn active_for_test(c: &Connection, identity: &str) -> usize {
+    crate::operations::application::installed(c)
+        .unwrap()
+        .credentials
+        .active(Some(identity), crate::now())
+        .unwrap()
+        .len()
+}
 pub(crate) fn find(c: &Connection, id: &str) -> Result<Option<Arc<Issued>>> {
     let Some(index) = application::installed(c) else {
         return Ok(None);

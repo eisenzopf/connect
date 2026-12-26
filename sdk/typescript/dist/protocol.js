@@ -37,6 +37,7 @@ const kinds = {
     call_start: "call",
     call_status: "call",
     call_end: "call",
+    call_release: "call",
     session_invite: "session",
     session_accept: "session",
     session_reject: "session",
@@ -46,6 +47,7 @@ const kinds = {
     sip_dial: "sip_leg",
     sip_status: "sip_leg",
     sip_end: "sip_leg",
+    sip_release: "sip_leg",
     context_view: "context_view",
     availability_set: "availability",
     availability_get: "availability",
@@ -121,8 +123,13 @@ function session(value) {
 function sipLeg(value) {
     return (fields(value, ["id", "conversation_id", "session_id", "destination", "state"], ["connection_id", "ended_reason"]) &&
         typeof value.end_requested === "boolean" &&
+        custody(value.custody) &&
         integer(value.created_at) &&
         integer(value.updated_at));
+}
+/** Absent unless a status read shows an uncertain call or leg. */
+function custody(value) {
+    return value === undefined || value === "held" || value === "released";
 }
 function artifact(value) {
     return (fields(value, [
@@ -204,7 +211,9 @@ function validData(kind, data, depth = 0) {
                 "destination",
                 "state",
                 "direction",
-            ], ["provider_id", "ended_reason"]) && typeof data.end_requested === "boolean");
+            ], ["provider_id", "ended_reason"]) &&
+                typeof data.end_requested === "boolean" &&
+                custody(data.custody));
         case "session":
             return session(data);
         case "sip_leg":

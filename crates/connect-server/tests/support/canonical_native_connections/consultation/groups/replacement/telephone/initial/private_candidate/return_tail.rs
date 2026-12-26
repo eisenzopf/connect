@@ -38,22 +38,10 @@ pub(super) async fn begin(
         operation_id: Some(OPERATION.into()),
         ..Default::default()
     };
-    clients[1]
-        .client
-        .send_native_dtmf(scope.clone(), DIGITS, 1000, "info")
+    super::super::super::tone(&mut clients[1].client, scope.clone(), DIGITS, 1000, "info")
         .await
         .unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(4);
-    loop {
-        if peer.info.lock().unwrap().len() > info_before {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "private INFO prefix missing"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    peer.wait_info_after(info_before).await;
     {
         let packets = peer.info.lock().unwrap();
         assert_eq!(packets.len(), info_before + 1);
@@ -94,19 +82,7 @@ pub(super) async fn finish(
     public_call: &str,
     pending: Pending,
 ) -> Value {
-    let until = tokio::time::Instant::now() + Duration::from_secs(4);
-    let stopped = loop {
-        let row = settled(status, OPERATION, cid).await;
-        if row["state"] == "unknown" && row["problem"]["signal"]["local_work_complete"] == true {
-            break row;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "pending private tail did not finish: {row}"
-        );
-        assert_eq!(row["state"], "unknown");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    let stopped = settled_with_tail(f, status, OPERATION, cid, true).await;
     assert_eq!(stopped["state"], "unknown");
     let summary = &stopped["problem"]["signal"];
     assert_eq!(summary["local_work_complete"], true);
@@ -116,11 +92,10 @@ pub(super) async fn finish(
     assert_eq!(recipients[0]["disposition"], "outcome_unknown");
     let count_at_return = peer.info.lock().unwrap().len();
     assert!((1..DIGITS.len()).contains(&(count_at_return - pending.info_before)));
-    let replay = clients[1]
-        .client
-        .send_native_dtmf(pending.scope, DIGITS, 1000, "info")
-        .await
-        .unwrap();
+    let replay =
+        super::super::super::tone(&mut clients[1].client, pending.scope, DIGITS, 1000, "info")
+            .await
+            .unwrap();
     assert_eq!(serde_json::to_value(replay).unwrap(), stopped);
     // Cross two original tone +70ms gap boundaries after actual captured return.
     tokio::time::sleep(Duration::from_millis(2200)).await;
@@ -157,29 +132,28 @@ pub(super) async fn finish(
     *peer.dialog.lock().unwrap() = Some(pending.public_dialog);
     let fresh = "private-sip-fresh-public-after-stopped-tail";
     let source = clients[1].id.clone();
-    clients[1]
-        .client
-        .send_native_dtmf(
-            CommandScope {
-                conversation_id: Some(cid.into()),
-                session_id: Some("native-session".into()),
-                connection_id: Some(source),
-                operation_id: Some(fresh.into()),
-                ..Default::default()
-            },
-            "6",
-            100,
-            "info",
-        )
-        .await
-        .unwrap();
+    super::super::super::tone(
+        &mut clients[1].client,
+        CommandScope {
+            conversation_id: Some(cid.into()),
+            session_id: Some("native-session".into()),
+            connection_id: Some(source),
+            operation_id: Some(fresh.into()),
+            ..Default::default()
+        },
+        "6",
+        100,
+        "info",
+    )
+    .await
+    .unwrap();
     let frame = tokio::time::timeout(Duration::from_secs(5), signal(&mut clients[0].client))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(frame.scope(WireScope::Operation), Some(fresh));
     assert_eq!(frame.original()["payload"]["digits"], "6");
-    let recovered = settled(status, fresh, cid).await;
+    let recovered = settled(f, status, fresh, cid).await;
     assert_eq!(recovered["state"], "completed");
     let recovered_targets = recovered["result"]["recipients"].as_array().unwrap();
     assert_eq!(recovered_targets.len(), 2);

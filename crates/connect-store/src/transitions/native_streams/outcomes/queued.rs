@@ -64,11 +64,6 @@ impl Store {
             // budget covers SQL admission as well as the file Reads.
             let c = observe(&lease.record, "initial-primary-sql", sql)?;
             let row = exact(&c, self, lease)?;
-            // The caller settles an owned command via the common journal
-            // outcome reducer. The legacy phase ledger has no effect to claim.
-            if native_command::get(&c, &lease.record)?.is_some() {
-                return Ok(None);
-            }
             let completed = row.record.state == OperationState::Completed;
             if !completed && !positive(&c, &row)? {
                 return Ok(None);
@@ -88,13 +83,12 @@ impl Store {
         // transaction from this actual locked connection, never fall through to
         // a Writer merely because the earlier observation was still Preparing.
         let completed = exact(&c, self, lease)?.record.state == OperationState::Completed;
-        let tx = c
-            .transaction_with_behavior(if completed {
-                TransactionBehavior::Deferred
-            } else {
-                TransactionBehavior::Immediate
-            })
-            .map_err(|_| Error::storage())?;
+        let tx = if completed {
+            c.transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(|_| Error::storage())?
+        } else {
+            self.recording_immediate_transaction(&mut c)?
+        };
         let row = exact(&tx, self, lease)?;
         if !self.authority_covers(&authority, &scopes(&tx, &row, completed)?) {
             return Ok(None);
@@ -123,6 +117,25 @@ impl Store {
             )?
         {
             return Ok(None);
+        }
+        if native_command::get(&tx, &lease.record)?.is_some() {
+            // The journal reducer admits only this exact command's outcome, so
+            // it needs no row permit and changes no media grant either.
+            return native_command::commit(
+                self,
+                tx,
+                &lease.record,
+                native_command::Change::Finish {
+                    state: OperationState::Completed,
+                    effect: Some(lease.effect.clone()),
+                    result: Some(result),
+                    problem: None,
+                },
+                None,
+                None,
+                || wait.map_or(Ok(()), |wait| wait.check()),
+            )
+            .map(Some);
         }
         let permit = self
             .authority_writer_boundary

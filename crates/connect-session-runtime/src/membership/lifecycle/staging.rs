@@ -13,6 +13,9 @@ pub enum MembershipAction {
     /// records an effect and cannot originate from a public Session command.
     ConfirmTopology {
         handoff: Option<(ParticipantId, u64, Role, ParticipantId, u64, bool)>,
+        /// The published cut of this handoff, if the owner followed it. Its
+        /// reservation of revision `expected + 1` is then committed as is.
+        reservation: Option<crate::CutAttempt>,
     },
     Open {
         creator: Grant,
@@ -68,7 +71,11 @@ struct Ticket {
     // A reservation may wait behind other jobs on the ordered writer. Only
     // the final check can authorize publication. A prior fence wins this race.
     approval: std::sync::OnceLock<Result<(), Refusal>>,
-    confirmed: std::sync::OnceLock<Arc<MembershipOriginal>>,
+    // Once an end is durably issued, its known release is recorded under this
+    // separate decision. Withdrawing an audience member cannot recall the
+    // physical end, so it must not discard the original's settlement.
+    settlement: std::sync::OnceLock<Result<(), Refusal>>,
+    confirmed: std::sync::OnceLock<(Arc<MembershipOriginal>, Option<Box<Decision>>)>,
     // Sequence, original time and frozen command + audience fingerprint.
     // A fresh reply lease for a confirmed release must reuse this attempt.
     end_issue: Arc<std::sync::OnceLock<(i64, i64, [u8; 32])>>,
@@ -87,7 +94,12 @@ pub struct MembershipStamp(Arc<Ticket>);
 impl MembershipStamp {
     /// Only a successfully published decision can supply a retained original.
     pub fn confirmed_original(&self) -> Option<Arc<MembershipOriginal>> {
-        self.0.confirmed.get().cloned()
+        self.0.confirmed.get().map(|(original, _)| original.clone())
+    }
+
+    /// Only the paired acceptance has a second delivery decision.
+    pub fn confirmed_consultation_accept(&self) -> Option<&Decision> {
+        self.0.confirmed.get()?.1.as_deref()
     }
 
     pub fn end_issue(&self) -> Option<(i64, i64, [u8; 32])> {
@@ -117,8 +129,17 @@ impl MembershipStamp {
         } else {
             Ok(())
         };
-        self.0.approval.set(check).map_err(|_| Refusal::Forbidden)?;
+        self.gate().set(check).map_err(|_| Refusal::Forbidden)?;
         check
+    }
+
+    /// The decision that governs this ticket's next journal commit.
+    fn gate(&self) -> &std::sync::OnceLock<Result<(), Refusal>> {
+        if self.end_issue().is_some() {
+            &self.0.settlement
+        } else {
+            &self.0.approval
+        }
     }
 
     pub(crate) fn slot(&self) -> SlotRef {
@@ -160,6 +181,7 @@ pub enum MembershipWrite {
 }
 
 struct Proposal {
+    acceptance: Option<Box<Proposal>>,
     stamp: MembershipStamp,
     roster: SessionMembership,
     decision: Box<Decision>,
@@ -169,6 +191,7 @@ struct Proposal {
     retryable: bool,
     submitted: bool,
     revoked: bool,
+    reserved: Option<crate::CutAttempt>,
 }
 
 pub(crate) struct Owner {
@@ -274,6 +297,7 @@ impl Owner {
             }
             let stamp = MembershipStamp(Arc::new(Ticket {
                 approval: Default::default(),
+                settlement: Default::default(),
                 confirmed: Default::default(),
                 end_issue: old.stamp.0.end_issue.clone(),
                 slot,
@@ -298,11 +322,12 @@ impl Owner {
             }
             self.pending = None;
         }
+        let reserved = request.in_window(session)?;
         let (mut roster, mut preview) = self.live.preview(session)?;
         if let Some(saved) = retained {
             saved.supply(&self.live, &mut roster, &request)?;
         }
-        let answer = request.decide(&mut roster, &mut preview)?;
+        let answer = request.decide(&mut roster, &mut preview, reserved.is_some())?;
         let mut decision = match answer {
             Answer::Replay { revision } => return Ok(MembershipStage::Replay { revision }),
             Answer::Applied(_) if retained.is_some() => return Err(Refusal::Conflict),
@@ -331,6 +356,7 @@ impl Owner {
         }
         let stamp = MembershipStamp(Arc::new(Ticket {
             approval: Default::default(),
+            settlement: Default::default(),
             confirmed: Default::default(),
             end_issue: Default::default(),
             slot,
@@ -340,6 +366,7 @@ impl Owner {
             audience: roster.recipients(&intent)?,
         }));
         self.pending = Some(Proposal {
+            acceptance: None,
             stamp: stamp.clone(),
             roster,
             decision,
@@ -349,8 +376,70 @@ impl Owner {
             retryable: false,
             submitted: false,
             revoked: false,
+            reserved,
         });
         Ok(MembershipStage::Write { stamp, intent })
+    }
+
+    /// Stage consent from the one named invitee on the same private roster.
+    /// Only the first ticket can reserve or complete this writer job. Neither
+    /// decision can publish before both receipts and the binding commit.
+    pub(crate) fn consultation_accept(
+        &mut self,
+        session: &Session,
+        invited: &MembershipStamp,
+        request: MembershipRequest,
+    ) -> Result<MembershipStage, Refusal> {
+        let prior = self.exact(invited)?;
+        prior.check_base(session)?;
+        let opening = prior.decision.intent.as_ref().ok_or(Refusal::WrongState)?;
+        let Fact::ParticipantsInvited { invited: targets } = &opening.fact else {
+            return Err(Refusal::WrongState);
+        };
+        let [(id, epoch)] = targets.as_slice() else {
+            return Err(Refusal::WrongScope);
+        };
+        if prior.submitted
+            || prior.acceptance.is_some()
+            || !matches!(request.action, MembershipAction::Accept)
+            || request.expected != Some(opening.revision)
+            || request.deadline != invited.deadline()
+            || !prior.roster.presence(id).is_some_and(|p| {
+                p.epoch == *epoch
+                    && p.state == PresenceState::Invited
+                    && p.identity == request.actor.identity
+            })
+        {
+            return Err(Refusal::WrongScope);
+        }
+        let mut scratch = Session::with_model(session.model(), 1);
+        scratch.at(session.owner_tick());
+        if !scratch.claim_membership(opening.conversation.as_str(), opening.revision) {
+            return Err(Refusal::WrongScope);
+        }
+        // Reuse the ordinary typed admission and proposal code, without
+        // materializing any physical routes or copying live attachments.
+        let mut next = Self::new(
+            prior.roster.conversation.clone(),
+            prior.roster.session.clone(),
+            prior.roster.limits,
+        );
+        std::mem::swap(&mut next.live, &mut prior.roster);
+        next.live.routes = Arc::downgrade(&scratch.route_view());
+        let result = next.stage(invited.slot(), &scratch, request, None);
+        prior.roster = next.live;
+        let stage = result?;
+        let MembershipStage::Write { intent, .. } = &stage else {
+            return Err(Refusal::Conflict);
+        };
+        if !matches!(&intent.fact, Fact::InvitationAccepted { participant, epoch: accepted, source, .. }
+            if participant == id && accepted == epoch && source.original == invited.original().id
+            && source.issuer == *invited.issuer() && source.revision == opening.revision)
+        {
+            return Err(Refusal::WrongScope);
+        }
+        prior.acceptance = Some(Box::new(next.pending.ok_or(Refusal::Unavailable)?));
+        Ok(stage)
     }
 
     fn exact(&mut self, stamp: &MembershipStamp) -> Result<&mut Proposal, Refusal> {
@@ -404,7 +493,7 @@ impl Owner {
             || (result == MembershipWrite::Unknown && !pending.submitted)
         {
             // A skipped group check cannot grant an already released proposal.
-            let _ = stamp.0.approval.set(Err(Refusal::Forbidden));
+            let _ = stamp.gate().set(Err(Refusal::Forbidden));
             if stamp.end_issue().is_some() && !pending.end_confirmed {
                 // The writer crossed its final guard. Only recovery may
                 // release an incarnation with an unresolved physical end.
@@ -423,7 +512,7 @@ impl Owner {
         if !pending.submitted {
             return Err(Refusal::WrongState);
         }
-        if !matches!(stamp.0.approval.get(), Some(Ok(()))) {
+        if !matches!(stamp.gate().get(), Some(Ok(()))) {
             if result == MembershipWrite::Unknown {
                 self.reload = true;
                 return Err(Refusal::Unavailable);
@@ -435,15 +524,26 @@ impl Owner {
         }
         // An acknowledgement can legitimately arrive after the deadline.
         // A confirmed durable change may never be retried as a fresh write.
-        let proposal = self.pending.take().ok_or(Refusal::Unavailable)?;
+        let mut proposal = self.pending.take().ok_or(Refusal::Unavailable)?;
+        let acceptance = proposal.acceptance.take();
         proposal
             .publish(session, &mut self.live)
             .and_then(|decision| {
                 let original = MembershipOriginal::capture(&self.live, stamp, decision.revision)?;
+                if let Some(accepted) = acceptance {
+                    let second = accepted.stamp.clone();
+                    let answer = accepted.publish(session, &mut self.live)?;
+                    let saved = MembershipOriginal::capture(&self.live, &second, answer.revision)?;
+                    second
+                        .0
+                        .confirmed
+                        .set((saved, Some(Box::new(answer))))
+                        .map_err(|_| Refusal::Conflict)?;
+                }
                 stamp
                     .0
                     .confirmed
-                    .set(original)
+                    .set((original, None))
                     .map_err(|_| Refusal::Conflict)?;
                 Ok(Some(decision))
             })
@@ -490,7 +590,7 @@ impl Owner {
             let had_public = session.public_participants() != 0;
             let effects = session.permit(id, None);
             if had_public && session.public_participants() == 0 {
-                self.live.lost_last(session);
+                self.live.lost_last(session, true);
             }
             Ok(effects)
         } else {

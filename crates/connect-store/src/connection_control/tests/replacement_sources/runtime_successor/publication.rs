@@ -6,9 +6,32 @@ use connect_protocol::replacement_activation::{
     NativeActivationAudience, NativeActivationBoundary, NativeSequenceCut, PROFILE,
 };
 
-mod fixture;
 mod controls;
+mod credential;
+mod data;
+mod fixture;
+mod handoff;
+mod listening;
+mod queued_sound;
 use fixture::Move;
+
+pub(super) async fn confirm_private(
+    s: &mut Scene,
+    seal: &crate::NativePrivateConsultationSeal,
+    parent: &str,
+) -> Arc<NativeMediaOrigin> {
+    let grant =
+        s.f.store
+            .native_private_replacement(seal, &s.source, &s.retained)
+            .unwrap();
+    let draft = Move::accepted_for(s, Some((parent, grant))).await;
+    let origin = draft.origin.clone();
+    origin
+        .confirm_runtime_successor(draft.commit().await)
+        .unwrap();
+    assert_eq!(origin.runtime_successor_current(), Some(true));
+    origin
+}
 
 #[tokio::test]
 async fn only_the_committed_target_owns_a_role_and_cannot_reanimate_old_source_grants() {
@@ -28,24 +51,11 @@ async fn only_the_committed_target_owns_a_role_and_cannot_reanimate_old_source_g
     let store = &scene.f.store;
     let old = scene.source.connection_id();
     // A replacement retires the source without losing this member.
-    {
-        let c = scene.f.change_fixture();
-        assert_eq!(c.execute("UPDATE connections SET state='retired',generation=generation+1,observed_runtime_id=NULL,observed_at=NULL WHERE id=?1",[old]).unwrap(),1);
-    }
+    scene.f.retire_connection(old);
     assert_eq!(origin.runtime_successor_current(), Some(true));
     let (_, role) = origin.runtime_successor_change().unwrap();
-    let change = |role: &str| {
-        let c = scene.f.change_fixture();
-        assert_eq!(
-            c.execute(
-                "UPDATE session_participants SET role=?1 WHERE session_id=?2 AND participant_id=?3",
-                params![role, scene.original.session, scene.original.participant]
-            )
-            .unwrap(),
-            1
-        );
-    };
-    change("observer");
+    let member = &scene.original.participant;
+    scene.role("listen-only", member, "observer");
     tokio::time::timeout(std::time::Duration::from_secs(1), role)
         .await
         .unwrap();
@@ -75,7 +85,7 @@ async fn only_the_committed_target_owns_a_role_and_cannot_reanimate_old_source_g
             (2, 2, 18)
         );
     }
-    change("speaker");
+    scene.role("speak-again", member, "speaker");
     assert!(!sender.publication_direction_current());
     let fresh = origin.capture_publication_direction().unwrap().unwrap();
     assert!(fresh.publication_direction_current());

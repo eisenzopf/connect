@@ -93,6 +93,15 @@ fn check_open(fact: &Fact, b: &ReceivedDtmfBatch, n: &crate::NativeMediaOrigin) 
     assert!(!fact.terminal);
 }
 
+pub(in crate::connection_control::tests) fn assert_unattempted(
+    store: &Store,
+    batch: &ReceivedDtmfBatch,
+    target: &crate::NativeMediaOrigin,
+) {
+    let chain = facts(store, &[2]);
+    check_open(&chain[0], batch, target);
+}
+
 fn observed() -> SourceObservation {
     SourceObservation {
         kind: SourceKind::SipInfo,
@@ -340,7 +349,7 @@ fn received_dtmf_empty_or_disqualified_audience_has_no_operation_or_recovery_wor
         let path = f.store.path.clone();
         drop(f.signal_writer);
         drop(f.store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let _writer = signal_writer(&successor);
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 0);
         // Reopening cannot revive an old physical source or elevate a
@@ -411,7 +420,7 @@ fn received_dtmf_successor_records_reserved_uncertainty_without_replaying_input(
         let key = f.keys[1].clone();
         drop(f.signal_writer);
         drop(f.store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let _writer = signal_writer(&successor);
         let _owner = signal_fixture::restore(&successor, &f.signal_history);
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 1);
@@ -573,7 +582,7 @@ fn received_dtmf_metadata_owner_and_sql_seals_refuse_forged_provenance() {
     }
 }
 
-fn alter_open(c: &rusqlite::Connection, change: impl FnOnce(&mut serde_json::Value)) {
+pub(super) fn alter_open(c: &rusqlite::Connection, change: impl FnOnce(&mut serde_json::Value)) {
     let body: Vec<u8> = c
         .query_row(
             "SELECT body FROM durable_journal_facts WHERE subject_kind=?1 AND kind=2",
@@ -935,6 +944,48 @@ fn one_refused_receipt_cannot_block_a_sibling_after_writer_recovery() {
 }
 
 #[test]
+fn selected_native_media_survives_only_named_signal_changes_and_never_grants_a_signal() {
+    let (f, _, leases) = signal_fixture::native_pair();
+    for (index, name) in [(0, "dtmf.send"), (1, "dtmf.receive")] {
+        let origin = leases[index].origin();
+        let original = f.store.revalidate(&f.keys[index]).unwrap().scope.operations;
+        let names: Vec<_> = original.iter().map(String::as_str).collect();
+        assert!(names.contains(&name));
+        let reduced: Vec<_> = names.iter().copied().filter(|op| *op != name).collect();
+        let signal = || {
+            let c = f.store.connection().unwrap();
+            f.store
+                .native_signal_actor(&c, origin)
+                .unwrap()
+                .permits(name)
+        };
+        assert!(signal());
+        sip_signal::operations(&f, index, &reduced);
+        assert!(!signal());
+        assert_eq!(origin.session_offer_live(), Some(true));
+        {
+            let c = f.store.connection().unwrap();
+            let actor = f.store.native_media_route_actor(&c, origin).unwrap();
+            assert!(!actor.permits(name));
+            assert!(actor.permits("connection.offer"));
+        }
+        sip_signal::operations(&f, index, &names);
+        assert!(signal());
+        assert_eq!(origin.session_offer_live(), Some(true));
+        let denied: Vec<_> = reduced
+            .into_iter()
+            .filter(|op| *op != "connection.offer")
+            .collect();
+        sip_signal::operations(&f, index, &denied);
+        assert_eq!(origin.session_offer_custody(), Some(true));
+        assert_eq!(origin.session_offer_live(), Some(false));
+        assert!(f.store.try_native_media_read(origin, None).is_err());
+        sip_signal::operations(&f, index, &names);
+        assert_eq!(origin.session_offer_live(), Some(false));
+    }
+}
+
+#[test]
 fn ready_signal_listener_rechecks_direction_without_reviving_media_or_surviving_revocation() {
     use std::future::Future;
     use std::task::{Context, Waker};
@@ -966,6 +1017,8 @@ fn ready_signal_listener_rechecks_direction_without_reviving_media_or_surviving_
     read(true);
     operations(&["conversation.get", "conversation.subscribe"]);
     read(false);
+    // The original listener had receive only. A wider current grant can
+    // restore that direction but cannot add send to this same attachment.
     operations(&[
         "conversation.get",
         "conversation.subscribe",

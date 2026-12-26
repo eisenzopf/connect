@@ -39,8 +39,11 @@ fn reserved_activation_metadata_is_inactive_until_exact_durable_completion_and_r
     assert_eq!(activation.target().connection.state, "preparing");
     assert!(activation.target().publication_suspended);
     let other_dir = tempfile::tempdir().unwrap();
-    let other =
-        Store::initialize(&other_dir.path().join("other.sqlite3"), Default::default()).unwrap();
+    let other = Store::initialize_owned_for_test(
+        &other_dir.path().join("other.sqlite3"),
+        Default::default(),
+    )
+    .unwrap();
     assert!(other
         .pending_native_replacement_data_writer(&activation)
         .is_err());

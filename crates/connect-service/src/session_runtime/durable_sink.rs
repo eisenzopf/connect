@@ -136,6 +136,9 @@ pub(crate) enum Finish {
     Cancelled,
     /// An external attempt's outcome could not be established.
     Unknown,
+    /// The exact SIP cut was applied but the successor was not certified.
+    /// Preserve topology without a client result or live grant.
+    UnknownAfterCut,
     /// The deadline passed after an attempt was sent and the media path
     /// (C4) proved by its teardown that nothing took effect: stored
     /// Failed/expired. A plain deadline after an attempt stays Unknown.
@@ -173,7 +176,7 @@ impl Finish {
                 DurableState::Failed
             }
             Self::Cancelled => DurableState::Cancelled,
-            Self::Unknown => DurableState::Unknown,
+            Self::Unknown | Self::UnknownAfterCut => DurableState::Unknown,
         }
     }
 }
@@ -217,6 +220,20 @@ pub(crate) struct DurableRecord {
     pub(crate) state: DurableState,
     pub(crate) outcome: Option<Finish>,
     pub(crate) attempts: Vec<ExternalAttempt>,
+    /// What the saved operation attempted outside, as its record shows it.
+    pub(crate) effects: Vec<connect_protocol::transitions::OperationEffect>,
+}
+
+impl DurableRecord {
+    /// Only the exact signed finish can advance the membership revision.
+    /// This predicate never grants a successor or changes the public outcome.
+    pub(crate) fn applied_cut(&self) -> bool {
+        self.state == DurableState::Completed
+            || (self.state == DurableState::Unknown
+                && self.outcome == Some(Finish::UnknownAfterCut)
+                && self.authority.as_ref().and_then(|a| a.transport)
+                    == Some(connect_durable::ReplacementTransport::Telephone))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,6 +259,65 @@ pub(crate) enum DurableError {
 }
 
 pub(crate) use super::durable_binding::Reservation;
+/// Binds the one confirmed native incarnation to a synchronous finish.
+/// The writer alone supplies the append closure and retains its verdict.
+pub(crate) type PublicationPin = std::sync::Arc<InstalledPublication>;
+
+pub(crate) enum Denial {
+    Lost,
+    Busy(rvoip_core::staged_streams::metadata_release::Refused),
+}
+
+pub(crate) struct InstalledPublication {
+    apply: Box<dyn Fn(&mut dyn FnMut()) -> Option<Denial> + Send + Sync>,
+    denied: std::sync::Mutex<Option<Denial>>,
+    completion: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
+    pub(crate) deadline: tokio::time::Instant,
+}
+
+impl InstalledPublication {
+    pub(crate) fn new(
+        deadline: tokio::time::Instant,
+        completion: tokio::sync::oneshot::Sender<bool>,
+        apply: impl Fn(&mut dyn FnMut()) -> Option<Denial> + Send + Sync + 'static,
+    ) -> PublicationPin {
+        std::sync::Arc::new(Self {
+            apply: Box::new(apply),
+            deadline,
+            completion: std::sync::Mutex::new(Some(completion)),
+            denied: Default::default(),
+        })
+    }
+
+    pub(super) fn publish(&self, commit: &mut dyn FnMut()) {
+        let denied = (self.apply)(commit);
+        *self.denied.lock().unwrap_or_else(|p| p.into_inner()) = denied;
+    }
+
+    pub(super) fn take_denial(&self) -> Option<Denial> {
+        self.denied.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn take_completion(&self) -> Option<tokio::sync::oneshot::Sender<bool>> {
+        self.completion
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
+
+    pub(super) fn answer(&self, committed: bool) {
+        if let Some(answer) = self.take_completion() {
+            let _ = answer.send(committed);
+        }
+    }
+
+    /// Release the physical owner's projection guards without asserting a
+    /// writer outcome. Only a proven rollback may send a negative answer.
+    pub(super) fn abandon(&self) {
+        drop(self.take_completion());
+    }
+}
+
 pub(crate) type Finished = (DurableRecord, Option<connect_durable::SuccessorPublication>);
 
 /// The narrow durable boundary. Every method runs on the ordered durable
@@ -293,6 +369,16 @@ pub(crate) trait DurableSink: Send + Sync + 'static {
         outcome: &Finish,
         journal: &[JournalNote],
     ) -> Result<DurableRecord, DurableError>;
+    fn finish_installed(
+        &self,
+        _accepted: &AcceptedRef,
+        _outcome: &Finish,
+        _journal: &[JournalNote],
+        _pin: PublicationPin,
+    ) -> Result<Finished, DurableError> {
+        Err(DurableError::Refused)
+    }
+
     /// A cold or repeated answer has no authority to activate a transport.
     fn finish_published(
         &self,

@@ -18,7 +18,9 @@ pub(crate) struct Saved {
     pub participant: Option<(String, u64)>,
     pub authority: String,
 }
-pub(crate) fn receipt(c: &Connection, actor: &str, id: &str) -> Result<Option<Saved>> {
+/// Only issued runtime receipts. Callers excluding the physical prefix must
+/// still reserve that namespace atomically in the journal append.
+pub(crate) fn runtime_receipt(c: &Connection, actor: &str, id: &str) -> Result<Option<Saved>> {
     if let Some(index) = crate::participant_routes::bindings::installed(c) {
         if let Some(saved) = index.routing.receipt(actor, id)? {
             return Ok(Some(saved));
@@ -36,13 +38,24 @@ pub(crate) fn receipt(c: &Connection, actor: &str, id: &str) -> Result<Option<Sa
     if let Some(saved) = crate::membership::journal::saved(c, actor, id)? {
         return Ok(Some(saved));
     }
-    if let Some(saved) = crate::messages::journal::saved(c, actor, id)? {
+    crate::messages::journal::saved(c, actor, id)
+}
+pub(crate) fn receipt(c: &Connection, actor: &str, id: &str) -> Result<Option<Saved>> {
+    if let Some(saved) = runtime_receipt(c, actor, id)? {
         return Ok(Some(saved));
+    }
+    if let Some(names) = super::application::history::installed(c)? {
+        return names
+            .control(actor, id)
+            .map(|record| by_record(c, record))
+            .transpose();
     }
     let record: Option<String> = crate::authority_facts::row(c, "SELECT /*rows of operation ?2*/ o.record_id FROM operations o JOIN operation_control_receipts x ON x.operation_record_id=o.record_id WHERE o.owner_id=?1 AND o.operation_id=?2", params![actor,id], |r|r.get(0))?;
     record.map(|record| by_record(c, &record)).transpose()
 }
 pub(crate) fn by_record(c: &Connection, record: &str) -> Result<Saved> {
+    #[cfg(test)]
+    crate::events::snapshot_test_probe::source_read(|reads| reads.receipts += 1);
     if let Some(original) = crate::operations::application::get(c, record)? {
         return original
             .receipt
@@ -122,6 +135,7 @@ pub(crate) fn check_receipt_authority(
         return Err(Error::forbidden());
     }
     actor.require(saved.operation.required_scope())?;
+    crate::contacts::check_receipt(c, actor, saved)?;
     if let Operation::ConnectionPrepare { request } = &saved.operation {
         if request.intent.offer.get("handoff_preparation").is_some() {
             actor.require("session.handoff")?;

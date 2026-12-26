@@ -153,7 +153,7 @@ impl Store {
     pub fn try_native_dtmf_gateway_read(
         &self,
         target: &NativeDtmfGatewayTarget,
-    ) -> Result<NativeDtmfGatewayRead> {
+    ) -> Result<Arc<NativeDtmfGatewayRead>> {
         self.try_native_dtmf_gateway_read_waiting(target, &mut crate::NativeRecoveryWait::default())
     }
 
@@ -161,7 +161,7 @@ impl Store {
         &self,
         target: &NativeDtmfGatewayTarget,
         wake: &mut crate::NativeRecoveryWait,
-    ) -> Result<NativeDtmfGatewayRead> {
+    ) -> Result<Arc<NativeDtmfGatewayRead>> {
         let c = wake.signal_sql(self)?;
         let scopes = target.origin.pair_scopes(self, &c, &target.source.origin)?;
         let interval = wake.signal_authority(self, &scopes)?;
@@ -175,33 +175,35 @@ impl Store {
         )?;
         current(&c, self, target, &pair)?;
         let expires = pair.expires_at().min(target.source.expires);
-        Ok(NativeDtmfGatewayRead {
+        Ok(Arc::new(NativeDtmfGatewayRead {
             _readers: target.source.receipt.reader(target.origin.record_id())?,
             pair,
             target: target.clone(),
             expires,
-        })
+        }))
     }
     /// Reserve the original local schedule ID before its first possible write.
     /// Per-packet/INFO retries may reacquire only this same attempt, never a new
     /// sequence. Current complete signal readers remain held through each IO.
     pub fn try_start_native_dtmf_gateway_write(
         &self,
-        read: &NativeDtmfGatewayRead,
+        read: &Arc<NativeDtmfGatewayRead>,
         attempt: &str,
     ) -> Result<()> {
         self.try_start_native_dtmf_gateway_write_waiting(
             read,
             attempt,
             &mut crate::NativeRecoveryWait::default(),
+            crate::session_signal::SignalReservation::direct(),
         )
     }
 
     pub fn try_start_native_dtmf_gateway_write_waiting(
         &self,
-        read: &NativeDtmfGatewayRead,
+        read: &Arc<NativeDtmfGatewayRead>,
         attempt: &str,
         wake: &mut crate::NativeRecoveryWait,
+        reservation: Arc<crate::session_signal::SignalReservation>,
     ) -> Result<()> {
         id(attempt)?;
         if !read.current() {
@@ -216,10 +218,17 @@ impl Store {
             Some("rfc4733") => "sip-rfc4733",
             _ => return Err(Error::forbidden()),
         };
-        target
-            .source
-            .receipt
-            .start(self, target.origin.record_id(), attempt, channel)?;
+        // The blocking caller retains the actual reader through commit.
+        // A withdrawn job must never keep either authority interval alive.
+        let held = Arc::downgrade(read);
+        target.source.receipt.start(
+            self,
+            target.origin.record_id(),
+            attempt,
+            channel,
+            reservation,
+            move || held.upgrade().is_some_and(|r| r.current()),
+        )?;
         if !read.current() {
             return Err(Error::forbidden());
         }

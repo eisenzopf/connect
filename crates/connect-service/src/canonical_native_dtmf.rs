@@ -1,5 +1,7 @@
 //! Original signed signal custody; queued work retains metadata, not readers.
 use rvoip_core::staged_streams::MediaActivation;
+#[cfg(feature = "test-support")]
+pub(crate) mod gate;
 mod gateways;
 pub(crate) mod wait;
 use crate::{
@@ -70,6 +72,18 @@ struct Capture {
     candidates: Vec<NativeDtmfRecipient>,
     gateways: Vec<connect_store::NativeDtmfGatewayRecipient>,
     batch: Mutex<Option<NativeDtmfBatch>>,
+    /// Why the Store refused. The adapter's own error cannot tell a busy
+    /// Store, which recorded nothing, from an append of unknown outcome.
+    refused: Mutex<Option<Error>>,
+}
+impl Capture {
+    fn refusal(&self) -> Error {
+        self.refused
+            .lock()
+            .ok()
+            .and_then(|mut e| e.take())
+            .unwrap_or_else(Error::storage)
+    }
 }
 impl NativeDtmfPolicy for Capture {
     fn authorize(
@@ -156,6 +170,9 @@ impl NativeDtmfSink for Capture {
             )
             .map_err(|e| {
                 if matches!(e.code.as_str(), "storage-unavailable" | "authority-busy") {
+                    if let Ok(mut refused) = self.refused.lock() {
+                        *refused = Some(e);
+                    }
                     DispatchError::StorageUnavailable
                 } else {
                     DispatchError::Authority
@@ -186,19 +203,42 @@ impl Runtime {
         attempt()
     }
 
-    fn prepare_original_dtmf_route(
+    /// Several recipients of one tone prepare at the same time, and other
+    /// work also holds these locks. Wait for the one that refused, inside
+    /// the delivery's own bound. Nothing has been written yet, so preparing
+    /// again cannot send a tone twice.
+    async fn prepare_original_dtmf_route(
         &self,
         observed: &NativeDtmfObservation,
         recipient: ConnectionId,
+        physical: &CancellationToken,
         deadline: Instant,
+        retired: impl Fn() -> bool,
     ) -> std::result::Result<DtmfRoute, DtmfWriteError> {
-        if self.stop.is_cancelled() {
-            return Err(DtmfWriteError::Refused);
+        let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        #[cfg(feature = "test-support")]
+        let gate = self.tone_gate.lock().unwrap().clone();
+        #[cfg(feature = "test-support")]
+        if let Some(gate) = &gate {
+            gate.preparing(observed).await;
         }
-        if Instant::now() >= deadline {
-            return Err(DtmfWriteError::DeadlineBeforeWrite);
+        let route = wait::metadata(&self.stop, physical, deadline, || {
+            if retired() {
+                return Err(DtmfWriteError::Refused);
+            }
+            let route = observed.prepare_core_route(&self.core, recipient.clone());
+            #[cfg(feature = "test-support")]
+            if let (Some(gate), Err(DtmfWriteError::NotReady)) = (&gate, &route) {
+                gate.refused();
+            }
+            route
+        })
+        .await;
+        #[cfg(feature = "test-support")]
+        if let (Some(gate), Ok(_)) = (&gate, &route) {
+            gate.prepared(observed).await;
         }
-        observed.prepare_core_route(&self.core, recipient)
+        route
     }
 
     pub(crate) fn enable_native_dtmf(
@@ -420,6 +460,14 @@ impl Runtime {
                             .into_iter()
                             .map(crate::canonical_sip_signal::SipLeg::Established),
                     );
+                    legs.extend(
+                        self.installed_dtmf_targets(&source.origin)
+                            .map_err(|_| {
+                                Error::new("authority-busy", "Installed telephones are changing")
+                            })?
+                            .into_iter()
+                            .map(crate::canonical_sip_signal::SipLeg::Installed),
+                    );
                     let mut registrations = BTreeMap::new();
                     for leg in legs {
                         let id = leg.registration().ok_or_else(Error::forbidden)?.to_owned();
@@ -472,6 +520,7 @@ impl Runtime {
                 candidates,
                 gateways,
                 batch: Mutex::new(None),
+                refused: Mutex::new(None),
             };
             let runtime = self.clone();
             let original = a.clone();
@@ -492,13 +541,15 @@ impl Runtime {
                                 "Native DTMF source capture refused"
                             );
                             match error {
-                                rvoip_uctp::v2::native_negotiation::NativeOfferError::NotReady
-                                | rvoip_uctp::v2::native_negotiation::NativeOfferError::Dispatch(
+                                rvoip_uctp::v2::native_negotiation::NativeOfferError::Dispatch(
                                     DispatchError::StorageUnavailable,
-                                ) => Error::new(
-                                    "authority-busy",
-                                    "Native signal source capture is busy",
-                                ),
+                                ) => capture.refusal(),
+                                rvoip_uctp::v2::native_negotiation::NativeOfferError::NotReady => {
+                                    Error::new(
+                                        "authority-busy",
+                                        "Native signal source capture is busy",
+                                    )
+                                }
                                 _ => Error::forbidden(),
                             }
                         })
@@ -632,11 +683,16 @@ impl Runtime {
             touched: Arc::new(AtomicBool::new(false)),
         });
         let cancel = self.stop.child_token();
-        let result = match self.prepare_original_dtmf_route(
-            &observed,
-            ConnectionId::from_string(target.origin().runtime_connection_id()),
-            deadline,
-        ) {
+        let route = self
+            .prepare_original_dtmf_route(
+                &observed,
+                ConnectionId::from_string(target.origin().runtime_connection_id()),
+                &policy.target.physical,
+                deadline,
+                || !policy.target.registration.current(),
+            )
+            .await;
+        let result = match route {
             Ok(route) => {
                 self.core
                     .route_dtmf(&route, policy.clone(), cancel.clone(), deadline)
@@ -710,6 +766,18 @@ pub(crate) async fn settle(
 pub(crate) struct Flight {
     pub(crate) state: Mutex<(bool, usize)>,
     pub(crate) changed: tokio::sync::Notify,
+    closed: CancellationToken,
+}
+
+// Core may cancel or drop this waiter during a blocking journal admission.
+// Only the pending reservation can be withdrawn. A job past its final guard
+// still holds PendingFlight and the actual reader until commit or rollback.
+struct PendingReservation(Arc<connect_store::session_signal::SignalReservation>);
+
+impl Drop for PendingReservation {
+    fn drop(&mut self) {
+        self.0.withdraw();
+    }
 }
 struct PendingFlight(Option<Arc<Flight>>);
 
@@ -729,7 +797,16 @@ impl Flight {
     pub(crate) async fn reserve(
         self: &Arc<Self>,
         wake: &mut connect_store::NativeRecoveryWait,
-        action: impl FnOnce(&mut connect_store::NativeRecoveryWait) -> Result<()> + Send + 'static,
+        deadline: Instant,
+        stop: &CancellationToken,
+        physical: &CancellationToken,
+        phone: Option<&crate::canonical_sip_signal::SipLeg>,
+        action: impl FnOnce(
+                &mut connect_store::NativeRecoveryWait,
+                Arc<connect_store::session_signal::SignalReservation>,
+            ) -> Result<()>
+            + Send
+            + 'static,
     ) -> std::result::Result<Result<()>, DtmfWriteError> {
         {
             let mut state = self.state.lock().map_err(|_| DtmfWriteError::Refused)?;
@@ -739,16 +816,65 @@ impl Flight {
             state.1 += 1;
         }
         let ticket = PendingFlight(Some(self.clone()));
+        let closed = self.closed.clone();
+        let shutdown = stop.clone();
+        let detached = physical.clone();
+        // Do not keep a retired telephone allocation alive in the writer.
+        // Its physical incarnation can end independently of native IO.
+        use crate::canonical_sip_signal::SipLeg;
+        let initial = match phone {
+            Some(SipLeg::Initial(leg)) => Some(leg.cancel.clone()),
+            _ => None,
+        };
+        let established = match phone {
+            Some(SipLeg::Established(policy)) => Some(Arc::downgrade(policy)),
+            _ => None,
+        };
+        let installed = match phone {
+            Some(SipLeg::Installed(leg)) => Some(leg.presence()),
+            _ => None,
+        };
+        let phone_retired = async {
+            match phone {
+                Some(SipLeg::Initial(leg)) => leg.cancel.cancelled().await,
+                Some(SipLeg::Established(policy)) => policy.established_signal_retired().await,
+                Some(SipLeg::Installed(leg)) => leg.retired().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let pending = PendingReservation(connect_store::session_signal::SignalReservation::new(
+            deadline.into_std(),
+            move || {
+                !closed.is_cancelled()
+                    && !shutdown.is_cancelled()
+                    && !detached.is_cancelled()
+                    && initial.as_ref().is_none_or(|token| !token.is_cancelled())
+                    && established.as_ref().is_none_or(|weak| {
+                        weak.upgrade()
+                            .is_some_and(|policy| policy.established_signal_current())
+                    })
+                    && installed.as_ref().is_none_or(|present| present())
+            },
+        ));
+        let admission = pending.0.clone();
         let mut waiter = std::mem::take(wake);
-        let (mut ticket, waiter, result) = tokio::task::spawn_blocking(move || {
-            let result = action(&mut waiter);
+        let work = tokio::task::spawn_blocking(move || {
+            let result = action(&mut waiter, admission);
             (ticket, waiter, result)
-        })
-        .await
-        .map_err(|_| DtmfWriteError::Refused)?;
+        });
+        let (mut ticket, waiter, result) = tokio::select! {
+            biased;
+            _ = self.closed.cancelled() => return Err(DtmfWriteError::Refused),
+            _ = stop.cancelled() => return Err(DtmfWriteError::Refused),
+            _ = physical.cancelled() => return Err(DtmfWriteError::Refused),
+            _ = phone_retired => return Err(DtmfWriteError::Refused),
+            done = work => done.map_err(|_| DtmfWriteError::Refused)?,
+        };
         *wake = waiter;
         if result.is_ok() {
-            if self.state.lock().map_err(|_| DtmfWriteError::Refused)?.0 {
+            if self.state.lock().map_err(|_| DtmfWriteError::Refused)?.0
+                || Instant::now() >= deadline
+            {
                 return Err(DtmfWriteError::Refused);
             }
             // The caller transfers the count directly to its IO lease
@@ -759,6 +885,7 @@ impl Flight {
     }
     pub(crate) fn close(&self) {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).0 = true;
+        self.closed.cancel();
     }
     pub(crate) async fn stopped(&self) {
         loop {
@@ -892,10 +1019,21 @@ impl Policy {
             // Actual IO still composes this original/current scene fence with the
             // subsequently acquired exact fresh source/recipient Store interval.
             let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-            let fence = runtime
-                .core
-                .native_dtmf_audience_fence(disclosure, actual)
-                .map_err(|_| DtmfWriteError::Refused)?;
+            let fence = wait::metadata(&runtime.stop, &self.target.physical, self.deadline, || {
+                if !self.target.registration.current() {
+                    return Err(DtmfWriteError::Refused);
+                }
+                runtime
+                    .core
+                    .native_dtmf_audience_fence(disclosure, actual)
+                    .map_err(wait::audience_refused)
+            })
+            .await?;
+            // The existing frame lease includes writer admission. A lock wake
+            // must not restart it or extend the original route deadline.
+            let mut deadline = self.deadline.min(
+                Instant::now() + connect_store::session_signal::SignalReservation::FRAME_LEASE,
+            );
             'reservation: loop {
                 let mut wake = connect_store::NativeRecoveryWait::default();
                 let read = loop {
@@ -906,7 +1044,7 @@ impl Policy {
                         .map_err(|_| DtmfWriteError::Refused)?
                         .0
                         || runtime.stop.is_cancelled()
-                        || Instant::now() >= self.deadline
+                        || Instant::now() >= deadline
                         || self.target.physical.is_cancelled()
                     {
                         return Err(DtmfWriteError::Refused);
@@ -916,9 +1054,9 @@ impl Policy {
                         .store
                         .try_native_dtmf_read_waiting(target, &mut wake)
                     {
-                        Ok(v) => break Arc::new(v),
+                        Ok(v) => break v,
                         Err(e) if e.code == "authority-busy" => {
-                            if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                            if !wait::released(&mut wake, &runtime.stop, deadline).await {
                                 return Err(DtmfWriteError::Refused);
                             }
                         }
@@ -988,11 +1126,8 @@ impl Policy {
                         );
                         DtmfWriteError::Refused
                     })?;
-                let remaining = (chrono::DateTime::from_timestamp(read.expires_at(), 0)
-                    .ok_or(DtmfWriteError::Refused)?
-                    - chrono::Utc::now())
-                .to_std()
-                .map_err(|_| DtmfWriteError::Refused)?;
+                deadline = deadline.min(wait::expiry(read.expires_at()));
+
                 let current = Arc::downgrade(&read);
                 let stop = runtime.stop.clone();
                 let physical = self.target.physical.clone();
@@ -1004,9 +1139,21 @@ impl Policy {
                 let frame_id = frame.id().to_owned();
                 let reserved = self
                     .flight
-                    .reserve(&mut wake, move |wake| {
-                        store.try_start_native_dtmf_write_waiting(&reservation, &frame_id, wake)
-                    })
+                    .reserve(
+                        &mut wake,
+                        deadline,
+                        &runtime.stop,
+                        &self.target.physical,
+                        None,
+                        move |wake, admission| {
+                            store.try_start_native_dtmf_write_waiting(
+                                &reservation,
+                                &frame_id,
+                                wake,
+                                admission,
+                            )
+                        },
+                    )
                     .await?;
                 match reserved {
                     Ok(()) => (),
@@ -1016,7 +1163,7 @@ impl Policy {
                         drop(source_owner);
                         drop(target_owner);
                         drop(read);
-                        if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                        if !wait::released(&mut wake, &runtime.stop, deadline).await {
                             return Err(DtmfWriteError::Refused);
                         }
                         continue 'reservation;
@@ -1032,7 +1179,7 @@ impl Policy {
                         _owners: (source_owner, target_owner),
                         flight: self.flight.clone(),
                     },
-                    Instant::now() + remaining.min(Duration::from_millis(200)),
+                    deadline,
                     move || {
                         current.upgrade().is_some_and(|r| r.current())
                             && !stop.is_cancelled()

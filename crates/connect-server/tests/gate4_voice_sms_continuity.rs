@@ -51,11 +51,7 @@ async fn voice_decision_survives_restart_and_stop_then_one_sms_reply_returns_to_
         .artifact_delete("delete-obsolete-draft", &f.h.cid, &draft.id)
         .await
         .unwrap();
-    let media::Fixture {
-        h,
-        task,
-        peer_config: _,
-    } = f;
+    let media::Fixture { h, task, .. } = f;
     let mut h = h.restart().await;
     h.owner
         .negotiate_tasks("connect:agent@local", Some(&h.cid))

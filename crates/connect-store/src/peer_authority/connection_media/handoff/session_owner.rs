@@ -138,6 +138,25 @@ impl NativeSessionReservation {
         self.owner.eligible() && self.original.current(crate::now())
     }
 
+    /// The switch was not made and can no longer be made: `cut` refuses for
+    /// good. One of the three parties' own connections has ended, the
+    /// requester lost permission, or the Session left the state in which the
+    /// handoff was reserved. A reader that finds a writer busy, or a lease
+    /// that ran out, proves none of these.
+    pub(crate) fn withdrawn(&self) -> Result<bool> {
+        let state = self.owner.decisions.lock().map_err(|_| Error::storage())?;
+        // The endpoints keep the connections themselves, so no lookup can
+        // answer for another device of the same person.
+        let party_ended = || {
+            self.owner
+                .endpoints()
+                .iter()
+                .any(|e| e.source.session_active().is_some_and(|a| a.retired()))
+        };
+        Ok(!state.published
+            && (state.revoked || !self.original.movement.current() || party_ended()))
+    }
+
     /// Closure contains only the synchronous Core swap. No SQL, async waits,
     /// user callbacks or I/O are run under the Session control lock.
     pub fn with_cut<T>(
@@ -437,9 +456,14 @@ impl NativeSessionOwner {
     /// incoming speaker roles/routes, and the retained endpoint's route peers.
     /// Other accepted Session members keep their original local view.
     pub fn published_handoff_members(&self) -> Option<[(&str, u64); 3]> {
-        self.published().then(|| self.endpoints().map(|endpoint| (
-            endpoint.source.participant_id(), endpoint.source.membership_epoch(),
-        )))
+        self.published().then(|| {
+            self.endpoints().map(|endpoint| {
+                (
+                    endpoint.source.participant_id(),
+                    endpoint.source.membership_epoch(),
+                )
+            })
+        })
     }
 
     /// The original speaker role transfers to the incoming participant in the
@@ -513,7 +537,7 @@ impl NativeSessionOwner {
         selection: &NativeHandoffSelection,
         plan: &serde_json::Value,
     ) -> Result<()> {
-        use serde_json::{Value, json};
+        use serde_json::{json, Value};
         let context = self.require_selection(selection)?;
         let role = &self.outgoing.view.presence_role;
         if !plan.as_object().is_some_and(|o| o.len() == 7)
@@ -601,10 +625,7 @@ impl NativeSessionOwner {
         let held = store.try_acquire_authority(&scopes)?;
         self.read_with_authority(
             store,
-            NativeHandoffSelection {
-                origin: origin.clone(),
-                sources: sources.to_vec(),
-            },
+            NativeHandoffSelection::new(origin.clone(), sources.to_vec(), Vec::new()),
             held,
         )
     }
@@ -665,12 +686,24 @@ impl NativeSessionOwner {
             selection,
             context,
             reads,
+            phone: None,
             expires_at,
             caller: self.outgoing.view.session.clone(),
             session_owner: Some(self.clone()),
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn receiver_revisions_for_test(&self) -> BTreeMap<String, u64> {
+        self.endpoints()
+            .map(|e| {
+                (
+                    e.source.runtime_connection_id().to_owned(),
+                    e.stream_revision,
+                )
+            })
+            .into()
+    }
     pub(crate) fn eligible(&self) -> bool {
         self.live()
     }
@@ -696,17 +729,15 @@ mod tests {
         assert!(state.reserve(original("two"), 2).is_err());
         assert!(!state.cut("one", "plan", 3, || false, |v| *v).unwrap());
         assert!(state.cut("one", "plan", 4, || true, |v| *v).unwrap());
-        assert!(
-            state
-                .cut(
-                    "one",
-                    "plan",
-                    5,
-                    || panic!("second physical effect"),
-                    |_: &()| true
-                )
-                .is_err()
-        );
+        assert!(state
+            .cut(
+                "one",
+                "plan",
+                5,
+                || panic!("second physical effect"),
+                |_: &()| true
+            )
+            .is_err());
         assert!(state.published);
     }
     #[test]
@@ -757,17 +788,15 @@ mod tests {
             state.reserve(original("one"), 1).unwrap();
             state.revoked = revoked;
             let now = if revoked { 3 } else { 60 };
-            assert!(
-                state
-                    .cut(
-                        "one",
-                        "plan",
-                        now,
-                        || panic!("withdrawn authority"),
-                        |_: &()| true
-                    )
-                    .is_err()
-            );
+            assert!(state
+                .cut(
+                    "one",
+                    "plan",
+                    now,
+                    || panic!("withdrawn authority"),
+                    |_: &()| true
+                )
+                .is_err());
         }
     }
 }

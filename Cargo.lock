@@ -640,6 +640,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "connect-call-settlement"
+version = "0.1.0"
+dependencies = [
+ "connect-orchestration",
+]
+
+[[package]]
 name = "connect-client"
 version = "0.1.0"
 dependencies = [
@@ -647,6 +654,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "connect-orchestration",
  "connect-protocol",
  "parking_lot",
  "quinn",
@@ -679,6 +687,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -742,6 +751,7 @@ name = "connect-durable"
 version = "0.1.0"
 dependencies = [
  "connect-durable",
+ "connect-orchestration",
  "hmac",
  "rusqlite",
  "serde",
@@ -764,11 +774,14 @@ dependencies = [
  "connect-protocol",
  "connect-server",
  "connect-store",
+ "ed25519-dalek",
  "futures-util",
  "hex",
+ "hmac",
  "rcgen",
  "rusqlite",
  "rvoip-uctp",
+ "serde_jcs",
  "serde_json",
  "sha2",
  "tempfile",
@@ -832,6 +845,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -998,6 +1012,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "connect-call-settlement",
  "connect-durable",
  "connect-media",
  "connect-orchestration",
@@ -1006,6 +1021,7 @@ dependencies = [
  "connect-store",
  "hex",
  "ring",
+ "rusqlite",
  "rvoip-auth-core",
  "rvoip-core",
  "rvoip-core-traits",
@@ -1034,6 +1050,7 @@ name = "connect-session-runtime"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "connect-call-settlement",
  "connect-orchestration",
  "connect-session-runtime",
  "serde_json",
@@ -1047,6 +1064,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "connect-call-settlement",
  "connect-connector-api",
  "connect-durable",
  "connect-orchestration",
@@ -1058,6 +1076,7 @@ dependencies = [
  "fs2",
  "hex",
  "hmac",
+ "nix",
  "p256",
  "rand 0.8.8",
  "ring",

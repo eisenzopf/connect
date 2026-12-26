@@ -23,6 +23,7 @@ enum Phase {
     Preparing,
     Installing,
     Settled,
+    CredentialDenied,
     Failed,
 }
 
@@ -46,7 +47,10 @@ impl Enrollment {
                 false
             }
         });
-        started.then(|| Installing { enrollment: self, settled: false })
+        started.then(|| Installing {
+            enrollment: self,
+            outcome: Phase::Failed,
+        })
     }
 
     fn matches(&self, signer: &AuthenticatedPrincipal, command: &TransitionCommand) -> bool {
@@ -74,6 +78,7 @@ impl Enrollment {
         loop {
             match *phase.borrow_and_update() {
                 Phase::Settled | Phase::Preparing => return Ok(()),
+                Phase::CredentialDenied => return Err(DispatchError::Authority),
                 Phase::Failed => return Err(DispatchError::AuthorityUnavailable),
                 Phase::Installing => {}
             }
@@ -88,26 +93,34 @@ impl Enrollment {
 
 pub(super) struct Installing<'a> {
     enrollment: &'a Enrollment,
-    settled: bool,
+    outcome: Phase,
 }
 
 impl Installing<'_> {
+    /// After the recorded switch an exact leg's credential can already be
+    /// revoked. The handoff issuer is still authenticated. Only a definite
+    /// credential refusal denies that handoff. Generic forbidden also covers
+    /// cancellation and missing Core metadata, so keep those unavailable.
+    pub(super) fn failed_after_switch(&mut self, error: &Error) {
+        if error.code == "unauthorized" {
+            self.outcome = Phase::CredentialDenied;
+        }
+    }
+
     pub(super) fn finish(mut self) {
-        self.settled = true;
-        self.enrollment.phase.send_replace(Phase::Settled);
+        self.outcome = Phase::Settled;
     }
 }
 
 impl Drop for Installing<'_> {
     fn drop(&mut self) {
-        if !self.settled {
-            self.enrollment.phase.send_replace(Phase::Failed);
-        }
+        self.enrollment.phase.send_replace(self.outcome);
     }
 }
 
 fn pcmu_audio(stream: &NegotiatedStream) -> bool {
-    stream.requested.medium == Medium::Audio && matches!(&stream.format, MediaFormat::Encoded {
+    stream.requested.medium == Medium::Audio
+        && matches!(&stream.format, MediaFormat::Encoded {
         name, clock_rate_hz: 8000, channels: 1, fmtp: None,
     } if name.eq_ignore_ascii_case("pcmu") || name.eq_ignore_ascii_case("g.711-mu"))
 }
@@ -115,7 +128,8 @@ fn pcmu_audio(stream: &NegotiatedStream) -> bool {
 impl Runtime {
     fn enroll_native_session_owners(&self) -> bool {
         #[cfg(feature = "test-support")]
-        if std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner") {
+        if std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner")
+        {
             return true;
         }
         self.native_session_observe_owner
@@ -136,9 +150,12 @@ impl Runtime {
         let retained = request.intent.retained();
         let audience = plan.audience().request();
         let mut receivers = audience.receivers.keys();
-        let (Some(a), Some(b), Some(c), None) =
-            (receivers.next(), receivers.next(), receivers.next(), receivers.next())
-        else {
+        let (Some(a), Some(b), Some(c), None) = (
+            receivers.next(),
+            receivers.next(),
+            receivers.next(),
+            receivers.next(),
+        ) else {
             return Ok(None);
         };
         if audience.private_connections.len() != 2 || outgoing == retained {
@@ -146,30 +163,46 @@ impl Runtime {
         }
         // The Core plan names the exact three physical receivers. Resolve only these
         // handles. The Store independently verifies the full active Session on transfer.
-        let [Some(first), Some(second), Some(third)] =
-            self.media.private_route_entries(&request.session_id, [a, b, c]).map_err(denied)?
+        let [Some(first), Some(second), Some(third)] = self
+            .media
+            .private_route_entries(&request.session_id, [a, b, c])
+            .map_err(denied)?
         else {
             return Ok(None);
         };
         let entries = [first, second, third];
         let in_private_pair = |entry: &crate::canonical_media::Connection| {
-            audience.private_connections.iter().any(|id| id.as_str() == entry.origin.runtime_connection_id())
+            audience
+                .private_connections
+                .iter()
+                .any(|id| id.as_str() == entry.origin.runtime_connection_id())
         };
-        let Some(primary) = entries.iter().find(|entry| {
-            entry.origin.connection_id() == outgoing && in_private_pair(entry)
-        }) else {
+        let Some(primary) = entries
+            .iter()
+            .find(|entry| entry.origin.connection_id() == outgoing && in_private_pair(entry))
+        else {
             return Ok(None);
         };
-        let Some(incoming) = entries.iter().find(|entry| {
-            entry.origin.connection_id() != outgoing && in_private_pair(entry)
-        }).map(|entry| entry.origin.connection_id()) else {
+        let Some(incoming) = entries
+            .iter()
+            .find(|entry| entry.origin.connection_id() != outgoing && in_private_pair(entry))
+            .map(|entry| entry.origin.connection_id())
+        else {
             return Ok(None);
         };
-        if incoming == retained || !entries.iter().any(|entry| entry.origin.connection_id() == retained) {
+        if incoming == retained
+            || !entries
+                .iter()
+                .any(|entry| entry.origin.connection_id() == retained)
+        {
             return Ok(None);
         }
         Ok(Some(Arc::new(Enrollment {
-            endpoints: [outgoing.to_owned(), incoming.to_owned(), retained.to_owned()],
+            endpoints: [
+                outgoing.to_owned(),
+                incoming.to_owned(),
+                retained.to_owned(),
+            ],
             runtime_ids: [a.clone(), b.clone(), c.clone()],
             signer: primary.principal.clone(),
             conversation: request.conversation_id.clone(),
@@ -183,20 +216,32 @@ impl Runtime {
         command: &TransitionCommand,
         deadline: tokio::time::Instant,
     ) -> std::result::Result<(), DispatchError> {
-        if !self.enroll_native_session_owners() || !crate::canonical_handoff::session_observe(command) {
+        if !self.enroll_native_session_owners()
+            || !crate::canonical_handoff::session_observe(command)
+        {
             return Ok(());
         }
-        let Some(record) = command.payload_extensions.get("consultation_record_id").and_then(|v| v.as_str()) else {
+        let Some(record) = command
+            .payload_extensions
+            .get("consultation_record_id")
+            .and_then(|v| v.as_str())
+        else {
             return Ok(());
         };
         let enrollment = {
-            let saved = self.consultation_audiences.lock().map_err(|_| DispatchError::Authority)?;
-            saved.get(record)
+            let saved = self
+                .consultation_audiences
+                .lock()
+                .map_err(|_| DispatchError::Authority)?;
+            saved
+                .get(record)
                 .filter(|a| a.session == command.session_id)
                 .and_then(|a| a.session_owner.clone())
         };
         if let Some(enrollment) = enrollment {
-            enrollment.wait_if_matching(signer, command, &self.stop, deadline).await?;
+            enrollment
+                .wait_if_matching(signer, command, &self.stop, deadline)
+                .await?;
         }
         Ok(())
     }
@@ -209,13 +254,22 @@ impl Runtime {
     ) -> Result<()> {
         let names = &enrollment.endpoints;
         let [a, b, c] = &enrollment.runtime_ids;
-        let [Some(first), Some(second), Some(third)] =
-            self.media.private_route_entries(session, [a, b, c]).map_err(denied)?
+        let [Some(first), Some(second), Some(third)] = self
+            .media
+            .private_route_entries(session, [a, b, c])
+            .map_err(denied)?
         else {
             return Err(Error::forbidden());
         };
-        let sources = [first.origin.clone(), second.origin.clone(), third.origin.clone()];
-        if sources.iter().any(|s| !names.iter().any(|n| n == s.connection_id())) {
+        let sources = [
+            first.origin.clone(),
+            second.origin.clone(),
+            third.origin.clone(),
+        ];
+        if sources
+            .iter()
+            .any(|s| !names.iter().any(|n| n == s.connection_id()))
+        {
             return Err(Error::forbidden());
         }
         let adapter = self.native_adapter(Transport::Quic)?;
@@ -236,13 +290,18 @@ impl Runtime {
                     return Ok(());
                 }
                 let controller = adapter.media_controller(&id).map_err(denied)?;
-                let (revision, bindings) = controller.try_subscription_metadata()
-                    .map_err(|error| match error {
-                        rvoip_core::staged_streams::StreamControlError::MetadataBusy => {
-                            Error::new("authority-busy", "Native Session stream metadata is in use")
-                        }
-                        _ => Error::forbidden(),
-                    })?;
+                let (revision, bindings) =
+                    controller
+                        .try_subscription_metadata()
+                        .map_err(|error| match error {
+                            rvoip_core::staged_streams::StreamControlError::MetadataBusy => {
+                                Error::new(
+                                    "authority-busy",
+                                    "Native Session stream metadata is in use",
+                                )
+                            }
+                            _ => Error::forbidden(),
+                        })?;
                 if bindings.is_empty() || bindings.iter().any(|b| !pcmu_audio(&b.negotiated)) {
                     tracing::debug!(target: "connect_service::canonical_consultation",
                         original = %record, phase = "session-owner-profile", reason = "streams",
@@ -252,7 +311,9 @@ impl Runtime {
                 revisions.insert(source.connection_id().to_owned(), revision);
             }
             let installed = crate::canonical_handoff::pilot_scope("rust_owner_install", || {
-                store.try_install_native_session_owner(&session, &record, &outgoing, &incoming, &retained, &sources, &revisions)
+                store.try_install_native_session_owner(
+                    &session, &record, &outgoing, &incoming, &retained, &sources, &revisions,
+                )
             })?;
             if installed {
                 crate::canonical_handoff::pilot_mark("rust_session_owner_installed");
@@ -261,7 +322,8 @@ impl Runtime {
                 original = %record, phase = "session-owner-transfer", installed,
                 "Store classified the decoded consultation's Session owner");
             Ok(())
-        }).await
+        })
+        .await
     }
 }
 
@@ -269,8 +331,8 @@ impl Runtime {
 mod tests {
     use super::*;
     use rvoip_core::{
-        ids::StreamId,
         identity::{CredentialKind, IdentityAssurance},
+        ids::StreamId,
         stream_lifecycle::{DesiredStream, StreamDirection},
     };
     use std::time::Duration;
@@ -283,7 +345,9 @@ mod tests {
             scopes: vec!["session.handoff".into()],
             expires_at: None,
             method: rvoip_core::AuthenticationMethod::Bearer,
-            assurance: IdentityAssurance::Identified { credential_kind: CredentialKind::Oidc },
+            assurance: IdentityAssurance::Identified {
+                credential_kind: CredentialKind::Oidc,
+            },
         }
     }
 
@@ -307,17 +371,71 @@ mod tests {
         }
     }
 
+    fn pending() -> Enrollment {
+        Enrollment {
+            endpoints: ["old".into(), "new".into(), "caller".into()],
+            runtime_ids: ["old", "new", "caller"].map(ConnectionId::from_string),
+            signer: principal(),
+            conversation: command().conversation_id,
+            phase: watch::channel(Phase::Preparing).0,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_definite_credential_loss_refuses_the_matching_handoff_after_completion() {
+        let signer = principal();
+        let matched = command();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let until = tokio::time::Instant::now() + Duration::from_secs(2);
+        for (cause, expected) in [
+            (Error::unauthorized(), DispatchError::Authority),
+            (Error::forbidden(), DispatchError::AuthorityUnavailable),
+            (Error::storage(), DispatchError::AuthorityUnavailable),
+            (
+                Error::new("authority-busy", "contended"),
+                DispatchError::AuthorityUnavailable,
+            ),
+            (
+                Error::new("cancelled", "stopped"),
+                DispatchError::AuthorityUnavailable,
+            ),
+        ] {
+            let enrollment = pending();
+            let mut installing = enrollment.begin().unwrap();
+            let wait = enrollment.wait_if_matching(&signer, &matched, &stop, until);
+            tokio::pin!(wait);
+            tokio::select! { biased;
+                outcome = &mut wait => panic!("matching handoff escaped enrollment: {outcome:?}"),
+                _ = std::future::ready(()) => {}
+            }
+            installing.failed_after_switch(&cause);
+            drop(installing);
+            assert_eq!(wait.await, Err(expected));
+            assert_eq!(
+                enrollment
+                    .wait_if_matching(&signer, &matched, &stop, until)
+                    .await,
+                Err(expected)
+            );
+            let mut other = command();
+            if let TransitionIntent::Handoff {
+                candidate_connid, ..
+            } = &mut other.intent
+            {
+                *candidate_connid = Some("different".into());
+            }
+            enrollment
+                .wait_if_matching(&signer, &other, &stop, until)
+                .await
+                .unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn signed_handoff_waits_only_for_its_enrollment_and_fails_closed_on_interruption() {
         let signer = principal();
         let matched = command();
-        let enrollment = Enrollment {
-            endpoints: ["old".into(), "new".into(), "caller".into()],
-            runtime_ids: ["old", "new", "caller"].map(ConnectionId::from_string),
-            signer: signer.clone(),
-            conversation: matched.conversation_id.clone(),
-            phase: watch::channel(Phase::Preparing).0,
-        };
+        let enrollment = pending();
         let stop = tokio_util::sync::CancellationToken::new();
         let until = tokio::time::Instant::now() + Duration::from_secs(2);
         let installing = enrollment.begin().unwrap();
@@ -329,10 +447,16 @@ mod tests {
         }
         let mut other = command();
         other.conversation_id = "another".into();
-        enrollment.wait_if_matching(&signer, &other, &stop, until).await.unwrap();
+        enrollment
+            .wait_if_matching(&signer, &other, &stop, until)
+            .await
+            .unwrap();
         let mut other_signer = principal();
         other_signer.tenant = Some("other-tenant".into());
-        enrollment.wait_if_matching(&other_signer, &matched, &stop, until).await.unwrap();
+        enrollment
+            .wait_if_matching(&other_signer, &matched, &stop, until)
+            .await
+            .unwrap();
         drop(installing);
         assert_eq!(wait.await, Err(DispatchError::AuthorityUnavailable));
         let installing = enrollment.begin().unwrap();
@@ -350,15 +474,28 @@ mod tests {
     #[test]
     fn native_observe_enrollment_requires_the_negotiated_mono_pcmu_profile() {
         let mut selected = NegotiatedStream {
-            requested: DesiredStream { logical_id: StreamId::from_string("voice"), medium: Medium::Audio,
-                direction: StreamDirection::Both },
-            format: MediaFormat::Encoded { name: "g.711-mu".into(), clock_rate_hz: 8000, channels: 1, fmtp: None },
+            requested: DesiredStream {
+                logical_id: StreamId::from_string("voice"),
+                medium: Medium::Audio,
+                direction: StreamDirection::Both,
+            },
+            format: MediaFormat::Encoded {
+                name: "g.711-mu".into(),
+                clock_rate_hz: 8000,
+                channels: 1,
+                fmtp: None,
+            },
         };
         assert!(pcmu_audio(&selected));
         selected.requested.medium = Medium::Video;
         assert!(!pcmu_audio(&selected));
         selected.requested.medium = Medium::Audio;
-        selected.format = MediaFormat::Encoded { name: "opus".into(), clock_rate_hz: 48000, channels: 2, fmtp: None };
+        selected.format = MediaFormat::Encoded {
+            name: "opus".into(),
+            clock_rate_hz: 48000,
+            channels: 2,
+            fmtp: None,
+        };
         assert!(!pcmu_audio(&selected));
     }
 }

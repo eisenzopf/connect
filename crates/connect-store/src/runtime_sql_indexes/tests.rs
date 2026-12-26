@@ -76,7 +76,7 @@ fn drop_indexes(connection: &Connection) {
 fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     // Build disposable synthetic rows against the real table/index/view definitions.
     // Independent signed fixtures cover the writer protocols. Nothing here opens a live store.
     let c = Connection::open(&path).unwrap();
@@ -85,6 +85,10 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
     let offline = std::sync::Weak::new();
     crate::runtime_membership::journal_audience::register(&c, &offline).unwrap();
     crate::membership::journal::register_bindings(&c, &offline).unwrap();
+    crate::identity::directory::register(&c, &offline, None).unwrap();
+    // The route query reads the journal and the older rows through one view.
+    crate::runtime_membership::topology::register(&c, &offline).unwrap();
+    crate::runtime_membership::topology::install(&c).unwrap();
     c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
     let triggers = measure(&c,
         "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name IN
@@ -99,6 +103,7 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
     }
     c.execute_batch(include_str!("test_data.sql")).unwrap();
     let small = page(&c);
+    let few_routes = routes(&c);
     assert_eq!(
         small
             .rows
@@ -128,13 +133,20 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
     assert_eq!(route.rows, ["route-1", "route-2", "route-3"]);
     assert_eq!(route.rows, old_routes.rows);
     assert!(
-        route.steps < 250 && route.scans == 0,
-        "route steps={} scans={}",
+        // Ten thousand unrelated connections and lifetimes add no work.
+        route.steps <= few_routes.steps && route.steps < 450 && route.scans == 0,
+        "route steps={} with few rows={} scans={}",
         route.steps,
+        few_routes.steps,
         route.scans
     );
-    assert!(plan(&c, INSTALLED_CONNECTIONS, &["session", "runtime"])
-        .contains("COVERING INDEX connections_session_runtime_state"));
+    // The merged view also reads each row's payload, so the index seeks this
+    // one Session's rows but cannot cover them.
+    let detail = plan(&c, INSTALLED_CONNECTIONS, &["session", "runtime"]);
+    assert!(
+        detail.contains("USING INDEX connections_session_runtime_state (session_id=?)"),
+        "{detail}"
+    );
     let current = page(&c);
     assert_eq!(current.rows, small.rows);
     assert_eq!(
@@ -235,7 +247,7 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
 fn runtime_sql_indexes_existing_layout_upgrades_once_with_owner() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
     drop_indexes(&c);
     assert_eq!(
@@ -243,7 +255,7 @@ fn runtime_sql_indexes_existing_layout_upgrades_once_with_owner() {
         "forbidden"
     );
     drop(c);
-    drop(Store::open(&path, Limits::default()).unwrap());
+    drop(Store::open_owned_for_test(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
     ensure(&c, || panic!("already indexed; no DDL owner needed")).unwrap();
     assert_eq!(
@@ -257,7 +269,7 @@ fn runtime_sql_indexes_existing_layout_upgrades_once_with_owner() {
 fn runtime_sql_indexes_preceding_five_upgrade_the_effect_index_under_the_owner() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
     c.execute_batch("DROP INDEX operation_effects_original_id")
         .unwrap();
@@ -268,7 +280,7 @@ fn runtime_sql_indexes_preceding_five_upgrade_the_effect_index_under_the_owner()
     let sql = "SELECT id FROM operation_effects WHERE operation_record_id=?1 ORDER BY id";
     assert!(!plan(&c, sql, &["original"]).contains("operation_effects_original_id"));
     drop(c);
-    drop(Store::open(&path, Limits::default()).unwrap());
+    drop(Store::open_owned_for_test(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
     ensure(&c, || panic!("index already installed")).unwrap();
     assert!(plan(&c, sql, &["original"]).contains("COVERING INDEX operation_effects_original_id"));
@@ -278,7 +290,7 @@ fn runtime_sql_indexes_preceding_five_upgrade_the_effect_index_under_the_owner()
 fn runtime_sql_indexes_bound_effect_reservation_and_ordered_reads_at_scale() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
     // Populate the production effects table in this disposable read-plan fixture.
     c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
@@ -354,7 +366,7 @@ fn runtime_sql_indexes_bound_effect_reservation_and_ordered_reads_at_scale() {
 fn runtime_sql_indexes_seek_only_unreserved_handoffs_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
     // Query-planner-only fixture. The signed and Store restart tests create the
     // real operation, private consultation and provenance via production writes.

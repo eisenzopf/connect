@@ -13,16 +13,15 @@ pub(super) struct Appearances {
 }
 
 impl Session {
-    /// A verified public flow of the exact attachment. Returns whether this
-    /// observation opened an appearance. Another device or a duplicate does
-    /// not cause a second journal entry.
-    pub fn public_flow(
-        &mut self,
+    /// Both the appearance and a post-start return during grace require
+    /// this exact public attachment. Sampling it cannot publish a flow.
+    pub(crate) fn public_flow_inputs(
+        &self,
         connection: &ConnectionId,
         participant: &ParticipantId,
         epoch: u64,
         generation: u64,
-    ) -> Result<bool, MoveError> {
+    ) -> Result<GuardValues, MoveError> {
         let attachment = self
             .attachment(connection)
             .ok_or(MoveError::UnknownAttachment)?;
@@ -42,6 +41,20 @@ impl Session {
                 && (self.may_send(connection) || self.may_receive(connection)),
             ..Default::default()
         };
+        Ok(guards)
+    }
+
+    /// A verified public flow of the exact attachment. Returns whether this
+    /// observation opened an appearance. Another device or a duplicate does
+    /// not cause a second journal entry.
+    pub fn public_flow(
+        &mut self,
+        connection: &ConnectionId,
+        participant: &ParticipantId,
+        epoch: u64,
+        generation: u64,
+    ) -> Result<bool, MoveError> {
+        let guards = self.public_flow_inputs(connection, participant, epoch, generation)?;
         let held = self.pending_appearance(participant);
         let state = match self.appearances.connections.get(participant) {
             None => Appearance::Accepted,
@@ -89,6 +102,25 @@ impl Session {
     /// in flight. It cannot mint a join, count as a device or authorize IO.
     pub fn has_public_appearance(&self, participant: &ParticipantId) -> bool {
         self.public_devices(participant) > 0 || self.pending_appearance(participant)
+    }
+
+    /// The only person whom this Session connects in public, with their
+    /// membership epoch. A private device never appears here, so the answer
+    /// is the same with and without a private consultation.
+    pub fn alone(&self) -> Option<(&ParticipantId, u64)> {
+        let mut present = self.connected_in_public();
+        let alone = present.next().filter(|_| present.next().is_none())?;
+        Some((alone.0, alone.1?))
+    }
+
+    /// Everybody whom this Session connects in public, with their membership
+    /// epoch. A reader's snapshot may show only some of them, so "alone" for
+    /// that reader has to be counted over those the reader sees.
+    pub fn connected_in_public(&self) -> impl Iterator<Item = (&ParticipantId, Option<u64>)> {
+        let people = self.appearances.connections.keys();
+        people
+            .filter(|person| self.has_public_appearance(person))
+            .map(|person| (person, self.permit_of(person).map(|permit| permit.epoch)))
     }
 
     fn pending_appearance(&self, participant: &ParticipantId) -> bool {

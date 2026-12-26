@@ -9,6 +9,7 @@ id!(
     ConnectionId,
     StreamId,
     OperationId,
+    OperationRecordId,
     MessageId,
     EndpointId,
     IdentityId,
@@ -123,15 +124,22 @@ pub struct ConnectError {
     pub certainty: Certainty,
     pub operation: Option<OperationKey>,
     pub problem: Option<CanonicalProblem>,
+    pub observation: Option<OperationSnapshot>,
 }
 pub type Result<T> = std::result::Result<T, ConnectError>;
 pub struct OperationSnapshot {
     pub key: OperationKey,
     pub state: OperationState,
     pub revision: u64,
+    pub record_id: Option<OperationRecordId>,
     pub cancel_requested: Option<bool>,
     pub expires_at: Option<i64>,
     pub problem: Option<Json>,
+    pub custody: Option<CallCustody>,
+}
+pub enum CallCustody {
+    Held,
+    Released,
 }
 pub struct Completion<T> {
     pub snapshot: OperationSnapshot,
@@ -148,6 +156,12 @@ pub enum ReconcileOutcome {
     Completed,
     Cancelled,
     Failed,
+    Unresolved,
+}
+pub struct CustodyRelease {
+    pub expected_revision: u64,
+    pub attestation: String,
+    pub without_ring_limit: bool,
 }
 pub trait Operation<T>: Send + Sync {
     fn reference_json(&self) -> Json;
@@ -169,6 +183,11 @@ pub trait Operation<T>: Send + Sync {
         &self,
         outcome: ReconcileOutcome,
         evidence_id: String,
+        options: MutationOptions,
+    ) -> impl Future<Output = Result<impl Operation<DecisionReceipt>>> + Send;
+    fn release_lost_call(
+        &self,
+        release: CustodyRelease,
         options: MutationOptions,
     ) -> impl Future<Output = Result<impl Operation<DecisionReceipt>>> + Send;
 }

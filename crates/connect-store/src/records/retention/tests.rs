@@ -8,6 +8,7 @@ use serde_json::json;
 struct Fixture {
     _dir: tempfile::TempDir,
     store: Store,
+    room: crate::records::fixture::Room,
     scope: RecordScope,
     uuid: String,
     handle: RecordHandle,
@@ -16,78 +17,28 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         Self::from_store(dir, store)
     }
     fn from_store(dir: tempfile::TempDir, store: Store) -> Self {
-        let a = store.create_identity("a").unwrap().id;
-        let b = store.create_identity("b").unwrap().id;
-        let scope = RecordScope {
-            tenant_id: "tnt_default".into(),
-            conversation_id: "conv_one".into(),
-            session_id: "sess_one".into(),
-        };
-        {
-            let writer = store
-                .acquire_authority(
-                    &[
-                        AuthorityScope::identity(&a, AuthorityMode::Write).unwrap(),
-                        AuthorityScope::identity(&b, AuthorityMode::Write).unwrap(),
-                        AuthorityScope::conversation(&scope.conversation_id, AuthorityMode::Write)
-                            .unwrap(),
-                    ],
-                    &AuthorityWait::new(Duration::from_secs(2)),
-                )
-                .unwrap();
-            let mut connection = store.connection_with_authority(&writer).unwrap();
-            let tx = connection.transaction().unwrap();
-            tx.execute(
-                "INSERT INTO conversations(id) VALUES(?1)",
-                [&scope.conversation_id],
-            )
-            .unwrap();
-            tx.execute(
-                "INSERT INTO participants(conversation_id,identity_id,participant_id,role)
-                VALUES(?1,?2,'part_a','participant'),(?1,?3,'part_b','participant')",
-                params![scope.conversation_id, a, b],
-            )
-            .unwrap();
-            tx.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at)
-                VALUES(?1,?2,?3,?4,'accepted','[\"audio\"]',100,100)",
-                params![scope.session_id, scope.conversation_id, a, b]).unwrap();
-            tx.commit().unwrap();
-        }
+        let room = crate::records::fixture::Room::new(&store);
+        room.publish(&store, false);
+        let scope = room.scope.clone();
         let uuid = uuid::Uuid::new_v4().to_string();
         let bytes=RecordBytes{uuid:uuid.clone(),body:serde_json::to_vec(&json!({"uuid":uuid,"subject":"original"})).unwrap(),manifest:serde_json::to_vec(&json!({"sources":[{"id":"document","target":{"kind":"document"},"state":"available","metadata_retention":{"kind":"until","until":"1970-01-01T00:03:20Z"},"content_retention":{"kind":"until-deleted"}}]})).unwrap()};
         let handle = store.put_record(&scope, bytes).unwrap();
         Self {
             _dir: dir,
             store,
+            room,
             scope,
             uuid,
             handle,
         }
     }
     fn end_session(&self) {
-        let writer = self
-            .store
-            .stable_authority(&AuthorityWait::new(Duration::from_secs(2)), || {
-                let connection = self.store.connection()?;
-                crate::authority_admission::conversation_scopes(
-                    &connection,
-                    &self.scope.conversation_id,
-                    AuthorityMode::Write,
-                )
-            })
-            .unwrap();
-        self.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE sessions SET state='ended' WHERE id=?1",
-                [&self.scope.session_id],
-            )
-            .unwrap();
+        self.room.publish(&self.store, true);
     }
     fn prepare(&self) -> String {
         self.store
@@ -96,15 +47,21 @@ impl Fixture {
             .unwrap()
     }
     fn state(&self, op: &str) -> String {
-        self.store
-            .connection()
+        let c = self.store.connection().unwrap();
+        assert_eq!(
+            objects::selected(&c, op).unwrap().as_ref(),
+            Some(&self.uuid)
+        );
+        if objects::job(&c, &self.uuid)
             .unwrap()
-            .query_row(
-                "SELECT state FROM record_retention_jobs WHERE operation_id=?1",
-                [op],
-                |r| r.get(0),
-            )
-            .unwrap()
+            .is_some_and(|job| job.operation == op)
+        {
+            "pending".into()
+        } else if mutations::journal::issued(&c, &self.uuid, op).unwrap() {
+            "applied".into()
+        } else {
+            "superseded".into()
+        }
     }
 }
 #[test]
@@ -126,25 +83,51 @@ fn terminal_policy_freezes_before_materialization_and_survives_configuration_cha
         .unwrap()
         .unwrap();
     assert_eq!(original.retention, policy);
-    let reopened = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+    // The Service replays the terminal roster and frozen policy together.
+    // This Store fixture supplies that boundary without a second intent write.
+    let path = f.store.path().to_owned();
+    let count = |store: &Store| {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM session_record_retention WHERE uuid=?1",
+                [&uuid],
+                |r| r.get::<_, u64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count(&f.store), 0);
+    drop(f.store);
+    let reopened = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    assert_eq!(count(&reopened), 0);
     assert_eq!(
-        super::super::outcomes::intent(&reopened.connection().unwrap(), &uuid)
-            .unwrap()
-            .unwrap()
-            .retention,
-        policy
+        reopened.runtime_record_retention().unwrap(),
+        Policy::default()
     );
-    assert!(reopened
-        .connection()
+    assert!(reopened.pending_record_intents(1).unwrap().is_empty());
+    f.room
+        .publish_with_retention(&reopened, true, Some(policy.clone()));
+    assert_eq!(
+        reopened.pending_record_intents(2).unwrap(),
+        vec![uuid.clone()]
+    );
+    f.room
+        .publish_with_retention(&reopened, true, Some(policy.clone()));
+    assert_eq!(
+        reopened.pending_record_intents(2).unwrap(),
+        vec![uuid.clone()]
+    );
+    assert_eq!(count(&reopened), 0);
+    let restored = super::super::outcomes::intent(&reopened.connection().unwrap(), &uuid)
         .unwrap()
-        .execute(
-            "UPDATE session_record_retention SET policy_json='{}' WHERE uuid=?1",
-            [uuid]
-        )
-        .is_err());
+        .unwrap();
+    assert_eq!(restored.retention, policy);
+    assert_eq!(restored.snapshot, original.snapshot);
+    assert_eq!(restored.uuid, original.uuid);
     let mut invalid = policy;
     invalid.metadata = Lifetime::After { seconds: 0 };
-    assert!(f.store.configure_record_retention(&invalid).is_err());
+    assert!(reopened.configure_record_retention(&invalid).is_err());
 }
 #[test]
 fn ephemeral_record_retention_caps_default_and_configured_terminal_policy() {
@@ -209,45 +192,50 @@ fn original_decision_cutoff_and_id_recover_after_restart_without_reselection_or_
         vec![f.uuid.clone()]
     );
     let op = f.prepare();
-    let reopened = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+    let Fixture {
+        _dir,
+        store,
+        room,
+        scope,
+        uuid,
+        handle,
+    } = f;
+    let reopened = store.reopened_for_test();
+    room.publish(&reopened, false);
     assert_eq!(
         reopened
-            .prepare_record_retention(&f.uuid, 900, |_, _, _, _| panic!(
+            .prepare_record_retention(&uuid, 900, |_, _, _, _| panic!(
                 "must not select at later cutoff"
             ))
             .unwrap(),
         Some(op.clone())
     );
-    assert_eq!(
-        reopened
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT cutoff FROM record_retention_jobs WHERE operation_id=?1",
-                [&op],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-        200
-    );
+    let saved = objects::job(&reopened.connection().unwrap(), &uuid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.operation, op);
+    assert_eq!(saved.cutoff, 200);
     assert!(reopened
         .apply_record_retention(&op, |_, expected, id, decision| {
-            assert_eq!(expected, &f.handle);
+            assert_eq!(expected, &handle);
             assert_eq!(id, op);
             assert!(matches!(decision, Decision::Delete));
             Ok(None)
         })
         .unwrap());
-    let journal: u64 = reopened
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT count(*) FROM journal WHERE kind='record_unavailable'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(journal, 2);
+    let unavailable = || {
+        let c = reopened.connection().unwrap();
+        let entries = connect_durable::session_journal::application_recovery(&c, 0).unwrap();
+        let rows = entries
+            .iter()
+            .filter(|entry| {
+                entry.fact.subject_kind == connect_durable::session_journal::SUBJECT_RECORD
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1);
+        rows[0].fact.deliveries.len()
+    };
+    assert_eq!(unavailable(), 2);
     assert!(!reopened
         .apply_record_retention(&op, |_, _, _, _| panic!())
         .unwrap());
@@ -256,22 +244,12 @@ fn original_decision_cutoff_and_id_recover_after_restart_without_reselection_or_
         .unwrap()
         .is_empty());
     assert!(reopened
-        .read_record(&f.scope, Some(&f.uuid), None, None)
+        .read_record(&scope, Some(&uuid), None, None)
         .unwrap()
         .is_none());
-    assert_eq!(
-        reopened
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FROM journal WHERE kind='record_unavailable'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        journal
-    );
+    assert_eq!(unavailable(), 2);
 }
+
 #[test]
 fn expiry_retains_live_conversation_reads_and_excludes_only_the_selected_record() {
     let f = Fixture::new();
@@ -311,15 +289,20 @@ fn expiry_retains_live_conversation_reads_and_excludes_only_the_selected_record(
 fn quota_failure_rolls_back_expiry_and_receipt_but_retains_original_decision_for_retry() {
     let mut f = Fixture::new();
     let op = f.prepare();
-    let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let limit = f.store.limits.journal_events;
-    f.store.limits.journal_events = 0;
+    f.store.limits.journal_events =
+        crate::session_control::ending::budget::durable_usage(&f.store).0;
+    f.store = f.store.reopened_for_test();
+    f.room.publish(&f.store, false);
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert!(
         matches!(f.store.apply_record_retention(&op,|_,_,_,_|Ok(None)),Err(e) if e.code=="capacity-exceeded")
     );
     assert_eq!(f.state(&op), "pending");
     assert_eq!(before, Store::inspect_snapshot(f.store.path()).unwrap());
     f.store.limits.journal_events = limit;
+    f.store = f.store.reopened_for_test();
+    f.room.publish(&f.store, false);
     assert!(f
         .store
         .apply_record_retention(&op, |_, _, _, _| Ok(None))

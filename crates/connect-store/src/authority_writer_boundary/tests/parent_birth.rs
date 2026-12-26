@@ -1,5 +1,6 @@
 //! New invited Session/pending Call metadata, never existing role authority.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::{conversations::CreateRequest, Operation, Outcome};
 
 struct Parents {
@@ -17,39 +18,27 @@ fn fixture() -> Parents {
         let writer = f.store.write_identity_authority(&peer).unwrap();
         let c = f.store.connection_with_authority(&writer).unwrap();
         c.execute("UPDATE identities SET kind='ai' WHERE id=?1", [&peer])
-            .unwrap();
+            .changed();
     }
-    let Outcome::Conversation(room) = f
-        .store
-        .execute(
-            &f.credential,
-            &Operation::Create {
-                request_id: "parent-room".into(),
-                request: CreateRequest::persistent(vec![peer.clone(), third.clone()]),
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
+    // The room and its route are rows seeded under their real writers. Their
+    // commands need a Session owner, which keeps both out of these tables.
+    let cid = f.room(
+        &format!("conv_parent_birth_{}", uuid::Uuid::new_v4()),
+        &[&peer, &third],
+    );
     let route = "parent-birth-route".to_owned();
-    f.store
-        .configure_voice_route(
-            &f.credential,
-            &crate::VoiceRoute {
-                id: route.clone(),
-                conversation_id: room.id.clone(),
-                identity_id: f.identity.clone(),
-                assistant_id: uuid::Uuid::new_v4().to_string(),
-                phone_number_id: uuid::Uuid::new_v4().to_string(),
-                destinations: vec!["+12025550101".into()],
-                enabled: true,
-            },
-        )
-        .unwrap();
+    {
+        let scopes = [
+            f.scope(AuthorityMode::Write),
+            AuthorityScope::conversation(&cid, AuthorityMode::Write).unwrap(),
+        ];
+        let writer = f.store.try_acquire_authority(&scopes).unwrap();
+        let c = f.store.connection_with_authority(&writer).unwrap();
+        assert_eq!(c.execute("INSERT INTO voice_routes(id,conversation_id,identity_id,assistant_id,phone_number_id,destinations,enabled) VALUES(?1,?2,?3,?4,?5,'[\"+12025550101\"]',1)",rusqlite::params![route,cid,f.identity,uuid::Uuid::new_v4().to_string(),uuid::Uuid::new_v4().to_string()]).unwrap(), 1);
+    }
     Parents {
         f,
-        cid: room.id,
+        cid,
         peer,
         third,
         route,

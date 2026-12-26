@@ -23,44 +23,154 @@ impl InitialTelephoneSignaling {
         &self.call_id
     }
 }
-fn allocation(
+/// Keep one consistent attempt, lease and dialog observation through admission.
+/// Only the immutable original can authorize an allocation on this child.
+pub(super) struct Allocation {
+    root: Option<String>,
+    started: bool,
+    binding: Option<(String, String)>,
+    submitted: bool,
+}
+
+pub(super) fn allocation(
     c: &Connection,
-    attempt: &InitialTelephoneAttempt,
-) -> Result<Option<(String, String)>> {
-    c.query_row("SELECT runtime_connection_id,sip_call_id FROM issued_initial_telephone_operations WHERE operation_record_id=?1",[&attempt.origin.record],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<String>>(1)?))).map_err(|_|Error::storage()).and_then(|v|match v {(None,None)=>Ok(None),(Some(a),Some(b))=>Ok(Some((a,b))),_=>Err(Error::storage())})
+    store: &Store,
+    origin: &InitialTelephoneOrigin,
+    attempt: Option<&str>,
+) -> Result<Allocation> {
+    if let Some(call) = sip::call(c, &origin.record)? {
+        let start = &call.start;
+        if call.runtime != origin.runtime
+            || call.connection != origin.connection
+            || start.credential != origin.credential
+            || start.operation != origin.operation
+            || start.source != origin.source
+            || start.policy != origin.policy
+            || start.expires != origin.expires_at
+            || start.expires <= crate::now()
+            || call.cancelled
+            || !matches!(
+                call.state,
+                OperationState::Accepted | OperationState::Preparing
+            )
+            || attempt.is_some_and(|id| {
+                call.state != OperationState::Preparing
+                    || call.attempt.as_deref() != Some(id)
+                    || start.worker != store.transition_runtime.as_str()
+            })
+        {
+            return Err(Error::forbidden());
+        }
+        return Ok(Allocation {
+            root: Some(call.root),
+            started: call.attempt.is_some() || call.state != OperationState::Accepted,
+            binding: call.binding,
+            submitted: call.submitted,
+        });
+    }
+
+    let row = rows::unlisted(c, &origin.record)?;
+    if !row.initial_telephone
+        || row.record.cancel_requested
+        || !matches!(
+            row.record.state,
+            OperationState::Accepted | OperationState::Preparing
+        )
+    {
+        return Err(Error::forbidden());
+    }
+    let (started, owner, runtime, core, dialog, submitted): (
+        bool, Option<String>, Option<String>, Option<String>, Option<String>, bool,
+    ) = c.query_row(
+        "SELECT allocation_started,attempt_id,attempt_runtime,runtime_connection_id,sip_call_id,signaling_started FROM issued_initial_telephone_operations WHERE operation_record_id=?1",
+        [&origin.record],
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
+    ).map_err(|_| Error::storage())?;
+    if attempt.is_some_and(|id| {
+        !started
+            || owner.as_deref() != Some(id)
+            || runtime.as_deref() != Some(origin.runtime.as_str())
+            || row.record.state != OperationState::Preparing
+            || row.worker.as_deref() != Some(id)
+            || row.runtime.as_deref() != Some(store.transition_runtime.as_str())
+            || row.lease_until.is_none_or(|until| until <= crate::now())
+    }) {
+        return Err(Error::forbidden());
+    }
+    if core.is_some() != dialog.is_some() {
+        return Err(Error::storage());
+    }
+    Ok(Allocation {
+        root: None,
+        started: started || row.record.state != OperationState::Accepted,
+        binding: core.zip(dialog),
+        submitted,
+    })
+}
+
+impl InitialTelephoneOrigin {
+    /// Release the Store unit before waiting. A changed generation gets one
+    /// fresh check under the guard and cannot expand the admitted scopes.
+    fn acquire(
+        &self,
+        store: &Store,
+        attempt: Option<&str>,
+        write: bool,
+    ) -> Result<Arc<AuthorityGuardSet>> {
+        let required = {
+            let c = store.connection()?;
+            let current = self.inspect(store, &c, attempt)?;
+            private::allocation_scopes(self, current.required, write)?
+        };
+        store.acquire_authority(
+            &required,
+            &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+        )
+    }
+
+    fn admitted(
+        &self,
+        store: &Store,
+        c: &Connection,
+        held: &AuthorityGuardSet,
+        attempt: Option<&str>,
+        write: bool,
+    ) -> Result<((Actor, Actor, i64), Allocation)> {
+        let current = self.inspect(store, c, attempt)?;
+        let required = private::allocation_scopes(self, current.required, write)?;
+        if !store.authority_covers(held, &required) {
+            return Err(Error::new(
+                "authority-busy",
+                "Authority changed during admission",
+            ));
+        }
+        Ok((current.actors, current.allocation))
+    }
 }
 impl Store {
     pub fn begin_initial_telephone_allocation(
         &self,
         origin: &InitialTelephoneOrigin,
     ) -> Result<Option<InitialTelephoneAttempt>> {
-        let _guard = self.stable_authority(
-            &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                origin.current(self, &c)?;
-                private::allocation_scopes(self, &c, origin, true)
-            },
-        )?;
-        let mut c = self.connection_with_authority(&_guard)?;
+        let guard = origin.acquire(self, None, true)?;
+        let mut c = self.connection_with_authority(&guard)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        origin.current(self, &tx)?;
-        let row = rows::by_record(&tx, &origin.record)?;
-        let started:bool=tx.query_row("SELECT allocation_started FROM issued_initial_telephone_operations WHERE operation_record_id=?1",[&origin.record],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if started || row.record.state != OperationState::Accepted {
+        let (_, call) = origin.admitted(self, &tx, &guard, None, true)?;
+        if call.started {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(None);
         }
         let attempt = format!("tattempt_{}", uuid::Uuid::new_v4().simple());
-        if let Some(root) = sip::parent(&tx, &origin.record)? {
+        if let Some(root) = call.root {
             sip::commit(self, tx, &root, PrivateAction::Allocate(attempt.clone()))?;
             return Ok(Some(InitialTelephoneAttempt {
                 origin: origin.clone(),
                 attempt,
             }));
         }
+        let row = rows::unlisted(&tx, &origin.record)?;
         tx.execute("UPDATE initial_telephone_operations SET allocation_started=1,attempt_id=?2,attempt_runtime=?3 WHERE operation_record_id=?1",params![origin.record,attempt,self.runtime_epoch()]).map_err(|_|Error::storage())?;
         tx.execute("UPDATE operations SET lease_owner=?2,worker_runtime=?3,worker_generation=1,lease_expires_at=expires_at WHERE record_id=?1",params![origin.record,attempt,self.transition_runtime]).map_err(|_|Error::storage())?;
         rows::change(&tx, &row, OperationState::Preparing, None, self)?;
@@ -85,25 +195,20 @@ impl Store {
         {
             return Err(invalid());
         }
-        let _guard = self.stable_authority(
-            &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                attempt.require(self, &c)?;
-                private::allocation_scopes(self, &c, &attempt.origin, true)
-            },
-        )?;
-        let mut c = self.connection_with_authority(&_guard)?;
+        let guard = attempt.origin.acquire(self, Some(&attempt.attempt), true)?;
+        let mut c = self.connection_with_authority(&guard)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        attempt.require(self, &tx)?;
-        if let Some(old) = allocation(&tx, attempt)? {
+        let (_, call) = attempt
+            .origin
+            .admitted(self, &tx, &guard, Some(&attempt.attempt), true)?;
+        if let Some(old) = call.binding {
             if old != (core.into(), call_id.into()) {
                 return Err(conflict());
             }
         } else {
-            if let Some(root) = sip::parent(&tx, &attempt.origin.record)? {
+            if let Some(root) = call.root {
                 return sip::commit(
                     self,
                     tx,
@@ -121,27 +226,21 @@ impl Store {
         &self,
         attempt: Arc<InitialTelephoneAttempt>,
     ) -> Result<Option<InitialTelephoneSignaling>> {
-        let _guard = self.stable_authority(
-            &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                attempt.require(self, &c)?;
-                private::allocation_scopes(self, &c, &attempt.origin, true)
-            },
-        )?;
-        let mut c = self.connection_with_authority(&_guard)?;
+        let guard = attempt.origin.acquire(self, Some(&attempt.attempt), true)?;
+        let mut c = self.connection_with_authority(&guard)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        attempt.require(self, &tx)?;
-        let started:bool=tx.query_row("SELECT signaling_started FROM issued_initial_telephone_operations WHERE operation_record_id=?1",[&attempt.origin.record],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if started {
+        let (_, call) = attempt
+            .origin
+            .admitted(self, &tx, &guard, Some(&attempt.attempt), true)?;
+        if call.submitted {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(None);
         }
-        let (core, call_id) = allocation(&tx, &attempt)?.ok_or_else(Error::forbidden)?;
+        let (core, call_id) = call.binding.ok_or_else(Error::forbidden)?;
         let effect = format!("teffect_{}", uuid::Uuid::new_v4().simple());
-        if let Some(root) = sip::parent(&tx, &attempt.origin.record)? {
+        if let Some(root) = call.root {
             sip::commit(self, tx, &root, PrivateAction::Signal(effect))?;
             return Ok(Some(InitialTelephoneSignaling {
                 attempt,
@@ -197,39 +296,26 @@ impl Store {
         attempt: &InitialTelephoneAttempt,
         binding: Option<(&str, &str)>,
     ) -> Result<InitialTelephoneRead> {
-        let guard = self.stable_authority(
-            &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                attempt.require(self, &c)?;
-                private::allocation_scopes(self, &c, &attempt.origin, false)
-            },
-        )?;
+        let guard = attempt
+            .origin
+            .acquire(self, Some(&attempt.attempt), false)?;
         let c = self.connection()?;
-        attempt.require(self, &c)?;
-        let started:bool=c.query_row("SELECT signaling_started FROM issued_initial_telephone_operations WHERE operation_record_id=?1",[&attempt.origin.record],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let ((endpoint_actor, route_actor, expires_at), call) =
+            attempt
+                .origin
+                .admitted(self, &c, &guard, Some(&attempt.attempt), false)?;
         match binding {
-            Some((core, call))
-                if started
-                    && allocation(&c, attempt)?
+            Some((core, dialog))
+                if call.submitted
+                    && call
+                        .binding
                         .as_ref()
-                        .is_some_and(|v| v.0 == core && v.1 == call) => {}
-            None if !started => {}
+                        .is_some_and(|(a, b)| a == core && b == dialog) => {}
+            None if !call.submitted => {}
             _ => return Err(Error::forbidden()),
         }
-        let (endpoint_actor, route_actor, expires_at) = attempt.origin.current(self, &c)?;
-        let conversation_revision: u64 = c
-            .query_row(
-                "SELECT revision FROM conversations WHERE id=?1",
-                [&attempt.origin.source.conversation_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
-        let conversation_revision = crate::membership::journal::revision(
-            &c,
-            &attempt.origin.source.conversation_id,
-            conversation_revision,
-        )?;
+        let conversation_revision =
+            crate::membership::journal::room(&c, &attempt.origin.source.conversation_id)?.revision;
         Ok(InitialTelephoneRead {
             _guard: guard,
             conversation_revision,
@@ -247,11 +333,12 @@ pub(in crate::transitions) fn cancel(
     store: &Store,
     decision: &str,
 ) -> Result<&'static str> {
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::cancelled(row.record.cancel_requested),
         "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
         [&row.record.record_id],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     settle_abandoned(c, row, store, Some(decision))?;
     Ok(
         if rows::by_record(c, &row.record.record_id)?.record.state == OperationState::Unknown {

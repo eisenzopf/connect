@@ -7,15 +7,16 @@ mod history;
 pub(crate) use history::History;
 mod journal;
 mod movement_inbox;
-mod order;
+pub(crate) mod order;
 use order::{Through, Window};
 mod publications;
 mod session_inbox;
 pub use publications::RuntimePublication;
 pub(crate) use session_inbox::context_event;
+#[cfg(test)]
+pub(crate) use session_inbox::history_for_test;
 pub(crate) mod session_journal;
 pub(crate) use connection_revision::stream_revision;
-pub(crate) use journal::append_member_events;
 pub(crate) mod observations;
 pub(crate) mod snapshot_reader;
 mod snapshots;
@@ -98,6 +99,9 @@ fn authorize(c: &Connection, actor: &Actor, cid: &str, permission: &str) -> Resu
     Ok(audience::member(c, &actor.identity_id, cid, true)?.membership_epoch)
 }
 pub(crate) fn high_watermark(c: &Connection) -> Result<i64> {
+    if let Some(cut) = order::mounted_cut(c, 0)? {
+        return Ok(cut.ordinary);
+    }
     c.query_row(
         "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='journal'),0)",
         [],
@@ -121,6 +125,25 @@ fn position(
         ceiling: ceiling.into(),
         through,
     })
+}
+#[cfg(any(test, feature = "test-positions"))]
+impl Store {
+    /// The same journal position held by `credential` under its current
+    /// membership, as a snapshot taken there would have returned. Reads
+    /// from it keep every production check.
+    pub fn rebind_position_for_test(
+        &self,
+        credential: &str,
+        cid: &str,
+        cursor: &str,
+    ) -> Result<String> {
+        let c = self.connection()?;
+        let actor = actor_from_connection(&c, credential)?;
+        let epoch = authorize(&c, &actor, cid, "conversation.get")?;
+        let tokens = cursor::EventKey::new(&c);
+        let from: Position = tokens.open(cursor)?;
+        position(&tokens, &actor, cid, epoch, &scope(&actor)?, from.through)
+    }
 }
 fn limit(store: &Store, requested: Option<u32>) -> Result<usize> {
     let value = requested.unwrap_or(100.min(store.limits.page_size));
@@ -188,8 +211,28 @@ impl Store {
         wait.check()?;
         // Authority and reader admission wait for their own release signals.
         // A suspended roster has no such signal here. Return the refusal to
-        // the caller without repeatedly rediscovering the same sources.
-        self.snapshot_attempt(credential, cid, query, peer, &wait)
+        // the caller without repeatedly rediscovering the same sources. Only
+        // a completed offer that is not listed yet earns another attempt, and
+        // each attempt takes and releases its own authority. A peer's grant
+        // belongs to its caller, whose admission has already waited.
+        if peer.is_some() {
+            return self
+                .snapshot_attempt(credential, cid, query, peer, &wait)
+                .map_err(Self::unlisted_is_busy);
+        }
+        self.after_listing(cid, &wait, || {
+            self.snapshot_attempt(credential, cid, query.clone(), None, &wait)
+        })
+    }
+    /// One read, which does not wait for an unlisted offer.
+    #[cfg(test)]
+    pub(crate) fn snapshot_once_for_test(
+        &self,
+        credential: &str,
+        cid: &str,
+    ) -> Result<SnapshotPage> {
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        self.snapshot_attempt(credential, cid, Default::default(), None, &wait)
     }
     fn snapshot_attempt(
         &self,
@@ -233,6 +276,14 @@ impl Store {
             .map(|o| o.memberships.event_read())
             .transpose()?;
         let (result, pending, deadline) = crate::authority_facts::steady(&c, |tx| {
+            // Capture before the first possible SQL read in the deferred
+            // transaction. A later durable commit must never advance this
+            // cursor beyond what the frozen projection can contain.
+            let cut = query
+                .page
+                .is_none()
+                .then(|| Through::capture(tx))
+                .transpose()?;
             let read_actor = || match peer {
                 Some(proof) => self.snapshot_page_actor(tx, proof, credential, cid, &query),
                 None => actor_from_connection(tx, credential),
@@ -255,7 +306,8 @@ impl Store {
                 }
                 (result, None, scopes)
             } else {
-                let (captured, scopes) = snapshots::read_sources(tx, &actor, cid)?;
+                let (captured, scopes) =
+                    snapshots::read_sources(tx, &actor, cid, cut.ok_or_else(Error::storage)?)?;
                 if !self.authority_covers(held, &scopes) {
                     return Err(admission::changed());
                 }
@@ -315,19 +367,22 @@ impl Store {
     ) -> Result<EventPage> {
         let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         wait.check()?;
-        // As for standalone snapshots, check the captured, authorized
-        // prefix under the guard instead of preparing a third projection.
-        let scopes = {
-            let c = self.connection()?;
-            let actor = actor_from_connection(&c, credential)?;
-            admission::event_scopes(&c, &actor, cid, &query, self)?
-        };
-        #[cfg(test)]
-        snapshot_test_probe::discovered();
-        let held = self.acquire_authority(&scopes, &wait)?;
-        // A changed source refuses this page. Only the caller can resume
-        // from the same cursor after a change or a new explicit request.
-        self.events_held(credential, cid, query, &held, None)
+        // No authority is held between two attempts.
+        self.after_listing(cid, &wait, || {
+            // As for standalone snapshots, check the captured, authorized
+            // prefix under the guard instead of preparing a third projection.
+            let scopes = {
+                let c = self.connection()?;
+                let actor = actor_from_connection(&c, credential)?;
+                admission::event_scopes(&c, &actor, cid, &query, self)?
+            };
+            #[cfg(test)]
+            snapshot_test_probe::discovered();
+            let held = self.acquire_authority(&scopes, &wait)?;
+            // A changed source refuses this page. Only the caller can resume
+            // from the same cursor after a change or a new explicit request.
+            self.events_attempt(credential, cid, query.clone(), &held, None)
+        })
     }
     pub fn conversation_events_with_authority(
         &self,
@@ -360,6 +415,18 @@ impl Store {
         held: &std::sync::Arc<crate::AuthorityGuardSet>,
         peer: Option<(&crate::PeerSubscriptionCommand, &crate::PeerAuthorityGuard)>,
     ) -> Result<EventPage> {
+        // The caller's authority cannot be released here, so never wait.
+        self.events_attempt(credential, cid, query, held, peer)
+            .map_err(Self::unlisted_is_busy)
+    }
+    fn events_attempt(
+        &self,
+        credential: &str,
+        cid: &str,
+        query: EventQuery,
+        held: &std::sync::Arc<crate::AuthorityGuardSet>,
+        peer: Option<(&crate::PeerSubscriptionCommand, &crate::PeerAuthorityGuard)>,
+    ) -> Result<EventPage> {
         let mut c = self.connection()?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -378,15 +445,7 @@ impl Store {
         };
         let actor = read_actor()?;
         let tokens = cursor::EventKey::new(&tx);
-        let admission::Prepared {
-            participant,
-            epoch,
-            size,
-            maximum,
-            after,
-            lease,
-            needs_resync,
-        } = admission::prepare(
+        let plan = admission::prepare(
             &tx,
             &actor,
             cid,
@@ -395,14 +454,19 @@ impl Store {
             &tokens,
             peer.map(|(command, _)| command),
         )?;
-        let (result, pending, scopes) = if after.is_none() || needs_resync {
+        let epoch = plan.member.membership_epoch;
+        let maximum = plan.maximum;
+        let needs_resync = plan.needs_resync;
+        let lease = &plan.lease;
+        let (result, pending, scopes) = if plan.after.is_none() || needs_resync {
             actor.require("conversation.get")?;
-            let (captured, scopes) = snapshots::read_sources(&tx, &actor, cid)?;
+            let (captured, scopes) = snapshots::read_sources(&tx, &actor, cid, maximum.end)?;
             if !self.authority_covers(held, &scopes) {
                 return Err(admission::changed());
             }
-            let (snapshot, pending) =
-                snapshots::create_captured(&tx, &actor, cid, epoch, size, self, captured, &tokens)?;
+            let (snapshot, pending) = snapshots::create_captured(
+                &tx, &actor, cid, epoch, plan.size, self, captured, &tokens,
+            )?;
             (
                 EventPage {
                     conversation_id: cid.into(),
@@ -412,7 +476,7 @@ impl Store {
                     lease: if needs_resync {
                         None
                     } else {
-                        Some(tokens.seal(&lease)?)
+                        Some(tokens.seal(lease)?)
                     },
                     expires_at: (!needs_resync).then_some(lease.expires_at),
                     resync_required: needs_resync,
@@ -422,16 +486,7 @@ impl Store {
                 scopes,
             )
         } else {
-            let (events, through, has_more) = journal::page(
-                &tx,
-                &actor,
-                cid,
-                &lease,
-                after.ok_or_else(invalid)?,
-                maximum,
-                size,
-                &tokens,
-            )?;
+            let (events, through, has_more) = journal::page(&tx, &actor, cid, &plan, &tokens)?;
             let scopes = admission::event_projection_scopes(&tx, &actor, cid, &events)?;
             if !self.authority_covers(held, &scopes) {
                 return Err(admission::changed());
@@ -445,7 +500,7 @@ impl Store {
                         .collect(),
                     cursor: position(&tokens, &actor, cid, epoch, &lease.ceiling, through)?,
                     has_more,
-                    lease: Some(tokens.seal(&lease)?),
+                    lease: Some(tokens.seal(lease)?),
                     expires_at: Some(lease.expires_at),
                     resync_required: false,
                     snapshot: None,
@@ -468,7 +523,7 @@ impl Store {
         // peer, live Session generation and time can. Reauthorize without
         // regenerating ciphertext or substituting a different page.
         let fresh = read_actor()?;
-        check_page_actor(&tx, cid, &actor, &fresh, &participant, epoch)?;
+        check_page_actor(&tx, cid, &actor, &fresh, &plan.member.participant_id, epoch)?;
         if !self.authority_covers(held, &scopes) {
             return Err(admission::changed());
         }
@@ -506,8 +561,8 @@ impl Store {
         snapshots::publish(self, pending)?;
         Ok(result)
     }
-    /// Keep at least 30 days on the persistent profile. The existing
-    /// journal DELETE trigger advances the cursor floor in the same transaction.
+    /// Keep at least 30 days on the persistent profile. The cursor
+    /// floor advances once, in the same transaction.
     pub fn prune_conversation_journal(&self, before: i64, maximum: u32) -> Result<u32> {
         if before > crate::now() - 30 * 86400 || maximum == 0 || maximum > 1000 {
             return Err(invalid());
@@ -523,15 +578,20 @@ impl Store {
         let (rows, permit) = self
             .authority_writer_boundary
             .capture_journal_retention(self, &tx, cutoff, limit)?;
-        let mut count = 0;
+        let (mut count, mut highest) = (0, 0);
         {
             let mut delete = tx
                 .prepare_cached("DELETE FROM journal WHERE sequence=?1")
                 .map_err(|_| Error::storage())?;
             for sequence in rows {
-                count += delete.execute([sequence]).map_err(|_| Error::storage())?;
+                let deleted = delete.execute([sequence]).map_err(|_| Error::storage())?;
+                if deleted != 0 {
+                    highest = highest.max(sequence);
+                }
+                count += deleted;
             }
         }
+        order::pruned(&tx, count, highest)?;
         drop(permit);
         tx.commit().map_err(|_| Error::storage())?;
         Ok(count as u32)

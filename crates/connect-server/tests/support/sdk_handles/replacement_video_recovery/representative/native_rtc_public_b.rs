@@ -5,15 +5,19 @@
 mod public_video_artifacts;
 use super::*;
 use connect_protocol::transitions::{OperationAction, OperationState};
-use futures_util::FutureExt;
 use connect_store::native_handoff_pilot_for_test::{mark, PilotRun};
+use futures_util::FutureExt;
 const MIXED: &str = "native-rtc-public-b-original";
+#[path = "native_rtc_public_b/movement.rs"]
+pub(super) mod movement;
 #[path = "native_rtc_public_b/postcut_terminal_write.rs"]
 mod postcut_terminal_write;
 #[path = "native_rtc_public_b/return_to_native.rs"]
 mod return_to_native;
 #[path = "native_rtc_public_b/revoked_receipt.rs"]
 mod revoked_receipt;
+#[path = "native_rtc_public_b/target_loss.rs"]
+mod target_loss;
 mod browser_fixture {
     //! Pinned private copy of existing cold normal-CA/browser fixture helpers.
     //! No public helper API or native/Core proof constructor is introduced.
@@ -86,7 +90,7 @@ mod browser_fixture {
         f.client.trust_certificate = root.clone();
         root
     }
-    pub(super) async fn enroll(f: &Fixture, c: &CanonicalClientConfig, index: usize) {
+    pub(super) async fn enroll(f: &Fixture, c: &CanonicalClientConfig, index: usize) -> String {
         let actor = f.server.store.authenticate(&f.admin).unwrap().credential_id;
         let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
             .server
@@ -117,12 +121,13 @@ mod browser_fixture {
                 &actor,
                 ProvisioningCommand::VerifyEndpoint {
                     operation_id: format!("browser-verify-{index}"),
-                    endpoint_id,
+                    endpoint_id: endpoint_id.clone(),
                     expected_revision: 0,
                     evidence_ref: "designated-isolated-browser".into(),
                 },
             )
             .unwrap();
+        endpoint_id
     }
     fn signing_jwk(c: &CanonicalClientConfig) -> Value {
         use ed25519_dalek::pkcs8::DecodePrivateKey;
@@ -303,6 +308,50 @@ fn neutralize_selected_mixed_chroma(paths: &[std::path::PathBuf]) {
 fn fresh_until(until: Instant) -> RequestOptions {
     programme::request(until)
 }
+
+// Decoded packets can precede the Session owner's confirmed start. Observe
+// only the original pair, keeping the signed SDK read as the revision source.
+async fn original_activation(
+    f: &Fixture,
+    session: &sdk::Session,
+    originals: &[sdk::ConnectionSnapshot],
+    until: Instant,
+) -> u64 {
+    assert_eq!(originals.len(), 2);
+    assert_ne!(originals[0].participant_id, originals[1].participant_id);
+    let cid = session.conversation_id().as_str();
+    let sid = session.id().as_str();
+    let (view, flows, start) = timeout_at(
+        until,
+        f.server.service.session_activation_for_test(cid, sid, 2),
+    )
+    .await
+    .expect("both original QUIC flows confirmed within the media deadline")
+    .expect("mounted original Session owner");
+    assert_eq!(view.conversation_id, cid);
+    assert_eq!(view.id, sid);
+    assert_eq!(view.state, "active");
+    let start = start.expect("original SessionStarted receipt");
+    assert_eq!(start.session.id, sid);
+    assert_eq!(start.session.conversation_id, cid);
+    assert_eq!(start.session.topology_revision, view.topology_revision);
+    assert_eq!(start.active_connections, flows);
+    assert_eq!(flows.len(), 2);
+    assert_eq!(start.participants_present.len(), 2);
+    for original in originals {
+        assert_eq!(&original.session_id, session.id());
+        assert_eq!(&original.conversation_id, session.conversation_id());
+        let participant = original.participant_id.as_str();
+        assert!(start.participants_present.iter().any(|p| p == participant));
+        assert!(flows.iter().any(|flow| {
+            flow.connid == original.id.as_str()
+                && flow.participant_id == participant
+                && flow.transport == EndpointTransport::Quic.as_str()
+        }));
+    }
+    view.topology_revision
+}
+
 // Cold public observations only; no grant, new request or allocation factory.
 fn retain_original_allocation_status(attempt: u64, snapshot: &sdk::OperationSnapshot) {
     let diagnostic = sdk::helper::snapshot_json(snapshot);
@@ -327,7 +376,10 @@ fn retain_original_allocation_status(attempt: u64, snapshot: &sdk::OperationSnap
         );
     }
 }
-fn three_native_streams(index: usize) -> NonEmpty<sdk::OfferedStream> {
+// Native QUIC subscribes by the publisher's stream ID. The signed selection
+// adds the actual receive-only video binding. An extra unselected route in the
+// initial offer would never carry traffic and would veto SessionStarted.
+fn native_publications(index: usize) -> NonEmpty<sdk::OfferedStream> {
     NonEmpty {
         first: sdk::OfferedStream {
             id: format!("representative-audio-{index}").parse().unwrap(),
@@ -335,20 +387,44 @@ fn three_native_streams(index: usize) -> NonEmpty<sdk::OfferedStream> {
             direction: Direction::Sendrecv,
             codecs: single("opus".into()),
         },
-        rest: vec![
-            sdk::OfferedStream {
-                id: format!("representative-video-{index}").parse().unwrap(),
-                kind: Medium::Video,
-                direction: Direction::Sendonly,
-                codecs: single("vp8".into()),
-            },
-            sdk::OfferedStream {
-                id: format!("representative-incoming-{index}").parse().unwrap(),
-                kind: Medium::Video,
-                direction: Direction::Recvonly,
-                codecs: single("vp8".into()),
-            },
-        ],
+        rest: vec![sdk::OfferedStream {
+            id: format!("representative-video-{index}").parse().unwrap(),
+            kind: Medium::Video,
+            direction: Direction::Sendonly,
+            codecs: single("vp8".into()),
+        }],
+    }
+}
+fn require_native_pair(connection: &sdk::Connection, local: usize, remote: usize) {
+    let active = connection.native_negotiation().unwrap().unwrap();
+    assert_eq!(
+        active.streams.len(),
+        3,
+        "one receive binding per selected camera"
+    );
+    for (id, medium, direction) in [
+        (
+            format!("representative-audio-{local}"),
+            Medium::Audio,
+            Direction::Sendrecv,
+        ),
+        (
+            format!("representative-video-{local}"),
+            Medium::Video,
+            Direction::Sendonly,
+        ),
+        (
+            format!("representative-video-{remote}"),
+            Medium::Video,
+            Direction::Recvonly,
+        ),
+    ] {
+        assert!(active.streams.iter().any(|s| {
+            s.id.as_str() == id
+                && s.medium == medium
+                && s.direction == direction
+                && s.stream_local_id.is_some_and(|handle| handle > 0)
+        }));
     }
 }
 async fn read_browser_file(
@@ -365,11 +441,16 @@ async fn read_browser_file(
                 assert!(bytes.len() < 65536);
                 return serde_json::from_slice(&bytes).unwrap();
             }
-            assert!(
-                runner.try_wait().unwrap().is_none(),
-                "same original browser exited before {name}"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            // One byte after each atomic rename. A queued byte also covers
+            // the race between checking the file and parking this reader.
+            use tokio::io::AsyncReadExt;
+            runner
+                .stdout
+                .as_mut()
+                .unwrap()
+                .read_u8()
+                .await
+                .unwrap_or_else(|_| panic!("same original browser exited before {name}"));
         }
     })
     .await
@@ -401,6 +482,16 @@ async fn pooled_bindings(
     }
     values
 }
+fn decoder_events(progress: &SharedProgress) -> tokio::sync::watch::Receiver<()> {
+    progress
+        .lock()
+        .unwrap()
+        .decoded
+        .as_ref()
+        .unwrap()
+        .subscribe()
+}
+
 fn monitor_pooled_originals(
     progress: Vec<SharedProgress>,
     epochs: Vec<sdk::VideoReceiveEpoch>,
@@ -410,13 +501,29 @@ fn monitor_pooled_originals(
     tokio::spawn(async move {
         AssertUnwindSafe(async {
             assert_eq!(progress.len(),2);assert_eq!(epochs.len(),2);
-            let mut tick=tokio::time::interval(Duration::from_millis(20));
-            loop {tokio::select! {biased;_ = stop.cancelled()=>break,_=tick.tick()=>{}};
-                let now=Instant::now();if now>=until {break;}
-                for (value,epoch)in progress.iter().zip(&epochs) {let p=value.lock().unwrap();
+            let mut changed = decoder_events(&progress[0]);
+            loop {
+                let mut deadline = until;
+                for (value,epoch) in progress.iter().zip(&epochs) {
+                    let p=value.lock().unwrap();
                     assert_eq!(p.epoch.as_ref(),Some(epoch),"unrelated Session keeps original authenticated native source epoch");
-                    assert!(now.saturating_duration_since(p.last_video.unwrap())<=Duration::from_secs(1),"unrelated actual decoded video cannot stall for more than original1s limit");
-                    assert!(now.saturating_duration_since(p.last_audio.unwrap())<=Duration::from_secs(1),"unrelated actual decoded PCM cannot stall for more than original1s limit");
+                    for last in [p.last_video.unwrap(),p.last_audio.unwrap()] {
+                        deadline=deadline.min(last+Duration::from_secs(1));
+                    }
+                }
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    _ = tokio::time::sleep_until(deadline) => {
+                        if deadline == until { break; }
+                        // A decode racing the deadline owns its updated time.
+                        for value in &progress {
+                            let p=value.lock().unwrap();
+                            assert!(p.last_video.unwrap().elapsed() < Duration::from_secs(1),"unrelated actual decoded video cannot stall for more than original1s limit");
+                            assert!(p.last_audio.unwrap().elapsed() < Duration::from_secs(1),"unrelated actual decoded PCM cannot stall for more than original1s limit");
+                        }
+                    },
+                    event = changed.changed() => event.unwrap(),
                 }
             }
         }).catch_unwind().await.map_err(panic_text)
@@ -446,6 +553,7 @@ async fn await_incumbent_playout(
     directory: &Path,
     phase: &str,
 ) -> Vec<Value> {
+    let mut changed = decoder_events(&progress[0]);
     let before = clone_progress(progress);
     assert_eq!(before.len(), 2);
     let previous = &before[0];
@@ -457,6 +565,7 @@ async fn await_incumbent_playout(
         .expect("original retained PCM");
     timeout_at(until, async {
         loop {
+            let mut deadline = until;
             let advanced = {
                 let old_guard = progress[0].lock().unwrap();
                 let sender_guard = progress[1].lock().unwrap();
@@ -474,7 +583,8 @@ async fn await_incumbent_playout(
                     "retained public audio switched source during private preparation: {:?}", sender.audio_continuity);
                 for (slot, receiver) in [old, sender].into_iter().enumerate() {
                     for (medium, last) in [("opus", receiver.last_audio), ("vp8", receiver.last_video)] {
-                        if last.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
+                        if let Some(last) = last { deadline = deadline.min(last + Duration::from_secs(1)); }
+                        if last.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                             let roles = ["incumbent-native-0", "retained-native-3"];
                             let rows = [old, sender].into_iter().enumerate().map(|(i, value)| {
                                 let audio = value.audio_continuity.last.unwrap();
@@ -510,7 +620,10 @@ async fn await_incumbent_playout(
             if advanced {
                 return progress_deltas(&before, &clone_progress(progress));
             }
-            tokio::time::sleep(Duration::from_millis(3)).await;
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => {},
+                event = changed.changed() => event.unwrap(),
+            }
         }
     })
     .await
@@ -518,6 +631,7 @@ async fn await_incumbent_playout(
 }
 async fn await_pooled_advancement(progress: &[SharedProgress], until: Instant) {
     assert_eq!(progress.len(), 2);
+    let mut changed = decoder_events(&progress[0]);
     let before = progress
         .iter()
         .map(|value| {
@@ -548,7 +662,7 @@ async fn await_pooled_advancement(progress: &[SharedProgress], until: Instant) {
             let decoded_after=p.timestamp.is_some_and(|timestamp|timestamp>=future_original);
             p.frames>=old.0+3&&p.audio_samples>=old.1+2880&&p.published_frames>old.2&&p.published_audio_packets>old.3&&p.timestamp!=old.4&&decoded_after
         });
-        if advanced{break;}tokio::task::yield_now().await;
+        if advanced{break;}changed.changed().await.unwrap();
     }}).await.expect("actual unrelated Session decoders and original publishers must advance under SAME original move cutoff");
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -633,6 +747,18 @@ async fn co_r043_withheld_takeover_expires_at_fixed_drain_deadline() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "explicit local Firefox/WebRTC handoff: revoke the OLD signing credential after signed publication"]
+async fn co_r043_old_credential_revocation_ends_the_published_drain() {
+    mixed_public_target("firefox", false, Boundary::ReceiverOverlapRevocation).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "explicit local Firefox/WebRTC handoff: shutdown during the original physical receive drain"]
+async fn co_r043_shutdown_ends_the_published_drain() {
+    mixed_public_target("firefox", false, Boundary::ReceiverOverlapShutdown).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "explicit local Firefox/WebRTC handoff: the published target disappears without connection.end"]
 async fn co_r047_target_lost_permanently_after_publication() {
     mixed_public_target("firefox", false, Boundary::TargetLostAfterPublication).await;
@@ -657,6 +783,8 @@ enum Boundary {
     TerminalWriteFailure,
     ReceiverOverlapTakeover,
     ReceiverOverlapExpiry,
+    ReceiverOverlapRevocation,
+    ReceiverOverlapShutdown,
     TargetLostAfterPublication,
 }
 
@@ -669,22 +797,8 @@ fn wall_millis() -> f64 {
 }
 
 fn require_first_completion_unwritten(db: &rusqlite::Connection, record: &str, candidate: &str) {
-    let (operation, state, actual_target, confirmed, activated): (String, String, String, bool, bool) = db.query_row(
-        "SELECT o.operation_id,o.state,n.candidate_connection_id,
-         EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id
-                WHERE s.operation_record_id=o.record_id AND s.phase='commit' AND e.state='confirmed'),
-         EXISTS(SELECT 1 FROM native_replacement_public_video_phases v
-                WHERE v.operation_record_id=o.record_id AND v.phase='activated')
-         FROM operations o JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE o.record_id=?1",
-        [record], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
-    ).unwrap();
-    assert_eq!(operation, MIXED);
-    assert_eq!(actual_target, candidate);
-    assert_eq!(state, "preparing");
-    assert!(
-        !confirmed && !activated,
-        "first original confirmation and Activated must still be unwritten"
-    );
+    assert!(!record.is_empty());
+    movement::cut(db, record, candidate, false);
 }
 
 async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) {
@@ -693,7 +807,13 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
     let drop_receiver_ack = boundary == Boundary::LostReceiverAck;
     let revoke_pending_ack = boundary == Boundary::RevokedReceiverAck;
     let fail_terminal_write = boundary == Boundary::TerminalWriteFailure;
-    let withhold_presented = boundary == Boundary::ReceiverOverlapExpiry;
+    let interrupt_overlap = match boundary {
+        Boundary::ReceiverOverlapRevocation => Some("Revoked"),
+        Boundary::ReceiverOverlapShutdown => Some("Shutdown"),
+        _ => None,
+    };
+    let withhold_presented =
+        boundary == Boundary::ReceiverOverlapExpiry || interrupt_overlap.is_some();
     let receiver_overlap = withhold_presented || boundary == Boundary::ReceiverOverlapTakeover;
     let lose_target = boundary == Boundary::TargetLostAfterPublication;
     let held_track = match boundary {
@@ -701,10 +821,18 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         Boundary::DelayedKeyframe => Some("video"),
         _ => None,
     };
-    let count_original_switch = drop_receiver_ack || revoke_pending_ack || fail_terminal_write || held_track.is_some()
-        || receiver_overlap || lose_target;
-    let hold_first_completion = drop_receiver_ack || revoke_pending_ack || fail_terminal_write
-        || drop_first_release || boundary == Boundary::FirstCompletion;
+    let count_original_switch = drop_first_release
+        || drop_receiver_ack
+        || revoke_pending_ack
+        || fail_terminal_write
+        || held_track.is_some()
+        || receiver_overlap
+        || lose_target;
+    let hold_first_completion = drop_receiver_ack
+        || revoke_pending_ack
+        || fail_terminal_write
+        || drop_first_release
+        || boundary == Boundary::FirstCompletion;
     assert_eq!(std::env::consts::ARCH, "aarch64");
     assert!(matches!(std::env::consts::OS, "linux" | "macos"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -715,11 +843,11 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
     // modules. Missing module metadata fails closed for this diagnostic.
     use tracing_subscriber::prelude::*;
     let publications = receipt_publication_probe::CorePublications::default();
-    let failed_updates = postcut_terminal_write::FailedUpdates::default();
+    let failed_appends = postcut_terminal_write::FailedAppends::default();
     let drains = receive_drain_probe::DrainEnds::default();
     let control_trace_installed =
         tracing_subscriber::registry()
-            .with(fail_terminal_write.then(|| failed_updates.clone().with_filter(
+            .with(fail_terminal_write.then(|| failed_appends.clone().with_filter(
                 tracing_subscriber::filter::filter_fn(|meta| meta.target() == postcut_terminal_write::TARGET),
             )))
             .with(receiver_overlap.then(|| drains.clone().with_filter(
@@ -733,6 +861,39 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     .with_ansi(false)
                     .with_writer(std::io::stderr)
                     .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+                        // Admit the Store's fieldless enabled! probe and only
+                        // its bounded, credential-free admission stage event.
+                        if meta.target() == "connect_store::peer_admission" {
+                            return meta.module_path() == Some("connect_store::peer_authority::admission")
+                                && meta.level() == &tracing::Level::DEBUG
+                                && (meta.fields().iter().next().is_none()
+                                    || (meta.fields().field("stage").is_some()
+                                        && meta.fields().field("code").is_some()
+                                        && meta.fields().iter().all(|field| matches!(field.name(),
+                                            "message" | "command" | "stage" | "elapsed_us" | "code"))));
+                        }
+                        // The signed move admission site reports only its fixed
+                        // stage and public error code. Exclude any other fields.
+                        if meta.module_path() == Some("connect_service::peer_authority::replacement") {
+                            return meta.target() == "connect_service::peer_authority::replacement"
+                                && meta.level() == &tracing::Level::DEBUG
+                                && meta.fields().field("stage").is_some()
+                                && meta.fields().field("code").is_some()
+                                && meta.fields().iter().all(|field| matches!(field.name(), "message" | "stage" | "code"));
+                        }
+                        // The installed Session path emits only these bounded
+                        // stages. Never trace browser requests, SDP or secrets.
+                        if meta.target() == "connect_service::session_runtime::replacement" {
+                            return matches!(meta.module_path(),
+                                Some("connect_service::canonical_media::owner_start::dispatch")
+                                | Some("connect_service::canonical_media::owner_audio")
+                                | Some("connect_service::session_runtime::replace_participant_control")
+                                | Some("connect_service::session_runtime::replace::adapter"))
+                                && meta.level() == &tracing::Level::DEBUG
+                                && meta.fields().field("stage").is_some()
+                                && meta.fields().iter().all(|field| matches!(field.name(),
+                                    "message" | "record" | "stage" | "code" | "retained_sip" | "reason"));
+                        }
                         // RT-6 step 4a: the Session owner's decision beside the Store's.
                         if matches!(meta.module_path(), Some("connect_service::session_runtime::shadow_replace" | "connect_service::session_runtime::shadow_status")) {
                             return meta.target() == "connect_service::session_runtime";
@@ -765,7 +926,10 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             .try_init()
             .is_ok();
     if count_original_switch {
-        assert!(control_trace_installed, "own direct Core publication observation during this isolated run");
+        assert!(
+            control_trace_installed,
+            "own direct Core publication observation during this isolated run"
+        );
     }
     eprintln!(
         "native-replacement-control-diagnostic subscriber_installed={control_trace_installed}"
@@ -827,18 +991,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         vec!["audio".into(), "video".into()],
         scope.clone(),
     );
-    browser_fixture::enroll(&f, &target, 843).await;
-    let endpoint: String = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap()
-    .query_row(
-        "SELECT id FROM endpoints WHERE device_id=?1 AND transport='webrtc'",
-        [&target.device_id],
-        |r| r.get(0),
-    )
-    .unwrap();
+    let endpoint = browser_fixture::enroll(&f, &target, 843).await;
     let directory = f.temp.path().join("native-rtc-public-b");
     std::fs::create_dir(&directory).unwrap();
     let (binary, raw) = codec_inputs(&directory).await;
@@ -851,6 +1004,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
     let mut runner = None;
     let stop = CancellationToken::new();
     let mut progress = Vec::<SharedProgress>::new();
+    let mut interrupt = None;
     let work=AssertUnwindSafe(async {
         neutralize_selected_mixed_chroma(&raw); // cold, before clients/encoder readiness/media clocks
         for config in &configs {clients.push(Client::connect_configured(configured(config.clone())).await.unwrap());}
@@ -863,9 +1017,14 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         let mut connections=Vec::new();
         for (slot,index) in [0usize,3].into_iter().enumerate() {
             let s=clients[slot].conversation_by_id(conversation.id().clone()).session_by_id(session.id().clone());
-            connections.push(s.offer_connection(format!("mixed-native-{index}").parse().unwrap(),three_native_streams(index),mutation(&format!("mixed-offer-{index}"))).await.unwrap().wait(options()).await.unwrap().value);
+            connections.push(s.offer_connection(format!("mixed-native-{index}").parse().unwrap(),native_publications(index),mutation(&format!("mixed-offer-{index}"))).await.unwrap().wait(options()).await.unwrap().value);
         }
-        for(slot,source)in[3usize,0].into_iter().enumerate(){let c=&connections[slot];let revision=c.refresh(options()).await.unwrap().stream_revision.unwrap();
+        let mut originals = Vec::with_capacity(2);
+        for(slot,source)in[3usize,0].into_iter().enumerate(){let c=&connections[slot];
+            let signed = c.refresh(options()).await.unwrap();
+            assert_eq!(&signed.id, c.id());
+            let revision = signed.stream_revision.unwrap();
+            originals.push(signed);
             c.subscribe(NonEmpty {first:StreamSelector::Stream(format!("representative-audio-{source}").parse().unwrap()),rest:vec![StreamSelector::Stream(format!("representative-video-{source}").parse().unwrap())]},revision,mutation(&format!("mixed-select-{slot}"))).await.unwrap().wait(options()).await.unwrap();}
         {
             // SAME original Clients/Shared workers/accepted peers: no new
@@ -875,7 +1034,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             let view=remote.refresh(options()).await.unwrap();remote.accept(capabilities,view.topology_revision,mutation("mixed-pooled-accept")).await.unwrap().wait(options()).await.unwrap();
             for(slot,index)in[1usize,2].into_iter().enumerate(){
                 let same_peer=clients[slot].conversation_by_id(conversation.id().clone()).session_by_id(second.id().clone());
-                connections.push(same_peer.offer_connection(format!("mixed-pooled-native-{index}").parse().unwrap(),three_native_streams(index),mutation(&format!("mixed-pooled-offer-{index}"))).await.unwrap().wait(options()).await.unwrap().value);
+                connections.push(same_peer.offer_connection(format!("mixed-pooled-native-{index}").parse().unwrap(),native_publications(index),mutation(&format!("mixed-pooled-offer-{index}"))).await.unwrap().wait(options()).await.unwrap().value);
             }
             for(slot,source)in[2usize,1].into_iter().enumerate(){let c=&connections[2+slot];let revision=c.refresh(options()).await.unwrap().stream_revision.unwrap();
                 c.subscribe(NonEmpty {first:StreamSelector::Stream(format!("representative-audio-{source}").parse().unwrap()),rest:vec![StreamSelector::Stream(format!("representative-video-{source}").parse().unwrap())]},revision,mutation(&format!("mixed-pooled-select-{slot}"))).await.unwrap().wait(options()).await.unwrap();}
@@ -887,19 +1046,38 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         encoder_ready::prepare(&binary,&raw,&mut encoders,Instant::now()+Duration::from_secs(8)).await.unwrap();
         let(owned,debug_port)=browser_fixture::browser(&root,&directory,&ca,engine).await;browser=Some(owned);
         retained_artifacts.browser_started_for(&mut browser.as_mut().unwrap().0,engine).await.expect("actual original browser PID/PGID captured while live");
-        let return_endpoint: Option<String> = roundtrip.then(|| {
-            rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap().query_row(
-                "SELECT id FROM endpoints WHERE device_id=?1 AND transport='quic'",[&configs[0].device_id],|row|row.get(0)).expect("original enrolled Rust device has a QUIC endpoint")
+        let return_endpoint = roundtrip.then(|| {
+            // Return to the exact QUIC endpoint issued for the original Rust device.
+            let original = &configs[0];
+            let id = super::super::super::super::super::canonical_native_connections::endpoint_of(
+                &f, &original.device_id,
+            );
+            let issued = f.server.store.endpoint_directory().unwrap().verified(&id)
+                .expect("original enrolled Rust endpoint remains verified");
+            assert_eq!(issued.device, original.device_id);
+            assert_eq!(issued.identity, original.identity_id);
+            assert_eq!(issued.transport, EndpointTransport::Quic);
+            id
         });
-        let held_boundaries = engine == "firefox" && !roundtrip && !hold_first_completion && held_track.is_none();
-        let spec=json!({"loseTargetAfterPublication":lose_target,"receiverOverlap":receiver_overlap,"withholdPresented":withhold_presented,"revokePendingAck":revoke_pending_ack,"failTerminalWrite":fail_terminal_write,"holdDecoderTrack":held_track,"dropReceiverAck":drop_receiver_ack,"withholdReleases":withhold_releases,"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
+        let held_boundaries = engine == "firefox" && !roundtrip && !hold_first_completion && held_track.is_none() && interrupt_overlap.is_none();
+        let spec=json!({"interruptOverlap":interrupt_overlap,"loseTargetAfterPublication":lose_target,"receiverOverlap":receiver_overlap,"withholdPresented":withhold_presented,"revokePendingAck":revoke_pending_ack,"failTerminalWrite":fail_terminal_write,"holdDecoderTrack":held_track,"dropReceiverAck":drop_receiver_ack,"withholdReleases":withhold_releases,"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
         let input=directory.join("input.json");init::private_write(&input,&serde_json::to_vec(&spec).unwrap()).unwrap();drop(assets);
-        let child=tokio::process::Command::new(std::env::var_os("CONNECT_GATE6_NODE").expect("designated Node")).arg(root.join("scripts/video/browser-native-public-b-target.mjs")).stdin(std::fs::File::open(input).unwrap()).stdout(std::fs::File::create(directory.join("browser-result.json")).unwrap()).stderr(std::fs::File::create(directory.join("browser.log")).unwrap()).kill_on_drop(true).spawn().unwrap();runner=Some(child);
+        let child=tokio::process::Command::new(std::env::var_os("CONNECT_GATE6_NODE").expect("designated Node")).arg(root.join("scripts/video/browser-native-public-b-target.mjs")).stdin(std::fs::File::open(input).unwrap()).stdout(Stdio::piped()).stderr(std::fs::File::create(directory.join("browser.log")).unwrap()).kill_on_drop(true).spawn().unwrap();runner=Some(child);
         read_browser_file(&directory,"browser-ready",runner.as_mut().unwrap(),Instant::now()+Duration::from_secs(12)).await;
         let began=Instant::now()+Duration::from_millis(100);let until=began+Duration::from_secs(35);
         let retirements=connections.iter().map(|c|Arc::new(RetirementWitness {database:f.config.database.clone(),source:c.id().as_str().into(),original:Mutex::new(None)})).collect::<Vec<_>>();
         let sources=vec![(0usize,3usize),(3,0),(1,2),(2,1)];
-        for _ in &sources {let observed=Arc::new(Mutex::new(Progress::default()));{let mut p=observed.lock().unwrap();p.public=true;p.public_since=Some(began);}progress.push(observed);}
+        for (slot, &(local, remote)) in sources.iter().enumerate() {
+            require_native_pair(&connections[slot], local, remote);
+        }
+        let groups = [tokio::sync::watch::channel(()).0, tokio::sync::watch::channel(()).0];
+        for i in 0..sources.len() {
+            progress.push(Arc::new(Mutex::new(Progress {
+                decoded: Some(groups[i/2].clone()), public:true, public_since:Some(began), ..Default::default()
+            })));
+        }
+        let mut media=groups[0].subscribe();
+        let mut pooled=groups[1].subscribe();
         // Remove in descending original-index order, only immediately before
         // registering its original source/codec owner. Every unused encoder
         // stays in the outer cleanup Vec if a later decoder/setup fails.
@@ -912,10 +1090,23 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             works.push(spawn_original_receiver(&connections[slot],index,sources[slot].1,&binary,observed,stop.clone(),retirements[slot].clone(),began,until));
         }}
         let unused=std::mem::take(&mut encoders);let unused=encoder_ready::close_all(unused).await;assert!(unused.into_iter().all(|v|matches!(v,Ok(true))));
-        timeout_at(began+Duration::from_secs(8),async {loop {if progress.iter().all(|p|{let p=p.lock().unwrap();p.frames>=5&&p.audio_samples>=4800}){break;}tokio::task::yield_now().await;}}).await.unwrap();
+        let media_deadline = began + Duration::from_secs(8);
+        timeout_at(media_deadline,async {loop {if progress.iter().all(|p|{let p=p.lock().unwrap();p.frames>=5&&p.audio_samples>=4800}){break;}
+            tokio::select! {event=media.changed()=>event.unwrap(),event=pooled.changed()=>event.unwrap()}}}).await.unwrap();
+        let activation = if engine == "firefox" {
+            Some(original_activation(&f, &session, &originals, media_deadline).await)
+        } else {
+            None
+        };
         let old_before=progress[0].lock().unwrap().frames;let retained_before=progress[1].lock().unwrap().frames;
         let feedback_before=progress[1].lock().unwrap().publisher_feedback_used;
-        let move_started=Instant::now();let cutoff=move_started+Duration::from_secs(8);let topology=session.refresh(fresh_until(cutoff)).await.unwrap().topology_revision;
+        let move_started=Instant::now();let cutoff=move_started+Duration::from_secs(8);
+        let current = session.refresh(fresh_until(cutoff)).await.unwrap();
+        let topology = current.topology_revision;
+        if let Some(confirmed) = activation {
+            assert_eq!(current.state, "active");
+            assert_eq!(topology.get(), confirmed);
+        }
         let pooled_original={
             assert_eq!(connections.len(),4);assert_eq!(sessions.len(),2);assert_eq!(clients.len(),2);
             let original=pooled_bindings(&connections[2..],sessions[1].id(),cutoff).await;
@@ -927,43 +1118,31 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             pilot.reset_after_calibration();
             mark("replace_submit");
         }
-        let operation=connections[0].replace_device(sdk::MoveInput {retain:connections[1].id().clone(),target:sdk::MoveTarget::Endpoint(endpoint.parse().unwrap()),expected_topology_revision:topology,
-            video:Some(ReplacementVideo {publications:vec![ReplacementVideoStream {previous:"representative-video-0".into(),replacement:"mixed-target-video".into()}],receivers:vec![ReplacementVideoStream {previous:"representative-video-3".into(),replacement:"mixed-target-incoming".into()}]})},programme::mutation_at(MIXED,cutoff)).await.unwrap();
-        // Status observes the accepted original command; its record may precede
-        // the asynchronous worker's private allocation transaction. Observe only
-        // this SAME record under the SAME original8s command cutoff.
-        let (record,reservation,candidate,runtime,generation)=timeout_at(cutoff,async {
-            let mut original_record=None;let mut attempt=0u64;
-            loop {
-                attempt+=1;
-                let observed=operation.status(fresh_until(cutoff)).await;
-                if let Err(error)=&observed {eprintln!("NATIVE_ORIGINAL_ALLOCATION_STATUS_FAILURE attempt={attempt} {}",sdk::helper::error_json(error));}
-                let snapshot=observed.unwrap();retain_original_allocation_status(attempt,&snapshot);
-                let record=snapshot.record_id.clone().expect("same original operation record");
-                if let Some(original)=&original_record {assert_eq!(&record,original,"same original allocation record");} else {original_record=Some(record.clone());}
-                match snapshot.state {
-                    OperationState::Failed|OperationState::Cancelled|OperationState::Completed=>panic!("original replacement cannot allocate before target preparation: state={} revision={} (see same original snapshot)",snapshot.state.as_str(),snapshot.revision),
-                    OperationState::Unknown|OperationState::Interrupted=>{}, // never an allocation/readiness success
-                    OperationState::Accepted|OperationState::Preparing|OperationState::Ready|OperationState::Committing=>{
-                        let allocation:rusqlite::Result<(String,String,String,u64)>={
-                            let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-                            db.query_row("SELECT reservation_id,candidate_connection_id,candidate_runtime_id,generation FROM native_replacements WHERE operation_record_id=?1",[record.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
-                        }; // No SQL handle/statement/Reader remains across the pause.
-                        match allocation {
-                            Ok((reservation,candidate,runtime,generation))=>break (record,reservation,candidate,runtime,generation),
-                            Err(rusqlite::Error::QueryReturnedNoRows)=>eprintln!("NATIVE_ORIGINAL_PRIVATE_ALLOCATION_PENDING attempt={attempt} record={} error=QueryReturnedNoRows",record.as_str()),
-                            Err(error)=>{eprintln!("NATIVE_ORIGINAL_PRIVATE_ALLOCATION_QUERY_FAILURE attempt={attempt} record={} error={error:?}",record.as_str());panic!("same original allocation query failed: {error:?}");}
-                        }
-                    }
-                }
-                tokio::time::sleep_until((Instant::now()+Duration::from_millis(20)).min(cutoff)).await;
-            }
-        }).await.expect("same original8s native allocation observation cutoff");
-        assert_eq!(generation,2);
-        mark("replace_allocated");
-        *retirements[0].original.lock().unwrap()=Some(RetiredMove {record:record.as_str().into(),reservation,candidate: candidate.clone(),runtime,generation,observed_commit:Arc::new(AtomicBool::new(false)),successor_playing:None});
+        let move_input=sdk::MoveInput {retain:connections[1].id().clone(),target:sdk::MoveTarget::Endpoint(endpoint.parse().unwrap()),expected_topology_revision:topology,
+            video:Some(ReplacementVideo {publications:vec![ReplacementVideoStream {previous:"representative-video-0".into(),replacement:"mixed-target-video".into()}],receivers:vec![ReplacementVideoStream {previous:"representative-video-3".into(),replacement:"mixed-target-incoming".into()}]})};
+        let operation=connections[0].replace_device(move_input.clone(),programme::mutation_at(MIXED,cutoff)).await
+            .unwrap_or_else(|error| panic!("signed replacement submit failed kind={:?} certainty={:?} problem_code={:?}",
+                error.kind, error.certainty, error.problem.as_ref().map(|problem|problem.code)));
+        // Pass the same signed reference immediately. The actual SDP answer
+        // signals allocation, without repeatedly asking for operation status.
+        let snapshot=operation.status(fresh_until(cutoff)).await.unwrap();
+        retain_original_allocation_status(1,&snapshot);
+        let record=snapshot.record_id.expect("same original operation record");
+        assert!(matches!(snapshot.state,OperationState::Accepted|OperationState::Preparing));
         let remaining=cutoff.checked_duration_since(Instant::now()).unwrap();let expires_at_ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()+remaining.as_millis();
         publish_file(&directory,"original-root",&json!({"operation_id":MIXED,"source":connections[0].id(),"retained":connections[1].id(),"conversation_id":conversation.id(),"session_id":session.id(),"reference":operation.reference_json(),"expires_at_ms":u64::try_from(expires_at_ms).unwrap()}));
+        let allocated=read_browser_file(&directory,"allocated",runner.as_mut().unwrap(),cutoff).await;
+        let candidate=allocated["target"].as_str().unwrap().to_owned();
+        let (reservation,attachment_generation,runtime)=movement::allocated(&f.config.database,connections[0].id().as_str(),
+            connections[1].id().as_str(),&endpoint,record.as_str(),&candidate);
+        // Two live endpoints precede the new attachment in this Session.
+        // The public device lifetime advances from its own generation one.
+        assert_eq!(attachment_generation, movement::ATTACHMENT_GENERATION);
+        let generation = 2_u64;
+        mark("replace_allocated");
+        *retirements[0].original.lock().unwrap()=Some(RetiredMove {mixed_ledger:true,record:record.as_str().into(),
+            reservation:reservation.clone(),candidate:candidate.clone(),runtime,generation,
+            observed_commit:Arc::new(AtomicBool::new(false)),successor_playing:None});
         if held_boundaries {
             let pending=read_browser_file(&directory,"sdp-held",runner.as_mut().unwrap(),cutoff).await;
             assert_eq!(pending["target"],candidate);
@@ -1009,9 +1188,15 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             assert!(proof["ready_id"].is_string() && proof["challenge_id"].is_string());
         }
         assert_eq!(before_ready["target"],candidate);assert_eq!(before_ready["record_id"],record.as_str());
-        let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let phase:String=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='cut-bound-post-f'",[record.as_str()],|r|r.get(0)).unwrap();assert_eq!(serde_json::from_str::<Value>(&phase).unwrap(),before_ready["phase"]);
-        let commits:u64=db.query_row("SELECT (SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit' AND started=1)+(SELECT count(*) FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase IN ('decoded-ready','activated'))",[record.as_str()],|r|r.get(0)).unwrap();assert_eq!(commits,0);drop(db);
+        let phase=&before_ready["phase"];
+        assert_eq!(phase["phase"],"cut-bound-post-f");
+        assert_eq!(phase["operation_record_id"],record.as_str());
+        assert_eq!(phase["operation_id"],MIXED);
+        assert_eq!(phase["reservation_id"],reservation);
+        assert_eq!(phase["target_connection_id"],candidate);
+        assert_eq!(phase["target_generation"],generation);
+        assert_eq!(publications.for_record(record.as_str()),0);
+        assert!(!retirements[0].committed());
         assert!(progress[1].lock().unwrap().publisher_feedback_used>feedback_before,"actual retained Native announced-epoch feedback reached original live encoder");
         assert!(progress[1].lock().unwrap().frames>retained_before,"actual Native OLD camera and retained native decoder advance through F/warm");
         assert!(progress[0].lock().unwrap().frames>=old_before);assert!(progress[0].lock().unwrap().audio_samples>=4800);
@@ -1028,11 +1213,11 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             assert_eq!(before_ready["private_preview"]["public_draws"], 0);
             assert_eq!(before_ready["private_preview"]["public_audio_samples"], 0);
             assert!(before_ready["native"]["callbacks"].as_u64().unwrap() > 0);
-            let before_release = f.server.service.pause_canonical_receiver_video_release_for_test(record.as_str()).unwrap();
-            let before_projection = f.server.service.pause_canonical_replacement_projection_for_test(record.as_str()).unwrap();
-            (before_release, before_projection)
+            // This is the actual Session-owner worker after the Core move,
+            // before public projection dispatches the first terminal append.
+            f.server.service.pause_canonical_replacement_projection_for_test(record.as_str()).unwrap()
         });
-        if held_boundaries || hold_first_completion {
+        if held_boundaries || hold_first_completion || interrupt_overlap.is_some() {
             // This is the final pre-commit boundary. The original signed Ready
             // has not left the browser, although the private B already decoded.
             let advanced=await_incumbent_playout(&progress[..2],cutoff,&directory,"before-public-ready").await;
@@ -1060,11 +1245,16 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             assert_eq!(status.record_id.as_ref().unwrap(),&record);
             let (frames,samples)={let p=progress[0].lock().unwrap();(p.frames,p.audio_samples)};
             let old_advanced=if status.state==OperationState::Completed {false} else {
-                timeout_at(cutoff,async{loop {
-                    {let p=progress[0].lock().unwrap();if p.frames>=frames+2 && p.audio_samples>=samples+960{break true;}}
-                    if retirements[0].committed(){break false;}
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }}).await.expect("incumbent A/V stalled before the signed cut")
+                tokio::select! {
+                    signal = operation.wait(fresh_until(cutoff)) => {
+                        assert_eq!(signal.unwrap().value.connection.id().as_str(),candidate);
+                        false
+                    },
+                    _ = async {loop {
+                        {let p=progress[0].lock().unwrap();if p.frames>=frames+2 && p.audio_samples>=samples+960{break;}}
+                        media.changed().await.unwrap();
+                    }} => true,
+                }
             };
             assert!(old_advanced || retirements[0].committed(),"old output only retires at the same committed root");
             let after={let p=progress[0].lock().unwrap();(p.frames,p.audio_samples)};
@@ -1074,23 +1264,22 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 // The decoder sample count can step back across a reset; report it signed, never wrap.
                 "decoded_incumbent_audio_samples":after.1 as i64-samples as i64}));
         }
-        let mut revoked_observer = None;
-        let held_release = if let Some((release, projection)) = &paused_projection {
+        let mut revoked_observer: Option<Box<dyn Fn() -> Value + Send + Sync>> = None;
+        let held_release = if let Some(release) = &paused_projection {
             timeout_at(cutoff, release.entered()).await.expect("actual original physical Core cut reached the signed receiver release boundary");
+            let mut dispatch=(drop_receiver_ack || revoke_pending_ack).then(|| f.server.service
+                .session_publication_receipt_observer_for_test(record.as_str(),MIXED).unwrap());
             let scope = [connect_store::AuthorityScope::conversation(
                 conversation.id().as_str(), connect_store::AuthorityMode::Write,
             ).unwrap()];
             // The original no-loss control also excludes the Conversation Writer.
             // CO-R046 directly excludes the terminal SQLite write in its loss cases.
-            let writer = if drop_first_release || drop_receiver_ack || revoke_pending_ack { None } else { Some(timeout_at(cutoff, async {
-                loop {
-                    match f.server.store.try_acquire_authority(&scope) {
-                        Ok(guard) => break guard,
-                        Err(error) if error.code == "authority-busy" => tokio::time::sleep(Duration::from_millis(2)).await,
-                        Err(error) => panic!("matching Conversation Writer refused after physical cut: {error:?}"),
-                    }
-                }
-            }).await.expect("own the matching real Conversation Writer before the original cutoff")) };
+            let writer = if drop_first_release || drop_receiver_ack || revoke_pending_ack { None } else {
+                let store = f.server.store.clone();
+                let wait = connect_store::AuthorityWait::new(cutoff.saturating_duration_since(Instant::now()));
+                Some(tokio::task::spawn_blocking(move ||store.acquire_authority(&scope,&wait)).await.unwrap()
+                    .expect("own the matching real Conversation Writer before the original cutoff"))
+            };
             let sql = rusqlite::Connection::open(&f.config.database).unwrap();
             sql.busy_timeout(cutoff.saturating_duration_since(Instant::now())).unwrap();
             sql.execute_batch("BEGIN IMMEDIATE").expect("actual SQLite write exclusion after physical cut");
@@ -1140,7 +1329,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     assert!(flowing["frames"].as_u64().unwrap() >= 5);
                     assert!(flowing["audio_samples"].as_u64().unwrap() >= 4800);
                     assert_eq!(flowing["source_hz"],660);
-                    let pending = f.server.service.canonical_publication_receipt_for_test(MIXED).unwrap();
+                    let pending = dispatch.as_ref().unwrap()();
                     assert_eq!(pending["acknowledged"],false);
                     assert!(pending["receipt_id"].is_null() && pending["reply_to"].is_null());
                     assert!(pending["attempts"].as_u64().is_some_and(|attempts| (1..=6).contains(&attempts)));
@@ -1163,7 +1352,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 }
                 if revoke_pending_ack {
                     assert_eq!(publications.for_record(record.as_str()), 1);
-                    let observer = f.server.service.canonical_publication_receipt_observer_for_test(MIXED).unwrap();
+                    let observer = dispatch.take().unwrap();
                     let pending = revoked_receipt::pending(observer.as_ref());
                     revoked_receipt::held(&directory, &rendered, &pending, record.as_str(), &candidate);
                     revoked_observer = Some(observer);
@@ -1177,13 +1366,10 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     assert_ne!(recovery["retry_notice"], recovery["first_notice"]);
                     assert_eq!(recovery["discarded_receipts"], 1);
                     assert_eq!(recovery["publications"], 1, "SDK selected the public output exactly once");
-                    let accepted = timeout_at(cutoff, async {
-                        loop {
-                            let state = f.server.service.canonical_publication_receipt_for_test(MIXED).unwrap();
-                            if state["acknowledged"] == true { break state; }
-                            tokio::time::sleep(Duration::from_millis(5)).await;
-                        }
-                    }).await.expect("server accepted the original signed receiver receipt before SQL was released");
+                    // Firefox sent the follow-up signed status on this same
+                    // WSS after forwarding the retransmission.
+                    let accepted = dispatch.as_ref().unwrap()();
+                    assert_eq!(accepted["acknowledged"],true);
                     assert_eq!(accepted["receipt_id"], recovery["retry_ack"]);
                     assert_eq!(accepted["reply_to"], recovery["retry_notice"]);
                     assert!(accepted["attempts"].as_u64().is_some_and(|attempts| (2..=6).contains(&attempts)));
@@ -1224,37 +1410,27 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 assert!(!retirements[0].committed(),"original durable retirement still unwritten during visible successor A/V");
                 rendered["signed_receiver_video_release"].clone()
             }).catch_unwind().await;
-            let rollback = sql.execute_batch("ROLLBACK");
-            drop(sql);
+            // Install the fault while the original writer is still held.
+            // The fixture and commit owner never race for a second lock.
+            let fault = if fail_terminal_write && witness.is_ok() {
+                Some(postcut_terminal_write::AbortOriginalCompletion::install(sql, record.as_str(), &candidate))
+            } else {
+                sql.execute_batch("ROLLBACK").unwrap();
+                None
+            };
             drop(writer);
             release.release();
-            let witnessed_release = match witness {
-                Ok(release) => release,
-                Err(error) => {
-                    projection.release();
-                    std::panic::resume_unwind(error);
-                }
-            };
-            rollback.unwrap();
+            let witnessed_release = witness.unwrap_or_else(|error| std::panic::resume_unwind(error));
             if withhold_releases {
                 publish_file(&directory,"release-withholding-ended",&json!({"operation_id":MIXED}));
                 let open = read_browser_file(&directory,"release-withholding-ended.ack",runner.as_mut().unwrap(),cutoff).await;
                 assert_eq!(open["operation_id"],MIXED);
             }
-            // The Service can reconcile dormant routes before reaching this
-            // second hook. That reconciliation may legitimately wait on the
-            // two fixture owners just released. Public media did not.
-            let reached_projection = timeout_at(cutoff, projection.entered()).await;
-            let fault = (fail_terminal_write && reached_projection.is_ok()).then(||
-                postcut_terminal_write::AbortOriginalCompletion::install(&f.config.database, record.as_str(), cutoff)
-            );
-            projection.release();
-            reached_projection.expect("same original first Store projection entered after database release");
-            timeout_at(cutoff, projection.left()).await.expect("same original first Store projection was released");
             if let Some(fault) = fault {
-                let fault = fault.expect("scope the real SQLite fault to this original terminal UPDATE");
-                failed_updates.require_original(record.as_str(), cutoff).await;
-                let failed = fault.failed_projection(record.as_str(), &candidate);
+                fault.require_original(&failed_appends, cutoff).await;
+                let parked = operation.status(fresh_until(cutoff)).await.unwrap();
+                assert_eq!(parked.record_id.as_ref(), Some(&record));
+                let failed = fault.failed_projection(record.as_str(), &candidate, parked.state);
                 assert_eq!(publications.for_record(record.as_str()), 1);
                 publish_file(&directory,"public-rendered-before-terminal.ack",&json!({"operation_id":MIXED,
                     "failed_record":record.as_str(),"sqlite_extended_code":rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER}));
@@ -1272,7 +1448,10 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 assert!(media["decoded_audio_samples"].as_u64().unwrap() >= 2880);
                 let old_medium = retirements[0].require_old_read_deadline(cutoff).await;
                 assert!(matches!(old_medium,"audio"|"video"));
-                assert_eq!(fault.failed_projection(record.as_str(), &candidate), failed);
+                let still_pending = operation.status(fresh_until(cutoff)).await.unwrap();
+                assert_eq!(still_pending.record_id.as_ref(), Some(&record));
+                assert_eq!(still_pending.revision, parked.revision);
+                assert_eq!(fault.failed_projection(record.as_str(), &candidate, still_pending.state), failed);
                 assert_eq!(publications.for_record(record.as_str()), 1);
                 publish_file(&directory,"terminal-write-failed",&json!({"operation_id":MIXED,
                     "original":failed,"sqlite_extended_code":rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER,
@@ -1281,6 +1460,10 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                         "certainty":"ReadOnly","successor_already_playing":true,"still_pending_at_observation":true},
                     "unrelated_native_progress":progress_deltas(&before,&clone_progress(&progress[2..]))}));
                 fault.restore();
+                // A read cannot retry a failed write. Replay this exact signed
+                // command to wake only the original pending settlement.
+                let resumed = connections[0].replace_device(move_input, programme::mutation_at(MIXED,cutoff)).await.unwrap();
+                assert_eq!(resumed.reference_json(), operation.reference_json());
                 publish_file(&directory,"terminal-write-media.ack",&json!({"operation_id":MIXED}));
             } else {
                 publish_file(&directory,"public-rendered-before-terminal.ack",&json!({"operation_id":MIXED}));
@@ -1288,6 +1471,23 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             Some(witnessed_release)
         } else { None };
         let completed=operation.wait(fresh_until(cutoff)).await.unwrap();mark("replace_completed");assert_eq!(completed.value.connection.id().as_str(),candidate);assert!(retirements[0].committed());
+        if let Some(expected) = interrupt_overlap {
+            // Both Sessions have made forward progress right up to this
+            // physical switch. Withhold the genuine signed presentation, then
+            // stop the shared publishers before withdrawing their credential.
+            let held=read_browser_file(&directory,"drain-held",runner.as_mut().unwrap(),cutoff).await;
+            assert_eq!(held["target"],candidate);
+            assert_eq!(held["record_id"],record.as_str());
+            assert_eq!(held["source"],connections[0].id().as_str());
+            assert_eq!(held["publication_id"],held["presented"]["publication_id"]);
+            assert_eq!(held["presented"]["target_generation"],generation);
+            assert_eq!(held["presented"]["target_connection_id"],candidate);
+            assert_eq!(held["presented"]["presented_track_ids"].as_array().unwrap().len(),1);
+            assert_eq!(publications.for_record(record.as_str()),1);
+            assert!(drains.ends().is_empty(),"a drain must still be active at the interruption");
+            interrupt=Some((expected,held,cutoff));
+            return;
+        }
         if engine == "firefox" {
             assert_eq!(connections[0].refresh(fresh_until(cutoff)).await.unwrap().state,"retired");
             let stale = connections[0].stream_by_id("representative-video-3".parse().unwrap()).request_keyframe(fresh_until(cutoff)).await;
@@ -1313,12 +1513,20 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         assert!(rendered["changing_video_frames"].as_u64().unwrap()>=3,"actual original Native source texture must change on adopted B");
         assert_eq!(rendered["audio_identity_hz"],330+3*110);
         assert_eq!(rendered["video_identity_luma"],marker(3));
-        timeout_at(cutoff,async {loop {let advanced={let p=progress[1].lock().unwrap();p.frames>=retained_at_commit.0+3&&p.audio_samples>=retained_at_commit.1+2880};if advanced{break;}tokio::task::yield_now().await;}}).await.expect("same retained Native decoder receives actual newly published RTC camera/audio");
+        timeout_at(cutoff,async {loop {let advanced={let p=progress[1].lock().unwrap();p.frames>=retained_at_commit.0+3&&p.audio_samples>=retained_at_commit.1+2880};if advanced{break;}media.changed().await.unwrap();}}).await.expect("same retained Native decoder receives actual newly published RTC camera/audio");
         assert_eq!(clients[0].conversation_by_id(conversation.id().clone()).refresh(fresh_until(cutoff)).await.unwrap().id,conversation.id().clone());
         let auth=f.server.store.authenticate(&configs[0].credential).unwrap().credential_id;
-        let actual=f.server.store.execute_operation_action(&auth,OperationAction::Get{operation_id:MIXED.into()}).unwrap();assert_eq!(actual.state,OperationState::Completed);
-        assert_eq!(actual.record_id,record.as_str());let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let activated:String=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='activated'",[record.as_str()],|r|r.get(0)).unwrap();
+        let actual=f.server.service.replace_operation_for_test(&auth, OperationAction::Get{operation_id:MIXED.into()}).await.unwrap().unwrap();
+        assert_eq!(actual.state,OperationState::Completed);
+        assert_eq!(actual.record_id,record.as_str());
+        let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let receipt=movement::finished(&db, connections[0].id().as_str(),
+            retirements[0].original.lock().unwrap().as_ref().unwrap()).unwrap();
+        let activated=&receipt["webrtc_public_video_phase"];
+        assert_eq!(actual.result.as_ref().unwrap()["webrtc_public_video_phase"],*activated);
+        for field in ["source_cut_id","binding","public_readiness"] {
+            assert_eq!(activated[field],phase[field],"same pre-Ready and activated {field}");
+        }
         if receiver_overlap {
             const PROFILES: [&str; 2] = ["connect/publication-receipt/1", "connect/receiver-overlap/2"];
             let wire = &rendered["receiver_overlap"];
@@ -1334,13 +1542,8 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             assert_eq!(takeover["payload"]["presented_track_ids"].as_array().unwrap().len(), 1);
             assert!(takeover["at"].as_f64().unwrap() >= published[0]["at"].as_f64().unwrap(),
                 "takeover follows the actual publication");
-            let ends = timeout_at(cutoff, async { loop {
-                let ends = drains.ends();
-                if !ends.is_empty() { break ends; }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }}).await.expect("Core reported the old receive-only drain end");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let ends = drains.ends();
+            timeout_at(cutoff,drains.ended()).await.expect("Core reported the old receive-only drain end");
+            let ends=drains.ends();
             assert_eq!(ends.len(), 1, "one drain per original publication: {ends:?}");
             let end = &ends[0];
             let held = end["held_ms"].as_u64().unwrap();
@@ -1358,26 +1561,24 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 "takeover":takeover,"publications":published,"core_publications":1}));
         }
         if fail_terminal_write {
-            let reconciled = postcut_terminal_write::projection(&db, record.as_str(), &candidate);
+            assert_eq!(completed.snapshot.record_id.as_ref(), Some(&record));
+            let reconciled = postcut_terminal_write::projection(&db, record.as_str(), &candidate, completed.snapshot.state);
             assert_eq!(reconciled["state"],"completed");
             assert_eq!(reconciled["activated"],1);
             let failed: Value = serde_json::from_slice(&std::fs::read(directory.join("terminal-write-failed.json")).unwrap()).unwrap();
-            assert_eq!(reconciled["effect_id"], failed["original"]["effect_id"]);
+            assert_eq!(reconciled["confirmed"],1);
+            for field in ["original_seq","attempt_seq","effect_id","record_id","target"] {
+                assert_eq!(reconciled[field], failed["original"][field], "same original {field}");
+            }
+            assert_eq!(reconciled["journal_revision"], failed["original"]["journal_revision"].as_u64().unwrap()+1);
             assert_eq!(publications.for_record(record.as_str()),1);
             publish_file(&directory,"terminal-write-reconciled",&json!({"operation_id":MIXED,"original":reconciled,
                 "core_publications":1,"signed_wait_target":completed.value.connection.id().as_str()}));
         }
         if drop_first_release || drop_receiver_ack || revoke_pending_ack {
-            let counts: (i64,i64,i64,i64) = db.query_row(
-                "SELECT count(*),sum(e.attempt),sum(e.state='confirmed'),(SELECT count(*) FROM native_replacement_public_video_phases v
-                    WHERE v.operation_record_id=?1 AND v.phase='activated')
-                 FROM operation_effects e WHERE e.operation_record_id=?1 AND e.provider='native-replacement-commit'",
-                [record.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-            assert_eq!(counts, (1,1,1,1), "one original commit effect, one attempt, one confirmation and one Activated phase");
+            let counts = movement::cut(&db,record.as_str(),&candidate,true);
+            let effect = publications.attempt(record.as_str());
             if let Some(observer) = revoked_observer.as_ref() {
-                let effect: String = db.query_row(
-                    "SELECT id FROM operation_effects WHERE operation_record_id=?1 AND provider='native-replacement-commit'",
-                    [record.as_str()], |row| row.get(0)).unwrap();
                 assert_eq!(revoked_receipt::pending(observer.as_ref())["notice"]["effect_id"], effect);
                 assert_eq!(publications.for_record(record.as_str()), 1);
             }
@@ -1386,17 +1587,14 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 assert_eq!(core_publications, 1, "count directly at the Core successful publication result");
                 let accepted = std::fs::read(directory.join("accepted-receiver-ack.json")).unwrap();
                 let accepted: Value = serde_json::from_slice(&accepted).unwrap();
-                let effect: String = db.query_row(
-                    "SELECT id FROM operation_effects WHERE operation_record_id=?1 AND provider='native-replacement-commit'",
-                    [record.as_str()], |row| row.get(0)).unwrap();
                 assert_eq!(accepted["server"]["notice"]["effect_id"],effect,"same durable original commit effect");
                 publish_file(&directory,"receiver-ack-original-commit",&json!({"operation_id":MIXED,"record_id":record.as_str(),
-                    "target":candidate,"core_publications":core_publications,"commit_effects":counts.0,
-                    "attempts":counts.1,"confirmed":counts.2,"activated":counts.3}));
+                    "target":candidate,"core_publications":core_publications,"commit_effects":counts["attempts"],"journal_effect":counts["effect"],
+                    "attempts":counts["attempts"],"confirmed":counts["confirmed"],"activated":counts["activated"]}));
             }
         }
         drop(db);
-        let mut stored_phase:Value=serde_json::from_str(&activated).unwrap();
+        let mut stored_phase=activated.clone();
         // The transaction stores the release under the phase. OperationUpdated
         // exposes those same complete objects as adjacent signed properties.
         let stored_release=stored_phase.as_object_mut().unwrap().remove("receiver_video_release")
@@ -1436,8 +1634,11 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             Some(started)
         } else { None };
         let revocation_committed_ms = revocation_started_ms.map(|_|wall_millis());
+        let loss = if lose_target {
+            Some(target_loss::Departure::arm(&conversation, &completed.value.connection, &connections[0], generation, cutoff).await)
+        } else { None };
         publish_file(&directory,"public-rendered.ack",&json!({"operation_id":MIXED,"revocation_started_ms":revocation_started_ms,"revocation_committed_ms":revocation_committed_ms}));
-        if lose_target {
+        if let Some(loss) = loss {
             // CO-R047 after the cut: the published target disappears without
             // connection.end. The original stays published once; the retired
             // source is never restored; the retained and unrelated peers continue.
@@ -1445,31 +1646,40 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             let lost = read_browser_file(&directory, "target-lost", runner.as_mut().unwrap(), after).await;
             assert_eq!(lost["target"], candidate);
             assert_eq!(lost["rtc_state"], "closed");
+            assert_eq!(lost["operation_id"], MIXED);
+            assert_eq!(lost["record_id"], record.as_str());
+            assert!(lost["sockets"].as_u64().is_some_and(|n| n > 0));
+            assert!(lost["socket_states"].as_array().unwrap().iter().all(|s| s == 2 || s == 3));
             let lost_at = Instant::now();
-            let state = |id: &str| -> String {
-                rusqlite::Connection::open_with_flags(&f.config.database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
-                    .query_row("SELECT state FROM connections WHERE id=?1", [id], |r| r.get(0)).unwrap()
-            };
-            let (target_state, observed_ms) = timeout_at(after, async { loop {
-                let current = state(&candidate);
-                // `ready` precedes the activation projection, which may land
-                // after the browser has already closed the target.
-                if current != "active" && current != "ready" { break (current, lost_at.elapsed().as_millis() as u64); }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }}).await.expect("the server observed the lost published target");
-            assert!(["interrupted", "failed", "retired", "unknown"].contains(&target_state.as_str()), "lost target state {target_state}");
-            let source_state = state(connections[0].id().as_str());
+            let departure = loss.disconnected(after).await;
+            let target = target_loss::read(&f, &completed.value.connection, after).await;
+            assert_eq!(target.id.as_str(), candidate);
+            assert_eq!(target.generation, generation);
+            assert_eq!(target.replaces.as_ref(), Some(connections[0].id()));
+            let target_state = target.state;
+            let observed_ms = lost_at.elapsed().as_millis() as u64;
+            assert_eq!(target_state, "retired", "the lost device has no surviving route");
+            let source_state = target_loss::read(&f, &connections[0], after).await.state;
             assert_eq!(source_state, "retired", "a lost successor never restores the retired source");
-            let retained_state = state(connections[1].id().as_str());
+            let retained_state = target_loss::read(&f, &connections[1], after).await.state;
+            assert_eq!(retained_state, "ready", "the other participant remains attached");
             assert_eq!(publications.for_record(record.as_str()), 1, "no second switch after the loss");
             await_pooled_advancement(&progress[2..], after).await;
             assert_eq!(pooled_bindings(&connections[2..], sessions[1].id(), after).await, pooled_original);
-            let auth = f.server.store.authenticate(&configs[0].credential).unwrap().credential_id;
-            let settled = f.server.store.execute_operation_action(&auth, OperationAction::Get{operation_id: MIXED.into()}).unwrap();
+            let settled = operation.status(fresh_until(after)).await.unwrap();
             assert_eq!(settled.state, OperationState::Completed, "the published original stays Completed");
+            assert_eq!(settled.record_id.as_ref(), Some(&record));
+            assert_eq!(settled.revision, completed.snapshot.revision);
+            let db = rusqlite::Connection::open_with_flags(&f.config.database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let historical = movement::finished(&db, connections[0].id().as_str(),
+                retirements[0].original.lock().unwrap().as_ref().unwrap()).unwrap();
+            assert_eq!(historical, receipt, "the same terminal movement survives the target's loss");
+            let cut = movement::cut(&db, record.as_str(), &candidate, true);
+            assert_eq!(publications.for_record(record.as_str()), 1);
             publish_file(&directory, "target-lost.ack", &json!({"operation_id":MIXED,"record_id":record.as_str(),"target":candidate,
                 "target_state":target_state,"observed_after_ms":observed_ms,"source_state":source_state,"retained_state":retained_state,
-                "core_publications":1,"operation_state":settled.state.as_str(),"browser":lost}));
+                "core_publications":1,"operation_state":settled.state.as_str(),"browser":lost,
+                "departure_event":departure,"journal_cut":cut}));
         }
         if hold_first_completion {
             let revoked = read_browser_file(&directory,"exact-revocation",runner.as_mut().unwrap(),cutoff).await;
@@ -1511,6 +1721,50 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
     // Every original owner is attempted/joined before any final oracle escapes.
     stop.cancel();
     let mut cleanup = Vec::new();
+    let mut original_server = Some(f.server);
+    let mut early_shutdown = None;
+    if let Some((expected, held, cutoff)) = &interrupt {
+        // The source credential is shared with the pooled control, and server
+        // shutdown affects every Session. Neither is an ordinary Session End.
+        if *expected == "Shutdown" {
+            let server = original_server.take().unwrap();
+            early_shutdown = Some(tokio::spawn(server.shutdown()));
+        } else {
+            let store = original_server.as_ref().unwrap().store.clone();
+            let key = configs[0].credential.clone();
+            let admin = f.admin.clone();
+            let revoked = tokio::task::spawn_blocking(move || {
+                let administrator = store.authenticate(&admin)?;
+                let actor = store.authenticate(&key)?;
+                store.revoke(&administrator, &actor.credential_id)?;
+                Ok::<_, connect_protocol::Error>(store.authenticate(&key).unwrap_err().code)
+            })
+            .await;
+            if !matches!(&revoked, Ok(Ok(code)) if code == "unauthorized") {
+                cleanup.push(format!("old credential withdrawal: {revoked:?}"));
+            }
+        }
+        if timeout_at(*cutoff, drains.ended()).await.is_err() {
+            cleanup.push("Core drain did not end before the original cutoff".into());
+        }
+        let ends = drains.ends();
+        if !matches!(ends.as_slice(), [end] if end["end"] == *expected &&
+            end["limit_ms"] == 500 && end["held_ms"].as_u64().is_some_and(|elapsed| elapsed < 500))
+        {
+            cleanup.push(format!("expected one {expected} before expiry: {ends:?}"));
+        }
+        publish_file(
+            &directory,
+            "receiver-overlap-drain",
+            &json!({"operation_id":MIXED,"interruption":expected,
+            "withheld_takeover":true,"proof":held,"core_drain":ends.first(),"core_publications":publications.total()}),
+        );
+        publish_file(
+            &directory,
+            "drain-held.ack",
+            &json!({"operation_id":MIXED,"interruption":expected}),
+        );
+    }
     for mut owner in works {
         let result = timeout_at(Instant::now() + Duration::from_secs(5), &mut owner).await;
         match result {
@@ -1533,7 +1787,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             cleanup.push(format!("returned original native device: {error:?}"));
         }
     }
-    for (index, session) in sessions.iter().enumerate() {
+    for (index, session) in sessions.iter().enumerate().filter(|_| interrupt.is_none()) {
         let ended = AssertUnwindSafe(async {
             let snapshot = session.refresh(options()).await?;
             session
@@ -1579,15 +1833,40 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         }
     }
     if let Some(pilot) = &pilot {
-        eprintln!("connect-replace-baseline {}", serde_json::to_string(&pilot.report()).unwrap());
+        eprintln!(
+            "connect-replace-baseline {}",
+            serde_json::to_string(&pilot.report()).unwrap()
+        );
     }
-    let joined = f.server.shutdown().await;
+    let joined = if let Some(shutdown) = early_shutdown {
+        shutdown.await.expect("join original publisher shutdown")
+    } else {
+        original_server.take().unwrap().shutdown().await
+    };
     if count_original_switch && work.is_ok() && cleanup.is_empty() && joined.is_ok() {
+        if receiver_overlap {
+            assert_eq!(
+                drains.ends().len(),
+                1,
+                "one physical drain through shutdown"
+            );
+        }
         let after_shutdown = publications.total();
-        let count_file = if drop_receiver_ack { "receiver-ack-final-switch-count" } else { "original-final-switch-count" };
-        publish_file(&directory,count_file,&json!({"operation_id":MIXED,
-            "core_publications_after_shutdown":after_shutdown,"browser_and_server_joined":true}));
-        assert_eq!(after_shutdown, 1, "no second switch during cleanup or under another operation");
+        let count_file = if drop_receiver_ack {
+            "receiver-ack-final-switch-count"
+        } else {
+            "original-final-switch-count"
+        };
+        publish_file(
+            &directory,
+            count_file,
+            &json!({"operation_id":MIXED,
+            "core_publications_after_shutdown":after_shutdown,"browser_and_server_joined":true}),
+        );
+        assert_eq!(
+            after_shutdown, 1,
+            "no second switch during cleanup or under another operation"
+        );
     }
     let artifact_result = retained_artifacts.save("after-original-cleanup-attempts");
     if joined.is_err() {

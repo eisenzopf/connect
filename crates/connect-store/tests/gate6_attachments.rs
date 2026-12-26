@@ -17,7 +17,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let mut ids = vec![];
         let mut keys = vec![];
         for alias in ["alice", "bob", "carol", "dave"] {
@@ -280,7 +281,7 @@ fn all_upload_receipt_replay_and_finalization_do_not_add_late_members() {
     );
     let backup = f._dir.path().join("backup.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(restored.execute(&f.keys[0], &op).unwrap(), first);
     assert_eq!(
         restored
@@ -622,7 +623,7 @@ fn stale_links_fail_after_expiry_restart_backup_and_credential_rotation() {
             .code,
         "forbidden"
     );
-    let restarted = Store::open(f.store.path(), Limits::default()).unwrap();
+    let restarted = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     assert_eq!(
         restarted
             .execute(&f.keys[1], &f.via(&artifact.id, &link.path))
@@ -632,7 +633,7 @@ fn stale_links_fail_after_expiry_restart_backup_and_credential_rotation() {
     );
     let backup = f._dir.path().join("links-backup.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(
         restored
             .execute(&f.keys[1], &f.via(&artifact.id, &link.path))

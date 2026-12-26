@@ -21,7 +21,7 @@ pub(super) async fn exercise(
     )
     .unwrap();
     let (phone, kind, generation) = match call {
-        RetainedCall::Initial => (db.query_row("SELECT o.connection_id FROM operations o JOIN initial_telephone_operations n ON n.operation_record_id=o.record_id",[],|r|r.get::<_,String>(0)).unwrap(),"initial-sip",1),
+        RetainedCall::Initial => (live_row(f, "SELECT o.connection_id FROM issued_initial_telephone_answers a JOIN private_execution_operations o ON o.record_id=a.operation_record_id", [], |r| r.get::<_, String>(0)),"initial-sip",1),
         RetainedCall::Established(moved) => {
             let id=moved.result.as_ref().unwrap()["connection_id"].as_str().unwrap();
             assert_ne!(Some(id),moved.connection_id.as_deref());
@@ -43,13 +43,12 @@ pub(super) async fn exercise(
     } else {
         Value::Null
     };
-    let (identity, participant): (String, String) = db
-        .query_row(
-            "SELECT identity_id,participant_id FROM connections WHERE id=?1",
-            [&phone],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
+    let (identity, participant): (String, String) = live_row(
+        f,
+        "SELECT identity_id,participant_id FROM current_native_connections WHERE id=?1",
+        [&phone],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    );
     let key = f
         .server
         .store
@@ -68,6 +67,7 @@ pub(super) async fn exercise(
         .unwrap()
         .unwrap();
     let baseline_status = settled(
+        f,
         &mut source_status,
         baseline.scope(WireScope::Operation).unwrap(),
         cid,
@@ -118,13 +118,12 @@ pub(super) async fn exercise(
     for p in &mut peers {
         p.client.start_signaling_reader().unwrap();
     }
-    let selected: String = db
-        .query_row(
-            "SELECT selection_json FROM native_consultation_attempts WHERE operation_record_id=?1",
-            [&record],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let selected: String = live_row(
+        f,
+        "SELECT selection_json FROM issued_native_consultations WHERE operation_record_id=?1",
+        [&record],
+        |r| r.get(0),
+    );
     let selected: Value = serde_json::from_str(&selected).unwrap();
     let selected_phone = selected["private"]
         .as_array()
@@ -178,6 +177,7 @@ pub(super) async fn exercise(
         assert_eq!(frame.original()["payload"]["source"], source);
         assert_eq!(frame.original()["payload"]["digits"], "5");
         let status = settled(
+            f,
             &mut source_status,
             frame.scope(WireScope::Operation).unwrap(),
             cid,
@@ -202,22 +202,21 @@ pub(super) async fn exercise(
         authority::exercise(f, peer, &mut peers, cid, selected_phone, &mut source_status).await;
     let info_before = peer.info.lock().unwrap().len();
     let candidate_id = peers[1].id.clone();
-    peers[1]
-        .client
-        .send_native_dtmf(
-            CommandScope {
-                conversation_id: Some(cid.into()),
-                session_id: Some("native-session".into()),
-                connection_id: Some(candidate_id.clone()),
-                operation_id: Some("private-consultant-to-sip-primary".into()),
-                ..Default::default()
-            },
-            "9",
-            100,
-            "info",
-        )
-        .await
-        .unwrap();
+    super::tone(
+        &mut peers[1].client,
+        CommandScope {
+            conversation_id: Some(cid.into()),
+            session_id: Some("native-session".into()),
+            connection_id: Some(candidate_id.clone()),
+            operation_id: Some("private-consultant-to-sip-primary".into()),
+            ..Default::default()
+        },
+        "9",
+        100,
+        "info",
+    )
+    .await
+    .unwrap();
     let until = tokio::time::Instant::now() + Duration::from_secs(4);
     loop {
         if peer.info.lock().unwrap().len() == info_before + 1 {
@@ -240,8 +239,13 @@ pub(super) async fn exercise(
     let mut native_cfg = canonical_http_config(f);
     native_cfg.credential = peers[1].config.as_ref().unwrap().credential.clone();
     let mut native_http = CanonicalHttpClient::open(native_cfg).await.unwrap();
-    let private_native_status =
-        settled(&mut native_http, "private-consultant-to-sip-primary", cid).await;
+    let private_native_status = settled(
+        f,
+        &mut native_http,
+        "private-consultant-to-sip-primary",
+        cid,
+    )
+    .await;
     assert_eq!(private_native_status["state"], "completed");
     assert_eq!(
         private_native_status["result"]["recipients"]
@@ -321,6 +325,7 @@ pub(super) async fn exercise(
         .iter()
         .all(|p| p["operation_id"] != restored.original()["operation_id"]));
     let restored_status = settled(
+        f,
         &mut source_status,
         restored.scope(WireScope::Operation).unwrap(),
         cid,
@@ -329,7 +334,10 @@ pub(super) async fn exercise(
     assert_eq!(restored_status["state"], "completed");
     for (frame, status) in private_frames.iter().zip(&private_statuses) {
         let operation = frame["operation_id"].as_str().unwrap();
-        assert_eq!(&settled(&mut source_status, operation, cid).await, status);
+        assert_eq!(
+            &settled(f, &mut source_status, operation, cid).await,
+            status
+        );
     }
     let source_operation_count: u64 = db
         .query_row(

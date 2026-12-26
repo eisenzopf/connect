@@ -482,23 +482,28 @@
     {
       "prior": "crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs#candidate_cleanup_still_records_an_actual_participant_departure",
       "owners": [
-        "crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs#candidate_cleanup_still_records_an_actual_participant_departure",
+        "crates/connect-server/tests/behaviour/replacement_stop.rs#candidate_cleanup_still_records_an_actual_participant_departure",
         "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#a_candidate_switch_during_departure_rolls_back_the_stale_appearance_and_preserves_the_successor",
-        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#participant_departure_keeps_owner_correlation_and_original_removed_recipient_epoch"
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#participant_departure_keeps_owner_correlation_and_original_removed_recipient_epoch",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#last_route_cleanup_keeps_both_appearances_and_the_receipt_until_departure_commits",
+        "crates/connect-store/src/connection_control/tests/replacement_sources/owner_cleanup.rs#a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter"
       ]
     },
     {
       "prior": "crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs#allocation_only_stop_rolls_back_before_a_required_departure_writer",
       "owners": [
-        "crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs#allocation_only_stop_rolls_back_before_a_required_departure_writer",
-        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#a_candidate_switch_during_departure_rolls_back_the_stale_appearance_and_preserves_the_successor"
+        "crates/connect-server/tests/behaviour/replacement_stop.rs#allocation_only_stop_rolls_back_before_a_required_departure_writer",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#a_candidate_switch_during_departure_rolls_back_the_stale_appearance_and_preserves_the_successor",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#last_route_cleanup_keeps_both_appearances_and_the_receipt_until_departure_commits",
+        "crates/connect-store/src/connection_control/tests/replacement_sources/owner_cleanup.rs#a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter"
       ]
     },
     {
       "prior": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs#staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut",
       "owners": [
-        "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs#staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut",
-        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs#exact_successor_preserves_the_appearance_before_the_end_wait_is_polled"
+        "crates/connect-server/tests/behaviour/telephone.rs#staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs#exact_successor_preserves_the_appearance_before_the_end_wait_is_polled",
+        "crates/connect-service/src/session_runtime/replace/tests/telephone_handoff.rs#staged_sip_programme_stays_dormant_and_only_switches_current_retained_directions"
       ]
     },
     {

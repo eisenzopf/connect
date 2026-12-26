@@ -14,6 +14,8 @@ pub(super) mod private_primary;
 pub(super) mod restart;
 #[path = "received/retained.rs"]
 pub(super) mod retained;
+#[path = "received/waiting.rs"]
+pub(super) mod waiting;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_sip_received_info_and_rfc4733_keep_actual_provenance_and_sealed_audience(
 ) {
@@ -392,7 +394,7 @@ pub(super) async fn rejected_timing(
         }
     }
 }
-async fn send_info(peer: &PeerSip) -> (String, std::net::SocketAddr) {
+pub(super) async fn send_info(peer: &PeerSip) -> (String, std::net::SocketAddr) {
     let dialog = peer.dialog.lock().unwrap().clone().unwrap();
     let index = peer
         .info_sequence

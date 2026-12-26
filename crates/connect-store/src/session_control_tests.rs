@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used)]
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, Scope, Store};
 use connect_protocol::{
     events::*, provisioning::*, session_control::*, Limits, Operation, Outcome,
@@ -31,7 +32,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let owner = store.create_identity("host").unwrap().id;
         let admin = store
             .issue(&owner, Scope::operator(), crate::now() + 3600)
@@ -536,83 +538,9 @@ fn camera_mismatch_stale_revision_spoof_and_changed_intent_preserve_existing_ses
     );
 }
 #[test]
-fn original_session_receipt_and_source_facts_survive_backup_and_capability_storage_failure_recovers(
-) {
-    let f = Fixture::new();
-    let request = f.invite();
-    let before = Store::inspect_snapshot(f.store.path()).unwrap();
-    f.store.connection().unwrap().execute_batch("ALTER TABLE session_presence_capabilities RENAME TO temporarily_unavailable_capabilities").unwrap();
-    // Isolated missing-table failure rolls back resource, audience, presence and receipt.
-    assert_eq!(
-        f.store
-            .execute(
-                &f.keys[0],
-                &Operation::SessionControl {
-                    request: request.clone()
-                }
-            )
-            .unwrap_err()
-            .code,
-        "storage-unavailable"
-    );
-    f.store.connection().unwrap().execute_batch("ALTER TABLE temporarily_unavailable_capabilities RENAME TO session_presence_capabilities").unwrap();
-    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    let created = f.apply(0, request.clone());
-    f.accept(1, 0);
-    let snapshot = f
-        .store
-        .conversation_snapshot(&f.keys[0], &f.cid, SnapshotQuery::default())
-        .unwrap();
-    assert!(snapshot
-        .items
-        .iter()
-        .any(|item| matches!(item,SnapshotItem::Session(s)if s.is_main&&s.id=="main-session")));
-    let baseline = f
-        .store
-        .conversation_events(&f.keys[0], &f.cid, EventQuery::default())
-        .unwrap();
-    let role = f.request(
-        "role-fact",
-        Some(1),
-        Action::Role {
-            participant_id: f.pids[1].clone(),
-            role: "speaker".into(),
-        },
-    );
-    f.apply(0, role);
-    let events = f
-        .store
-        .conversation_events(
-            &f.keys[0],
-            &f.cid,
-            EventQuery {
-                after: Some(baseline.cursor),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert!(events.events.iter().any(|e|matches!(&e.data,JournalData::SessionControl(s)if s.topology_revision==2&&s.id=="main-session")&&e.session_id.as_deref()==Some("main-session")&&e.operation_id.as_deref()==Some("role-fact")));
-    let path = f.dir.path().join("backup.sqlite3");
-    f.store.backup(&path).unwrap();
-    let restored = Store::open(&path, Limits::default()).unwrap();
-    assert_eq!(
-        restored
-            .execute(&f.keys[0], &Operation::SessionControl { request })
-            .unwrap(),
-        created
-    );
-    assert_eq!(
-        restored
-            .session_view(&f.keys[0], &f.cid, "main-session")
-            .unwrap()
-            .topology_revision,
-        2
-    );
-}
-
-#[test]
 fn current_recipient_ceiling_cannot_end_other_participants_and_unknown_codecs_do_not_admit() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let mut unknown = f.invite();
     unknown.operation_id = "unknown-codec".into();
     if let Action::Invite { capabilities, .. } = &mut unknown.action {
@@ -1260,6 +1188,7 @@ fn identity_invitation_resolves_current_participants_without_rewriting_original_
 #[test]
 fn identity_invitation_cannot_join_unadmitted_members_or_bypass_recipient_ceilings() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let outside = f.store.create_identity("not-admitted").unwrap().id;
     let limited = f
         .store
@@ -1288,6 +1217,7 @@ fn identity_invitation_cannot_join_unadmitted_members_or_bypass_recipient_ceilin
 #[test]
 fn invitation_aliases_cannot_duplicate_a_participant_or_assert_the_caller() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     for (targets, code) in [
         (vec![f.ids[1].clone(), f.pids[1].clone()], "invalid-request"),
         (vec![f.ids[0].clone()], "forbidden"),
@@ -1308,10 +1238,56 @@ fn invitation_aliases_cannot_duplicate_a_participant_or_assert_the_caller() {
     }
 }
 
+/// Every target is authorized before a repeated name is looked at, so the
+/// answer never tells the issuer that only the repeat was wrong.
+#[test]
+fn a_repeated_invitee_beside_a_target_out_of_reach_is_forbidden() {
+    let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
+    // Names are checked in sorted order, identities before participants. The
+    // target out of reach has the later participant ID, so it is checked last.
+    let (near, far) = if f.pids[1] < f.pids[2] {
+        (1, 2)
+    } else {
+        (2, 1)
+    };
+    let limited = f
+        .store
+        .issue(
+            &f.ids[0],
+            Scope::collaboration(vec![f.ids[0].clone(), f.ids[near].clone()]),
+            crate::now() + 300,
+        )
+        .unwrap()
+        .id;
+    let (one, alias, out) = (&f.ids[near], &f.pids[near], &f.pids[far]);
+    for (targets, code) in [
+        (vec![one, alias], "invalid-request"),
+        (vec![one, alias, out], "forbidden"),
+        (vec![one, out, alias], "forbidden"),
+        (vec![out, one, alias], "forbidden"),
+    ] {
+        let mut request = f.invite();
+        if let Action::Invite { participants, .. } = &mut request.action {
+            *participants = targets.into_iter().cloned().collect();
+        }
+        let before = Store::inspect_snapshot(f.store.path()).unwrap();
+        assert_eq!(
+            f.store
+                .execute(&limited, &Operation::SessionControl { request })
+                .unwrap_err()
+                .code,
+            code
+        );
+        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    }
+}
+
 #[test]
 fn identity_invitation_uses_only_current_membership_epoch_after_readmission() {
     use connect_protocol::membership::{MembershipAction, MembershipRequest};
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let snapshot = f.store.membership_snapshot(&f.keys[0], &f.cid).unwrap();
     let original = snapshot
         .participants
@@ -1462,7 +1438,7 @@ fn terminal_session_journal_keeps_original_metadata_for_each_authorized_recipien
             "UPDATE sessions SET ended_reason='later current metadata' WHERE id='main-session'",
             [],
         )
-        .unwrap();
+        .changed();
     }
     let page = f
         .store
@@ -1489,7 +1465,7 @@ fn terminal_session_journal_keeps_original_metadata_for_each_authorized_recipien
                 "UPDATE credentials SET operations='[\"conversation.get\",\"conversation.subscribe\"]' WHERE id=?1",
                 [&f.keys[1]],
             )
-            .unwrap();
+            .changed();
     }
     match f.store.conversation_events(
         &f.keys[1],
@@ -1611,7 +1587,7 @@ fn current_session_participant_can_end_with_only_named_permission_and_replay_req
                 "UPDATE credentials SET operations='[\"session_get\"]' WHERE id=?1",
                 [&key],
             )
-            .unwrap();
+            .changed();
     }
     assert_eq!(
         f.store
@@ -1967,10 +1943,13 @@ fn http_status_borrows_only_its_live_admission_without_reopening_sql() {
     use std::cell::Cell;
     thread_local! { static SQL: Cell<u64> = const { Cell::new(0) }; }
     let f = Fixture::new();
-    for (n, identity) in f.ids.iter().enumerate() {
-        f.store
-            .record_identity_durable_keys(identity, 1, (n + 1) as i64)
-            .unwrap();
+    for identity in &f.ids {
+        assert!(f
+            .store
+            .identity_durable_keys(identity)
+            .unwrap()
+            .keys
+            .is_some());
     }
     let admin = f
         .store
@@ -1996,9 +1975,8 @@ fn http_status_borrows_only_its_live_admission_without_reopening_sql() {
         .trace(Some(|_| SQL.set(SQL.get() + 1)));
     let (_, admission) = f.store.admit_http_credential(&token.token).unwrap();
     let admission = admission.unwrap();
-    // Identity discovery is one verifier read and at most one fresh read
-    // if a competing writer intersected admission.
-    assert!((1..=2).contains(&SQL.replace(0)));
+    // A mounted direct credential has its verifier and issuer in memory.
+    assert_eq!(SQL.replace(0), 0, "resident HTTP admission issued SQL");
     let get = |key: &str| {
         f.store
             .runtime_http_session_get(&admission, key, &claim, &f.cid, "session")

@@ -88,14 +88,15 @@ pub(super) struct Fixture {
     pub(super) request: Admission,
     pub(super) db: Arc<durable::Durable>,
     pub(super) rt: tokio::runtime::Runtime,
-    pub(super) dir: tempfile::TempDir,
+    pub(super) installation: Arc<connect_store::InstallationOwnership>,
+    pub(super) _dir: tempfile::TempDir,
 }
 
 impl Fixture {
     pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("offers.sqlite");
-        let world = TestStore::create(&path);
+        let (world, installation) = TestStore::create_for_restart(&path);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -108,7 +109,8 @@ impl Fixture {
             request,
             db,
             rt,
-            dir,
+            installation,
+            _dir: dir,
         }
     }
     pub(super) fn open(&self, name: &str) -> Open {
@@ -207,4 +209,27 @@ fn only_the_issued_connection_and_negotiated_streams_can_complete_the_offer() {
     active.publish(confirmed).unwrap();
     assert!(check(&ready, &good).is_err());
     assert_eq!(f.world.operation_events(&cursor).len(), 2);
+}
+
+#[test]
+fn isolated_readiness_binds_the_exact_consultation_or_handoff_not_just_the_slot() {
+    let fixture = Fixture::new();
+    let open = fixture.open("isolated-ready");
+    let mut admitted = fixture.request.clone();
+    let mut ready = observation(&open);
+    admitted.ready.as_mut().unwrap().private_consultation = Some("consult-a".into());
+    assert!(!admitted.matches_ready(&ready));
+    ready.private_consultation = Some("consult-b".into());
+    assert!(!admitted.matches_ready(&ready));
+    ready.private_consultation = Some("consult-a".into());
+    assert!(admitted.matches_ready(&ready));
+    ready.handoff_preparation = true;
+    assert!(!admitted.matches_ready(&ready));
+    admitted.ready.as_mut().unwrap().private_consultation = None;
+    admitted.ready.as_mut().unwrap().handoff_preparation = true;
+    assert!(!admitted.matches_ready(&ready));
+    ready.private_consultation = None;
+    assert!(admitted.matches_ready(&ready));
+    ready.handoff_preparation = false;
+    assert!(!admitted.matches_ready(&ready));
 }

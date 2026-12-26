@@ -3,7 +3,7 @@
 use super::*;
 use connect_protocol::transitions::{OperationAction, OperationRecord};
 
-fn pending() -> (
+pub(super) fn pending() -> (
     Fixture,
     Arc<crate::NativeMediaOrigin>,
     crate::NativeStreamLease,
@@ -11,19 +11,6 @@ fn pending() -> (
 ) {
     let (f, mut request, _, origin) =
         parent_permissions_origin_filtered_media(true, true, false, true, true, &[], &[], true);
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        crate::native_stream_projection::complete(
-            &c,
-            origin.connection_id(),
-            1,
-            1,
-            1,
-            Some(&[binding(false), binding(true)]),
-        )
-        .unwrap();
-    }
     let PeerCommand::NativeStream(wire) = &mut request.command else {
         panic!()
     };
@@ -44,7 +31,7 @@ fn pending() -> (
     (f, origin, lease, proof)
 }
 
-fn gate(data: bool) -> Vec<GateStream> {
+pub(super) fn gate(data: bool) -> Vec<GateStream> {
     vec![GateStream {
         binding: binding(data),
         state: "active".into(),
@@ -297,7 +284,7 @@ fn cancelled_and_unknown_data_gate_captures_keep_real_writer_fencing_before_hist
             );
         }
         let (state, cancelled, effect): (String, bool, String) = f.store.connection().unwrap().query_row(
-            "SELECT o.state,o.cancel_requested,e.state FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id WHERE o.record_id=?1",[&record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+            "SELECT o.state,o.cancel_requested,e.state FROM current_native_operations o JOIN current_native_stream_ops n ON n.operation_record_id=o.record_id JOIN current_native_effects e ON e.id=n.effect_id WHERE o.record_id=?1",[&record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
         ).unwrap();
         assert_eq!(
             (state, cancelled, effect),
@@ -389,8 +376,8 @@ fn immutable_data_gate_attempt_forgeries_are_refused_and_original_receipt_still_
             "UPDATE native_stream_operations SET attempt_id='foreign-attempt' WHERE operation_record_id=?1",
             "UPDATE native_stream_operations SET attempt_runtime='foreign-runtime' WHERE operation_record_id=?1",
         ] {
-            let refused = c.execute(sql, [&record]).unwrap_err();
-            assert!(refused.to_string().contains("native stream origin is immutable"));
+            // The attempt is a signed fact. No row exists for SQL to forge.
+            assert_eq!(c.execute(sql, [&record]).unwrap(), 0, "{sql}");
         }
     }
     assert_eq!(database(&f.store), before);

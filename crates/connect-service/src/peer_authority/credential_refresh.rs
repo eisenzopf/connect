@@ -45,6 +45,26 @@ impl WorkerProgress {
     }
 }
 
+/// Whether this exact browser peer still has a media connection of its own.
+fn browser_media(
+    runtime: &crate::canonical_runtime::Runtime,
+    peer: &Arc<rvoip_core::peer_admission::PeerAdmission>,
+) -> Result<bool, DispatchError> {
+    use rvoip_core::adapter::ConnectionAdapter;
+    let Some(host) = runtime.webrtc.get() else {
+        return Ok(false);
+    };
+    let adapter = host.adapter();
+    let connections = runtime.media.connections();
+    Ok(connections
+        .map_err(|_| DispatchError::Authority)?
+        .iter()
+        .any(|entry| {
+            let id = ConnectionId::from_string(entry.origin.runtime_connection_id());
+            adapter.is_peer_webrtc_preparation_current(&id, peer)
+        }))
+}
+
 pub(super) async fn refresh(
     policy: &StorePeerAuthority,
     refresh: Arc<VerifiedCredentialRefresh>,
@@ -59,6 +79,15 @@ pub(super) async fn refresh(
     else {
         return Ok(held);
     };
+    if physical.binding.transport() == rvoip_core::Transport::WebSocket {
+        // A browser's media cannot take a new credential yet, so a call of
+        // this same socket refuses it. Other people's calls have no say.
+        return if browser_media(&runtime, refresh.peer())? {
+            Err(DispatchError::Authority)
+        } else {
+            Ok(held)
+        };
+    }
     let mut entries = Vec::new();
     for entry in runtime
         .media
@@ -138,6 +167,15 @@ pub(super) async fn refresh(
         }
         (g.request.clone(), a.binding().clone())
     };
+    // A physically selected SIP pair has no enrolled successor yet. Classify
+    // that exact retained peer while its signed Binding and both direction
+    // readers are still current. Acquiring the refresh Writer first can
+    // withdraw those readers before we can distinguish a pending cut from
+    // revoked authority. The worker repeats the in-memory observation only
+    // for a cut that races this handoff, before any Begin or adapter effect.
+    if entries.iter().any(|entry| entry.telephone_cut_pending()) {
+        return Err(DispatchError::AuthorityBusy);
+    }
     // Never retain the original Binding-only readers while acquiring a larger
     // union behind a waiting writer. The successor dispatch keeps only metadata.
     drop(held);
@@ -301,9 +339,16 @@ async fn worker(
             .map_err(|_| DispatchError::Authority)?;
         if !Arc::ptr_eq(&source, &physical.binding)
             || controller.credential_revision() != target.expected_credential_revision()
-            || controller.revision() != target.stream_revision()
             || !controller.matches_data_credential(&refresh.previous().principal)
         {
+            return Err(DispatchError::Authority);
+        }
+        // Only this retained port, after physical SIP publication and
+        // before the owner's witness, can request a retry on this path.
+        if old.telephone_cut_pending() {
+            return Err(DispatchError::AuthorityBusy);
+        }
+        if controller.revision() != target.stream_revision() {
             return Err(DispatchError::Authority);
         }
         let next = runtime
@@ -373,6 +418,16 @@ async fn worker(
                 selected_rtp,
             )
             .map_err(|error| progress.refusal(error))?;
+        progress.phase = "stage-retained-telephone-rtp";
+        let mut telephone = Vec::new();
+        for rotation in rtp_owners.values() {
+            if let Some(pair) = rotation
+                .stage_retained_telephone(&runtime.media.store, &plan, &attempt, &grant.proof)
+                .map_err(|error| progress.refusal(error))?
+            {
+                telephone.push(pair);
+            }
+        }
         progress.phase = "stage-selected-private-rtp";
         let private = runtime
             .media
@@ -382,9 +437,9 @@ async fn worker(
         if !public.is_ready() || !private.is_ready() {
             return Err(DispatchError::Authority);
         }
-        Ok((public, private))
+        Ok((public, private, telephone))
     })();
-    let (staged_rtp, staged_private) = match staged {
+    let (staged_rtp, staged_private, staged_telephone) = match staged {
         Ok(staged) => staged,
         Err(error) => {
             runtime
@@ -421,6 +476,7 @@ async fn worker(
         // before a definite refusal. No Core operation has started.
         drop(staged_rtp);
         drop(staged_private);
+        drop(staged_telephone);
         if failure == DispatchError::AuthorityBusy {
             if let Some(reply) = reply.take() {
                 let _ = reply.send(Err(failure));
@@ -570,6 +626,7 @@ async fn worker(
         .map_err(|_| DispatchError::Authority)?;
     staged_rtp.finish();
     staged_private.finish();
+    drop(staged_telephone);
     for ((_, next), result) in pairs.iter().zip(results) {
         let id = ConnectionId::from_string(next.origin.runtime_connection_id());
         result.install_data_origin()?;

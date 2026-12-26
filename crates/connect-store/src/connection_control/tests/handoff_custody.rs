@@ -4,6 +4,7 @@ use crate::{NativeHandoffAttempt, NativeHandoffLease, NativeHandoffOrigin, Nativ
 use connect_protocol::transitions::{
     EffectState, OperationAction, OperationState, OutgoingDisposition,
 };
+use rusqlite::OptionalExtension as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -13,11 +14,63 @@ pub(super) fn fixture(
 ) -> (Fixture, Vec<Arc<NativeMediaOrigin>>, NativeHandoffOrigin) {
     handoff_reads::fixture(disposition, [0, 1, 2], true)
 }
+/// The participant's current role in the fixture Session.
+fn role(c: &rusqlite::Connection, participant: &str) -> String {
+    crate::runtime_membership::adapters::roster(c, "session")
+        .unwrap()
+        .into_iter()
+        .find(|m| m.participant == participant)
+        .unwrap()
+        .role
+}
 pub(super) fn plan(
     f: &Fixture,
     sources: &[Arc<NativeMediaOrigin>],
     origin: &NativeHandoffOrigin,
     disposition: OutgoingDisposition,
+) -> serde_json::Value {
+    let c = f.store.connection().unwrap();
+    let revisions = sources
+        .iter()
+        .map(|s| {
+            let revision: u64 = c
+                .query_row(
+                    "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,
+                            json_extract(readiness_json,'$.stream_revision'))
+                     FROM current_native_connections WHERE id=?1",
+                    [s.connection_id()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap()
+                // A signed Session offer has no row. Its first grant is 1.
+                .unwrap_or(1);
+            (s.runtime_connection_id().to_owned(), revision)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let prepared: bool = c
+        .query_row(
+            "SELECT json_extract(offer_json,'$.handoff_preparation.profile')
+                    IS 'connect-handoff-preparation-v1'
+             FROM current_native_offers WHERE connection_id=?1",
+            [sources[2].connection_id()],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+        .unwrap_or(false);
+    drop(c);
+    plan_with(f, sources, origin, disposition, revisions, prepared)
+}
+/// The same plan for ports whose receiver revisions the caller already knows,
+/// such as Session-held ports, which have no Store connection row.
+pub(super) fn plan_with(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    origin: &NativeHandoffOrigin,
+    disposition: OutgoingDisposition,
+    revisions: BTreeMap<String, u64>,
+    prepared: bool,
 ) -> serde_json::Value {
     let (old, remote, new) = (
         sources[0].runtime_connection_id(),
@@ -31,10 +84,7 @@ pub(super) fn plan(
     } else {
         vec![]
     };
-    let c = f.store.connection().unwrap();
-    let incoming_role:String=c.query_row("SELECT role FROM session_participants WHERE session_id='session' AND participant_id=?1",[sources[0].participant_id()],|r|r.get(0)).unwrap();
-    let revisions=sources.iter().map(|s|{let r:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",[s.connection_id()],|r|r.get(0)).unwrap();(s.runtime_connection_id(),r)}).collect::<BTreeMap<_,_>>();
-    let prepared:bool=c.query_row("SELECT json_extract(offer_json,'$.handoff_preparation.profile') IS 'connect-handoff-preparation-v1' FROM connection_offers WHERE connection_id=?1",[sources[2].connection_id()],|r|r.get(0)).unwrap();
+    let incoming_role = role(&f.store.connection().unwrap(), sources[0].participant_id());
     json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":group,"receivers":{old:outgoing,remote:[new],new:[remote]},"activate_muted":if prepared {Some(new)} else {None},"expected_receiver_revisions":revisions,"handoff":{"outgoing":old,"incoming":new,"retained":remote,"participant_revision":1,"incoming_role":incoming_role,"disposition":disposition}})
 }
 pub(super) fn prepare(
@@ -202,7 +252,7 @@ fn handoff_custody_sql_keeps_attempt_source_plan_and_applied_history_immutable()
         }
         assert!(c
             .execute(
-                "DELETE FROM native_handoffs WHERE operation_record_id=?1",
+                "DELETE FROM issued_native_handoffs WHERE operation_record_id=?1",
                 [origin.record_id()]
             )
             .is_err());
@@ -248,20 +298,18 @@ fn handoff_custody_rechecks_target_permission_and_role_changes_before_begin() {
                 f.store.revoke(&admin, &f.keys[2]).unwrap();
             }
             "source-role" => {
-                let writer = f.controlled_conversation_writer(0);
-                f.store.connection_with_authority(&writer).unwrap().execute("UPDATE session_participants SET role='supervisor' WHERE participant_id=?1 AND session_id='session'",[&f.pids[0]]).unwrap();
+                f.session_control(
+                    0,
+                    "raise-the-source-role",
+                    3,
+                    Action::Role {
+                        participant_id: f.pids[0].clone(),
+                        role: "supervisor".into(),
+                    },
+                )
+                .unwrap();
             }
-            "target-generation" => {
-                let writer = f.controlled_conversation_writer(0);
-                f.store
-                    .connection_with_authority(&writer)
-                    .unwrap()
-                    .execute(
-                        "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                        [sources[2].connection_id()],
-                    )
-                    .unwrap();
-            }
+            "target-generation" => f.retire_offer(&sources[2]),
             _ => unreachable!(),
         }
         let read = f.store.native_handoff_attempt_read(&lease);
@@ -299,7 +347,8 @@ fn handoff_custody_unknown_submission_remains_reserved_without_another_attempt()
                 operation_id: "generic-cannot-assert-handoff".into(),
                 target_operation_id: origin.request().operation_id.clone(),
                 outcome: connect_protocol::transitions::ReconcileOutcome::Completed,
-                evidence_id: "unattributed".into()
+                evidence_id: "unattributed".into(),
+                release: None
             }
         )
         .is_err());
@@ -323,19 +372,17 @@ fn handoff_custody_captures_an_attributed_outcome_after_cancel_or_revocation_wit
         cancel(&f, &origin);
         let admin = f.store.revalidate(&f.admin).unwrap();
         f.store.revoke(&admin, &f.keys[0]).unwrap();
+        let before = status(&f, &origin).causal_event_ids.len();
         let record = f.store.record_native_handoff_applied(&receipt).unwrap();
-        assert_eq!(record.state, OperationState::Unknown);
+        assert_eq!(record.state, OperationState::Preparing);
+        assert!(record.cancel_requested);
+        assert_eq!(record.causal_event_ids.len(), before + 1);
         assert_eq!(record.effects[0].state, EffectState::Confirmed);
         assert!(record.result.is_none());
-        let (observation_id,data):(String,String)=f.store.connection().unwrap().query_row("SELECT id,data_json FROM operation_observations WHERE operation_record_id=?1 AND source='native-handoff'",[origin.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert!(record.causal_event_ids.contains(&observation_id));
-        let data: serde_json::Value = serde_json::from_str(&data).unwrap();
-        assert_eq!(data["native_handoff_applied"], true);
-        assert!(data["receiver_revisions"].is_null());
-        let journal = f.count("journal");
+        let written = f.count("durable_journal_facts");
         f.store.record_native_handoff_applied(&receipt).unwrap();
-        assert_eq!(f.count("journal"), journal);
-        let role:String=f.store.connection().unwrap().query_row("SELECT role FROM session_participants WHERE session_id='session' AND participant_id=?1",[&f.pids[0]],|r|r.get(0)).unwrap();
+        assert_eq!(f.count("durable_journal_facts"), written);
+        let role = role(&f.store.connection().unwrap(), &f.pids[0]);
         assert_eq!(role, "participant");
         let foreign = Store::open_administration(f.store.path(), Limits::default()).unwrap();
         assert!(foreign.record_native_handoff_applied(&receipt).is_err());
@@ -345,6 +392,7 @@ fn handoff_custody_captures_an_attributed_outcome_after_cancel_or_revocation_wit
 fn handoff_custody_restart_never_borrows_predecessor_native_attempts() {
     for phase in ["prepared", "started", "captured"] {
         let started = phase != "prepared";
+        let mut captured = None;
         let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
         let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
         if started {
@@ -359,19 +407,20 @@ fn handoff_custody_restart_never_borrows_predecessor_native_attempts() {
                         ),
                     )
                     .unwrap();
+                let before = status(&f, &origin).causal_event_ids;
                 f.store.record_native_handoff_applied(&receipt).unwrap();
+                let after = status(&f, &origin).causal_event_ids;
+                captured = after.into_iter().find(|id| !before.contains(id));
             } else {
                 drop(attempt);
             }
         } else {
             drop(lease);
         }
-        let path = f.store.path().to_path_buf();
-        let Fixture {
-            store, _dir, admin, ..
-        } = f;
-        drop(store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let admin = f.admin.clone();
+        let known = status(&f, &origin).causal_event_ids;
+        let next = f.restart();
+        let successor = &next.store;
         let record = successor
             .execute_operation_action(
                 &admin,
@@ -391,14 +440,14 @@ fn handoff_custody_restart_never_borrows_predecessor_native_attempts() {
         assert_eq!(record.effects[0].attempt, u64::from(started));
         if phase == "captured" {
             assert_eq!(record.effects[0].state, EffectState::Confirmed);
-            let id:String=successor.connection().unwrap().query_row("SELECT id FROM operation_observations WHERE operation_record_id=?1 AND source='native-handoff'",[origin.record_id()],|r|r.get(0)).unwrap();
-            assert!(record.causal_event_ids.contains(&id));
+            assert!(captured.is_some());
         }
+        // The captured observation is one more signed fact in the record.
+        assert!(captured.iter().all(|id| known.contains(id)));
+        assert!(known.iter().all(|id| record.causal_event_ids.contains(id)));
         assert!(successor
             .try_native_handoff_read(&origin, &sources)
             .is_err());
-        drop(successor);
-        drop(_dir);
     }
 }
 #[test]
@@ -528,7 +577,7 @@ fn handoff_begin_drains_original_packet_epoch_and_pins_one_current_control_write
         .err()
         .map(|error| error.code);
     let exact: (bool, u64) = store.connection().unwrap().query_row(
-        "SELECT n.started,e.attempt FROM native_handoffs n JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
+        "SELECT n.started,e.attempt FROM issued_native_handoffs n JOIN handoff_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
         [attempt.record_id()], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
     drop(held);
     // No Core effect was invoked by this Store-only control. Preserve the
@@ -568,7 +617,7 @@ fn handoff_begin_refuses_expired_original_control_without_started_effect() {
         .connection()
         .unwrap()
         .query_row(
-            "SELECT started FROM native_handoffs WHERE operation_record_id=?1",
+            "SELECT started FROM issued_native_handoffs WHERE operation_record_id=?1",
             [origin.record_id()],
             |row| row.get(0),
         )
@@ -576,8 +625,9 @@ fn handoff_begin_refuses_expired_original_control_without_started_effect() {
     assert!(!started);
 }
 
+pub(super) mod audio_readers;
+mod cold_metadata;
 mod final_admission;
 mod status_poll;
-mod cold_metadata;
 
 mod installed_routes;

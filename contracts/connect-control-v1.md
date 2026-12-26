@@ -58,14 +58,16 @@ the native SDK adds the UCTP profile wrapper. HTTP responses include the profile
 | health | none | installation ID, schema, profile; optional runtime readiness |
 | provider_status | conversation_id | deliveries: job/message/connector IDs, state, nullable provider_id, sms_decision and sms_grant_id |
 | call_start | request_id, conversation_id, route_id, destination: E.164 | durable call receipt |
-| call_status | conversation_id, call_id | current durable call state |
+| call_status | conversation_id, call_id | current durable call state; for an `uncertain` call also `custody`: `held` while it blocks its Conversation, else `released` |
 | call_end | request_id, conversation_id, call_id | durable end intent |
+| call_release | request_id, conversation_id, call_id, release: attestation, original_stopped, call_over, optional accepted_by_unknown | the unchanged call, no longer held; needs operation.reconcile and operation.observe |
 | session_invite | request_id, conversation_id, participant_id, media | durable invitation inside the existing conversation |
 | session_accept / session_reject / session_cancel / session_end | request_id, conversation_id, session_id, optional reason | idempotent durable session transition |
 | session_get | conversation_id, session_id | current durable session state |
 | sip_dial | request_id, conversation_id, session_id, destination: SIP URI | durable outbound SIP leg intent |
-| sip_status | conversation_id, sip_leg_id | current durable SIP leg state |
+| sip_status | conversation_id, sip_leg_id | current durable SIP leg state, with `custody` as in `call_status` |
 | sip_end | request_id, conversation_id, sip_leg_id, optional reason | durable SIP termination intent |
+| sip_release | request_id, conversation_id, sip_leg_id, release: attestation, call_over, original_stopped and optional accepted_by_unknown for a leg of another copy, without_ring_limit for a leg of this server that a restart left `uncertain` | the unchanged leg, no longer held; needs operation.reconcile and operation.observe |
 | context_view | conversation_id, limit | authorized ordered context with source provenance, watermark, omission count, and bounded provider-delivery outcomes |
 | context_deliveries | conversation_id, before: opaque cursor or null, limit | newest-first authorized delivery receipts and next cursor |
 | availability_set | request_id, available/unavailable, optional preferred_route, expires_at | expiring self-owned observation |
@@ -79,6 +81,14 @@ fields, claimed senders, invalid IDs and excessive limits fail validation.
 All referenced identities must be in the caller's recipient scope. Conversation
 membership is immutable at Gate 1; membership and credential scope both apply.
 Unauthorized or unknown foreign resources return equivalent denials.
+
+An inbox page may be empty and still return a later cursor: an event outside
+the caller's scope uses up its position. A receipt event hidden by current
+receipt preferences or by the caller's recipient scope takes no page slot. One
+read passes over a bounded number of hidden receipts and then returns what it
+found with the last scanned cursor. The reply never says that anything was
+hidden, and a receipt the cursor has passed does not return to that cursor
+when preferences change.
 
 ## Persistence and retries
 
@@ -95,7 +105,14 @@ request may be in flight does not justify minting a new logical request ID.
 Retry the original operation or query its result.
 
 Inbox notifications are wake hints; the SQLite journal is authoritative.
-Cursors are opaque, installation- and identity-scoped, authenticated tokens.
+Cursors are opaque, encrypted and authenticated tokens of at most 2048
+characters. Each one is bound to its installation, the identity it was given
+to, its kind of list and that list's Conversation, message or task. It is
+refused with `invalid-request` anywhere else. A position cannot be read from a
+cursor. The same reader gets the same cursor for the same position in an inbox,
+history or other page, also after a restart; event and snapshot cursors can
+differ on each read. The readable cursors that earlier pre-alpha builds issued
+are refused: start again without one.
 Delivery is ordered and at least once. Clients persist handled event IDs and
 cursor after durably accepting work; apps deduplicate their own effects.
 Wait is bounded and cancellation-safe. Capacity errors never imply acceptance.

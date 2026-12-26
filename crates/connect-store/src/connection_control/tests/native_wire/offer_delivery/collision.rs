@@ -14,10 +14,8 @@ pub(super) async fn confirm(
     let journal = f.store.runtime_journal_unit().unwrap();
     let (row, guard) = writer
         .write_retained(move |tx| {
-            tx.settle_effect(effect, d::Settlement::Confirmed, None)?;
             let result = br#"{"streams":["audio"],"participant_revision":2,"stream_revision":5}"#;
-            let row = tx.finish_kept(&handle, d::Outcome::Succeeded(Some(result)))?;
-            tx.append_transition_journal(&audience.connection_events(&ids, &row, None).unwrap())?;
+            let row = issuer::settle(tx, &ids, &audience, &handle, effect, Some(result))?;
             Ok((row, journal))
         })
         .await
@@ -50,7 +48,7 @@ async fn an_original_connection_row_cannot_be_reused_by_an_independent_signed_of
     assert_eq!(view.len(), 1);
     assert_eq!(view[0].participant_id, f.pids[0]);
     assert_eq!(view[0].state, "ready");
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }
 
 #[tokio::test]
@@ -58,11 +56,9 @@ async fn a_journaled_name_cannot_be_reused_by_a_different_member_after_restart()
     let mut f = Fixture::new();
     let (db, audience, handle, effect, lease) = original(&f).await;
     confirm(&f, &db, audience, handle, effect, &lease).await;
-    let path = f.store.path().to_owned();
     drop(lease);
-    Arc::try_unwrap(db).ok().unwrap().close();
-    drop(f.store);
-    f.store = crate::Store::open(&path, crate::Limits::default()).unwrap();
+    drop(db);
+    f = f.reopened();
     let db = issuer::writer(&f);
     let before = observed(&f, &f.keys[0]);
     assert_eq!(before.len(), 1);
@@ -76,15 +72,20 @@ async fn a_journaled_name_cannot_be_reused_by_a_different_member_after_restart()
     let proof = f.admit(&request);
     let plan = f.store.plan_session_offer(&f.keys[0], &proof).unwrap();
     let before = f.count("durable_external_effects");
-    let second = super::super::session_dispatch::try_issue(&db, principal, &plan, false).await;
-    assert!(matches!(second, Err(d::Error::Conflict(_))));
+    let until = proof.expires_at() * 1000;
+    let second = issuer::accept(&f, &db, principal, &plan, until).await;
+    assert!(
+        matches!(second, Err(d::Error::Conflict(_))),
+        "{:?}",
+        second.err()
+    );
     assert_eq!(f.count("durable_external_effects"), before);
     drop(proof);
     let state = observed(&f, &f.keys[0]);
     assert_eq!(state.len(), 1);
     assert_eq!(state[0].participant_id, f.pids[1]);
     assert_eq!(state[0].state, "retired");
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }
 
 #[tokio::test]
@@ -117,6 +118,6 @@ async fn the_ledger_cannot_reserve_a_session_name_even_if_the_publication_has_no
             assert_eq!(public[0].state, "ready");
         }
         drop(lease);
-        Arc::try_unwrap(db).ok().unwrap().close();
+        drop(db);
     }
 }

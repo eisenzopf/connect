@@ -127,7 +127,7 @@ impl Session {
                 _ => {}
             }
         }
-        effects.extend(self.fence_participant(participant, withdrawal));
+        effects.extend(self.fence_participant(participant, withdrawal, None));
         effects
     }
 
@@ -135,6 +135,7 @@ impl Session {
         &mut self,
         participant: &ParticipantId,
         withdrawal: Withdrawal,
+        published_sender: Option<&ConnectionId>,
     ) -> Vec<Effect> {
         let connections: Vec<ConnectionId> = self
             .attachments
@@ -159,7 +160,9 @@ impl Session {
             if withdrawal.send() {
                 let g = self.generation();
                 if let Some(a) = self.attachments.get_mut(c) {
-                    if a.sends {
+                    // An in-flight withdrawal already closed the logical
+                    // gate. The adapter also needs the new physical generation.
+                    if a.sends || published_sender == Some(c) {
                         senders.push(c.clone());
                     }
                     a.sends = false;
@@ -194,6 +197,22 @@ impl Session {
     /// journal commit. Late admissions cannot open a successor in this gap.
     pub fn can_release(&self) -> bool {
         !self.interrupted_end && self.terminal_commit.is_none() && self.physically_released()
+    }
+
+    /// The adapter has returned from these handoff cuts and cannot say what it
+    /// published. Only the end of the whole Session settles them, so they do
+    /// not keep that end waiting. A cut that is still in flight does.
+    pub(crate) fn release_uncertain_handoffs(&mut self) {
+        let moves = &self.moves;
+        self.publishing.retain(|original| {
+            !moves.get(original).is_some_and(|m| {
+                matches!(m.flow.phase(), MovePhase::Uncertain { .. })
+                    && matches!(
+                        m.request.variant,
+                        MoveVariant::TransferResponsibility { .. }
+                    )
+            })
+        });
     }
 
     /// A crash between issue and receipt is not a join. The recovered

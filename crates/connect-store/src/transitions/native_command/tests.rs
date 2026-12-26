@@ -455,3 +455,45 @@ fn native_data_replay_requires_message_epoch_and_revision_and_never_admits_dtmf_
     assert_eq!(cmd.record.state, OperationState::Unknown);
     assert!(state.media.is_empty());
 }
+
+impl crate::Store {
+    /// A current generation with a physical observation from another runtime.
+    pub(crate) fn foreign_observation_runtime_for_test(&self, id: &str) {
+        let owner = self.require_runtime_owner().unwrap();
+        let mut state = commands(&owner).unwrap().entries.write().unwrap();
+        let media = Arc::make_mut(state.media.get_mut(id).unwrap());
+        assert_eq!(media.runtime.as_deref(), Some(self.runtime_epoch()));
+        assert_eq!(media.state, "ready");
+        media.runtime = Some("foreign-test-runtime".to_owned());
+    }
+
+    /// Simulate an adapter reporting the next incarnation of the same live slot.
+    /// This counterexample isolates observation binding, without claiming that a
+    /// physical replacement took place or changing a durable command receipt.
+    pub(crate) fn advance_observation_generation_for_test(&self, id: &str) {
+        let owner = self.require_runtime_owner().unwrap();
+        let mut state = commands(&owner).unwrap().entries.write().unwrap();
+        let media = Arc::make_mut(state.media.get_mut(id).unwrap());
+        assert_eq!(media.runtime.as_deref(), Some(self.runtime_epoch()));
+        assert_eq!(media.state, "ready");
+        assert_eq!(media.generation, 1);
+        media.generation += 1;
+    }
+}
+
+impl crate::Store {
+    pub(crate) fn revise_retired_connection_for_test(&self, id: &str) {
+        let owner = self.require_runtime_owner().unwrap();
+        let mut state = commands(&owner).unwrap().entries.write().unwrap();
+        let media = Arc::make_mut(state.media.get_mut(id).unwrap());
+        assert_eq!(media.state, "retired");
+        media.revision += 1;
+    }
+    pub(crate) fn unknown_observation_for_test(&self, id: &str) {
+        let owner = self.require_runtime_owner().unwrap();
+        let mut state = commands(&owner).unwrap().entries.write().unwrap();
+        let media = Arc::make_mut(state.media.get_mut(id).unwrap());
+        assert_eq!(media.state, "ready");
+        media.state = "unknown".into();
+    }
+}

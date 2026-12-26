@@ -148,6 +148,17 @@ def prepare_package(manifest, vendor, archives, epoch):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         target.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
+    if package['name'] == 'connect-orchestration':
+        # Build the same typed chart offline. Only the four release inputs
+        # are read when docs-validation is disabled for SDK consumers.
+        for name in ('orchestration/connect.yaml', 'orchestration/native-handoff-recovery.json',
+                     'orchestration/superseded-v2-rows.json', 'orchestration/history/v2.yaml'):
+            source = workspace_root / name
+            target = destination / name
+            if source.is_symlink() or not source.resolve(strict=True).is_relative_to(workspace_root) or target.exists():
+                raise ValueError('Invalid orchestration compiler input ' + name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
     # Registry-sourced patches can already carry Cargo.toml.orig. Preserve that
     # original too; a new normalization must not overwrite its source bytes.
     source_manifest = destination / 'Cargo.toml.connect-source'

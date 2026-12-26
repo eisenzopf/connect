@@ -4,14 +4,14 @@ use connect_protocol::{Error, Result};
 use connect_store::{NativeAssistantContextRead, Store};
 use rvoip_core::ids::ConnectionId;
 use rvoip_core::staged_streams::MediaActivation;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 /// This bounded reader owns current Store authority and checks the actual
 /// adapter/activation on every use. The host must bind its exact provider IO,
 /// retain the read through each poll, and separately record observed delivery.
 pub struct AssistantContextRead {
     inner: NativeAssistantContextRead,
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     entry: Arc<Connection>,
 }
 impl std::fmt::Debug for AssistantContextRead {
@@ -74,7 +74,7 @@ impl Service {
         )?;
         let read = AssistantContextRead {
             inner,
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             entry,
         };
         if !read.current() {
@@ -103,7 +103,7 @@ impl Service {
         )?;
         let read = AssistantContextRead {
             inner,
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             entry,
         };
         if !read.current() {
@@ -114,7 +114,7 @@ impl Service {
 }
 
 fn source_current(
-    runtime: &Weak<Runtime>,
+    runtime: &crate::back_reference::BackRef<Runtime>,
     entry: &Arc<Connection>,
     target: &connect_store::PeerConnectionProjection,
 ) -> bool {
@@ -144,7 +144,7 @@ fn source_current(
 /// opaque memory, including the actual registered adapter and activation.
 pub struct AssistantProviderContextRead {
     pub(crate) inner: connect_store::AssistantProviderRead,
-    pub(crate) runtime: Weak<Runtime>,
+    pub(crate) runtime: crate::back_reference::BackRef<Runtime>,
     pub(crate) entry: Arc<Connection>,
 }
 impl std::fmt::Debug for AssistantProviderContextRead {
@@ -233,7 +233,62 @@ impl AssistantProviderContextRead {
         self.inner.provider_ref()
     }
 }
+/// The installed audio rights of one instance together with its actual source.
+/// It is read from memory, so storage work never pauses this audio.
+pub struct AssistantAudioRoute {
+    inner: connect_store::AssistantProviderMediaRoute,
+    runtime: crate::back_reference::BackRef<Runtime>,
+    entry: Arc<Connection>,
+}
+impl std::fmt::Debug for AssistantAudioRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AssistantAudioRoute(redacted)")
+    }
+}
+impl AssistantAudioRoute {
+    fn source(&self) -> bool {
+        source_current(&self.runtime, &self.entry, &self.inner.target())
+    }
+    /// Audio may pass now. False while a relevant change is being saved.
+    pub fn current(&self) -> bool {
+        self.inner.current() && self.source()
+    }
+    /// This route is finished. New audio needs a new installation.
+    pub fn ended(&self) -> bool {
+        self.inner.ended() || !self.source()
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.inner.expires_at()
+    }
+}
 impl Service {
+    /// Check the original instance once and keep its audio rights installed.
+    pub fn install_assistant_audio(
+        &self,
+        context: &connect_store::AssistantProviderContext,
+        applied: &Arc<connect_store::AssistantProviderApplied>,
+        wait: &connect_store::AuthorityWait,
+    ) -> Result<AssistantAudioRoute> {
+        let runtime = self
+            .canonical_runtime
+            .get()
+            .ok_or_else(|| Error::new("not-ready", "Canonical runtime is not installed"))?;
+        let entry = runtime
+            .media
+            .assistant_source(context.connection_id(), context.generation())?;
+        let route = AssistantAudioRoute {
+            inner: self
+                .store
+                .install_native_assistant_media_route(context, applied, wait)?,
+            runtime: Arc::downgrade(runtime).into(),
+            entry,
+        };
+        // A pause for a change being saved is no refusal; a lost source is.
+        if route.ended() {
+            return Err(Error::forbidden());
+        }
+        Ok(route)
+    }
     pub fn prepare_assistant_provider(
         &self,
         operation_id: &str,
@@ -295,7 +350,7 @@ impl Service {
         let inner = load(&self.store)?;
         let read = AssistantProviderContextRead {
             inner,
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             entry,
         };
         if !read.current() {

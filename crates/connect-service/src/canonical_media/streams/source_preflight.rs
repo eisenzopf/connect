@@ -142,20 +142,20 @@ impl Policy {
                 Err(error) => return Err(error),
             }
         }
-        self.validate_subscription_sources(
-            core,
-            id,
-            plan,
-            SourcePreflight {
-                policy: self,
-                connection: &connection,
-                authorized: &a,
-                resumed: None,
-                target: &target,
-                sources: &sources,
-                deadline,
-            },
-        )
+        let preflight = SourcePreflight {
+            policy: self,
+            connection: &connection,
+            authorized: &a,
+            resumed: None,
+            target: &target,
+            sources: &sources,
+            deadline,
+        };
+        let selected = self.validate_subscription_sources(core, id, plan, &preflight)?;
+        self.enroll_subscription_sources(core, id, &connection, &sources, selected, || {
+            preflight.current().map_err(|_| Error::forbidden())
+        })?;
+        preflight.current().map_err(|_| Error::forbidden())
     }
 
     pub(super) fn validate_session_selection(
@@ -163,15 +163,16 @@ impl Policy {
         core: &rvoip_core::Orchestrator,
         id: &ConnectionId,
         invocation: &StreamInvocation,
-    ) -> connect_protocol::Result<()> {
-        let Plan::Subscriptions(plan) = &invocation.plan else {
-            return Err(connect_protocol::Error::forbidden());
-        };
+    ) -> connect_protocol::Result<BTreeSet<ConnectionId>> {
+        let selection = invocation
+            .plan
+            .selection()
+            .ok_or_else(connect_protocol::Error::forbidden)?;
         self.validate_subscription_sources(
             core,
             id,
-            plan.selection(),
-            SourcePreflight {
+            selection,
+            &SourcePreflight {
                 policy: self,
                 connection: &invocation.connection,
                 authorized: &invocation.authorized,
@@ -188,8 +189,8 @@ impl Policy {
         core: &rvoip_core::Orchestrator,
         id: &ConnectionId,
         plan: &rvoip_core::staged_streams::subscription_plan::MediaSubscriptionPlan,
-        preflight: SourcePreflight<'_>,
-    ) -> connect_protocol::Result<()> {
+        preflight: &SourcePreflight<'_>,
+    ) -> connect_protocol::Result<BTreeSet<ConnectionId>> {
         use connect_protocol::Error;
         preflight.current().map_err(|_| Error::forbidden())?;
         let sid = SessionId::from_string(preflight.connection.origin.session_id().to_owned());
@@ -229,17 +230,36 @@ impl Policy {
             ),
             _ => Error::forbidden(),
         })?;
-        for source in selected.into_inner() {
-            let stages_source = match preflight.sources.get(&source) {
-                Some(StreamSource::Native(entry, _)) => entry.has_ordinary_established_rtp(),
+        preflight.current().map_err(|_| Error::forbidden())?;
+        Ok(selected.into_inner())
+    }
+
+    // Enrollment can change installed packet readers. It must run only once,
+    // after the complete read-only source check succeeded.
+    pub(super) fn enroll_subscription_sources(
+        &self,
+        core: &rvoip_core::Orchestrator,
+        id: &ConnectionId,
+        connection: &Connection,
+        sources: &BTreeMap<ConnectionId, StreamSource>,
+        selected: BTreeSet<ConnectionId>,
+        current: impl Fn() -> connect_protocol::Result<()>,
+    ) -> connect_protocol::Result<()> {
+        use connect_protocol::Error;
+        let sid = SessionId::from_string(connection.origin.session_id().to_owned());
+        for source in selected {
+            let stages_source = match sources.get(&source) {
+                Some(StreamSource::Native(entry, _)) => entry.stages_control_rtp(),
                 Some(StreamSource::Initial(leg, _)) => leg.uses_installed_rtp(),
                 _ => false,
             };
-            if stages_source && preflight.connection.has_ordinary_established_rtp() {
+            if stages_source && connection.stages_control_rtp() {
                 // stage_command_rtp binds the selected pair under the fresh
                 // held command. Enrolling the incumbent would use old Ports.
                 continue;
             }
+            // A prior source may have completed while the operation was cancelled.
+            current()?;
             self.enroll_selected_route(core, &sid, id, Some(&source))
                 .map_err(|error| match error {
                     StreamControlError::MetadataBusy | StreamControlError::NotReady => {
@@ -248,6 +268,6 @@ impl Policy {
                     _ => Error::forbidden(),
                 })?;
         }
-        preflight.current().map_err(|_| Error::forbidden())
+        Ok(())
     }
 }

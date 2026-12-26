@@ -5,10 +5,20 @@ use connect_protocol::{tasks::*, Limits, Operation, Outcome};
 #[test]
 fn receipt_failure_rolls_back_task_and_journal_and_same_intent_can_retry() {
     let f = Fixture::new();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER reject_receipt BEFORE INSERT ON task_requests BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER reject_receipt BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=25 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     assert_eq!(f.run(&f.create()).unwrap_err().code, "storage-unavailable");
     {
         let c = f.store.connection().unwrap();
+        assert_eq!(super::super::journal::counts(&c, f.now).unwrap(), (0, 0));
+        assert_eq!(
+            c.query_row::<u64, _, _>(
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=25",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            0
+        );
         for table in ["tasks", "task_events", "task_requests"] {
             let count: u64 = c
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -28,8 +38,8 @@ fn receipt_failure_rolls_back_task_and_journal_and_same_intent_can_retry() {
 fn concurrent_process_handles_serialize_revision_updates() {
     let f = Fixture::new();
     let task = f.task();
-    let first = Store::open(f.store.path(), Limits::default()).unwrap();
-    let second = Store::open(f.store.path(), Limits::default()).unwrap();
+    let first = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
+    let second = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     let a = Fixture::transition(&task, "worker-a", TaskState::Running);
     let b = Fixture::transition(&task, "worker-b", TaskState::Running);
     let key = f.key.id.clone();
@@ -49,8 +59,12 @@ fn concurrent_process_handles_serialize_revision_updates() {
     assert_eq!(error.code, "task-state-conflict");
     let c = f.store.connection().unwrap();
     assert_eq!(
-        c.query_row::<u64, _, _>("SELECT COUNT(*) FROM task_events", [], |r| r.get(0))
-            .unwrap(),
+        c.query_row::<u64, _, _>(
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=25",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
         2
     );
 }
@@ -64,7 +78,8 @@ fn task_events_and_receipts_share_existing_installation_capacity() {
         operation_receipts: 3,
         ..Limits::default()
     };
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), limits).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), limits).unwrap();
     let owner = store.create_identity("owner").unwrap();
     let now = crate::now();
     let key = store
@@ -119,72 +134,72 @@ fn task_events_and_receipts_share_existing_installation_capacity() {
             .code,
         "capacity-exceeded"
     );
-    let c = store.connection().unwrap();
-    assert_eq!(
-        c.query_row::<u64, _, _>("SELECT revision FROM tasks", [], |r| r.get(0))
+    let current = Fixture::record(
+        store
+            .execute_task(
+                &key.id,
+                &TaskRequest::new(TaskCommand::Get {
+                    task_id: record.id.clone(),
+                }),
+            )
             .unwrap(),
-        0
     );
+    assert_eq!(current.revision, 0);
+    assert_eq!(current, record);
 }
 
 #[test]
 fn active_and_retained_task_admission_have_distinct_hard_bounds() {
     let f = Fixture::new();
     let task = f.task();
-    {
-        let mut c = f.store.connection().unwrap();
-        let tx = c.transaction().unwrap();
-        for i in 1..MAX_RETAINED_TASKS {
-            // Populate isolated fixture metadata without effects, while retaining
-            // exactly the declared active ceiling. The SQL API is test-only here.
-            let state = if i < MAX_ACTIVE_TASKS {
-                "ready"
-            } else {
-                "completed"
-            };
-            tx.execute("INSERT INTO tasks(id,owner_id,credential_id,conversation_id,scope_json,state,revision,expires_at,created_at,updated_at) SELECT ?1,owner_id,credential_id,conversation_id,scope_json,?2,0,expires_at,created_at,updated_at FROM tasks WHERE id=?3",rusqlite::params![format!("fixture-{i}"),state,task.id]).unwrap();
-        }
-        tx.commit().unwrap();
-    }
+    let index = super::super::journal::installed(&f.store.connection().unwrap()).unwrap();
+    index.populate_capacity(&task, &f.key.id, MAX_RETAINED_TASKS, MAX_ACTIVE_TASKS);
     let mut request = f.create();
     let TaskCommand::Create { request_id, .. } = &mut request.command else {
         panic!("create")
     };
     *request_id = "another".into();
     assert_eq!(f.run(&request).unwrap_err().code, "capacity-exceeded");
-    // Free active capacity while retained metadata remains full: independently denied.
-    f.store
-        .connection()
-        .unwrap()
-        .execute(
-            "UPDATE tasks SET state='completed' WHERE id='fixture-1'",
-            [],
-        )
-        .unwrap();
+    // Free active capacity while retained metadata remains full.
+    index.populate_capacity(&task, &f.key.id, MAX_RETAINED_TASKS, MAX_ACTIVE_TASKS - 1);
     assert_eq!(f.run(&request).unwrap_err().code, "capacity-exceeded");
-    f.store
-        .connection()
-        .unwrap()
-        .execute("UPDATE tasks SET state='ready' WHERE id='fixture-1'", [])
-        .unwrap();
-    // Free one retained slot: active capacity independently still blocks it.
-    f.store
-        .connection()
-        .unwrap()
-        .execute(
-            "DELETE FROM tasks WHERE id=?1",
-            [format!("fixture-{}", MAX_RETAINED_TASKS - 1)],
-        )
-        .unwrap();
+    // Free one retained slot while keeping the active bound full.
+    index.populate_capacity(&task, &f.key.id, MAX_RETAINED_TASKS - 1, MAX_ACTIVE_TASKS);
     assert_eq!(f.run(&request).unwrap_err().code, "capacity-exceeded");
-    // Retained and active bounds both have capacity after this terminal transition.
-    f.store
-        .connection()
-        .unwrap()
-        .execute(
-            "UPDATE tasks SET state='completed' WHERE id='fixture-1'",
-            [],
-        )
-        .unwrap();
+    // Both limits have capacity for one more task.
+    index.populate_capacity(
+        &task,
+        &f.key.id,
+        MAX_RETAINED_TASKS - 1,
+        MAX_ACTIVE_TASKS - 1,
+    );
     assert!(f.run(&request).is_ok());
+}
+
+#[test]
+fn mounted_task_misses_never_read_an_ordinary_parent_or_receipt() {
+    let f = Fixture::new();
+    let task = f.task();
+    let actor = f.store.authenticate(&f.key.token).unwrap();
+    let c = f.store.connection().unwrap();
+    thread_local! { static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    let mut c = c;
+    c.trace(Some(|sql| {
+        let sql = sql.to_ascii_lowercase();
+        if sql.contains("from tasks") || sql.contains("from task_requests") {
+            READS.set(READS.get() + 1);
+        }
+    }));
+    READS.set(0);
+    let current = super::super::storage::load(&c, &task.id).unwrap();
+    assert_eq!(current.record, task);
+    assert!(matches!(super::super::storage::load(&c,"missing"), Err(e) if e.code=="forbidden"));
+    assert!(super::super::storage::saved(&c, &actor, "missing", "empty")
+        .unwrap()
+        .is_none());
+    assert!(
+        matches!(super::super::storage::saved(&c,&actor,"task-create","wrong"),Err(e) if e.code=="request-conflict")
+    );
+    c.trace(None);
+    assert_eq!(READS.get(), 0);
 }

@@ -2,42 +2,85 @@
 use super::*;
 use connect_protocol::transitions::{OperationAction, OperationState};
 
-fn fixture(granted: bool, completed: bool) -> (Fixture, PeerAuthorityRequest) {
-    let extra = if granted { &["dtmf.send"][..] } else { &[] };
-    let (f, mut request, _, _) =
-        parent_permissions_origin_extra(true, completed, false, false, true, extra);
-    configure_dtmf(&mut request);
-    (f, request)
+/// One signed source and one willing signed listener, both registered with
+/// the Session owner. That owner alone admits, starts and settles a signal.
+struct Signal {
+    f: Fixture,
+    request: PeerAuthorityRequest,
+    registrations: [crate::SessionOfferLease; 2],
 }
-fn configure_dtmf(request: &mut PeerAuthorityRequest) {
+
+fn fixture() -> Signal {
+    let (f, mut request, registrations) = signal_fixture::native_pair();
+    name_signal(&mut request, "native-dtmf");
+    Signal {
+        f,
+        request,
+        registrations,
+    }
+}
+
+impl Signal {
+    fn wire(&mut self) -> &mut Intent {
+        signal_wire(&mut self.request)
+    }
+    /// The first admission freezes the recipients and creates the operation.
+    fn capture(&self) -> (crate::NativeStreamLease, crate::NativeDtmfBatch) {
+        let proof = admit(&self.f, &self.request).unwrap();
+        capture_signal_with_peer(&self.f, &self.request, &self.registrations, &proof)
+    }
+    fn replay(&self) -> connect_protocol::transitions::OperationRecord {
+        self.replay_as(&self.request)
+    }
+    /// The same signed command again reads its receipt and is given no work.
+    fn replay_as(
+        &self,
+        request: &PeerAuthorityRequest,
+    ) -> connect_protocol::transitions::OperationRecord {
+        let proof = admit(&self.f, request).unwrap();
+        let saved = self
+            .f
+            .store
+            .accept_native_stream_with_peer(&self.f.keys[0], &proof)
+            .unwrap();
+        assert!(self
+            .f
+            .store
+            .begin_native_stream_with_peer(&self.f.keys[0], &proof)
+            .unwrap()
+            .is_none());
+        saved
+    }
+    fn facts(&self, variant: &str) -> usize {
+        dtmf_recipients::signal_facts(&self.f.store)
+            .iter()
+            .filter(|fact| fact.get(variant).is_some())
+            .count()
+    }
+}
+
+fn signal_wire(request: &mut PeerAuthorityRequest) -> &mut Intent {
     let PeerCommand::NativeStream(wire) = &mut request.command else {
-        panic!()
+        panic!("expected a signal")
     };
-    wire.command = Command::Dtmf;
-    wire.operation_id = "native-dtmf".into();
-    wire.expected_revision = None;
-    wire.payload =
-        json!({"digits":"12aB*#", "duration_ms":100, "method":"info", "future":{"keep":true}});
+    wire
 }
-fn accept(
-    f: &Fixture,
-    request: &PeerAuthorityRequest,
-) -> connect_protocol::transitions::OperationRecord {
-    let proof = admit(f, request).unwrap();
-    f.store
-        .accept_native_stream_with_peer(&f.keys[0], &proof)
-        .unwrap()
-}
-fn begin(f: &Fixture, request: &PeerAuthorityRequest) -> crate::NativeStreamLease {
-    let proof = admit(f, request).unwrap();
-    f.store
-        .accept_native_stream_with_peer(&f.keys[0], &proof)
-        .unwrap();
-    f.store
-        .begin_native_stream_with_peer(&f.keys[0], &proof)
-        .unwrap()
-        .unwrap()
-        .0
+
+/// Turn the source's own offer request into one signal on that connection.
+fn name_signal(request: &mut PeerAuthorityRequest, operation: &str) {
+    let PeerCommand::NativeConnectionOffer(offer) = &request.command else {
+        panic!("expected the source's offer")
+    };
+    request.command = PeerCommand::NativeStream(Intent {
+        operation_id: operation.into(),
+        conversation_id: offer.conversation_id.clone(),
+        session_id: offer.session_id.clone(),
+        connection_id: offer.connection_id.clone(),
+        expected_revision: None,
+        by_participant: None,
+        command: Command::Dtmf,
+        payload: json!({"digits":"12aB*#", "duration_ms":100, "method":"info", "future":{"keep":true}}),
+    });
 }
 fn cancel_dtmf(f: &Fixture) -> connect_protocol::transitions::OperationRecord {
     f.store
@@ -66,41 +109,33 @@ fn status(f: &Fixture) -> connect_protocol::transitions::OperationRecord {
 fn native_dtmf_maximum_schedule_has_bounded_setup_margin_without_extending_original_source_or_replay(
 ) {
     for remaining in [7, 600] {
-        let (f, mut request) = fixture(true, true);
-        let PeerCommand::NativeStream(wire) = &mut request.command else {
-            panic!()
-        };
-        wire.payload = json!({"digits":"12345","duration_ms":5944,"method":"rfc4733"});
-        let mut proof = admit(&f, &request).unwrap();
+        let mut s = fixture();
+        s.wire().payload = json!({"digits":"12345","duration_ms":5944,"method":"rfc4733"});
+        let mut proof = admit(&s.f, &s.request).unwrap();
         proof.limit_expiry(crate::now() + remaining).unwrap();
         let original_expiry = proof.expires_at();
-        let record = f
-            .store
-            .accept_native_stream_with_peer(&f.keys[0], &proof)
-            .unwrap();
-        let created: i64 = f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT created_at FROM operations WHERE record_id=?1",
-                [&record.record_id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(record.expires_at, Some((created + 40).min(original_expiry)));
+        let before = crate::now();
+        let (lease, batch) = capture_signal_with_peer(&s.f, &s.request, &s.registrations, &proof);
+        let after = crate::now();
+        let record = batch.record().unwrap();
+        let expires = record.expires_at.unwrap();
+        assert_eq!(expires, lease.expires_at());
+        assert!(
+            ((before + 40).min(original_expiry)..=(after + 40).min(original_expiry))
+                .contains(&expires)
+        );
         drop(proof);
         // A later, longer admitted proof can read the original reservation;
         // replay must not grant it a new schedule or later expiry.
         // Cross a real clock boundary so renewing at replay time would be
         // observable even when the original source has plenty of time left.
-        let boundary_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while crate::now() <= created {
+        let boundary_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while crate::now() <= after {
             assert!(std::time::Instant::now() < boundary_deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
-        let replay = accept(&f, &request);
-        assert_eq!(replay, record);
+        assert_eq!(s.replay(), record);
+        assert_eq!(s.facts("Open"), 1);
     }
     let (f, request, _) = parent(true, true);
     let proof = admit(&f, &request).unwrap();
@@ -108,42 +143,38 @@ fn native_dtmf_maximum_schedule_has_bounded_setup_margin_without_extending_origi
         .store
         .accept_native_stream_with_peer(&f.keys[0], &proof)
         .unwrap();
-    let created: i64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT created_at FROM operations WHERE record_id=?1",
-            [&record.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
     assert_eq!(
         record.expires_at,
-        Some((created + 30).min(proof.expires_at()))
+        Some((record.created_at + 30).min(proof.expires_at()))
     );
 }
 
 #[test]
 fn native_dtmf_needs_its_named_signal_permission_and_a_current_completed_physical_parent() {
-    for (granted, completed) in [(false, true), (true, false)] {
-        let (f, request) = fixture(granted, completed);
-        let before = (
+    let written = |f: &Fixture| {
+        (
             f.count("operations"),
             f.count("journal"),
             f.count("operation_effects"),
-        );
-        assert_eq!(admit(&f, &request).unwrap_err().code, "forbidden");
+            f.count("durable_journal_facts"),
+        )
+    };
+    for (granted, completed) in [(false, true), (true, false)] {
+        let (f, mut request, _source) = signal_fixture::withheld_source(granted, completed);
+        name_signal(&mut request, "native-dtmf");
+        let before = written(&f);
         assert_eq!(
-            (
-                f.count("operations"),
-                f.count("journal"),
-                f.count("operation_effects")
-            ),
-            before
+            admit(&f, &request).unwrap_err().code,
+            "forbidden",
+            "granted {granted}, completed {completed}"
         );
+        assert_eq!(written(&f), before);
     }
-    let (f, request) = fixture(true, true);
+    // The same source with both facts is admitted, and reading it writes
+    // nothing.
+    let (f, mut request, _source) = signal_fixture::withheld_source(true, true);
+    name_signal(&mut request, "native-dtmf");
+    let before = written(&f);
     let proof = admit(&f, &request).unwrap();
     let source = f
         .store
@@ -151,125 +182,158 @@ fn native_dtmf_needs_its_named_signal_permission_and_a_current_completed_physica
         .unwrap();
     assert_eq!(source.connection.connection.participant_id, f.pids[0]);
     assert_eq!(source.stream_revision, 1);
-    assert_eq!(f.count("operation_effects"), 1);
+    assert_eq!(written(&f), before);
 }
 
 #[test]
 fn native_dtmf_preserves_exact_intent_and_replay_never_creates_another_attempt() {
-    let (f, request) = fixture(true, true);
-    let accepted = accept(&f, &request);
-    assert_eq!(accepted.state, OperationState::Accepted);
+    let mut s = fixture();
+    let (lease, batch) = s.capture();
+    let accepted = batch.record().unwrap();
+    // The recipients are frozen with the admission, so its one local effect
+    // is reserved from the start. No frame has been attempted.
+    assert_eq!(accepted.state, OperationState::Preparing);
     assert_eq!(accepted.command_type, "dtmf.send");
     assert_eq!(accepted.expected_revision, None);
-    assert!(accepted.effects.is_empty());
-    assert_eq!(accept(&f, &request), accepted);
-    let original: serde_json::Value = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT intent_json FROM operations WHERE record_id=?1",
-            [&accepted.record_id],
-            |r| r.get::<_, String>(0),
-        )
-        .map(|s| serde_json::from_str(&s).unwrap())
-        .unwrap();
-    let PeerCommand::NativeStream(wire) = &request.command else {
-        panic!()
-    };
-    assert_eq!(original, json!({"witness":"dtmf-signed-v1"}));
-    let (tenant, owner, digest): (String, String, String) = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT tenant_id,owner_id,digest FROM operations WHERE record_id=?1",
-            [&accepted.record_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    let canonical = serde_jcs::to_vec(&("signed", tenant, owner, wire)).unwrap();
-    let expected = f
-        .signal_writer
-        .as_ref()
-        .unwrap()
-        .ids()
-        .signal_witness(&canonical);
-    assert_eq!(digest, hex::encode(expected));
+    assert_eq!(accepted.effects.len(), 1);
+    assert_eq!(accepted.effects[0].id, lease.effect_id());
+    assert_eq!(s.replay(), accepted);
+    // Only a keyed witness of the exact signed request is durable.
+    let (body, digest): (Vec<u8>, Vec<u8>) =
+        s.f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT body,digest FROM durable_journal_facts WHERE mutation_id='native-dtmf'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+    let sealed = std::str::from_utf8(&body[..body.len() - 32]).unwrap();
+    for private in ["digits", "12aB*#", "future"] {
+        assert!(!sealed.contains(private), "{private} was persisted");
+    }
+    let owner = s.f.store.revalidate(&s.f.keys[0]).unwrap().identity_id;
+    let canonical = serde_jcs::to_vec(&("signed", "tnt_default", owner, &*s.wire())).unwrap();
+    let expected =
+        s.f.signal_writer
+            .as_ref()
+            .unwrap()
+            .ids()
+            .signal_witness(&canonical);
+    assert_eq!(digest, expected);
     for (field, value) in [
         ("digits", json!("12AB*#")),
         ("duration_ms", json!(101)),
         ("method", json!("rfc4733")),
         ("future", json!({"keep":false})),
+        ("expected_revision", json!(1)),
     ] {
-        let mut changed = request.clone();
-        let PeerCommand::NativeStream(wire) = &mut changed.command else {
-            panic!()
-        };
-        wire.payload[field] = value;
-        let proof = admit(&f, &changed).unwrap();
+        let mut changed = s.request.clone();
+        let wire = signal_wire(&mut changed);
+        if field == "expected_revision" {
+            wire.expected_revision = value.as_u64();
+        } else {
+            wire.payload[field] = value;
+        }
         assert_eq!(
-            f.store
-                .accept_native_stream_with_peer(&f.keys[0], &proof)
-                .unwrap_err()
-                .code,
-            "conflict"
+            admit(&s.f, &changed).unwrap_err().code,
+            "conflict",
+            "{field}"
         );
     }
-    let mut changed = request.clone();
-    let PeerCommand::NativeStream(wire) = &mut changed.command else {
-        panic!()
-    };
-    wire.expected_revision = Some(1);
-    let proof = admit(&f, &changed).unwrap();
-    assert_eq!(
-        f.store
-            .accept_native_stream_with_peer(&f.keys[0], &proof)
-            .unwrap_err()
-            .code,
-        "conflict"
-    );
-    drop(proof);
-    let lease = begin(&f, &request);
-    let started = status(&f);
+    assert_eq!(s.replay(), accepted);
+    let target = &batch.targets()[0];
+    let read = s.f.store.try_native_dtmf_read(target).unwrap();
+    s.f.store
+        .try_start_native_dtmf_write(&read, "original-frame")
+        .unwrap();
+    drop(read);
+    let started = status(&s.f);
     assert_eq!(started.state, OperationState::Preparing);
     assert_eq!(started.effects.len(), 1);
     assert_eq!(started.effects[0].id, lease.effect_id());
-    assert_eq!(accept(&f, &request), started);
-    let proof = admit(&f, &request).unwrap();
-    assert!(f
+    assert_eq!(s.replay(), started);
+    let proof = admit(&s.f, &s.request).unwrap();
+    assert!(s
+        .f
         .store
-        .begin_native_stream_with_peer(&f.keys[0], &proof)
-        .unwrap()
-        .is_none());
-    assert_eq!(f.count("operation_effects"), 2);
-    assert_eq!(f.count("messages"), 0);
+        .prepare_session_signal(&s.f.keys[0], &proof)
+        .and_then(|again| {
+            s.f.store
+                .refuse_session_signal(&again, s.registrations[0].origin(), &proof)
+        })
+        .is_err());
+    drop(proof);
+    assert_eq!(status(&s.f), started);
+    assert_eq!((s.facts("Open"), s.facts("Start")), (1, 1));
+    assert_eq!(s.f.count("messages"), 0);
 }
 
 #[test]
 fn native_dtmf_stale_revision_fails_durably_before_any_signal_attempt() {
-    let (f, mut request) = fixture(true, true);
-    let PeerCommand::NativeStream(wire) = &mut request.command else {
-        panic!()
-    };
-    wire.expected_revision = Some(2);
-    let failed = accept(&f, &request);
-    assert_eq!(failed.state, OperationState::Failed);
-    assert_eq!(failed.problem.as_ref().unwrap()["code"], "conflict");
-    assert!(failed.effects.is_empty());
-    assert_eq!(accept(&f, &request), failed);
-    assert_eq!(f.count("operation_effects"), 1);
+    let mut s = fixture();
+    s.wire().expected_revision = Some(2);
+    // The Session owner refuses a stale command before it creates the
+    // operation. Every retry gets the same refusal and leaves nothing behind.
+    for _ in 0..2 {
+        let proof = admit(&s.f, &s.request).unwrap();
+        assert_eq!(
+            s.f.store
+                .prepare_session_signal(&s.f.keys[0], &proof)
+                .unwrap_err()
+                .code,
+            "conflict"
+        );
+        assert!(s
+            .f
+            .store
+            .session_signal_record(&s.f.keys[0], &proof)
+            .unwrap()
+            .is_none());
+        assert!(dtmf_recipients::signal_facts(&s.f.store).is_empty());
+    }
+    // The current revision admits the same command.
+    s.wire().expected_revision = Some(1);
+    let (_lease, batch) = s.capture();
+    assert_eq!(batch.record().unwrap().expected_revision, Some(1));
+    assert_eq!((s.facts("Open"), s.facts("Start")), (1, 0));
 }
 
 #[test]
 fn native_dtmf_cancellation_preserves_the_actual_attempt_cutoff_and_reserved_identity() {
+    use connect_protocol::native_dtmf::SubmissionDisposition as D;
     for started in [false, true] {
-        let (f, request) = fixture(true, true);
-        accept(&f, &request);
-        let lease = started.then(|| begin(&f, &request));
-        let decision = cancel_dtmf(&f);
-        assert_eq!(cancel_dtmf(&f), decision);
-        let saved = status(&f);
+        let mut s = fixture();
+        let (lease, batch) = s.capture();
+        let target = &batch.targets()[0];
+        let store = &s.f.store;
+        let start = || {
+            let read = store.try_native_dtmf_read(target)?;
+            store.try_start_native_dtmf_write(&read, "original-frame")
+        };
+        if started {
+            start().unwrap();
+        }
+        let decision = cancel_dtmf(&s.f);
+        assert_eq!(cancel_dtmf(&s.f), decision);
+        // The decision is the cutoff. Only the frame reserved before it can
+        // still have reached the recipient.
+        assert_eq!(start().unwrap_err().code, "forbidden");
+        let open = status(&s.f);
+        assert_eq!(open.state, OperationState::Preparing);
+        assert!(open.cancel_requested);
+        store
+            .try_record_native_dtmf_outcome(
+                target,
+                if started {
+                    D::OutcomeUnknown
+                } else {
+                    D::NotStarted
+                },
+            )
+            .unwrap();
+        let saved = status(&s.f);
         assert_eq!(
             saved.state,
             if started {
@@ -279,35 +343,20 @@ fn native_dtmf_cancellation_preserves_the_actual_attempt_cutoff_and_reserved_ide
             }
         );
         assert!(saved.cancel_requested);
-        if let Some(lease) = lease {
-            assert_eq!(saved.effects[0].id, lease.effect_id());
-            assert_eq!(
-                f.store.native_stream_attempt_uncertain(&lease).unwrap(),
-                saved
-            );
-        } else {
-            assert!(saved.effects.is_empty());
-        }
-        assert_eq!(accept(&f, &request), saved);
-        let proof = admit(&f, &request).unwrap();
-        assert!(f
-            .store
-            .begin_native_stream_with_peer(&f.keys[0], &proof)
-            .unwrap()
-            .is_none());
-        drop(proof);
-        let mut next = request.clone();
-        let PeerCommand::NativeStream(wire) = &mut next.command else {
-            panic!()
-        };
-        wire.operation_id = "native-dtmf-next".into();
-        let proof = admit(&f, &next).unwrap();
-        let next = f.store.accept_native_stream_with_peer(&f.keys[0], &proof);
-        if started {
-            assert_eq!(next.unwrap_err().code, "conflict");
-        } else {
-            assert_eq!(next.unwrap().state, OperationState::Accepted);
-        }
+        assert_eq!(saved.effects[0].id, lease.effect_id());
+        assert_eq!(
+            saved.problem.as_ref().unwrap()["signal"]["recipients"][0]["frame_id"],
+            json!(started.then_some("original-frame"))
+        );
+        assert_eq!(s.replay(), saved);
+        assert_eq!(s.facts("Start"), usize::from(started));
+        // Another command gets its own operation. It cannot take over or
+        // settle the original one.
+        s.wire().operation_id = "native-dtmf-next".into();
+        let (next, other) = s.capture();
+        assert_ne!(next.effect_id(), lease.effect_id());
+        assert_eq!(other.record().unwrap().state, OperationState::Preparing);
+        assert_eq!(status(&s.f), saved);
     }
 }
 
@@ -325,31 +374,33 @@ fn capture_signal_named(
     registrations: &[crate::SessionOfferLease; 2],
     operation: &str,
 ) -> (crate::NativeStreamLease, crate::NativeDtmfBatch) {
-    let PeerCommand::NativeConnectionOffer(offer) = &request.command else {
-        panic!()
-    };
-    request.command = PeerCommand::NativeStream(Intent {
-        operation_id: "native-dtmf".into(),
-        conversation_id: offer.conversation_id.clone(),
-        session_id: offer.session_id.clone(),
-        connection_id: offer.connection_id.clone(),
-        expected_revision: None,
-        by_participant: None,
-        command: Command::Dtmf,
-        payload: json!({}),
-    });
-    configure_dtmf(request);
-    let PeerCommand::NativeStream(wire) = &mut request.command else {
-        panic!("expected a signal")
-    };
-    wire.operation_id = operation.into();
+    name_signal(request, operation);
     let proof = f.admit(request);
+    capture_signal_with_peer(f, request, registrations, &proof)
+}
+
+pub(super) fn capture_signal_with_peer(
+    f: &Fixture,
+    request: &PeerAuthorityRequest,
+    registrations: &[crate::SessionOfferLease; 2],
+    proof: &crate::PeerAuthorityGuard,
+) -> (crate::NativeStreamLease, crate::NativeDtmfBatch) {
+    let (lease, batch) = try_capture_signal(f, request, registrations, proof);
+    (lease, batch.unwrap())
+}
+
+fn try_capture_signal(
+    f: &Fixture,
+    request: &PeerAuthorityRequest,
+    registrations: &[crate::SessionOfferLease; 2],
+    proof: &crate::PeerAuthorityGuard,
+) -> (crate::NativeStreamLease, Result<crate::NativeDtmfBatch>) {
     assert!(f
         .store
-        .session_signal_record(&f.keys[0], &proof)
+        .session_signal_record(&f.keys[0], proof)
         .unwrap()
         .is_none());
-    let lease = f.store.prepare_session_signal(&f.keys[0], &proof).unwrap();
+    let lease = f.store.prepare_session_signal(&f.keys[0], proof).unwrap();
     let source = registrations[0].origin();
     let selected = f
         .store
@@ -360,28 +411,24 @@ fn capture_signal_named(
                 origin: registrations[1].origin().clone(),
                 registration_id: "original-recipient".into(),
             }],
-            &proof,
+            proof,
         )
         .unwrap();
     assert_eq!(selected.len(), 1);
-    let batch = f
-        .store
-        .prepare_native_dtmf_with_peer(
-            &lease,
-            source.clone(),
-            selected,
-            &proof,
-            connect_protocol::native_dtmf::SourceObservation {
-                envelope_id: "signed-signal".into(),
-                received_at: chrono::Utc::now(),
-                stream_revision: lease.expected_revision(),
-                credential_revision: source.credential_epoch() + 1,
-                signing_key_id: request.key_id.clone(),
-                signing_algorithm: request.algorithm.clone(),
-            },
-        )
-        .unwrap();
-    drop(proof);
+    let batch = f.store.prepare_native_dtmf_with_peer(
+        &lease,
+        source.clone(),
+        selected,
+        proof,
+        connect_protocol::native_dtmf::SourceObservation {
+            envelope_id: "signed-signal".into(),
+            received_at: chrono::Utc::now(),
+            stream_revision: lease.expected_revision(),
+            credential_revision: source.credential_epoch() + 1,
+            signing_key_id: request.key_id.clone(),
+            signing_algorithm: request.algorithm.clone(),
+        },
+    );
     (lease, batch)
 }
 
@@ -584,7 +631,7 @@ fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmi
     drop(registrations);
     drop(f.signal_writer);
     drop(f.store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _writer = signal_writer(&successor);
     let _owner = signal_fixture::restore(&successor, &f.signal_history);
     assert_ne!(old_epoch, successor.runtime_epoch());
@@ -642,45 +689,106 @@ fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmi
     assert_eq!(successor.connection().unwrap().total_changes(), before);
 }
 
+/// The tone was recorded, but the answer to its append was lost. The caller
+/// is told that the outcome is unknown. Repeating the signed command finds
+/// the original once it is recovered, and never makes a second attempt.
+#[test]
+fn a_tone_whose_append_answer_was_lost_is_found_again_and_never_sent_twice() {
+    let (f, mut request, registrations) = signal_fixture::native_pair();
+    name_signal(&mut request, "native-dtmf");
+    f.store.lose_next_signal_receipt_for_test().unwrap();
+    // The same command again, before recovery, cannot be recorded twice.
+    for _ in 0..2 {
+        let proof = f.admit(&request);
+        let (_, lost) = try_capture_signal(&f, &request, &registrations, &proof);
+        assert_eq!(lost.err().unwrap().code, "storage-unavailable");
+    }
+    let path = f.store.path.clone();
+    let credential = f.keys[0].clone();
+    drop(registrations);
+    drop(f.signal_writer);
+    drop(f.store);
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let _writer = signal_writer(&successor);
+    let _owner = signal_fixture::restore(&successor, &f.signal_history);
+    successor.recover_native_dtmf(256).unwrap();
+    let proof = successor
+        .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
+        .unwrap();
+    let original = successor
+        .session_signal_record(&credential, &proof)
+        .unwrap()
+        .expect("the original is not found");
+    assert_eq!(original.operation_id, "native-dtmf");
+    assert_ne!(original.state, OperationState::Completed);
+    let recipient = &original.problem.as_ref().unwrap()["signal"]["recipients"][0];
+    assert_eq!(recipient["disposition"], "not_started");
+    assert!(successor
+        .prepare_session_signal(&credential, &proof)
+        .is_err());
+    let facts = dtmf_recipients::signal_facts(&successor);
+    let count = |kind: &str| facts.iter().filter(|f| f.get(kind).is_some()).count();
+    assert_eq!((count("Open"), count("Start")), (1, 0));
+}
+
 #[test]
 fn native_dtmf_definite_no_effect_failure_releases_control_without_a_delivery_claim() {
-    let (f, request) = fixture(true, true);
-    let lease = begin(&f, &request);
-    let failed = f
-        .store
-        .fail_native_stream_without_effect(
-            lease,
-            Error::new(
-                "unsupported-media-profile",
-                "No authorized signal recipient",
-            ),
-        )
-        .unwrap();
+    let mut s = fixture();
+    let proof = admit(&s.f, &s.request).unwrap();
+    let lease =
+        s.f.store
+            .prepare_session_signal(&s.f.keys[0], &proof)
+            .unwrap();
+    // The service records this when no authorized recipient remains.
+    let failed =
+        s.f.store
+            .refuse_session_signal(&lease, s.registrations[0].origin(), &proof)
+            .unwrap();
+    drop(proof);
     assert_eq!(failed.state, OperationState::Failed);
     assert!(failed.result.is_none());
-    assert_eq!(accept(&f, &request), failed);
-    let mut next = request.clone();
-    let PeerCommand::NativeStream(wire) = &mut next.command else {
-        panic!()
-    };
-    wire.operation_id = "native-dtmf-replacement".into();
-    assert_eq!(accept(&f, &next).state, OperationState::Accepted);
+    assert!(failed.effects.is_empty());
+    let problem = failed.problem.as_ref().unwrap();
+    assert_eq!(problem["code"], "not-recipient");
+    assert_eq!(problem["signal"]["recipients"], json!([]));
+    assert_eq!(s.replay(), failed);
+    assert_eq!(status(&s.f), failed);
+    s.wire().operation_id = "native-dtmf-replacement".into();
+    let (_lease, batch) = s.capture();
+    assert_eq!(batch.record().unwrap().state, OperationState::Preparing);
+    assert_eq!(status(&s.f), failed);
 }
 
 #[test]
 fn native_dtmf_attempt_cannot_be_completed_with_a_media_or_descriptor_receipt() {
     for kind in ["streams", "quality", "descriptor", "data"] {
-        let (f, request) = fixture(true, true);
-        let lease = begin(&f, &request);
+        // The installed Session signal owner issues the only DTMF attempt.
+        let issued = dtmf_recipients::fixture(true, 1);
+        // The attempt has a public record once its recipients are frozen.
+        let _batch = dtmf_recipients::freeze(&issued);
+        let lease = issued.lease;
+        let status = || {
+            issued
+                .f
+                .store
+                .execute_operation_action(
+                    &issued.f.keys[0],
+                    OperationAction::Get {
+                        operation_id: "signal-recipients".into(),
+                    },
+                )
+                .unwrap()
+        };
+        assert_eq!(status().state, OperationState::Preparing);
         let receipt = match kind {
             "streams" => lease.committed(2, true, None),
             "quality" => lease.quality_configured(400),
             "descriptor" => lease.advertisement_received(),
             _ => lease.queued(),
         };
-        assert!(receipt.is_err());
-        assert_eq!(status(&f).state, OperationState::Preparing);
-        assert!(status(&f).result.is_none());
+        assert!(receipt.is_err(), "{kind}");
+        assert_eq!(status().state, OperationState::Preparing, "{kind}");
+        assert!(status().result.is_none(), "{kind}");
     }
 }
 
@@ -695,62 +803,70 @@ fn native_dtmf_acceptance_cannot_lend_old_authority_to_a_later_signal_attempt() 
         "member",
         "lifetime",
     ] {
-        let (f, request) = fixture(true, true);
-        let accepted = accept(&f, &request);
-        drop(admit(&f, &request).unwrap());
-        // Controlled current Store facts. Actual transport/key-loss IO belongs
-        // to the production integration tests, not this source-custody fixture.
-        let c = f.change_fixture();
+        let s = fixture();
+        let (lease, batch) = s.capture();
+        let accepted = batch.record().unwrap();
+        let target = &batch.targets()[0];
+        drop(s.f.store.try_native_dtmf_read(target).unwrap());
+        // Each loss is the owner's own command. Actual transport/key-loss IO
+        // belongs to the production integration tests, not this fixture.
+        let provision = |command| {
+            s.f.store.execute_provisioning(&s.f.admin, command).unwrap();
+        };
+        let operation_id = format!("withdraw-{loss}");
         match loss {
-            "permission" => c.execute("UPDATE credentials SET operations='[\"connect:control\",\"connection.offer\"]' WHERE id=?1", [&f.keys[0]]),
-            "credential" => c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]]),
-            "key" => c.execute("UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1", [&request.key_id]),
-            "device" => c.execute("UPDATE devices SET revoked=1 WHERE id=?1", [&request.device.id]),
-            "endpoint" => c.execute("UPDATE endpoints SET verification_state='revoked' WHERE id=?1", [&f.endpoints[0]]),
-            "member" => c.execute("UPDATE participants SET active=0 WHERE participant_id=?1", [&f.pids[0]]),
-            _ => c.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id='connection-native'", []),
-        }.unwrap();
-        drop(c);
-        if let Ok(proof) = admit(&f, &request) {
+            "permission" => s.f.set_operations(
+                &s.f.keys[0],
+                &["connect:control".into(), "connection.offer".into()],
+            ),
+            "credential" => s.f.revoke_key(&s.f.keys[0]),
+            "key" => provision(ProvisioningCommand::RevokeSigningKey {
+                operation_id,
+                key_id: s.request.key_id.clone(),
+                expected_revision: 0,
+            }),
+            "device" => provision(ProvisioningCommand::RevokeDevice {
+                operation_id,
+                device_id: s.request.device.id.clone(),
+                expected_revision: 0,
+            }),
+            "endpoint" => provision(ProvisioningCommand::RevokeEndpoint {
+                operation_id,
+                endpoint_id: s.f.endpoints[0].clone(),
+                expected_revision: 1,
+            }),
+            "member" => drop(s.f.remove_member(0)),
+            _ => s.registrations[0].retire(),
+        }
+        // Neither the accepted operation nor its lease can reach the frame.
+        assert!(s.f.store.try_native_dtmf_read(target).is_err(), "{loss}");
+        if let Ok(proof) = admit(&s.f, &s.request) {
             assert!(
-                f.store
-                    .begin_native_stream_with_peer(&f.keys[0], &proof)
+                s.f.store
+                    .validate_native_stream_attempt(&s.f.keys[0], &proof, &lease)
                     .is_err(),
                 "{loss}"
             );
+            assert!(
+                !s.f.store
+                    .begin_native_stream_with_peer(&s.f.keys[0], &proof)
+                    .is_ok_and(|work| work.is_some()),
+                "{loss}"
+            );
         }
-        let c = f.store.connection().unwrap();
-        let state: String = c
-            .query_row(
-                "SELECT state FROM operations WHERE record_id=?1",
-                [&accepted.record_id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(state, "accepted");
-        drop(c);
-        assert_eq!(f.count("operation_effects"), 1);
+        assert_eq!(batch.record().unwrap(), accepted, "{loss}");
+        assert_eq!((s.facts("Open"), s.facts("Start")), (1, 0), "{loss}");
     }
 }
 
 #[test]
 fn native_dtmf_source_schema_rejects_malformed_sequences_even_without_rust_validation() {
-    let (f, request) = fixture(true, true);
-    let original = accept(&f, &request);
-    let proof = admit(&f, &request).unwrap();
-    f.store
-        .refuse_native_stream_before_effect_with_peer(
-            &f.keys[0],
-            &proof,
-            Error::new("unsupported-media-profile", "Controlled no-effect refusal"),
-        )
-        .unwrap();
-    drop(proof);
-    let PeerCommand::NativeStream(wire) = &request.command else {
-        panic!()
-    };
-    let mut c = f.change_fixture();
-    for payload in [
+    let mut s = fixture();
+    let (_lease, batch) = s.capture();
+    let original = batch.record().unwrap();
+    let owner = s.f.store.revalidate(&s.f.keys[0]).unwrap().identity_id;
+    let wire = s.wire().clone();
+    let payloads = [
         json!({"digits":"1x", "duration_ms":100, "method":"info"}),
         json!({"digits":"1\u{0}x", "duration_ms":100, "method":"info"}),
         json!({"digits":"１２", "duration_ms":100, "method":"info"}),
@@ -762,22 +878,62 @@ fn native_dtmf_source_schema_rejects_malformed_sequences_even_without_rust_valid
         json!({"digits":"12345", "duration_ms":6000, "method":"rfc4733"}),
         json!({"digits":"1", "duration_ms":100, "method":"info", "future":"x".repeat(32768)}),
         wire.payload.clone(),
-    ] {
-        let valid = payload == wire.payload;
+    ];
+    let forge = |payload: &serde_json::Value| {
         let mut forged = wire.clone();
         forged.operation_id = "forged-dtmf".into();
-        forged.payload = payload;
+        forged.payload = payload.clone();
+        forged
+    };
+    // The Session owner has no SQL row to check. Its admission refuses each
+    // malformed schedule, so none reaches the journal.
+    for payload in &payloads[..payloads.len() - 1] {
+        let mut request = s.request.clone();
+        *signal_wire(&mut request) = forge(payload);
+        assert!(admit(&s.f, &request).is_err());
+    }
+    assert_eq!(s.facts("Open"), 1);
+    let witness = "0".repeat(64);
+    let mut c = s.f.change_fixture();
+    // The Session owner keeps the live operation in the sealed journal. The
+    // older operation table stays installed and must still refuse a schedule.
+    let mut insert = |intent: &str, digest: &str, frozen: bool| {
+        let tx = c.transaction().unwrap();
+        if !frozen {
+            tx.execute_batch("DROP TRIGGER retired_operations_insert_v1")
+                .unwrap();
+        }
+        let result = tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at) VALUES('forged-dtmf-record','tnt_default',?1,'forged-dtmf',?2,'dtmf.send',?3,?4,?5,NULL,?6,'accepted',?7,?7,?8)", params![owner,digest,wire.conversation_id,wire.session_id,wire.connection_id,intent,original.created_at,original.expires_at]);
+        tx.rollback().unwrap();
+        result
+    };
+    // Operation names live in the journal, so this table takes no new row at
+    // all. Lift only that guard, inside the rolled-back transaction, to show
+    // that the content guard behind it still works on its own.
+    let evidence = r#"{"witness":"dtmf-signed-v1"}"#;
+    assert!(insert(evidence, &witness, true)
+        .unwrap_err()
+        .to_string()
+        .contains("operation names have moved to the journal"));
+    let admitted = insert(evidence, &witness, false);
+    assert!(
+        !matches!(&admitted, Err(e) if e.to_string().contains("protected evidence")),
+        "{admitted:?}"
+    );
+    for payload in &payloads {
+        let valid = *payload == wire.payload;
+        let forged = forge(payload);
         // Whole-sequence validation runs on the live material. SQL must
         // reject even a well-formed sequence at its first write boundary.
         assert_eq!(forged.validate().is_ok(), valid);
-        let tx = c.transaction().unwrap();
-        let denied = tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at) SELECT 'forged-dtmf-record',tenant_id,owner_id,'forged-dtmf',digest,command_type,conversation_id,session_id,connection_id,expected_revision,?2,'accepted',created_at,updated_at,expires_at FROM operations WHERE record_id=?1", params![original.record_id,serde_json::to_string(&forged).unwrap()]).unwrap_err();
+        let intent = serde_json::to_string(&forged).unwrap();
+        assert!(insert(&intent, &witness, true).is_err());
+        let denied = insert(&intent, &witness, false).unwrap_err();
         assert!(
             denied
                 .to_string()
                 .contains("signal intent must contain only protected evidence"),
             "{denied}"
         );
-        tx.rollback().unwrap();
     }
 }

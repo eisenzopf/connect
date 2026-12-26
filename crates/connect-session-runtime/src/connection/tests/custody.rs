@@ -327,6 +327,46 @@ fn terminal_session_fences_media_but_preserves_each_offer_until_exact_release() 
     assert!(session.can_release());
 }
 
+/// The expired reconnect grace asks this deadline before it ends a Session.
+#[test]
+fn only_a_current_unexpired_offer_defers_reconnect_expiry() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    // The original's credentials and its physical binding are separate proofs.
+    for lost in ["credentials", "binding", "deadline", "released"] {
+        let (mut session, generation) = bound_session();
+        assert_eq!(session.pending_offer_deadline(), None);
+        let live = Arc::new((AtomicBool::new(true), AtomicBool::new(true)));
+        let proof = live.clone();
+        let offer = session
+            .accepted_offer(
+                spec("1"),
+                request("1"),
+                generation,
+                Arc::new(move |revision| OfferAuthority {
+                    current: proof.0.load(Ordering::Relaxed),
+                    binding: proof.1.load(Ordering::Relaxed),
+                    expected_revision: Some(revision),
+                    capacity: true,
+                }),
+            )
+            .unwrap();
+        session.at(99);
+        assert_eq!(session.pending_offer_deadline(), Some(100), "{lost}");
+        match lost {
+            "credentials" => live.0.store(false, Ordering::Relaxed),
+            "binding" => live.1.store(false, Ordering::Relaxed),
+            "deadline" => session.at(100),
+            _ => drop(applied(session.release_offer(&offer))),
+        }
+        assert_eq!(session.pending_offer_deadline(), None, "{lost}");
+    }
+    // A Session restored by a later process holds no earlier negotiation.
+    assert_eq!(bound_session().0.pending_offer_deadline(), None);
+}
+
 #[test]
 fn session_turn_accepts_only_its_own_offer_before_the_deadline() {
     let (mut a, g) = bound_session();

@@ -93,6 +93,19 @@ impl Error {
             observation: None,
         }
     }
+    /// The peer ended. After authority loss the server accepts nothing more:
+    /// only a mutation whose write had started keeps an unknown outcome.
+    pub(super) fn ended(
+        kind: ErrorKind,
+        operation: Option<&OperationKey>,
+        submitted: bool,
+    ) -> Self {
+        let mut error = Self::request(kind, operation, submitted);
+        if kind == ErrorKind::Authentication && !(submitted && operation.is_some()) {
+            error.certainty = Certainty::Refused;
+        }
+        error
+    }
     pub(super) fn transport(error: crate::ClientError, operation: Option<&OperationKey>) -> Self {
         use crate::ClientError as E;
         let submitted = !matches!(&error, E::MediaBackpressure);

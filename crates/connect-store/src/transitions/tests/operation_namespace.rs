@@ -4,6 +4,9 @@ use super::*;
 use connect_durable as d;
 
 fn open(store: &Store) -> Arc<d::Durable> {
+    if let Some(writer) = store.test_writer() {
+        return writer;
+    }
     let writer = Arc::new(
         d::Durable::open(
             store.path(),
@@ -85,7 +88,7 @@ async fn reserve(
     let source = d::OperationSource {
         conversation_id: f.cid.clone(),
         session_id: f.sid.clone(),
-        expected_revision: Some(0),
+        expected_revision: Some(f.rev),
         connection_id,
         authority: Some(authority),
     };

@@ -87,9 +87,9 @@ has no local mutation ID: the authorized Store import assigns that ID and binds
 the projection, call and journal in one transaction. Current ingress credential,
 route, assistant/phone binding, caller allowlist and conversation policy precede
 duplicate handling. Invalid or local-attempt-only discoveries cannot create a
-call. Duplicate discovery never dials or advances the existing lifecycle; the
-owned status poll handles later observations. Failed batches preserve the scan
-cursor for a read-only retry. Caller ID and provider IDs remain correlation data.
+call. Duplicate discovery never dials or advances the existing lifecycle. Only
+startup, a nonterminal start, or explicit reconciliation may trigger a fresh
+read. Preserve the cursor on failure. Caller and provider IDs only correlate.
 
 The canonical `canonical_provider_voice::Worker` now applies these normalized
 contracts to ordinary Session invitations. Protected `provider_voice.ingress`
@@ -157,3 +157,21 @@ job when its authenticated send response arrives; provider IDs cannot select an
 unmounted route. Signed opt-out for an unknown contact to an owned mounted source
 is still retained without granting enrollment or assistant access. See
 [canonical messaging configuration](../../docs/developer/canonical-provider-messages.md).
+
+## Canonical telephone reconciliation
+
+A connector without authenticated push performs one discovery pass at startup.
+A restored call or an unconfirmed start permits one status read. The protected
+host may request another pass through `Worker::request_reconciliation` or,
+on Unix, `SIGUSR1` when the canonical listener has a provider voice worker.
+The signal carries no authorization, tenant, call identity or outcome. Each
+profile rechecks its route, original caller and current policy. A request during
+an in-flight read stays pending. Multiple requests may coalesce. A local commit
+may unblock persistence of a captured result but cannot schedule provider I/O.
+
+A confirmed End closes the original. A release deadline bounds the caller. The
+installed owner retains the original after timeout and awaits explicit resync.
+Restart permits one read for an issued End. Shutdown without proof leaves
+reconciliation required. Never redial or issue another End to manufacture
+confirmation. Without push or explicit reconciliation, a later external
+state change can first become visible on the next authorized recovery.

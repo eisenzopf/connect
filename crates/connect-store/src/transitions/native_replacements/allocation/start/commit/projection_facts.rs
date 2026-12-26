@@ -1,0 +1,84 @@
+//! What one captured native move projects into the ledger.
+//! Historical projection facts are not a media origin, credential or IO grant.
+use super::*;
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Target {
+    pub connection: connect_protocol::connection_control::PreparedConnection,
+    pub runtime_connection_id: String,
+    pub device_id: String,
+    pub identity_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProjectionFacts {
+    pub target: Target,
+    pub resources: String,
+    pub source_expires_at: i64,
+    pub private_successor:
+        Option<crate::connection_control::private_consultation::replacement_lineage::Successor>,
+}
+impl ProjectionFacts {
+    pub(super) fn from_attempt(a: &NativeReplacementCommitAttempt) -> Self {
+        Self {
+            target: Target {
+                connection: a.target.connection.clone(),
+                runtime_connection_id: a.target.runtime_connection_id.clone(),
+                device_id: a.target.device_id.clone(),
+                identity_id: a.target.session.actor.identity_id.clone(),
+            },
+            resources: a.resources.clone(),
+            source_expires_at: a.source_expires_at,
+            private_successor: a.private_successor.clone(),
+        }
+    }
+}
+
+pub(super) struct Projection {
+    pub record: String,
+    pub runtime: String,
+    pub reservation: String,
+    pub hash: String,
+    pub attempt: String,
+    pub effect: String,
+    pub expected: String,
+    pub observation: String,
+    pub descriptor: String,
+    pub facts: ProjectionFacts,
+}
+impl Projection {
+    pub(super) fn from_capture(capture: &NativeReplacementCommitted) -> Result<Self> {
+        let a = &capture.attempt;
+        let start = &a.origin.started.attempt;
+        let p = &start.allocated.attempt.prepared;
+        let facts = Self::facts(&capture.observation)?;
+        if facts != ProjectionFacts::from_attempt(a) {
+            return Err(Error::forbidden());
+        }
+        Ok(Self {
+            record: p.record.clone(),
+            runtime: p.runtime.clone(),
+            reservation: p.reservation.clone(),
+            hash: p.hash.clone(),
+            attempt: a.attempt.clone(),
+            effect: a.effect.clone(),
+            expected: a.expected.clone(),
+            observation: capture.observation.clone(),
+            descriptor: start.target.clone(),
+            facts,
+        })
+    }
+
+    fn facts(observation: &str) -> Result<ProjectionFacts> {
+        let value: serde_json::Value =
+            serde_json::from_str(observation).map_err(|_| Error::storage())?;
+        serde_json::from_value(value["projection"].clone()).map_err(|_| {
+            Error::new(
+                "reconciliation-required",
+                "Captured replacement lacks exact historical projection facts",
+            )
+        })
+    }
+}

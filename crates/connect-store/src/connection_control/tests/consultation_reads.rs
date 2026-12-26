@@ -15,41 +15,7 @@ pub(super) fn ready_request(
     actor: usize,
     request: crate::PeerAuthorityRequest,
 ) -> Arc<NativeMediaOrigin> {
-    let proof = f.admit(&request);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    drop(proof);
-    let writer = f.controlled_conversation_writer(actor);
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let tx = c.transaction().unwrap();
-    tx.execute(
-        "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-        [lease.effect_id()],
-    )
-    .unwrap();
-    tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1",params![lease.connection_id(),f.store.runtime_epoch(),crate::now(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-    tx.execute(
-        "UPDATE operations SET state='completed',revision=revision+1 WHERE record_id=?1",
-        [lease.record_id()],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch(),lease.generation()]).unwrap();
-    tx.commit().unwrap();
-    origin
+    f.retained_offer(actor, &request)
 }
 pub(super) fn fixture() -> (
     Fixture,
@@ -59,19 +25,83 @@ pub(super) fn fixture() -> (
 ) {
     fixture_for_handoff(false)
 }
-pub(super) fn fixture_for_handoff(observe: bool) -> (
+pub(super) fn fixture_for_handoff(
+    observe: bool,
+) -> (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
     TransitionCommand,
     NativeConsultationOrigin,
 ) {
-    let mut f = Fixture::new();
+    fixture_on(Fixture::new(), observe)
+}
+/// The consulted person's kind is fixed when the identity is created.
+pub(super) fn fixture_with_consultant(
+    kind: IdentityKind,
+    observe: bool,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    TransitionCommand,
+    NativeConsultationOrigin,
+) {
+    let f = Fixture::with_identity_kinds(
+        vec!["audio".into(), "video".into()],
+        [IdentityKind::Ai, kind, IdentityKind::System],
+    );
+    fixture_on(f, observe)
+}
+fn fixture_on(
+    f: Fixture,
+    observe: bool,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    TransitionCommand,
+    NativeConsultationOrigin,
+) {
+    fixture_sources(f, observe, 3)
+}
+pub(super) fn fixture_sources(
+    f: Fixture,
+    observe: bool,
+    ready_count: usize,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    TransitionCommand,
+    NativeConsultationOrigin,
+) {
+    fixture_with_deadline(f, observe, ready_count, None)
+}
+pub(super) fn fixture_with_deadline(
+    mut f: Fixture,
+    observe: bool,
+    ready_count: usize,
+    ttl: Option<i64>,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    TransitionCommand,
+    NativeConsultationOrigin,
+) {
+    grant_consultation_scopes(&mut f, observe);
+    let sources = (0..ready_count).map(|i| ready(&f, i)).collect::<Vec<_>>();
+    let (command, origin) = admit_consultation(&f, &sources, ttl);
+    (f, sources, command, origin)
+}
+
+pub(super) fn grant_consultation_scopes(f: &mut Fixture, observe: bool) {
     for index in 0..3 {
         let identity = f.store.revalidate(&f.keys[index]).unwrap().identity_id;
         let mut scope = Scope::collaboration(vec!["*".into()]);
         scope.operations.push("stream.subscribe".into());
-        if observe && index == 0 { scope.operations.push("session.observation".into()); }
-        if observe && index == 2 { scope.operations.push("session.handoff".into()); }
+        if observe && index == 0 {
+            scope.operations.push("session.observation".into());
+        }
+        if observe && index == 2 {
+            scope.operations.push("session.handoff".into());
+        }
         if index == 0 {
             scope
                 .operations
@@ -83,28 +113,40 @@ pub(super) fn fixture_for_handoff(observe: bool) -> (
             .unwrap()
             .id;
     }
-    let sources = (0..3).map(|i| ready(&f, i)).collect::<Vec<_>>();
+}
+
+pub(super) fn admit_consultation(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    ttl: Option<i64>,
+) -> (TransitionCommand, NativeConsultationOrigin) {
     let command = TransitionCommand {
         payload_extensions: Default::default(),
         operation_id: "native-consultation".into(),
         conversation_id: f.cid.clone(),
         session_id: "session".into(),
         connection_id: Some(sources[0].connection_id().into()),
-        expected_revision: 3,
+        expected_revision: f.runtime_session().session.topology_revision,
         intent: TransitionIntent::Consult {
             retained_connid: sources[1].connection_id().into(),
             private_participants: vec![f.pids[0].clone(), f.pids[2].clone()],
             hold_treatment: HoldTreatment::Silence,
         },
     };
-    f.store
-        .admit_transition_command(&f.keys[0], command.clone())
-        .unwrap();
+    if let Some(ttl) = ttl {
+        f.store
+            .admit_transition(&f.keys[0], command.clone().with_expiry(crate::now() + ttl))
+            .unwrap();
+    } else {
+        f.store
+            .admit_transition_command(&f.keys[0], command.clone())
+            .unwrap();
+    }
     let origin = f
         .store
         .native_consultation_origin(&f.keys[0], command.clone())
         .unwrap();
-    (f, sources, command, origin)
+    (command, origin)
 }
 #[test]
 fn native_consultation_planning_binds_complete_private_set_and_current_original_sources_without_effects(
@@ -207,12 +249,7 @@ fn native_consultation_planning_refuses_incomplete_wrong_duplicate_and_changed_n
             .try_native_consultation_read(&origin, &sources[remote], &private)
             .is_err());
     }
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET generation=generation+1 WHERE id=?1",
-            [sources[2].connection_id()],
-        )
-        .unwrap();
+    f.retire_offer(&sources[2]);
     assert!(f
         .store
         .try_native_consultation_read(
@@ -270,36 +307,74 @@ fn native_consultation_origin_cannot_cross_kernels_or_cancelled_roots() {
         .is_err());
 }
 
+/// Whatever stopped the worker, an original that reached no engine ends with
+/// that reason. The issuer's credential may be gone by then.
+#[test]
+fn an_unstarted_consultation_ends_with_its_reason_after_its_credential_is_gone() {
+    let (f, _, command, origin) = fixture();
+    let record = origin.record_id();
+    let state = || {
+        let c = f.store.connection().unwrap();
+        crate::runtime_membership::topology::attempts::control::parent(&c, record)
+            .unwrap()
+            .unwrap()
+            .progress
+            .state
+    };
+    let fail = |record: &str, command: &TransitionCommand, code: &str| {
+        f.store
+            .fail_native_consultation_preflight(record, command, code)
+            .map_err(|error| error.code)
+    };
+    let mut other = command.clone();
+    other.operation_id = "another".into();
+    assert_eq!(fail(record, &other, "conflict"), Err("forbidden".into()));
+    assert_eq!(fail(record, &command, "Free text"), Err("forbidden".into()));
+    assert_eq!(state(), OperationState::Accepted);
+    f.revoke_key(&origin.credential);
+    // The issuer may list the same people in any order.
+    let mut command = command;
+    let TransitionIntent::Consult {
+        private_participants,
+        ..
+    } = &mut command.intent
+    else {
+        unreachable!()
+    };
+    private_participants.sort();
+    private_participants.reverse();
+    assert_eq!(fail(record, &command, "preflight-timeout"), Ok(true));
+    assert_eq!(state(), OperationState::Failed);
+    assert_eq!(fail(record, &command, "conflict"), Ok(false), "once only");
+}
+
 #[test]
 fn native_consultation_origin_and_native_metadata_do_not_keep_a_predecessor_runtime_alive() {
     let (f, sources, command, origin) = fixture();
-    let path = f.store.path().to_path_buf();
-    let Fixture { _dir, store, .. } = f;
-    drop(store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
-    assert!(successor
+    // The origin and the media metadata outlive the installation they name.
+    // They neither keep it open nor work in the next one.
+    let epoch = f.store.runtime_epoch().to_owned();
+    let successor = f.restart();
+    let store = &successor.store;
+    assert_ne!(store.runtime_epoch(), epoch);
+    assert!(store
         .try_native_consultation_read(
             &origin,
             &sources[1],
             &[sources[0].clone(), sources[2].clone()]
         )
         .is_err());
-    assert!(successor
+    let get = connect_protocol::transitions::OperationAction::Get {
+        operation_id: command.operation_id.clone(),
+    };
+    assert!(store
         .native_consultation_origin(&origin.credential, command)
         .is_err());
-    let c = successor.connection().unwrap();
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
-            [origin.record_id()],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        0
-    );
-    drop(c);
-    drop(successor);
-    drop(_dir);
+    let original = store
+        .execute_operation_action(&origin.credential, get)
+        .unwrap();
+    assert_eq!(original.record_id, origin.record_id());
+    assert!(original.effects.is_empty());
 }
 
 #[test]
@@ -324,4 +399,110 @@ fn native_consultation_planning_clips_a_separate_controller_credential_expiry() 
         .unwrap();
     assert!(read.current());
     assert!(read.expires_at() <= expiry);
+}
+
+/// A cursor's position counts the whole installation. A member who is not
+/// consulted must not be able to read from it that others consult privately.
+#[test]
+fn a_member_cursor_does_not_show_that_others_consult_privately() {
+    let mut f = Fixture::new();
+    grant_consultation_scopes(&mut f, false);
+    let sources = (0..3).map(|i| ready(&f, i)).collect::<Vec<_>>();
+    let outsider = f.keys[3].clone();
+    let send = |id: &str| {
+        f.store
+            .execute(
+                &f.keys[1],
+                &Operation::Send {
+                    request_id: id.into(),
+                    conversation_id: f.cid.clone(),
+                    message: connect_protocol::messages::MessageDraft::text_all(id),
+                },
+            )
+            .unwrap();
+    };
+    let inbox = |key: &str, mut cursor: Option<String>| loop {
+        let Outcome::Inbox {
+            events,
+            cursor: next,
+        } = f
+            .store
+            .execute(
+                key,
+                &Operation::Inbox {
+                    cursor: cursor.clone(),
+                    limit: 100,
+                    wait_ms: 0,
+                },
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        if events.is_empty() {
+            return cursor;
+        }
+        cursor = next;
+    };
+    let actor = f.store.revalidate(&outsider).unwrap();
+    let other = f.store.revalidate(&f.keys[1]).unwrap();
+    let position =
+        |cursor: &Option<String>| position_of(&f.store.connection().unwrap(), &actor, cursor);
+    send("first");
+    let start = inbox(&outsider, None);
+    send("second");
+    let quiet = inbox(&outsider, start.clone());
+    admit_consultation(&f, &sources, None);
+    send("third");
+    let after = inbox(&outsider, quiet.clone());
+    // The position itself does move past the private work.
+    assert!(position(&after) - position(&quiet) > position(&quiet) - position(&start));
+
+    // Nothing in the token shows that.
+    let tokens = [&start, &quiet, &after].map(|v| v.clone().unwrap());
+    for token in &tokens {
+        let raw = token.split('.').next().unwrap();
+        assert!(hex::decode(raw).is_err(), "a readable cursor");
+        assert!(token.starts_with("ev1_"));
+        assert_eq!(token.len(), 212);
+    }
+    // A repeated read gets the same token. Another reader's differs.
+    let c = f.store.connection().unwrap();
+    let again = |resource: &str| {
+        crate::cursor::encode(
+            &c,
+            &actor.identity_id,
+            resource,
+            position_of(&c, &actor, &after),
+        )
+        .unwrap()
+    };
+    assert_eq!(Some(again("inbox")), after);
+    let theirs = position_of(&c, &actor, &after);
+    assert_ne!(
+        crate::cursor::encode(&c, &other.identity_id, "inbox", theirs).ok(),
+        after
+    );
+    // It belongs to this list and this reader only.
+    for (identity, resource) in [
+        (&actor.identity_id, format!("history:{}", f.cid)),
+        (&other.identity_id, "inbox".to_owned()),
+    ] {
+        assert_eq!(
+            crate::cursor::decode(&c, identity, &resource, after.as_deref())
+                .unwrap_err()
+                .code,
+            "invalid-request"
+        );
+    }
+    let history = again(&format!("history:{}", f.cid));
+    assert_eq!(
+        crate::cursor::decode(&c, &actor.identity_id, "history:another", Some(&history))
+            .unwrap_err()
+            .code,
+        "invalid-request"
+    );
+}
+fn position_of(c: &rusqlite::Connection, actor: &crate::Actor, cursor: &Option<String>) -> i64 {
+    crate::cursor::decode(c, &actor.identity_id, "inbox", cursor.as_deref()).unwrap()
 }

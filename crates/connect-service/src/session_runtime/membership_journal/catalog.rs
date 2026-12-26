@@ -67,9 +67,46 @@ impl Catalog {
         journal: &Arc<Durable>,
         receipt_capacity: u64,
     ) -> connect_durable::Result<Self> {
+        // No adapter proves an external leg absent at startup yet: every owner
+        // is unknown, so those interrupted ends stay fenced and are reported
+        // for reconciliation.
+        Self::load_installed_with(journal, receipt_capacity, &|legs| {
+            end_attempt::proven_absent(legs, &|_| end_attempt::Holder::Unknown)
+        })
+        .await
+    }
+
+    /// Settle interrupted ends whose release a restart proves before any
+    /// Session is recovered, then load the catalog that includes them.
+    pub(crate) async fn load_installed_with(
+        journal: &Arc<Durable>,
+        receipt_capacity: u64,
+        absent: &dyn Fn(&[end_attempt::Leg]) -> bool,
+    ) -> connect_durable::Result<Self> {
         let capacity = usize::try_from(receipt_capacity)
             .map_err(|_| Storage::Invalid("Conversation close capacity"))?;
-        let (catalog, closes) = Self::load_registered(journal, capacity).await?;
+        let (mut catalog, mut closes) = Self::load_registered(journal, capacity).await?;
+        let (settled, fenced) = catalog.ends.recovered_settlements(journal, absent)?;
+        if fenced > 0 {
+            tracing::warn!(
+                target: "connect_service::session_end",
+                fenced,
+                "Interrupted Session ends stay fenced: reconciliation required"
+            );
+        }
+        if !settled.is_empty() {
+            // Private Task effects and their public parent are inseparable,
+            // including the ordinary event capacity debit on cold recovery.
+            for batch in settled {
+                journal
+                    .write(move |tx| match batch {
+                        end_attempt::Recovery::Sessions(facts) => tx.append_session_facts(&facts),
+                        end_attempt::Recovery::Task(pair) => tx.append_task_session(pair.as_ref()),
+                    })
+                    .await?;
+            }
+            (catalog, closes) = Self::load_registered(journal, capacity).await?;
+        }
         if closes.requires_history() {
             closes
                 .verify_archives(journal)
@@ -134,6 +171,7 @@ impl Catalog {
     ) -> connect_durable::Result<Self> {
         let mut pending = None;
         let mut task_receipt = false;
+        let mut joining = Vec::new();
         // A group may straddle two reader pages. Do not admit another
         // mutation or a truncated tail into this installation.
         let mut progress = std::collections::VecDeque::<Fact>::new();
@@ -148,6 +186,8 @@ impl Catalog {
                     return Err(Storage::Invalid("Session sequence gap"));
                 }
                 next = entry.seq;
+                connect_store::Store::observe_consultation(&mut joining, &entry, ids, installation)
+                    .map_err(|_| Storage::Invalid("crossed consultation group"))?;
                 if std::mem::take(&mut task_receipt)
                     && !connect_store::Store::is_task_session_receipt(&entry)
                 {
@@ -170,6 +210,7 @@ impl Catalog {
                 {
                     return Err(Storage::Invalid("orphan topology progress"));
                 }
+                catalog.ends.check_prefix(read, &entry)?;
                 if catalog.ends.observe(&mut entry, ids, installation)? {
                     let f = &entry.fact;
                     let key = catalog
@@ -207,6 +248,11 @@ impl Catalog {
                 ) {
                     let source = read.verify_movement(&entry)?;
                     catalog.check_movement(closes, &entry, source)?;
+                    if let Some(cut) = replacement::Cut::read(&entry, source)? {
+                        let key = (f.tenant_k, f.session_k.ok_or(Storage::Storage)?);
+                        let session = catalog.numeric.get(&key).ok_or(Storage::Storage)?;
+                        closes.replacement(session, &entry, cut.base)?;
+                    }
                     continue;
                 }
                 // The durable installation rebuilt and authenticated private
@@ -462,6 +508,9 @@ impl Catalog {
                 }
             }
             if !more {
+                if !joining.is_empty() {
+                    return Err(Storage::Invalid("truncated consultation group"));
+                }
                 if task_receipt {
                     return Err(Storage::Invalid("truncated Session task effect"));
                 }
@@ -510,6 +559,8 @@ impl Address {
         }
         if let Ok(body) = serde_json::from_slice::<Body>(&f.body) {
             if body.end_witness.is_some()
+                || (body.consultation_parent.is_some()
+                    && !body.request.operation_id.starts_with("pvj_"))
                 || body.initial
                 || body.request.session_id != sid
                 || body.request.conversation_id != cid

@@ -2,7 +2,11 @@
 //! Only the source address is durable. Resolve current viewers and intersect
 //! the exact recipient appearances before projecting content into a model.
 use super::*;
-use crate::{audience, messages::journal::providers::context_messages};
+use crate::events::order;
+use crate::{
+    audience,
+    messages::journal::providers::{context_messages, PrivateSource},
+};
 use connect_protocol::{
     events::{JournalData, RecordAvailability},
     membership::{ContentKind, MemberView},
@@ -15,10 +19,17 @@ fn storage<T>(_: T) -> Error {
 struct Scope<'a> {
     actor: &'a Actor,
     delegate: Option<&'a Actor>,
-    peer: Option<&'a str>,
     current: MemberView,
     listeners: Vec<MemberView>,
-    private: Option<&'a str>,
+    private: bool,
+    /// A person reads their own context, so a private line shared with them shows.
+    personal: bool,
+}
+/// Only a person recalls their own private transcripts this way. An AI's own
+/// view is provider memory, which excludes them outside the consultation.
+fn is_person(member: &MemberView) -> bool {
+    use connect_protocol::provisioning::IdentityKind;
+    matches!(member.kind, IdentityKind::Human | IdentityKind::External)
 }
 impl<'a> Scope<'a> {
     fn capture(
@@ -27,8 +38,9 @@ impl<'a> Scope<'a> {
         cid: &str,
         peer: Option<&'a str>,
         delegate: Option<&'a Actor>,
-        private: Option<&'a str>,
+        private: Option<&str>,
         audience: Option<&[(String, String, u64)]>,
+        own: bool,
     ) -> Result<Self> {
         let current = audience::member(c, &actor.identity_id, cid, true)?;
         let mut listeners = Vec::new();
@@ -47,36 +59,27 @@ impl<'a> Scope<'a> {
                 listeners.push(audience::member(c, identity, cid, true)?);
             }
         }
-        if let Some(record) = private {
-            let raw:String=c.query_row("SELECT l.audience_json FROM issued_native_consultation_legs l
-                JOIN private_execution_operations o ON o.record_id=l.operation_record_id
-                WHERE l.operation_record_id=?1 AND o.conversation_id=?2 AND
-                ((o.state IN ('accepted','preparing','ready','committing') AND connect_topology_at_v1(o.record_id) IS NULL)
-                OR (connect_topology_at_v1(o.record_id) IS NOT NULL AND EXISTS(SELECT 1 FROM confirmed_private_lifetimes t
-                    WHERE t.operation_record_id=o.record_id AND t.restored_at IS NULL)))",params![record,cid],|r|r.get(0))
-                .map_err(|_|Error::forbidden())?;
-            let pair: Vec<(String, String, u64)> = serde_json::from_str(&raw).map_err(storage)?;
-            if pair.len() != 2 || pair[0].0 == pair[1].0 {
-                return Err(Error::forbidden());
-            }
-            for (who, pid, epoch) in pair {
-                let m = audience::member(c, &who, cid, true)?;
-                if m.participant_id != pid || m.membership_epoch != epoch {
-                    return Err(Error::forbidden());
-                }
-                if !listeners.iter().any(|v| v.identity_id == who) {
-                    listeners.push(m)
-                }
-            }
+        if private.is_some() && audience.is_none_or(|pair| pair.len() != 2) {
+            return Err(Error::forbidden());
         }
+        let personal = own && listeners.is_empty() && is_person(&current);
         Ok(Self {
             actor,
             delegate,
-            peer,
             current,
             listeners,
-            private,
+            private: private.is_some(),
+            personal,
         })
+    }
+    fn private_source(&self) -> PrivateSource {
+        if self.personal {
+            PrivateSource::Own
+        } else if self.private {
+            PrivateSource::Consultation
+        } else {
+            PrivateSource::Excluded
+        }
     }
     fn visible(&self, c: &Connection, kind: ContentKind, id: &str) -> Result<bool> {
         let cid = &self.current.conversation_id;
@@ -93,20 +96,16 @@ impl<'a> Scope<'a> {
                 return Ok(false);
             }
         }
-        if !self.listeners.is_empty() && self.private.is_none() {
-            let restricted: bool = c
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM private_content_sources
-                WHERE kind=?1 AND source_id=?2 AND conversation_id=?3)",
-                    params![kind.as_str(), id, cid],
-                    |r| r.get(0),
-                )
-                .map_err(storage)?;
-            if restricted {
-                return Ok(false);
-            }
+        if kind != ContentKind::Message || self.personal {
+            return Ok(true);
         }
-        Ok(true)
+        if self.listeners.is_empty() {
+            // A task or an assistant's own memory. A history share lets its
+            // reader see a private line, but never exports it into either.
+            return Ok(!crate::messages::journal::private_transcript(c, id)?);
+        }
+        let people = self.private.then_some(self.listeners.as_slice());
+        crate::messages::journal::exportable(c, cid, id, people)
     }
 }
 
@@ -212,7 +211,9 @@ fn metadata(
         total += 1;
         if selected.len() < limit {
             selected.push(Candidate {
-                rank: row.get(6).map_err(storage)?,
+                rank: order::session_rank(c, row.get(0).map_err(storage)?)?
+                    .try_into()
+                    .map_err(storage)?,
                 kind: event.kind,
                 source,
             })
@@ -222,6 +223,29 @@ fn metadata(
         }
     }
     Ok((total, selected))
+}
+
+/// A message grant covers its body. Resolve its parent and each file against
+/// the whole captured audience before encoding a model context or replaying it.
+fn project_references(
+    reply: &mut Option<String>,
+    attachments: &mut Vec<connect_protocol::messages::AttachmentRef>,
+    mut visible: impl FnMut(ContentKind, &str) -> Result<bool>,
+) -> Result<()> {
+    if let Some(id) = reply.as_deref() {
+        if !visible(ContentKind::Message, id)? {
+            *reply = None;
+        }
+    }
+    let mut kept = 0;
+    for i in 0..attachments.len() {
+        if visible(ContentKind::Artifact, &attachments[i].id)? {
+            attachments.swap(i, kept);
+            kept += 1;
+        }
+    }
+    attachments.truncate(kept);
+    Ok(())
 }
 
 fn project(
@@ -235,8 +259,13 @@ fn project(
     let mut record = None;
     let (source_id, actor_id, body) = match candidate.source {
         Source::Message(id) => {
-            let message =
-                crate::messages::project(c, scope.actor, cid, &id, scope.peer, scope.delegate)?;
+            audience::require(c, scope.actor, cid, ContentKind::Message, &id)?;
+            let mut message = crate::messages::get(c, cid, &id)?;
+            project_references(
+                &mut message.in_reply_to_msg,
+                &mut message.attachments,
+                |kind, source| scope.visible(c, kind, source),
+            )?;
             let body = crate::messages::context_body(&message)?;
             (id, message.sender, body)
         }
@@ -281,42 +310,24 @@ fn project(
 }
 
 fn ordinary_through(c: &Connection, rank: u64) -> Result<u64> {
-    let rows: u64 = c
-        .query_row(
-            "SELECT coalesce((SELECT seq FROM durable_journal_facts WHERE seq+ordinary_anchor<=?1
-        ORDER BY seq+ordinary_anchor DESC LIMIT 1),0)",
-            [rank],
-            |r| r.get(0),
-        )
-        .map_err(storage)?;
-    rank.checked_sub(rows).ok_or_else(Error::storage)
+    let cut = order::cut(c, rank.try_into().map_err(storage)?)?;
+    rank.checked_sub(cut.session_prefix as u64)
+        .ok_or_else(Error::storage)
+}
+
+fn lifted(c: &Connection, sequence: u64) -> Result<u64> {
+    order::ordinary_rank(c, sequence.try_into().map_err(storage)?)?
+        .try_into()
+        .map_err(storage)
 }
 
 fn lift(c: &Connection, view: &mut ContextView) -> Result<()> {
-    if view.watermark == 0 {
-        return Ok(());
+    if view.watermark != 0 {
+        for item in &mut view.items {
+            item.sequence = lifted(c, item.sequence)?;
+        }
+        view.watermark = lifted(c, view.watermark)?;
     }
-    let mut seq: Vec<_> = view.items.iter().map(|v| v.sequence).collect();
-    seq.push(view.watermark);
-    let mut q=c.prepare_cached("SELECT a.value+coalesce((SELECT seq FROM durable_journal_facts WHERE ordinary_anchor<a.value
-        ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0) FROM json_each(?1) a ORDER BY a.key").map_err(storage)?;
-    let mut rows = q
-        .query([serde_json::to_string(&seq).map_err(storage)?])
-        .map_err(storage)?;
-    for item in &mut view.items {
-        item.sequence = rows
-            .next()
-            .map_err(storage)?
-            .ok_or_else(Error::storage)?
-            .get(0)
-            .map_err(storage)?;
-    }
-    view.watermark = rows
-        .next()
-        .map_err(storage)?
-        .ok_or_else(Error::storage)?
-        .get(0)
-        .map_err(storage)?;
     Ok(())
 }
 
@@ -331,15 +342,16 @@ pub(super) fn view(
     through: Option<u64>,
     private: Option<&str>,
     listeners: Option<&[(String, String, u64)]>,
+    own: bool,
 ) -> Result<ContextView> {
     let ordinary = through.map(|n| ordinary_through(c, n)).transpose()?;
     let mut view = ordinary_view(
-        store, c, actor, cid, limit, peer, delegate, ordinary, private, listeners,
+        store, c, actor, cid, limit, peer, delegate, ordinary, private, listeners, own,
     )?;
     if delegate.is_some_and(|d| !d.permits("context_view")) || through == Some(0) {
         return Ok(view);
     }
-    let scope = Scope::capture(c, actor, cid, peer, delegate, private, listeners)?;
+    let scope = Scope::capture(c, actor, cid, peer, delegate, private, listeners, own)?;
     lift(c, &mut view)?;
     let last = match (through, ordinary) {
         (Some(rank), Some(old)) => i64::try_from(rank - old).map_err(storage)?,
@@ -355,16 +367,16 @@ pub(super) fn view(
         delegate,
         &scope.current,
         &scope.listeners,
-        scope.private,
+        scope.private_source(),
         1,
         last,
         take,
     )?;
     let (other, mut candidates) = metadata(c, &scope, 1, last, take, None)?;
     let total = view.items.len() as u64 + view.omitted + messages + other;
-    candidates.extend(ids.into_iter().map(|(rank, id)| Candidate {
+    candidates.extend(ids.into_iter().map(|(rank, id, kind)| Candidate {
         rank,
-        kind: "message".into(),
+        kind,
         source: Source::Message(id),
     }));
     candidates.sort_unstable_by_key(|v| std::cmp::Reverse(v.rank));
@@ -433,45 +445,49 @@ pub(super) fn authorize(
     cid: &str,
     sequences: &[u64],
     private: Option<&str>,
+    audience: Option<&[Listener]>,
 ) -> Result<Vec<u64>> {
     if let Some(d) = delegate {
         d.require("context_view")?
     }
-    let scope = Scope::capture(c, actor, cid, Some(peer), delegate, private, None)?;
+    let scope = Scope::capture(
+        c,
+        actor,
+        cid,
+        Some(peer),
+        delegate,
+        private,
+        audience,
+        false,
+    )?;
     let mut ordinary = Vec::new();
-    let mut q=c.prepare_cached("SELECT a.value,coalesce(f.seq,0),f.ordinary_anchor,f.subject_kind
-        FROM json_each(?1) a LEFT JOIN durable_journal_facts f ON f.seq=(SELECT seq FROM durable_journal_facts
-            WHERE seq+ordinary_anchor<=a.value ORDER BY seq+ordinary_anchor DESC LIMIT 1)").map_err(storage)?;
-    let mut rows = q
-        .query([serde_json::to_string(sequences).map_err(storage)?])
-        .map_err(storage)?;
-    while let Some(row) = rows.next().map_err(storage)? {
-        let rank: i64 = row.get(0).map_err(storage)?;
-        let seq: i64 = row.get(1).map_err(storage)?;
+    for &position in sequences {
+        let rank = i64::try_from(position).map_err(|_| Error::forbidden())?;
         if rank < 1 {
             return Err(Error::forbidden());
         }
-        if seq == 0 || seq + row.get::<_, i64>(2).map_err(storage)? != rank {
+        let cut = order::cut(c, rank)?;
+        let seq = cut.session_prefix;
+        if !cut.session_hit {
             ordinary.push((rank - seq) as u64);
             continue;
         }
-        let ok = if row.get::<_, i64>(3).map_err(storage)? == 21 {
-            !context_messages(
-                c,
-                actor,
-                delegate,
-                &scope.current,
-                &scope.listeners,
-                scope.private,
-                seq,
-                seq,
-                1,
-            )?
-            .1
-            .is_empty()
-        } else {
-            !metadata(c, &scope, seq, seq, 1, None)?.1.is_empty()
-        };
+        // A rank conveys no authority. The typed message directory and
+        // the disjoint metadata renderer each require this exact delivery.
+        let ok = !context_messages(
+            c,
+            actor,
+            delegate,
+            &scope.current,
+            &scope.listeners,
+            scope.private_source(),
+            seq,
+            seq,
+            1,
+        )?
+        .1
+        .is_empty()
+            || !metadata(c, &scope, seq, seq, 1, None)?.1.is_empty();
         if !ok {
             return Err(Error::forbidden());
         }
@@ -504,19 +520,12 @@ pub(crate) fn task_rank(
         if !current {
             return Ok(sequence);
         }
-        return c
-            .query_row(
-                "SELECT ?1+coalesce((SELECT seq FROM durable_journal_facts WHERE ordinary_anchor<?1
-            ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0)",
-                [sequence],
-                |r| r.get(0),
-            )
-            .map_err(storage);
+        return lifted(c, sequence);
     }
     if !current {
         return Err(Error::forbidden());
     }
-    let scope = Scope::capture(c, actor, cid, None, None, None, None)?;
+    let scope = Scope::capture(c, actor, cid, None, None, None, None, false)?;
     metadata(c, &scope, 1, i64::MAX, 1, Some((event, id)))?
         .1
         .first()
@@ -527,6 +536,49 @@ pub(crate) fn task_rank(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_person_recalls_private_transcripts_outside_the_consultation() {
+        use connect_protocol::provisioning::IdentityKind::*;
+        let member = |kind| MemberView {
+            identity_id: "consultant".into(),
+            participant_id: "p".into(),
+            conversation_id: "room".into(),
+            membership_epoch: 1,
+            role: "participant".into(),
+            active: true,
+            kind,
+            removal_reason: None,
+        };
+        assert!([Human, External].into_iter().all(|k| is_person(&member(k))));
+        assert!(![Ai, System].into_iter().any(|k| is_person(&member(k))));
+    }
+    #[test]
+    fn a_message_only_grant_does_not_export_reply_or_attachment_references() {
+        let file = |id: &str| connect_protocol::messages::AttachmentRef {
+            id: id.into(),
+            content_type: "text/plain".into(),
+            size_bytes: 1,
+        };
+        let mut parent = Some("parent".to_string());
+        let mut files = vec![file("private"), file("first"), file("hidden"), file("last")];
+        let listeners = [
+            vec!["parent", "private", "first", "hidden", "last"],
+            vec!["first", "last"],
+        ];
+        project_references(&mut parent, &mut files, |kind, id| {
+            assert_eq!(kind == ContentKind::Message, id == "parent");
+            Ok(listeners.iter().all(|a| a.contains(&id)))
+        })
+        .unwrap();
+        assert!(parent.is_none());
+        assert_eq!(
+            files.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            ["first", "last"]
+        );
+        assert!(project_references(&mut parent, &mut files, |_, _| Err(Error::storage())).is_err());
+        project_references(&mut parent, &mut files, |_, _| Ok(false)).unwrap();
+        assert!(files.is_empty());
+    }
     fn sample(n: u64) -> ContextItem {
         ContextItem {
             sequence: n,

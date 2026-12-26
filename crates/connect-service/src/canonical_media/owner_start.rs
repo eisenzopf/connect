@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 use tokio::time::Instant;
 
 pub(super) struct Start {
-    pub(super) root: Weak<NativeMove>,
+    pub(super) root: crate::back_reference::BackRef<NativeMove>,
     pub(super) record: String,
     pub(super) nonce: String,
     pub(super) policy: Arc<Policy>,
@@ -86,9 +86,25 @@ impl Start {
             .get()
             .ok_or_else(Error::forbidden)?
             .prepared_binding();
+        // A Session handoff changes the live speaker role without changing
+        // the original Conversation membership. The pending Core appearance
+        // and this exact source's current Session role must still agree.
+        let source =
+            connect_session_runtime::ConnectionId::new(root.source.origin.runtime_connection_id())
+                .map_err(|_| Error::forbidden())?;
+        let presence_role = runtime
+            .session_owner
+            .get()
+            .and_then(|owner| owner.role_of(&source))
+            .ok_or_else(Error::forbidden)?;
+        if pending.appearance().role()
+            != &crate::canonical_runtime::participant_role(&presence_role)
+        {
+            return Err(Error::forbidden());
+        }
         let target = PeerConnectionProjection {
             session_lifetime: Default::default(),
-            presence_role: session.actor.role.clone(),
+            presence_role: presence_role.to_string(),
             session,
             connection: view.connection,
             runtime_connection_id: root.candidate.as_str().to_owned(),
@@ -125,7 +141,7 @@ impl Start {
             return Err(Error::forbidden());
         }
         let start = Arc::new(Self {
-            root: Arc::downgrade(root),
+            root: Arc::downgrade(root).into(),
             record: pending.intent().operation_id.clone(),
             nonce: format!("replacement-ready-{}", uuid::Uuid::new_v4()),
             policy: runtime.media.clone(),

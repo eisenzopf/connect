@@ -21,6 +21,40 @@ impl Plan {
             Self::Gates(_) | Self::RtcGates(_) | Self::RtcSubscriptions(_) => None,
         }
     }
+    fn selection(
+        &self,
+    ) -> Option<&rvoip_core::staged_streams::subscription_plan::MediaSubscriptionPlan> {
+        match self {
+            Self::Subscriptions(p) => Some(p.selection()),
+            Self::RtcSubscriptions(p) => Some(p),
+            Self::Codecs(_) | Self::Gates(_) | Self::RtcGates(_) => None,
+        }
+    }
+    /// What a selector that names no media kind stands for.
+    fn default_media(&self) -> Option<BTreeSet<Medium>> {
+        match self {
+            Self::Subscriptions(p) => Some(p.default_media().iter().copied().collect()),
+            Self::RtcSubscriptions(p) => Some(p.desired().iter().map(|s| s.medium).collect()),
+            Self::Codecs(_) | Self::Gates(_) | Self::RtcGates(_) => None,
+        }
+    }
+    fn gate_revision(&self) -> Option<u64> {
+        match self {
+            Self::Gates(p) => Some(p.expected_revision()),
+            Self::RtcGates(p) => Some(p.expected),
+            Self::Subscriptions(_) | Self::RtcSubscriptions(_) | Self::Codecs(_) => None,
+        }
+    }
+}
+impl From<NativeSubscriptionPlan> for Plan {
+    fn from(plan: NativeSubscriptionPlan) -> Self {
+        Self::Subscriptions(plan)
+    }
+}
+impl From<rvoip_core::staged_streams::subscription_plan::MediaSubscriptionPlan> for Plan {
+    fn from(plan: rvoip_core::staged_streams::subscription_plan::MediaSubscriptionPlan) -> Self {
+        Self::RtcSubscriptions(plan)
+    }
 }
 
 /// Exact RTC wire gate intent; it carries no authorization or native adapter grant.
@@ -46,6 +80,12 @@ pub(crate) struct StreamInvocation {
     subscription_observation: Option<Arc<std::sync::OnceLock<Arc<rvoip_core::staged_streams::subscription_observation::SubscriptionCommitObservation>>>>,
 }
 impl StreamInvocation {
+    pub(crate) fn rtc_gates(&self) -> Option<&RtcGatePlan> {
+        match &self.plan {
+            Plan::RtcGates(plan) => Some(plan),
+            _ => None,
+        }
+    }
     pub(crate) fn begin_subscription_observation(
         &self,
         owner: &Arc<rvoip_core::staged_streams::StreamController>,
@@ -106,7 +146,7 @@ impl StreamInvocation {
     /// In particular a StreamInvocation owns live authority readers.
     pub(crate) fn pending_formats(&self) -> Option<PendingFormats> {
         Some(PendingFormats {
-            connection: Arc::downgrade(&self.connection),
+            connection: Arc::downgrade(&self.connection).into(),
             streams: self.plan.media()?.selected().to_vec(),
         })
     }
@@ -119,7 +159,7 @@ impl StreamInvocation {
 }
 
 pub(crate) struct PendingFormats {
-    connection: Weak<Connection>,
+    connection: crate::back_reference::BackRef<Connection>,
     streams: Vec<rvoip_core::stream_lifecycle::NegotiatedStream>,
 }
 
@@ -439,11 +479,7 @@ impl MediaAuthorityLease for StreamHeld {
         &self.owner
     }
     fn stages_selected_rtp(&self) -> bool {
-        self.invocation
-            .connection
-            .established_quic
-            .as_ref()
-            .is_some_and(|route| route.is_ordinary())
+        self.invocation.connection.stages_control_rtp()
     }
 
     fn stage_selected_rtp(

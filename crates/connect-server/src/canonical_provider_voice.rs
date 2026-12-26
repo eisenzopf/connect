@@ -56,7 +56,13 @@ pub struct ProviderVoiceRoute {
     pub driver: Arc<dyn VoiceConnector>,
     pub automatic_outbound: bool,
 }
+use crate::store_wait::{recording_turn, RecordingProgress};
+
 struct Profile {
+    progress: Arc<RecordingProgress>,
+    // Distinct from local commits. A status response must never schedule
+    // another provider read. Receivers subscribe before their first read.
+    reconcile: tokio::sync::watch::Sender<()>,
     policy: Policy,
     driver: Arc<dyn VoiceConnector>,
     manifest: Manifest,
@@ -90,12 +96,14 @@ pub struct Worker {
     handle: tokio::runtime::Handle,
 }
 async fn database<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f).await.map_err(|_| {
-        Error::new(
-            "storage-unavailable",
-            "Provider Session metadata job failed",
-        )
-    })?
+    connect_service::Service::spawn_session_worker(f)
+        .await
+        .map_err(|_| {
+            Error::new(
+                "storage-unavailable",
+                "Provider Session metadata job failed",
+            )
+        })?
 }
 impl Worker {
     pub(crate) fn start(
@@ -151,6 +159,7 @@ impl Worker {
             ));
         }
         let recording_stop = CancellationToken::new();
+        let progress = Arc::new(RecordingProgress(tokio::sync::watch::channel(()).0));
         let mut profiles = vec![];
         let mut unique = BTreeSet::new();
         for route in routes {
@@ -178,7 +187,7 @@ impl Worker {
                     "Provider voice target has ambiguous configured accounts",
                 ));
             }
-            profiles.push(Arc::new(Profile {
+            profiles.push(Profile {
                 policy: route.policy,
                 driver: route.driver,
                 manifest,
@@ -186,7 +195,9 @@ impl Worker {
                 target,
                 automatic_outbound: route.automatic_outbound,
                 recording_stop: recording_stop.clone(),
-            }));
+                progress: progress.clone(),
+                reconcile: tokio::sync::watch::channel(()).0,
+            });
         }
         if ingress.len() > store.limits().connections {
             return Err(Error::new(
@@ -218,13 +229,19 @@ impl Worker {
         }
         // Register only after the complete composition validates. Recovery must
         // acquire the same exclusive role retained by old transports/captures.
-        for p in &profiles {
+        let shared = RecordingProgress::register(&store, || progress)?;
+        for p in &mut profiles {
+            p.progress = shared.clone();
             store.register_extension_manifest(&p.manifest)?;
         }
+        let profiles = profiles.into_iter().map(Arc::new).collect();
         let role = store.acquire_provider_session_voice_worker()?;
         store.recover_provider_session_voice(&role)?;
         for incoming in &ingress {
             store.configure_provider_voice_ingress(&role, incoming.clone())?;
+        }
+        if !ingress.is_empty() && !store.takes_incoming_calls() {
+            crate::restored_copy::refuse(&service.readiness, "provider-voice-discovery");
         }
         let pending = store.pending_provider_session_voice(&role)?;
         let host = Arc::new(Host {
@@ -291,6 +308,23 @@ impl Worker {
             handle: tokio::runtime::Handle::current(),
         })
     }
+    /// Protected host resync. The request carries no provider data or
+    /// authority. Each worker rechecks the original scope before reading.
+    /// Repeated requests coalesce while a provider request is in flight.
+    pub fn request_reconciliation(&self) -> Result<usize> {
+        let state = self.host.state.lock().map_err(|_| Error::storage())?;
+        if state.closed || self.host.stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
+        let mut signalled = 0;
+        for profile in &self.host.profiles {
+            if profile.reconcile.send(()).is_ok() {
+                signalled += 1;
+            }
+        }
+        Ok(signalled)
+    }
+
     pub async fn shutdown(mut self) -> Result<()> {
         let result = self.host.drain().await;
         self.finished = true;
@@ -469,6 +503,22 @@ impl Host {
             && state.resolutions.is_empty()
     }
 }
+const RELEASE_WINDOW: Duration = Duration::from_secs(6);
+
+// Bound the caller's join, not the worker holding an unrecorded result.
+// A timeout leaves the job registered and a later join sees the same
+// completion. Cancellation cannot turn a possible effect into absence.
+async fn release_provider_jobs(jobs: Vec<HostedSessionJob>, window: Duration) -> Result<()> {
+    tokio::time::timeout(window, HostedSessionJob::release(jobs))
+        .await
+        .map_err(|_| {
+            Error::new(
+                "reconciliation-required",
+                "Provider release remains unconfirmed",
+            )
+        })?
+}
+
 struct Initializer(Arc<Host>);
 #[async_trait::async_trait]
 impl SessionInitializer for Initializer {
@@ -483,7 +533,7 @@ impl SessionInitializer for Initializer {
             .filter(|job| job.belongs_to(cid, sid))
             .cloned()
             .collect();
-        HostedSessionJob::release(jobs).await
+        release_provider_jobs(jobs, RELEASE_WINDOW).await
     }
     async fn resolve_incoming_voice(
         &self,
@@ -647,34 +697,56 @@ async fn attempt(
         }
     };
     let capture = Arc::new(dispatch.capture(result));
-    settle_provider_recording(&profile.recording_stop, || {
+    settle_provider_recording(&profile.recording_stop, &profile.progress, || {
         let store = store.clone();
         let capture = capture.clone();
-        database(move || store.record_provider_session_voice(&capture))
+        let progress = profile.progress.clone();
+        async move {
+            let scope = store.release_scope();
+            let worker = scope.clone();
+            let result = database(move || {
+                worker.enter(|| {
+                    recording_turn(Some(&progress), || {
+                        store.record_provider_session_voice(&capture)
+                    })
+                })
+            })
+            .await;
+            (result, scope.refused().then(|| scope.busy()))
+        }
     })
     .await
 }
-async fn settle_provider_recording<T, F, Fut>(stop: &CancellationToken, mut record: F) -> Result<T>
+async fn settle_provider_recording<T, F, Fut>(
+    stop: &CancellationToken,
+    progress: &RecordingProgress,
+    mut record: F,
+) -> Result<T>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
+    Fut: std::future::Future<Output = (Result<T>, Option<connect_store::StoreReleaseWait>)>,
 {
+    let mut storage = progress.0.subscribe();
     loop {
-        match record().await {
+        // Registration precedes the attempt so a concurrent commit or
+        // release remains observable even before the first park.
+        storage.borrow_and_update();
+        let (result, refused) = record().await;
+        match result {
             Err(error)
                 if matches!(
                     error.code.as_str(),
                     "authority-busy" | "storage-unavailable" | "capacity-exceeded"
                 ) =>
             {
-                // The original host job retains its SAME capture across metadata
-                // pressure. Neither cancellation nor retry invokes the provider.
-                if stop.is_cancelled() {
-                    return Err(error);
-                }
                 tokio::select! { biased;
                     _ = stop.cancelled() => return Err(error),
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+                    _ = async {
+                        match refused {
+                            Some(exact) => exact.await,
+                            None => { let _ = storage.changed().await; }
+                        }
+                    } => {}
                 }
             }
             result => return result,
@@ -733,16 +805,37 @@ async fn refresh(
         observed(store, role, origin).await
     }
 }
+// A caller that could not install a job has only the bounded release
+// window. An installed owner lives until confirmation or host shutdown.
 async fn cleanup(
     store: Arc<Store>,
     role: Arc<Role>,
     origin: Origin,
     profile: Arc<Profile>,
 ) -> Result<()> {
+    finish_end(
+        store,
+        role,
+        origin,
+        profile,
+        Some(tokio::time::Instant::now() + RELEASE_WINDOW),
+    )
+    .await
+}
+
+async fn finish_end(
+    store: Arc<Store>,
+    role: Arc<Role>,
+    origin: Origin,
+    profile: Arc<Profile>,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<()> {
+    let reconciliation = profile.reconcile.subscribe();
     let view = observed(store.clone(), role.clone(), origin.clone()).await?;
     if view.closed_at.is_some() {
         return Ok(());
     }
+    let mut read_first = false;
     let dispatch = match begin(
         store.clone(),
         role.clone(),
@@ -773,10 +866,17 @@ async fn cleanup(
             )
             .await?
         }
+        // This copy took over the provider account, but another copy accepted
+        // the call. Below, each end follows a read that found it live.
+        Err(error) if error.code == crate::restored_copy::REASON => {
+            read_first = true;
+            None
+        }
         other => other?,
     };
+    let previously_issued = dispatch.is_none();
     if let Some(dispatch) = dispatch {
-        attempt(
+        let recorded = attempt(
             store.clone(),
             dispatch,
             profile.clone(),
@@ -784,54 +884,153 @@ async fn cleanup(
             false,
         )
         .await?;
-    }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
-    loop {
-        let view = observed(store.clone(), role.clone(), origin.clone()).await?;
-        if view.closed_at.is_some() {
+        if recorded.closed_at.is_some() {
             return Ok(());
         }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(Error::new(
-                "reconciliation-required",
-                "Provider cleanup is not terminal",
-            ));
-        }
-        if let Some(dispatch) = begin(
-            store.clone(),
-            role.clone(),
-            origin.clone(),
-            profile.clone(),
-            ActionKind::Status,
+    }
+    // The release caller has its own bounded join. The registered owner
+    // must remain addressable after that join expires. A recovered End
+    // gets one read immediately and can never be reissued.
+    observe_end(
+        &profile.recording_stop,
+        reconciliation,
+        previously_issued,
+        deadline,
+        || {
+            let (store, role, origin, profile) =
+                (store.clone(), role.clone(), origin.clone(), profile.clone());
+            async move {
+                let view =
+                    refresh(store.clone(), role.clone(), origin.clone(), profile.clone()).await?;
+                if view.closed_at.is_some() || !read_first {
+                    return Ok(view.closed_at.is_some());
+                }
+                let end = begin(
+                    store.clone(),
+                    role,
+                    origin,
+                    profile.clone(),
+                    ActionKind::End,
+                );
+                match end.await {
+                    Ok(Some(dispatch)) => {
+                        Ok(
+                            attempt(store, dispatch, profile, CancellationToken::new(), false)
+                                .await?
+                                .closed_at
+                                .is_some(),
+                        )
+                    }
+                    Ok(None) => Ok(false),
+                    // The read did not find it live. The next one may.
+                    Err(error) if error.code == crate::restored_copy::REASON => Ok(false),
+                    Err(error) => Err(error),
+                }
+            }
+        },
+    )
+    .await
+}
+
+async fn observe_end<F, Fut>(
+    stop: &CancellationToken,
+    mut notices: tokio::sync::watch::Receiver<()>,
+    mut recovering: bool,
+    deadline: Option<tokio::time::Instant>,
+    mut read: F,
+) -> Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<bool>>,
+{
+    let unresolved = || {
+        Error::new(
+            "reconciliation-required",
+            "Provider cleanup is not terminal",
         )
-        .await?
-        {
-            attempt(
-                store.clone(),
-                dispatch,
-                profile.clone(),
-                CancellationToken::new(),
-                false,
-            )
-            .await?;
+    };
+    loop {
+        if !std::mem::take(&mut recovering) {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => return Err(unresolved()),
+                _ = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => return Err(unresolved()),
+                result = notices.changed() => result.map_err(|_| unresolved())?,
+            }
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        if stop.is_cancelled() || deadline.is_some_and(|at| at <= tokio::time::Instant::now()) {
+            return Err(unresolved());
+        }
+        notices.borrow_and_update();
+        match read().await {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "reconciliation-required" | "authority-busy" | "storage-unavailable"
+                ) =>
+            {
+                // A transient refusal is not permission to redial or to poll.
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
+
+async fn wait_for_voice_change(
+    cancel: &CancellationToken,
+    change: impl std::future::Future<Output = ()>,
+    expires: Option<i64>,
+    next_status: impl Into<Option<tokio::time::Instant>>,
+) {
+    let mut deadline = next_status.into();
+    if let Some(at) = expires {
+        let remaining = at
+            .saturating_mul(1000)
+            .saturating_sub(chrono::Utc::now().timestamp_millis());
+        if remaining <= 0 {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let ttl = Duration::from_millis(remaining as u64);
+        if deadline.is_none_or(|end| ttl < end.saturating_duration_since(now)) {
+            deadline = now.checked_add(ttl);
+        }
+    }
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {},
+        _ = change => {},
+        _ = async {
+            match deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        } => {},
+    }
+}
+
 async fn run(
     store: Arc<Store>,
     role: Arc<Role>,
     origin: Origin,
     profile: Arc<Profile>,
     cancel: CancellationToken,
-    _recovered: bool,
+    recovered: bool,
 ) -> Result<()> {
+    let mut reconciliation = profile.reconcile.subscribe();
     let s = store.clone();
     let r = role.clone();
     let o = origin.clone();
     let (started, ending) = database(move || s.provider_session_voice_started(&r, &o)).await?;
     if ending {
-        return cleanup(store, role, origin, profile).await;
+        return finish_end(store, role, origin, profile, None).await;
     }
     // Both fresh and recovered intents keep their original binding/deadline.
     if !started {
@@ -884,7 +1083,10 @@ async fn run(
     }
     let mut established =
         origin.direction() == connect_protocol::events::ProviderCallDirection::Inbound;
-    let mut next_status = tokio::time::Instant::now();
+    // A start acknowledgement can be nonterminal. Observe it once.
+    // Restored calls also get one fresh read. Later reads require a
+    // protected reconciliation request, even after unrelated commits.
+    let mut initial = true;
     loop {
         let view = observed(store.clone(), role.clone(), origin.clone()).await?;
         if view.closed_at.is_some() {
@@ -894,26 +1096,80 @@ async fn run(
         if cancel.is_cancelled()
             || (!established && chrono::Utc::now().timestamp() >= origin.expires_at())
         {
-            return cleanup(store, role, origin, profile).await;
+            return finish_end(store, role, origin, profile, None).await;
         }
         let s = store.clone();
         let o = origin.clone();
-        match database(move || s.provider_session_voice_current(&o, established)).await {
-            Ok(true) => (),
-            Ok(false) => return cleanup(store, role, origin, profile).await,
+        let scope = store.release_scope();
+        let worker = scope.clone();
+        let mut progress = profile.progress.0.subscribe();
+        let (until, changed) = match database(move || {
+            worker.enter(|| s.provider_session_voice_lifetime(&o, established))
+        })
+        .await
+        {
+            Ok(watch) => watch,
             Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => {
-                return cleanup(store, role, origin, profile).await
+                return finish_end(store, role, origin, profile, None).await
             }
             Err(_) => {
-                tokio::select! {_ =cancel.cancelled()=>(),_ =tokio::time::sleep(Duration::from_millis(100))=>()};
+                // A failed local lifetime read cannot schedule a provider
+                // status request. Retry only on release, installation
+                // progress, or settlement of this suspended projection.
+                let suspended = store
+                    .media_projection_lifetime(origin.session_id())
+                    .ok()
+                    .flatten()
+                    .filter(|pin| pin.settling());
+                let refused = scope.refused().then(|| scope.busy());
+                wait_for_voice_change(
+                    &cancel,
+                    async move {
+                        match (suspended, refused) {
+                            (Some(pin), _) => pin.changed().await,
+                            (_, Some(release)) => release.await,
+                            _ => {
+                                let _ = progress.changed().await;
+                            }
+                        }
+                    },
+                    (!established).then_some(origin.expires_at()),
+                    None,
+                )
+                .await;
+                continue;
+            }
+        };
+        if chrono::Utc::now().timestamp() >= until {
+            continue;
+        }
+        let first_observation = std::mem::take(&mut initial) && (recovered || !established);
+        if first_observation
+            || reconciliation
+                .has_changed()
+                .map_err(|_| Error::forbidden())?
+        {
+            reconciliation.borrow_and_update();
+            let current =
+                refresh(store.clone(), role.clone(), origin.clone(), profile.clone()).await?;
+            if current.closed_at.is_some() {
+                return Ok(());
+            }
+            if !established && current.state == ProviderCallState::Active {
+                established = true;
                 continue;
             }
         }
-        if tokio::time::Instant::now() >= next_status {
-            refresh(store.clone(), role.clone(), origin.clone(), profile.clone()).await?;
-            next_status = tokio::time::Instant::now() + Duration::from_secs(2);
+        // Do not consume the notice until current authorization has been
+        // checked at the top of the loop. An event during a read stays armed.
+        tokio::select! {
+            biased;
+            _ = wait_for_voice_change(&cancel, changed, Some(until), None) => {},
+            result = reconciliation.changed() => {
+                result.map_err(|_| Error::forbidden())?;
+                reconciliation.mark_changed();
+            }
         }
-        tokio::select! {_ =cancel.cancelled()=>(),_ =tokio::time::sleep(Duration::from_millis(100))=>()}
     }
 }
 
@@ -925,9 +1181,13 @@ async fn scan_loop(
     profile: Arc<Profile>,
     stop: CancellationToken,
 ) -> Result<()> {
+    let mut reconciliation = profile.reconcile.subscribe();
     loop {
         if stop.is_cancelled() {
             return Ok(());
+        }
+        if !store.takes_incoming_calls() {
+            tracing::warn!(ingress=%ingress.id,"Incoming provider calls not searched. {}",crate::restored_copy::NOTICE);
         }
         let s = store.clone();
         let r = role.clone();
@@ -1001,7 +1261,13 @@ async fn scan_loop(
                 }
             }
         }
-        tokio::select! {biased;_=stop.cancelled()=>return Ok(()),_=tokio::time::sleep(Duration::from_secs(2))=>()}
+        // One initial scan, then only an explicit resync. A failed scan
+        // retains its cursor. Never enter Store scan admission on a tick.
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Ok(()),
+            result = reconciliation.changed() => result.map_err(|_| Error::forbidden())?,
+        }
     }
 }
 
@@ -1023,15 +1289,24 @@ mod outcome_recording_tests {
         let original = capture.clone();
         let calls = AtomicUsize::new(0);
         let stop = CancellationToken::new();
-        let result = settle_provider_recording(&stop, || {
+        let progress = RecordingProgress(tokio::sync::watch::channel(()).0);
+        let result = settle_provider_recording(&stop, &progress, || {
             assert!(Arc::ptr_eq(&capture, &original));
             let call = calls.fetch_add(1, Ordering::SeqCst);
-            std::future::ready(match call {
-                0 => Err(Error::new("authority-busy", "Original snapshot draining")),
-                1 => Err(Error::storage()),
-                2 => Err(Error::new("capacity-exceeded", "Original journal full")),
-                _ => Ok(7),
-            })
+            use connect_store::StoreChangeSignal;
+            let outcome = recording_turn(Some(&progress), || {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| progress.committed()).join().unwrap();
+                });
+                progress.committed();
+                match call {
+                    0 => Err(Error::new("authority-busy", "Original snapshot draining")),
+                    1 => Err(Error::storage()),
+                    2 => Err(Error::new("capacity-exceeded", "Original journal full")),
+                    _ => Ok(7),
+                }
+            });
+            std::future::ready((outcome, None))
         })
         .await
         .unwrap();
@@ -1043,6 +1318,38 @@ mod outcome_recording_tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
     #[tokio::test]
+    async fn provider_capture_parks_until_storage_progress_and_remains_cancellable() {
+        use connect_store::StoreChangeSignal;
+        let stop = CancellationToken::new();
+        let signal = RecordingProgress(tokio::sync::watch::channel(()).0);
+        let calls = AtomicUsize::new(0);
+        let mut recording = std::pin::pin!(settle_provider_recording::<(), _, _>(
+            &stop,
+            &signal,
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let result = recording_turn(Some(&signal), || {
+                    signal.committed();
+                    Err(Error::storage())
+                });
+                std::future::ready((result, None))
+            }
+        ));
+        for expected in 1..=2 {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(180), &mut recording)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), expected);
+            signal.committed();
+        }
+        stop.cancel();
+        assert_eq!(recording.await.unwrap_err().code, "storage-unavailable");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn provider_capture_stops_on_original_host_shutdown_or_permanent_error() {
         for code in [
             "authority-busy",
@@ -1052,14 +1359,111 @@ mod outcome_recording_tests {
         ] {
             let stop = CancellationToken::new();
             let calls = AtomicUsize::new(0);
-            let result: Result<()> = settle_provider_recording(&stop, || {
+            let progress = RecordingProgress(tokio::sync::watch::channel(()).0);
+            let result: Result<()> = settle_provider_recording(&stop, &progress, || {
                 calls.fetch_add(1, Ordering::SeqCst);
                 stop.cancel();
-                std::future::ready(Err(Error::new(code, "Original recording outcome")))
+                std::future::ready((Err(Error::new(code, "Original recording outcome")), None))
             })
             .await;
             assert_eq!(result.unwrap_err().code, code);
             assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod observation_wait_tests {
+    use super::*;
+    use futures_util::FutureExt;
+
+    #[tokio::test]
+    async fn restored_end_reads_once_and_an_unconfirmed_owner_receives_late_resync() {
+        let (signal, events) = tokio::sync::watch::channel(());
+        let stop = CancellationToken::new();
+        let reads = std::cell::Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            std::future::ready(Ok(reads.get() > 1))
+        };
+        let observer = observe_end(&stop, events, true, None, read);
+        tokio::pin!(observer);
+        assert!(observer.as_mut().now_or_never().is_none());
+        assert_eq!(reads.get(), 1);
+        assert!(observer.as_mut().now_or_never().is_none());
+        assert_eq!(reads.get(), 1);
+        signal.send_replace(());
+        signal.send_replace(());
+        observer.await.unwrap();
+        assert_eq!(reads.get(), 2);
+
+        let mut reads = 0;
+        observe_end(&stop, signal.subscribe(), true, None, || {
+            reads += 1;
+            std::future::ready(Ok(true))
+        })
+        .await
+        .unwrap();
+        assert_eq!(reads, 1);
+        let cutoff = Some(tokio::time::Instant::now());
+        let expired = observe_end(&stop, signal.subscribe(), false, cutoff, || {
+            std::future::ready(Ok(true))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(expired.code, "reconciliation-required");
+    }
+
+    #[tokio::test]
+    async fn provider_release_deadline_preserves_the_original_recording_owner() {
+        let stop = CancellationToken::new();
+        let (job, done) = HostedSessionJob::start("room", "session", stop.clone());
+        let failure = release_provider_jobs(vec![job.clone()], Duration::from_millis(20))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, "reconciliation-required");
+        assert!(stop.is_cancelled());
+        // The host continues to own the job and its capture. The original
+        // receipt can still resolve its join without another dispatch.
+        done.send(true).unwrap();
+        release_provider_jobs(vec![job], RELEASE_WINDOW)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn provider_wait_respects_authority_shutdown_and_remote_deadlines() {
+        let cancel = CancellationToken::new();
+        let later = tokio::time::Instant::now() + Duration::from_secs(120);
+        let wait = || wait_for_voice_change(&cancel, std::future::pending(), None, later);
+        assert!(
+            wait_for_voice_change(&cancel, std::future::pending(), None, None)
+                .now_or_never()
+                .is_none()
+        );
+        assert!(wait().now_or_never().is_none());
+        let lost = tokio::sync::Notify::new();
+        lost.notify_one();
+        assert!(wait_for_voice_change(&cancel, lost.notified(), None, later)
+            .now_or_never()
+            .is_some());
+        assert!(
+            wait_for_voice_change(&cancel, std::future::pending(), Some(0), later)
+                .now_or_never()
+                .is_some()
+        );
+        assert!(tokio::time::timeout(
+            Duration::from_secs(1),
+            wait_for_voice_change(
+                &cancel,
+                std::future::pending(),
+                None,
+                tokio::time::Instant::now(),
+            )
+        )
+        .await
+        .is_ok());
+        cancel.cancel();
+        assert!(wait().now_or_never().is_some());
     }
 }

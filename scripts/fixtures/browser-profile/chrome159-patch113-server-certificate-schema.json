@@ -1,0 +1,81 @@
+{
+  "format": "connect/chrome-isolated-certificate-schema/1",
+  "client_platform": "macos-arm64",
+  "browser_version": "Google Chrome 159.0.8154.113",
+  "observation_complete": true,
+  "schema_source": "Actual Chrome 159.0.8154.113 empty private profile with separate configured and unconfigured loopback TLS controls.",
+  "expected_browser_binary_sha256": "e0c92936cb30387f11e6e008f8b488c32fdc806ca8b322ad3860b0c6eec2c468",
+  "browser_binary_sha256": "e0c92936cb30387f11e6e008f8b488c32fdc806ca8b322ad3860b0c6eec2c468",
+  "observation_report_sha256": "02bd85e69f5055860b9ec4637b335421cd2130ee11e766337daa0a8d5151b412",
+  "original_database_sha256": "bc9f245118d71ee193fb657cdfada3462ab90750761fc45101a0de13fec604a2",
+  "historical_schema_reference": {
+    "path": "scripts/fixtures/browser-profile/chrome158-patch88-server-certificate-schema.json",
+    "sha256": "6e4a6a6634c9065db3557a0e32a601d1d53b000f70dcb449735cf029e93fa375",
+    "browser_version": "Google Chrome 158.0.8127.88"
+  },
+  "tables": {
+    "meta": [
+      [
+        0,
+        "key",
+        "LONGVARCHAR",
+        1,
+        null,
+        1
+      ],
+      [
+        1,
+        "value",
+        "LONGVARCHAR",
+        0,
+        null,
+        0
+      ]
+    ],
+    "certificates": [
+      [
+        0,
+        "sha256hash_hex",
+        "TEXT",
+        0,
+        null,
+        1
+      ],
+      [
+        1,
+        "der_cert",
+        "BLOB",
+        1,
+        null,
+        0
+      ],
+      [
+        2,
+        "trust_settings",
+        "BLOB",
+        1,
+        null,
+        0
+      ]
+    ]
+  },
+  "meta": [
+    [
+      "last_compatible_version",
+      "1"
+    ],
+    [
+      "mmap_status",
+      "-1"
+    ],
+    [
+      "version",
+      "1"
+    ]
+  ],
+  "actual_original_certificate_rows": 0,
+  "scope": "Isolated SQLite schema and loopback HTTPS/WSS calibration on the owner's Mac, 2026-12-26. Baseline moved under the owner's instruction of 2026-12-26 06:00 UTC to decide without waiting.",
+  "normal_ca_calibration_sha256": "7c7520823960c141ff3db65aad21202f492447bbf58fb6d04b0b51de8578df77",
+  "untrusted_summary_sha256": "8ff311dfdd25ebf86eda92d41782e3d47954c6bc8b4c4e8ac00523f803f237b1",
+  "configured_summary_sha256": "b0d93192836f5c5d8039b3955d28b57d0685c7cd6495dbe8e447857ea9b49527"
+}

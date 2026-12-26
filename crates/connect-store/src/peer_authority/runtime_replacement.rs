@@ -61,6 +61,15 @@ impl RuntimeReplacement {
     /// Match the original operation members, including the submitting
     /// participant's exact epoch. A current history share is insufficient.
     fn original(&self, store: &Store, meta: &CredentialMetadata) -> Result<Option<Generation>> {
+        self.original_access(store, meta, false)
+    }
+
+    fn original_access(
+        &self,
+        store: &Store,
+        meta: &CredentialMetadata,
+        status: bool,
+    ) -> Result<Option<Generation>> {
         let actor = &meta.actor;
         if meta.durable_keys != Some(self.durable_keys)
             || meta.tenant_id != self.tenant
@@ -74,10 +83,12 @@ impl RuntimeReplacement {
         // a terminal Session. A missing roster grants nothing. Re-reading it
         // could bind a different generation after a concurrent publication.
         let installation = store.require_runtime_owner()?;
-        let membership = installation
-            .memberships
-            .permit(actor, self)?
-            .ok_or_else(Error::forbidden)?;
+        let membership = if status && self.target.is_none() {
+            installation.memberships.permit_status(actor, self)?
+        } else {
+            installation.memberships.permit(actor, self)?
+        }
+        .ok_or_else(Error::forbidden)?;
         Ok(Some(membership))
     }
 
@@ -108,6 +119,18 @@ impl RuntimeReplacement {
             {
                 id(operation_id)?;
                 Ok("operation.cancel")
+            }
+            OperationAction::Reconcile {
+                operation_id,
+                target_operation_id,
+                release: Some(_),
+                ..
+            } if target_operation_id == &self.operation
+                && operation_id != target_operation_id
+                && claim.action.well_formed() =>
+            {
+                id(operation_id)?;
+                Ok("operation.reconcile")
             }
             _ => Err(Error::forbidden()),
         }
@@ -140,9 +163,18 @@ impl RuntimeReplacement {
         meta: &CredentialMetadata,
         claim: &PeerOperationClaim,
     ) -> Result<Option<Generation>> {
-        meta.actor.require(self.operation(claim)?)?;
+        let command = self.operation(claim)?;
+        meta.actor.require(command)?;
+        // A release attests its own evidence.
+        if command == "operation.reconcile" {
+            meta.actor.require("operation.observe")?;
+        }
         meta.actor.require("connection.replace")?;
-        self.original(store, meta)
+        self.original_access(
+            store,
+            meta,
+            matches!(claim.action, OperationAction::Get { .. }),
+        )
     }
 
     pub(super) fn peer(
@@ -161,13 +193,13 @@ impl RuntimeReplacement {
             (PeerCommand::Operation(claim), None) => {
                 let membership = self.check_operation(store, meta, claim)?;
                 Ok((
-                    self.scopes(matches!(claim.action, OperationAction::Cancel { .. }))?,
+                    self.scopes(!matches!(claim.action, OperationAction::Get { .. }))?,
                     meta.actor.expires_at,
                     membership,
                 ))
             }
             (PeerCommand::NativeConnectionOffer(_), Some(target)) => {
-                target.check(store, c, meta, req, self, sources)
+                target.check(store, Some(c), meta, req, self, sources)
             }
             _ => Err(Error::forbidden()),
         }
@@ -268,13 +300,12 @@ impl Store {
     ) -> Result<CredentialMetadata> {
         let owner = self.require_runtime_owner()?;
         if let Some(binding) = owner.session_writer.get() {
-            if let Some((meta, pin)) = binding.direct.session_caller(self, credential)? {
-                wait.check()?;
-                if !pin.current_in(self) {
-                    return Err(Error::forbidden());
-                }
-                return Ok(meta);
+            wait.check()?;
+            let (meta, pin) = binding.direct.session_caller(self, credential)?;
+            if !pin.current_in(self) {
+                return Err(Error::forbidden());
             }
+            return Ok(meta);
         }
         let c = crate::transitions::OperationSql::snapshot(self, Some(wait))?;
         crate::authority_facts::steady(&c, |tx| {
@@ -290,7 +321,7 @@ impl Store {
         original: &RuntimeReplacement,
         wait: &AuthorityWait,
     ) -> Result<RuntimeOperationGuard> {
-        let mutation = original.operation(claim)? == "operation.cancel";
+        let mutation = original.operation(claim)? != "operation.get";
         self.admit_runtime_read(
             credential,
             expires_at,
@@ -337,8 +368,7 @@ impl Store {
             .session_writer
             .get()
             .map(|binding| binding.direct.session_caller(self, credential))
-            .transpose()?
-            .flatten();
+            .transpose()?;
         let (credential, membership, generation) = if let Some((meta, pin)) = resident {
             let membership = check(AudienceRead::OnDemand(self, wait), &meta)?;
             (meta, membership, Some(pin))

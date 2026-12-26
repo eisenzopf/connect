@@ -1,7 +1,7 @@
 //! Bounded endpoint declarations. A descriptor is never a media or identity grant.
 mod receipt;
-pub use receipt::Advertisement;
 use crate::{Error, Result};
+pub use receipt::Advertisement;
 use serde_json::Value;
 use std::collections::BTreeSet;
 

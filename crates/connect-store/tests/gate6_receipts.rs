@@ -1,5 +1,6 @@
 //! Recipient evidence cannot be forged by a sender, a route or a stale epoch.
 #![allow(clippy::unwrap_used)]
+use connect_durable::session_journal::SUBJECT_RECEIPT_STATE;
 use connect_protocol::{membership::*, messages::*, receipts::*, Limits, Operation, Outcome};
 use connect_store::{Route, Scope, Store};
 struct Fixture {
@@ -13,7 +14,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let mut ids = vec![];
         let mut keys = vec![];
         for alias in ["alice", "bob", "carol"] {
@@ -185,10 +187,12 @@ fn two_receipt_hints_fit_together_or_leave_no_partial_acknowledgement() {
         let path = f.dir.path().join("state.sqlite3");
         let c = rusqlite::Connection::open(&path).unwrap();
         let used: u64 = c
-            .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+            .query_row("SELECT count(*) FROM durable_journal_deliveries", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         drop(f.store);
-        f.store = Store::open(
+        f.store = Store::open_owned_for_test(
             &path,
             Limits {
                 journal_events: used + available,
@@ -199,22 +203,44 @@ fn two_receipt_hints_fit_together_or_leave_no_partial_acknowledgement() {
         let request = f.report(1, "report", &message, ClientReceiptState::Read);
         let result = f.store.execute(&f.keys[1], &request);
         assert_eq!(result, f.store.execute(&f.keys[1], &request));
-        let recipients: Vec<String> = c.prepare(
-            "SELECT recipient FROM journal WHERE kind='message_receipt' AND json_extract(data_json,'$.receipt.message_id')=?1 ORDER BY sequence",
-        ).unwrap().query_map([&message], |r| r.get(0)).unwrap()
-            .collect::<rusqlite::Result<_>>().unwrap();
-        let reports: u64 = c.query_row(
-            "SELECT count(*) FROM message_receipts WHERE message_id=?1 AND provenance='client_reported'",
-            [&message], |r| r.get(0),
-        ).unwrap();
+        // One signed fact carries the report and both of its hints.
+        let mut reports = c
+            .prepare(
+                "SELECT f.body,(SELECT count(*) FROM durable_journal_deliveries d WHERE d.seq=f.seq)
+                 FROM durable_journal_facts f WHERE f.subject_kind=?1 ORDER BY f.seq",
+            )
+            .unwrap();
+        let reports: Vec<(serde_json::Value, usize)> = reports
+            .query_map([SUBJECT_RECEIPT_STATE], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?))
+            })
+            .unwrap()
+            .map(|row| {
+                let (body, hints) = row.unwrap();
+                let mut body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                (body["change"].take(), hints)
+            })
+            .collect();
+        assert!(reports
+            .iter()
+            .all(|(change, _)| change.to_string().contains(&message)));
+        let recipients: Vec<&str> = reports
+            .iter()
+            .flat_map(|(change, _)| change["recipients"].as_array().unwrap())
+            .map(|r| r["identity"].as_str().unwrap())
+            .collect();
         if available == 1 {
             assert_eq!(result.unwrap_err().code, "capacity-exceeded");
             assert!(recipients.is_empty());
-            assert_eq!(reports, 0);
+            assert_eq!(reports.len(), 0);
         } else {
             assert!(matches!(result, Ok(Outcome::ReceiptAcknowledged(_))));
-            assert_eq!(recipients, [f.ids[1].clone(), f.ids[0].clone()]);
-            assert_eq!(reports, 1);
+            // The fact sorts its members by Participant ID, which is random.
+            assert_eq!(recipients.len(), 2);
+            assert!(recipients.contains(&f.ids[1].as_str()));
+            assert!(recipients.contains(&f.ids[0].as_str()));
+            assert_eq!(reports.len(), 1);
+            assert_eq!(reports[0].1, 2);
         }
     }
 }
@@ -303,6 +329,53 @@ fn queued_is_journal_acceptance_and_only_original_recipient_can_report_delivery(
         "enabling read must not backfill a previously suppressed read report"
     );
 }
+#[test]
+fn each_recipient_reads_only_their_own_receipt_and_the_sender_reads_all() {
+    let f = Fixture::new();
+    f.prefs(1, "bob-shares-read", true, true);
+    let m = f.send("to-all", MessageAudience::all());
+    f.store
+        .execute(
+            &f.keys[1],
+            &f.report(1, "bob-read", &m, ClientReceiptState::Read),
+        )
+        .unwrap();
+    let seen = |n: usize| {
+        let page = f.page(n, &m);
+        // Nothing withheld may appear behind the cursor either.
+        let Outcome::MessageReceipts(rest) = f
+            .store
+            .execute(
+                &f.keys[n],
+                &Operation::MessageReceipts {
+                    conversation_id: f.cid.clone(),
+                    message_id: m.clone(),
+                    after: page.next,
+                    limit: 100,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("receipts")
+        };
+        assert!(rest.receipts.is_empty(), "reader {n}");
+        let mut seen: Vec<_> = page
+            .receipts
+            .into_iter()
+            .map(|r| (r.participant_id, r.state))
+            .collect();
+        seen.sort_by(|a, b| a.0.cmp(&b.0));
+        seen
+    };
+    let bob = (f.participant(1), DeliveryState::Read);
+    let carol = (f.participant(2), DeliveryState::Queued);
+    let mut all = vec![bob.clone(), carol.clone()];
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(seen(0), all);
+    assert_eq!(seen(1), [bob]);
+    assert_eq!(seen(2), [carol]);
+}
+
 #[test]
 fn read_opt_in_is_explicit_monotonic_and_preferences_filter_old_events_before_paging() {
     let f = Fixture::new();
@@ -399,6 +472,90 @@ fn read_opt_in_is_explicit_monotonic_and_preferences_filter_old_events_before_pa
     f.prefs(1, "delivery-only", true, false);
     assert_eq!(f.page(1, &m).receipts[0].state, DeliveryState::Delivered);
     assert!(f.events(0).is_empty());
+}
+/// One read passes over at most 256 hidden receipts. The page is then empty,
+/// but its cursor has moved, so the next read reaches the visible message.
+#[test]
+fn more_hidden_receipts_than_one_read_scans_still_advance_to_the_visible_event() {
+    let f = Fixture::new();
+    f.prefs(1, "bob-on", true, true);
+    f.prefs(2, "carol-on", true, true);
+    let messages = (0..65)
+        .map(|n| f.send(&format!("m-{n}"), MessageAudience::all()))
+        .collect::<Vec<_>>();
+    let read = |cursor: Option<String>, limit| {
+        let Outcome::Inbox { events, cursor } = f
+            .store
+            .execute(
+                &f.keys[0],
+                &Operation::Inbox {
+                    cursor,
+                    limit,
+                    wait_ms: 0,
+                },
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        (events, cursor)
+    };
+    let (_, start) = read(None, 100);
+    // 65 messages, two readers and two states: 260 receipts.
+    for (n, message) in messages.iter().enumerate() {
+        for reader in [1, 2] {
+            for (name, state) in [
+                ("delivered", ClientReceiptState::Delivered),
+                ("read", ClientReceiptState::Read),
+            ] {
+                let id = format!("{name}-{reader}-{n}");
+                f.store
+                    .execute(&f.keys[reader], &f.report(reader, &id, message, state))
+                    .unwrap();
+            }
+        }
+    }
+    let (shown, _) = read(start.clone(), 100);
+    assert_eq!(
+        shown.len(),
+        100,
+        "each report is an event while it is allowed"
+    );
+    assert!(shown.iter().all(|e| e.receipt.is_some()));
+    f.prefs(1, "bob-off", false, false);
+    f.prefs(2, "carol-off", false, false);
+    let Outcome::Accepted { message_id, .. } = f
+        .store
+        .execute(
+            &f.keys[2],
+            &Operation::Send {
+                request_id: "visible".into(),
+                conversation_id: f.cid.clone(),
+                message: MessageDraft::text(
+                    MessageAudience::Participants(vec![f.participant(0)]),
+                    "visible after hidden receipts",
+                ),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let (events, next) = read(start.clone(), 1);
+    assert!(events.is_empty());
+    assert_ne!(next, start, "the cursor must pass the receipts it scanned");
+    let (events, after) = read(next.clone(), 1);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message.as_ref().unwrap().id, message_id);
+    // A larger page has the same bound and the same position.
+    let (events, wide) = read(start, 100);
+    assert!(events.is_empty());
+    assert_eq!(wide, next);
+    // Allowing receipts again does not bring back those the cursor passed.
+    f.prefs(1, "bob-again", true, true);
+    f.prefs(2, "carol-again", true, true);
+    let (events, _) = read(after, 100);
+    assert!(events.is_empty());
 }
 #[test]
 fn receipts_and_their_cursors_recheck_recipient_ceiling_and_current_epoch() {
@@ -575,7 +732,7 @@ fn provider_acceptance_delivery_and_local_uncertainty_stay_separate_from_native_
     assert!(p.receipts.iter().all(|r| r.state != DeliveryState::Read));
     let restored_path = f.dir.path().join("backup.sqlite3");
     f.store.backup(&restored_path).unwrap();
-    let restored = Store::open(&restored_path, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&restored_path, Limits::default()).unwrap();
     let Outcome::MessageReceipts(after) = restored
         .execute(
             &f.keys[0],
@@ -630,7 +787,7 @@ fn failed_receipt_journal_rolls_back_facts_and_same_id_can_retry_after_recovery(
     let f = Fixture::new();
     let m = f.private();
     let c = rusqlite::Connection::open(f.dir.path().join("state.sqlite3")).unwrap();
-    c.execute_batch("CREATE TRIGGER deny_receipt BEFORE INSERT ON journal WHEN NEW.kind='message_receipt' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;").unwrap();
+    c.execute_batch(&format!("CREATE TRIGGER deny_receipt BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind={SUBJECT_RECEIPT_STATE} BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")).unwrap();
     let op = f.report(1, "recoverable-report", &m, ClientReceiptState::Delivered);
     assert_eq!(
         f.store.execute(&f.keys[1], &op).unwrap_err().code,

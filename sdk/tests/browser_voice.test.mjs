@@ -5,6 +5,7 @@ import { validateVideoAnswer } from '../typescript/dist/browser_capture.js';
 import { constrainVideoCapture } from '../typescript/dist/browser_video_setup.js';
 import {envelope} from '../typescript/dist/uctp_wire.js';
 import {ConnectError} from '../typescript/dist/errors.js';
+import {OperationWatches} from '../typescript/dist/operation_watch.js';
 const audioSdp='v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=synthetic-fixture\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:audio\r\na=sendrecv\r\na=rtpmap:111 opus/48000/2\r\n';
 const videoSdp='m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:video\r\na=sendrecv\r\na=rtpmap:96 VP8/90000\r\n';
 const intent=(options={})=>({conversationId:'conversation',sessionId:'session',connectionId:'connection',operationId:'original-offer',expectedRevision:0,participantId:'participant',audioStreamId:'audio-stream',...(options.video?{videoStreamId:'video-stream'}:{}),...options});
@@ -40,8 +41,10 @@ async function withBrowser(mode,run){
         controlTransport='websocket';closed=false;events=new Set();lifetimes=new Set();commands=[];
         onClose(fn){if(mode==='closed'){fn(new ConnectError('transport','fixture control closed'));return()=>{};}this.lifetimes.add(fn);return()=>this.lifetimes.delete(fn);}
         onEvent(fn){if(mode==='signaling-listener')throw Error('fixture listener failure');this.events.add(fn);return()=>this.events.delete(fn);}
-        emit(frame){for(const fn of [...this.events])fn(frame);}
-        lose(){this.closed=true;for(const fn of [...this.lifetimes])fn(new ConnectError('transport','fixture control loss'));}
+        operations=new OperationWatches();
+        watchOperation(id){return this.operations.watch(id);}
+        emit(frame){if(!this.operations.accept(frame))for(const fn of [...this.events])fn(frame);}
+        lose(){this.closed=true;this.operations.close();for(const fn of [...this.lifetimes])fn(new ConnectError('transport','fixture control loss'));}
         async request(type,payload,scope){
             this.commands.push({type,payload:structuredClone(payload),scope:{...scope}});
             if(type==='connection.end')return [envelope('ack',{},scope)];
@@ -139,6 +142,62 @@ test('invalid or cancelled end does not consume the caller original intent',()=>
     const abort=new AbortController();abort.abort();await assert.rejects(voice.end('valid-end',1,{signal:abort.signal}),{code:'cancelled'});
     assert.equal(voice.savedEnd,undefined);await voice.end('valid-end',1);assert.equal(state.client.commands.filter(c=>c.type==='connection.end').length,1);
 }));
+
+const progress = operation_id => ({
+    type: 'operation.updated', operation_id,
+    payload: {operation_id, revision: 2, state: 'completed'},
+});
+test('voice end retains and coalesces a notice during the first signed read', () => withBrowser('early', async state => {
+    const voice = await open(state);
+    let reads = 0;
+    state.client.operationStatus = async (cid, id) => {
+        assert.equal(cid, 'conversation');
+        assert.equal(id, 'voice-end');
+        assert.equal(state.client.operations.watches.get(id)?.size, 1);
+        if (++reads === 1) {
+            state.client.emit(progress(id));
+            state.client.emit(progress(id));
+            return {state: 'preparing'};
+        }
+        // A terminal hint cannot override the actual signed outcome.
+        return {state: 'failed'};
+    };
+    await assert.rejects(voice.end('voice-end', 1, {timeoutMs: 500}), {code: 'refused'});
+    assert.equal(reads, 2);
+    assert.equal(state.client.operations.watches.size, 0);
+    assert.equal(state.client.commands.filter(c => c.type === 'connection.end').length, 1);
+    assert.equal(state.trackStops, 1);
+}));
+const silentEnd = (t, reason) => withBrowser('early', async state => {
+    const voice = await open(state);
+    t.mock.timers.enable({apis: ['setTimeout']});
+    const controller = new AbortController();
+    let reads = 0;
+    state.client.operationStatus = async () => { reads++; return {state: 'unknown'}; };
+    const ending = voice.end('silent-end', 1, {timeoutMs: 10000, signal: controller.signal});
+    const failure = assert.rejects(ending, {code: reason});
+    await tick();
+    state.client.emit(progress('another-operation'));
+    t.mock.timers.tick(5000);
+    await tick();
+    assert.equal(reads, 1);
+    assert.equal(state.client.operations.watches.get('silent-end')?.size, 1);
+    if (reason === 'timeout') t.mock.timers.tick(5000);
+    if (reason === 'cancelled') controller.abort();
+    if (reason === 'transport') state.client.lose();
+    await failure;
+    assert.equal(state.client.operations.watches.size, 0);
+    state.client.emit(progress('silent-end'));
+    await tick();
+    assert.equal(reads, 1);
+    assert.equal(ending, voice.end('silent-end', 1));
+    assert.equal(state.client.commands.filter(c => c.type === 'connection.end').length, 1);
+    assert.equal(state.trackStops, 1);
+    assert.equal(state.peerCloses, 1);
+});
+test('voice end stays silent until timeout and releases its watch', t => silentEnd(t, 'timeout'));
+test('voice end stays silent until cancelled and releases its watch', t => silentEnd(t, 'cancelled'));
+test('voice end stays silent until transport and releases its watch', t => silentEnd(t, 'transport'));
 
 test('video answer rejects rejected, partial, nonduplex and nonVP8 profiles', () => {
     const answer = 'v=0\r\na=sendrecv\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0\r\na=rtpmap:0 PCMU/8000\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 VP8/90000\r\n';

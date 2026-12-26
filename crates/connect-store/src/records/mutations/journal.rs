@@ -47,8 +47,20 @@ struct Envelope {
     decision: Decision,
     seal: [u8; 32],
 }
+#[derive(Clone)]
+pub(in crate::records) struct Original {
+    pub(in crate::records) scope: RecordScope,
+    pub(super) owner: String,
+    pub(in crate::records) public: bool,
+    pub(super) authority: ReplayAuthority,
+    pub(in crate::records) kind: RecordMutationKind,
+    pub(in crate::records) expected: RecordHandle,
+    pub(in crate::records) receipt: RecordMutationFact,
+}
 #[derive(Default)]
 struct State {
+    prior: HashMap<(String, String), Original>,
+    deleted: HashMap<String, (RecordScope, RecordMutationFact)>,
     issued: HashMap<(String, String), Arc<Decision>>,
     latest: HashMap<String, Arc<Decision>>,
     addressed: HashMap<i64, Arc<Decision>>,
@@ -153,6 +165,78 @@ impl Records {
             vault: Arc::new(objects::Vault::new(store)),
         }
     }
+    pub(crate) fn bootstrap(&self, c: &Connection) -> Result<()> {
+        self.vault.bootstrap(c)?;
+        // A legacy receipt is a replay witness only. Never create a synthetic
+        // journal event or grant a prior actor access to current content.
+        let mut s = self.state.write().map_err(err)?;
+        let mut q = c.prepare("SELECT m.uuid,m.operation_id,m.kind,m.fingerprint,m.expected_json,m.result_json,m.at,
+            r.tenant_id,r.conversation_id,r.session_id,r.revision,r.deleted,
+            a.actor_id,a.intent_hash,a.authority_json
+            FROM main.session_record_mutations m JOIN main.session_records r ON r.uuid=m.uuid
+            LEFT JOIN main.session_record_mutation_authority a ON a.uuid=m.uuid AND a.operation_id=m.operation_id").map_err(err)?;
+        let mut rows = q.query([]).map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let id: String = r.get(0).map_err(err)?;
+            let kind = match r.get::<_, String>(2).map_err(err)?.as_str() {
+                "delete" => RecordMutationKind::Delete,
+                "redact" => RecordMutationKind::Redact,
+                _ => return Err(Error::storage()),
+            };
+            let expected: RecordHandle =
+                serde_json::from_str(&r.get::<_, String>(4).map_err(err)?).map_err(err)?;
+            let receipt = RecordMutationFact {
+                operation_id: r.get(1).map_err(err)?,
+                fingerprint: r.get(3).map_err(err)?,
+                result: serde_json::from_str(&r.get::<_, String>(5).map_err(err)?).map_err(err)?,
+                at: r.get::<_, String>(6).map_err(err)?.parse().map_err(err)?,
+            };
+            let scope = RecordScope {
+                tenant_id: r.get(7).map_err(err)?,
+                conversation_id: r.get(8).map_err(err)?,
+                session_id: r.get(9).map_err(err)?,
+            };
+            if expected.location != location(&id)
+                || expected.location != receipt.result.location
+                || expected.revision.checked_add(1) != Some(receipt.result.revision)
+                || receipt.result.revision > r.get::<_, u64>(10).map_err(err)?
+            {
+                return Err(Error::storage());
+            }
+            if kind == RecordMutationKind::Delete
+                && (!r.get::<_, bool>(11).map_err(err)?
+                    || s.deleted
+                        .insert(id.clone(), (scope.clone(), receipt.clone()))
+                        .is_some())
+            {
+                return Err(Error::storage());
+            }
+            let owner: Option<String> = r.get(12).map_err(err)?;
+            let authority = if owner.is_some() {
+                if r.get::<_, String>(13).map_err(err)? != receipt.fingerprint {
+                    return Err(Error::storage());
+                }
+                serde_json::from_str(&r.get::<_, String>(14).map_err(err)?).map_err(err)?
+            } else {
+                ReplayAuthority::default()
+            };
+            let key = (id.clone(), receipt.operation_id.clone());
+            let original = Original {
+                scope,
+                public: owner.is_some(),
+                owner: owner.unwrap_or_default(),
+                authority,
+                kind,
+                expected,
+                receipt,
+            };
+            if s.prior.insert(key, original).is_some() {
+                return Err(Error::storage());
+            }
+            *s.counts.entry(id).or_default() += 1;
+        }
+        Ok(())
+    }
     pub(crate) fn fold(&self, entry: &Entry, writer: &Durable) -> Result<()> {
         if entry.fact.is_record_policy() {
             return self.policy.fold(entry, writer);
@@ -166,7 +250,8 @@ impl Records {
     fn install(&self, seq: i64, d: Decision, staged: Option<objects::Staged>) -> Result<()> {
         let mut s = self.state.write().map_err(err)?;
         let key = (d.uuid.clone(), d.receipt.operation_id.clone());
-        if s.issued.contains_key(&key)
+        if s.prior.contains_key(&key)
+            || s.issued.contains_key(&key)
             || s.addressed.contains_key(&seq)
             || s.latest.get(&d.uuid).is_some_and(|prior| {
                 prior.kind == RecordMutationKind::Delete
@@ -215,18 +300,36 @@ pub(crate) fn tombstone(
     Ok(s.latest
         .get(id)
         .filter(|v| v.scope == *scope && v.kind == RecordMutationKind::Delete)
-        .map(|v| v.receipt.clone()))
+        .map(|v| v.receipt.clone())
+        .or_else(|| {
+            s.deleted
+                .get(id)
+                .filter(|(old, _)| old == scope)
+                .map(|(_, receipt)| receipt.clone())
+        }))
 }
 pub(in crate::records) fn original(
     c: &Connection,
     id: &str,
     operation: &str,
-) -> Result<Option<Arc<Decision>>> {
+) -> Result<Option<Original>> {
     let Some(records) = installed(c) else {
         return Ok(None);
     };
     let s = records.state.read().map_err(err)?;
-    Ok(s.issued.get(&(id.into(), operation.into())).cloned())
+    let key = (id.into(), operation.into());
+    if let Some(d) = s.issued.get(&key) {
+        return Ok(Some(Original {
+            scope: d.scope.clone(),
+            public: d.public,
+            owner: d.owner.clone(),
+            authority: d.authority.clone(),
+            kind: d.kind,
+            expected: d.expected.clone(),
+            receipt: d.receipt.clone(),
+        }));
+    }
+    Ok(s.prior.get(&key).cloned())
 }
 pub(crate) fn issued(c: &Connection, id: &str, operation: &str) -> Result<bool> {
     Ok(original(c, id, operation)?.is_some())
@@ -281,10 +384,10 @@ pub(super) fn stage(
     let writer = binding.durable.upgrade().ok_or_else(Error::storage)?;
     let current = objects::current(c, id)?;
     let managed = current.is_some();
-    let issuer = actor
-        .map(|a| a.identity_id.clone())
-        .or_else(|| current.map(|d| d.owner))
-        .ok_or_else(Error::storage)?;
+    let issuer = match actor {
+        Some(actor) => actor.identity_id.clone(),
+        None => current.ok_or_else(Error::storage)?.issuer(c)?,
+    };
     let (tenant, principal, conversation) = objects::principal(c, scope, &issuer)?;
     let staged = next
         .map(|bytes| objects::stage_bytes(store, bytes))
@@ -300,30 +403,18 @@ pub(super) fn stage(
     } else {
         vec![]
     };
-    let mut q=c.prepare_cached("SELECT i.id,i.durable_principal_k,p.participant_id,p.membership_epoch FROM json_each(?1) a
-        JOIN identities i ON i.id=a.value JOIN participants p ON p.identity_id=i.id AND p.tenant_id=i.tenant_id
-        WHERE p.conversation_id=?2 AND p.active=1 AND i.revoked=0 ORDER BY i.durable_principal_k").map_err(err)?;
-    let recipients = q
-        .query_map(
-            params![
-                serde_json::to_string(&members).map_err(err)?,
-                scope.conversation_id
-            ],
-            |r| {
-                Ok(TargetEpoch {
-                    identity: r.get(0)?,
-                    principal: r.get(1)?,
-                    participant: r.get(2)?,
-                    epoch: r.get(3)?,
-                })
-            },
-        )
-        .map_err(err)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(err)?;
-    if recipients.len() != members.len() {
-        return Err(Error::forbidden());
+    let mut recipients = Vec::with_capacity(members.len());
+    for identity in members {
+        let m = crate::audience::member(c, &identity, &scope.conversation_id, true)?;
+        let (_, principal) = crate::identity::directory::keys(c, &identity, &scope.tenant_id)?;
+        recipients.push(TargetEpoch {
+            identity,
+            principal,
+            participant: m.participant_id,
+            epoch: m.membership_epoch,
+        });
     }
+    recipients.sort_by_key(|recipient| recipient.principal);
     let revision = session_revision(c, &scope.session_id)?.unwrap_or(1);
     let decision = Decision {
         tenant,

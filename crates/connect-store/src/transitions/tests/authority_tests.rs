@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, AuthorityWait};
 use std::time::Duration;
 
@@ -151,6 +152,7 @@ fn operation_admission_leases_effects_cancel_and_reconcile_wait_for_delivery() {
                 target_operation_id: "one".into(),
                 outcome: ReconcileOutcome::Cancelled,
                 evidence_id: evidence,
+                release: None,
             },
         )
     });
@@ -180,7 +182,7 @@ fn operation_get_and_admission_replay_fence_lazy_recovery_without_resubmission()
                 "UPDATE operations SET lease_expires_at=0 WHERE operation_id='one'",
                 [],
             )
-            .unwrap();
+            .changed();
         let result = blocked(&f, conversation(&f, AuthorityMode::Read), || {
             if admission_retry {
                 f.store.admit_transition(&f.keys[0], request)
@@ -289,13 +291,11 @@ fn operation_action_reuses_only_owned_sufficient_proof_and_rechecks_current_auth
 #[test]
 fn cleanup_settlement_fences_both_target_owner_and_repair_receipt_owner() {
     for repair_owner in [false, true] {
-        let f = Fixture::new();
-        let record = f.admit("one");
-        let lease = f.claim("one");
-        let effect = f.effect(&lease, "creation");
-        f.store
-            .advance_transition(&f.keys[0], &lease, OperationState::Unknown)
-            .unwrap();
+        // Only a movement that predates the mounted owner has a worker.
+        let (f, request) = prior_consult();
+        let record = f.get(&request.operation_id);
+        let effect = record.effects[0].clone();
+        prior_unknown(&f);
         let identity = &f.ids[usize::from(repair_owner)];
         let read = f
             .store
@@ -330,7 +330,10 @@ fn cleanup_settlement_fences_both_target_owner_and_repair_receipt_owner() {
             let decision = worker.join().unwrap().unwrap();
             assert_eq!(decision.result.unwrap()["state_at_decision"], "cancelled");
         });
-        assert_eq!(f.get("one").state, OperationState::Cancelled);
+        assert_eq!(
+            f.get(&request.operation_id).state,
+            OperationState::Cancelled
+        );
     }
 }
 
@@ -464,7 +467,7 @@ fn bounded_worker_batches_drain_large_valid_state_on_open_and_preserve_unknown_e
             .recover_transition_work(1000)),
         63
     );
-    let reopened = Store::open(f.store.path(), Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     let c = reopened.connection().unwrap();
     assert_eq!(
         c.query_row(
@@ -526,7 +529,7 @@ fn administration_recovery_skips_live_foreign_workers_and_rechecks_exact_batch_i
                 "UPDATE operations SET lease_expires_at=0 WHERE record_id=?1",
                 [&records[69]],
             )
-            .unwrap();
+            .changed();
     }
     // Live foreign workers must not fill the prefix and starve the expired row.
     let kind = super::super::admission::BatchKind::Recover;
@@ -546,7 +549,7 @@ fn administration_recovery_skips_live_foreign_workers_and_rechecks_exact_batch_i
             "UPDATE operations SET lease_expires_at=0 WHERE record_id=?1",
             [&records[0]],
         )
-        .unwrap();
+        .changed();
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
@@ -612,13 +615,13 @@ fn purge_batches_skip_unsettled_old_rows_and_wait_for_current_delivery() {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
         for cid in cids {
-            tx.execute("UPDATE operations SET state='failed',revision=revision+1,updated_at=0 WHERE ledger_version=1 AND conversation_id=?1",[cid]).unwrap();
+            tx.execute("UPDATE operations SET state='failed',revision=revision+1,updated_at=0 WHERE ledger_version=1 AND conversation_id=?1",[cid]).changed();
             tx.execute("UPDATE conversations SET closed=1 WHERE id=?1", [cid])
-                .unwrap();
+                .changed();
             // Preserve the original separate step: conversation_close_time
             // fires on the closed transition and sets the current timestamp.
             tx.execute("UPDATE conversations SET closed_at=0 WHERE id=?1", [cid])
-                .unwrap();
+                .changed();
             if cid == "bulk-conversation-0000" {
                 tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES('unsettled',?1,'fixture','unsettled','none','confirmed',1,1)", [&records[0]]).unwrap();
             }
@@ -715,7 +718,7 @@ fn model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch() {
             "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1 AND lease_owner=?3",
             params![supported.record_id, crate::now() - 1, lease.worker],
         )
-        .unwrap();
+        .changed();
         // Seed a historical, earlier, expired Rust original on the same Session.
         // Its provenance predates model pins. Only recovery queue selection is under test.
         let mut request = f.request("older-unsupported-operation");
@@ -774,6 +777,7 @@ fn model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch() {
 fn mounted_historical_movements_are_read_only() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    assert!(!store.has_session_journal());
     let commands = [
         "session.consult",
         "session.consult.return",
@@ -786,6 +790,7 @@ fn mounted_historical_movements_are_read_only() {
         }
     }
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);
+    assert!(store.has_session_journal());
     let c = store.connection().unwrap();
     let before = c.total_changes();
     for command in commands {
@@ -801,7 +806,66 @@ fn mounted_historical_movements_are_read_only() {
 // A historical worker already owns its resources when the Session writer
 // takes over. Publish a real room roster and import the prior receipt under
 // coordinated fixture authority. No retired Session API or provider IO.
-fn prior_consult() -> (Fixture, TransitionRequest) {
+fn publish_prior_roster(
+    store: &Store,
+    ids: &[String],
+    present: &[String],
+    cid: &str,
+    sid: &str,
+    revision: u64,
+) {
+    let c = store.connection().unwrap();
+    let (conversation_k, tenant, conversation_revision) = c
+        .query_row(
+            "SELECT conversation_k,tenant_id,revision FROM conversations WHERE id=?1",
+            [cid],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let members = present
+        .iter()
+        .map(|id| crate::RuntimeRosterMember {
+            invitation: None,
+            member: crate::audience::member(&c, id, cid, true).unwrap(),
+            state: "present".into(),
+            role: "participant".into(),
+            accepted: None,
+        })
+        .collect::<Vec<_>>();
+    drop(c);
+    store
+        .publish_runtime_roster(crate::RuntimeRoster {
+            closed: false,
+            codec_policy: None,
+            record_retention: None,
+            terminal_reason_code: None,
+            record_connections: Vec::new(),
+            counterpart_identity: ids[1].clone(),
+            session: connect_protocol::session_control::SessionView {
+                id: sid.into(),
+                conversation_id: cid.into(),
+                state: "accepted".into(),
+                media: vec!["audio".into()],
+                intent: None,
+                capabilities_offer: None,
+                codec_preferences: vec![],
+                is_main: false,
+                revision,
+                topology_revision: 1,
+                created_at: crate::now(),
+                updated_at: crate::now(),
+                ended_reason: None,
+            },
+            reconnect_deadline: None,
+            initiator_identity: ids[0].clone(),
+            conversation_k,
+            conversation_revision,
+            tenant,
+            members,
+        })
+        .unwrap();
+}
+pub(super) fn prior_consult() -> (Fixture, TransitionRequest) {
     let dir = tempfile::tempdir().unwrap();
     let store =
         Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
@@ -818,78 +882,51 @@ fn prior_consult() -> (Fixture, TransitionRequest) {
                 .id
         })
         .collect::<Vec<_>>();
-    let Outcome::Conversation(room) = store
-        .execute(
-            &keys[0],
-            &Operation::Create {
-                request_id: "historical-room".into(),
-                request: connect_protocol::conversations::CreateRequest::persistent(
-                    ids[1..].to_vec(),
-                ),
-            },
+    // Import the complete three-party room before mounting the journal.
+    // A live Create would already have mounted the movement owner and
+    // would not supply the historical worker's physical parent records.
+    assert!(!store.has_session_journal());
+    let cid = "historical-room".to_owned();
+    {
+        let mut scopes = vec![AuthorityScope::conversation(&cid, AuthorityMode::Write).unwrap()];
+        for id in &ids {
+            scopes.push(AuthorityScope::identity(id, AuthorityMode::Write).unwrap());
+        }
+        let proof = store.try_acquire_authority(&scopes).unwrap();
+        let mut c = store.connection_with_authority(&proof).unwrap();
+        let tx = c.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO main.conversations(id,tenant_id,creator_identity,opened_at)
+             VALUES(?1,'tnt_default',?2,?3)",
+            params![cid, ids[0], crate::now()],
         )
-        .unwrap()
-    else {
-        panic!("expected a room")
-    };
-    let cid = room.id;
+        .changed();
+        for (n, id) in ids.iter().enumerate() {
+            let role = if n == 0 { "owner" } else { "participant" };
+            tx.execute(
+                "INSERT INTO main.participants(conversation_id,identity_id,tenant_id,kind,role,membership_epoch)
+                 SELECT ?1,id,tenant_id,kind,?3,1 FROM main.identities WHERE id=?2",
+                params![cid, id, role],
+            ).changed();
+        }
+        tx.commit().unwrap();
+    }
     let sid = "prior-session".to_owned();
     store.load_runtime_memberships().unwrap();
-    let c = store.connection().unwrap();
-    let (conversation_k, tenant, conversation_revision) = c
-        .query_row(
-            "SELECT conversation_k,tenant_id,revision FROM conversations WHERE id=?1",
-            [&cid],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    let members = ids
-        .iter()
-        .map(|id| crate::RuntimeRosterMember {
-            invitation: None,
-            member: crate::audience::member(&c, id, &cid, true).unwrap(),
-            state: "present".into(),
-            role: "participant".into(),
-            accepted: None,
-        })
-        .collect::<Vec<_>>();
-    drop(c);
-    let parts = members
-        .iter()
-        .map(|m| m.member.participant_id.clone())
-        .collect();
-    store
-        .publish_runtime_roster(crate::RuntimeRoster {
-            closed: false,
-            codec_policy: None,
-            record_retention: None,
-            terminal_reason_code: None,
-            record_connections: Vec::new(),
-            counterpart_identity: ids[1].clone(),
-            session: connect_protocol::session_control::SessionView {
-                id: sid.clone(),
-                conversation_id: cid.clone(),
-                state: "accepted".into(),
-                media: vec!["audio".into()],
-                intent: None,
-                capabilities_offer: None,
-                codec_preferences: vec![],
-                is_main: false,
-                revision: 1,
-                topology_revision: 1,
-                created_at: crate::now(),
-                updated_at: crate::now(),
-                ended_reason: None,
-            },
-            reconnect_deadline: None,
-            initiator_identity: ids[0].clone(),
-            conversation_k,
-            conversation_revision,
-            tenant,
-            members,
-        })
-        .unwrap();
+    publish_prior_roster(&store, &ids, &ids, &cid, &sid, 1);
+    let parts = {
+        let c = store.connection().unwrap();
+        ids.iter()
+            .map(|id| {
+                crate::audience::member(&c, id, &cid, true)
+                    .unwrap()
+                    .participant_id
+            })
+            .collect()
+    };
     let f = Fixture {
+        offers: vec![],
+        _session_host: None,
         dir,
         store,
         ids,
@@ -897,6 +934,7 @@ fn prior_consult() -> (Fixture, TransitionRequest) {
         parts,
         cid,
         sid,
+        rev: 1,
     };
     let mut request = f.request("prior-consult");
     request.expected_revision = 1;
@@ -940,6 +978,39 @@ fn prior_consult() -> (Fixture, TransitionRequest) {
     (f, request)
 }
 
+/// The owner's revocation as the prior installation stored it. Provisioning
+/// itself now needs the mounted owner, which such a movement predates.
+pub(super) fn revoke_prior_owner(f: &Fixture) {
+    let owner = AuthorityScope::identity(&f.ids[0], AuthorityMode::Write).unwrap();
+    let proof = f
+        .store
+        .acquire_authority(&[owner], &AuthorityWait::new(Duration::from_secs(1)))
+        .unwrap();
+    let c = f.store.connection_with_authority(&proof).unwrap();
+    assert_eq!(
+        c.execute(
+            "UPDATE main.identities SET revoked=1,revision=revision+1 WHERE id=?1 AND revoked=0",
+            [&f.ids[0]],
+        )
+        .unwrap(),
+        1
+    );
+    drop(c);
+    drop(proof);
+    // The Session owner answers with a roster that no longer names them.
+    publish_prior_roster(&f.store, &f.ids, &f.ids[1..], &f.cid, &f.sid, 2);
+}
+
+/// The outcome that prior worker recorded before it stopped: the same row
+/// change and released claim as `advance_transition` to unknown.
+pub(super) fn prior_unknown(f: &Fixture) {
+    let mut c = fixture_write(&f.store, &f.cid);
+    let tx = c.transaction().unwrap();
+    let row = rows::by_record(&tx, "prior-record").unwrap();
+    rows::change(&tx, &row, OperationState::Unknown, None, &f.store).unwrap();
+    workers::invalidate(&tx, "prior-record").unwrap();
+    tx.commit().unwrap();
+}
 #[test]
 fn mounted_expired_consult_preserves_attributed_history_without_restarting_the_worker() {
     let (f, request) = prior_consult();
@@ -957,7 +1028,9 @@ fn mounted_expired_consult_preserves_attributed_history_without_restarting_the_w
             None,
         )
     };
-    let saved = evidence("prior-probe").unwrap();
+    // The prior installation recorded this probe before any owner existed.
+    let saved =
+        crate::authority_facts::retired_history::import(|| evidence("prior-probe")).unwrap();
     let preparing = f.get(operation);
     assert_eq!(preparing.state, OperationState::Preparing);
     assert_eq!(preparing.effects[0].state, EffectState::Submitting);
@@ -966,9 +1039,11 @@ fn mounted_expired_consult_preserves_attributed_history_without_restarting_the_w
             "UPDATE operations SET lease_expires_at=0 WHERE record_id=?1 AND lease_owner=?2",
             params![original.record_id, "prior-worker"],
         )
-        .unwrap();
+        .changed();
     let ids = f.ids.iter().map(String::as_str).collect::<Vec<_>>();
+    assert!(!f.store.has_session_journal());
     let _writer = crate::artifacts::bind_test_writer(&f.store, &ids);
+    assert!(f.store.has_session_journal());
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let reader = f
         .store

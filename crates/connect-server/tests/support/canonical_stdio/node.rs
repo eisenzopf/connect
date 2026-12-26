@@ -37,6 +37,7 @@ os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONN
         )
         .unwrap();
         let stderr_path = project.join(format!("native-server-{algorithm}.stderr"));
+        crate::warm_connect_helper().await;
         let mut child = tokio::process::Command::new("node")
             .arg(&script)
             .arg(&input)

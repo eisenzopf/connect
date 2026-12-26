@@ -8,6 +8,10 @@ use crate::{
     session_receipt::Receipt,
     Error, OpKey, OperationRecord, OperationState, PrincipalKey, Result, SessionKey, MAX_MEMBERS,
 };
+use connect_orchestration::typed::{
+    connection_selection::{GuardValues, SessionEngagement as Engagement},
+    invitation, Refusal,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -38,8 +42,10 @@ pub(crate) struct Book {
     pub(crate) decisions: HashMap<(OpKey, PrincipalKey), OpKey>,
 }
 struct LiveSession {
+    // Reconstructed from the authenticated reservation on replay. Pending
+    // target changes alone supply neither acceptance nor media readiness.
+    engagement: Engagement,
     revision: u64,
-    ended: bool,
     slots: Slots,
     offer: Offer,
 }
@@ -60,8 +66,8 @@ pub(crate) struct Turn {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Payload {
-    turn: Turn,
+struct Payload<T> {
+    turn: T,
     witness: [u8; 32],
 }
 
@@ -95,7 +101,7 @@ impl Turn {
     }
 
     pub fn fact(
-        self,
+        &self,
         ids: &crate::IdCodec,
         installation: &[u8; 16],
         seq: i64,
@@ -104,7 +110,7 @@ impl Turn {
     ) -> Result<Fact> {
         let witness = ids.close_witness(
             installation,
-            &bytes(&("invite/v1", seq, op.get(), at, &self))?,
+            &bytes(&("invite/v1", seq, op.get(), at, self))?,
         );
         let original = &self.request.original;
         Ok(Fact {
@@ -172,15 +178,15 @@ impl Book {
         ids: &crate::IdCodec,
         installation: &[u8; 16],
     ) -> Result<()> {
-        let Payload { mut turn, .. } =
+        let Payload { mut turn, .. }: Payload<Turn> =
             serde_json::from_slice(&entry.fact.body).map_err(|_| Error::Storage)?;
         turn.normalize()?;
         let op = OpKey(entry.fact.subject_k);
         let at = entry.fact.occurred_ms;
-        self.apply(&turn, directory, op, at)?;
         if turn.fact(ids, installation, entry.seq, op, at)? != entry.fact {
             return Err(Error::Storage);
         }
+        self.apply(&turn, directory, &entry.fact)?;
         Ok(())
     }
 
@@ -188,14 +194,16 @@ impl Book {
         &mut self,
         turn: &Turn,
         directory: &Directory,
-        op: OpKey,
-        at: i64,
+        fact: &Fact,
     ) -> Result<Prior> {
+        let op = OpKey(fact.subject_k);
+        let at = fact.occurred_ms;
         let request = &turn.request;
         let o = &request.original;
         let actor = &o.actor;
         let roster = directory.roster(actor.principal.tenant(), o.conversation, o.session)?;
-        if roster.members.get(&actor.principal) != Some(&actor.epoch) {
+        let current_actor = roster.members.get(&actor.principal) == Some(&actor.epoch);
+        if !current_actor {
             return Err(Error::Forbidden("inactive invitation actor"));
         }
         if turn.cursor <= self.last_cursor
@@ -211,7 +219,7 @@ impl Book {
             });
         }
         let previous = self.sessions.get(&o.session);
-        if previous.is_some_and(|s| s.ended)
+        if previous.is_some_and(|s| matches!(s.engagement, Engagement::Ending | Engagement::Ended))
             || previous.map(|s| s.revision) != request.base_revision
         {
             return Err(Error::Conflict("stale or ended Session invitation"));
@@ -224,7 +232,7 @@ impl Book {
                 return Err(Error::Forbidden("stale original issuer"));
             }
         }
-        let ended = request.validate_targets(&mut slots, op.get(), revision)?;
+        request.validate_targets(&mut slots, op.get(), revision)?;
         if !slots
             .values()
             .map(|s| &s.member)
@@ -244,12 +252,38 @@ impl Book {
             return Err(Error::Forbidden("Session invitation audience"));
         }
         let mut decisions = Vec::new();
+        let mut engagement = previous.map_or(Engagement::Absent, |s| s.engagement);
         let offer = match &request.action {
             Action::Issue {
                 invitation_id,
                 offer,
-                ..
+                targets,
             } => {
+                // Only an absent Session has no base revision, as checked
+                // above. Its initial chart revision is zero.
+                engagement = invitation::reserve(
+                    engagement,
+                    targets.len(),
+                    GuardValues {
+                        fact_current_authority: current_actor,
+                        event_revision: Some(request.base_revision.unwrap_or(0)),
+                        fact_revision: Some(previous.map_or(0, |s| s.revision)),
+                        fact_reserved_capacity: slots.len() <= MAX_MEMBERS,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|error| match error {
+                    Refusal::GuardRejected("hasInvitees" | "finiteCapacity") => {
+                        Error::Invalid("invitation offer")
+                    }
+                    Refusal::GuardRejected("currentAuthority") => {
+                        Error::Forbidden("inactive invitation actor")
+                    }
+                    Refusal::GuardRejected("currentRevision") | Refusal::OutOfState => {
+                        Error::Conflict("Session invitation state")
+                    }
+                    _ => Error::Storage,
+                })?;
                 if self.issued.contains_key(invitation_id) {
                     return Err(Error::Conflict("invitation ID already issued"));
                 }
@@ -263,24 +297,22 @@ impl Book {
                 offer.clone()
             }
             _ => {
-                let all = matches!(&request.action, Action::Cancel { .. });
-                for s in slots
-                    .values_mut()
-                    .filter(|s| s.pending() && (all || s.member == *actor))
-                {
-                    let key = (OpKey(s.issue), s.member.principal);
-                    if self.decisions.contains_key(&key) {
-                        return Err(Error::Storage);
-                    }
-                    decisions.push(key);
-                    s.resolved = Some(op.get());
-                }
-                if decisions.is_empty() {
-                    return Err(Error::Conflict("no pending invitation"));
+                engagement = request.apply_decision(
+                    &mut slots,
+                    engagement,
+                    current_actor,
+                    fact,
+                    &mut decisions,
+                )?;
+                if decisions.iter().any(|key| self.decisions.contains_key(key)) {
+                    return Err(Error::Storage);
                 }
                 previous.ok_or(Error::Storage)?.offer.clone()
             }
         };
+        // Terminal for the invitation ledger. The Session owner performs
+        // any physical fencing and joining required by the ending row.
+        let ended = engagement == Engagement::Ending;
         let operation = OperationRecord {
             op,
             owner: actor.principal,
@@ -301,6 +333,7 @@ impl Book {
             finished_at: Some(at),
             journal: Some(o.conversation.get()),
             outcome: Some(Receipt::encode(request, revision, ended, &slots)?),
+            attempts: Vec::new(),
         };
         if let Action::Issue { invitation_id, .. } = &request.action {
             self.issued.insert(invitation_id.clone(), op);
@@ -331,8 +364,8 @@ impl Book {
         let old = self.sessions.insert(
             o.session,
             LiveSession {
+                engagement,
                 revision,
-                ended,
                 slots,
                 offer,
             },

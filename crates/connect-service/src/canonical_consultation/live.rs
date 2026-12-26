@@ -1,0 +1,490 @@
+//! The live Session decides every consultation, its return and its handoff.
+//! The Store asks here right before it commits one of these commands. The
+//! workers say here what Core did, before they record it. What a decision
+//! asks for comes back through [`LiveConsultations::carry`].
+//!
+//! `decide`, `recorded` and `ended` run on the writer's thread and under its
+//! locks. They take one turn of the Session and never read the Store.
+use super::*;
+use crate::session_runtime::SessionRuntime;
+use connect_session_runtime::{
+    Command, Consult, ConsultationHandoff, ConsultationLeg as Leg, ConsultationReport as Report,
+    ConsultationRequest, Effect, OriginalId, ParticipantId, RowRefusal, RuntimeError, Session,
+    SessionConsultation as At, SessionEngagement, SessionKey, SlotRef,
+};
+use connect_store::{ConsultationCommand, ConsultationRecord, ConsultationTurn};
+
+type LiveId = connect_session_runtime::ConnectionId;
+
+/// One decision of the Session that somebody has to carry out.
+pub(crate) struct Decided<'a> {
+    pub slot: SlotRef,
+    pub original: &'a OriginalId,
+    /// The chart row that decided it.
+    pub row: &'static str,
+    pub effects: &'static [Command],
+    /// Set when the Session newly asks for a shut-off or a restore. The answer
+    /// names it, once.
+    pub request: Option<ConsultationRequest>,
+}
+
+/// The way from the Session's decisions back to the server. Empty in a test
+/// that runs the Session without a server.
+#[derive(Default)]
+pub(crate) struct LiveConsultations(Option<crate::back_reference::BackRef<Runtime>>);
+
+impl LiveConsultations {
+    pub(crate) fn of(runtime: &Arc<Runtime>) -> Self {
+        Self(Some(Arc::downgrade(runtime).into()))
+    }
+
+    /// Runs on the media lane, so it only starts work.
+    pub(crate) fn carry(&self, decided: Decided<'_>) {
+        if let Some(runtime) = self.0.as_ref().and_then(|r| r.upgrade()) {
+            runtime.carry_consultation(decided);
+        }
+    }
+}
+
+fn refusal(refused: RowRefusal) -> Error {
+    match refused {
+        RowRefusal::GuardRejected("currentRevision") => {
+            Error::new("conflict", "The Session changed since this command")
+        }
+        _ => Error::forbidden(),
+    }
+}
+
+/// The tick of a wall time. The Store compares whole seconds, so the timer
+/// must not come before the second has begun.
+fn deadline(owner: &SessionRuntime, expires_at: i64) -> u64 {
+    let left = expires_at.saturating_mul(1000) - chrono::Utc::now().timestamp_millis();
+    owner.now() + u64::try_from(left).map_or(0, |left| left + 2)
+}
+
+/// Some Sessions learn their revision from the Store. This command was checked
+/// against the newest one.
+fn project(s: &mut Session, turn: &ConsultationTurn) -> Vec<Effect> {
+    if s.has_membership_owner() {
+        return Vec::new();
+    }
+    s.project_topology(&turn.conversation, turn.revision)
+        .unwrap_or_default()
+}
+
+struct Owner {
+    runtime: crate::back_reference::BackRef<Runtime>,
+    installation: String,
+}
+
+impl Runtime {
+    pub(crate) fn install_consultation_owner_of_store(self: &Arc<Self>) -> Result<()> {
+        let store = &self.media.store;
+        store.install_consultation_owner(Arc::new(Owner {
+            runtime: Arc::downgrade(self).into(),
+            installation: store.installation_id()?,
+        }))
+    }
+
+    fn live_session(&self) -> Result<Arc<SessionRuntime>> {
+        self.media
+            .session_owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+            .ok_or_else(Error::forbidden)
+    }
+
+    /// Where the person on this public connection is.
+    fn consultation_leg(&self, owner: &SessionRuntime, session: &str, public: &str) -> Result<Leg> {
+        if let Some(attached) = owner.attached(public) {
+            return Ok(Leg::Attached(attached.runtime));
+        }
+        let calls = self.media.scene_sip_origins(session).map_err(denied)?;
+        let call = calls
+            .iter()
+            .find(|call| call.connection_id() == public)
+            .ok_or_else(Error::forbidden)?;
+        call_leg(call)
+    }
+
+    /// Tell the Session what Core or the preparation did.
+    pub(crate) fn report_consultation(
+        &self,
+        session: &str,
+        consultation: &str,
+        report: Report,
+    ) -> Result<()> {
+        let owner = self.live_session()?;
+        let slot = owner
+            .resolve(&self.consultation_session(session)?)
+            .map_err(denied)?;
+        report_to(&owner, slot, consultation, report)
+    }
+
+    /// The consultant's muted leg is ready and the record is reserved. Core
+    /// may be asked only if the Session agrees.
+    pub(super) fn consultation_prepared(
+        &self,
+        session: &str,
+        consultation: &str,
+        leg: Leg,
+    ) -> Result<()> {
+        let owner = self.live_session()?;
+        let slot = owner
+            .resolve(&self.consultation_session(session)?)
+            .map_err(denied)?;
+        let id = original(consultation)?;
+        let connection = match &leg {
+            Leg::Attached(connection) | Leg::Call { connection, .. } => connection.clone(),
+        };
+        owner
+            .turn(slot, |s| {
+                let generation = s.attachment(&connection).map_or(0, |a| a.generation);
+                answer(s.report_consultation(&id, Report::Prepared { leg, generation }))
+            })
+            .map_err(denied)?
+            .map_err(refusal)
+    }
+
+    /// Asked right before Core: the record may have come too late, or for
+    /// people who changed since.
+    pub(super) fn consultation_may_switch(&self, session: &str, consultation: &str) -> bool {
+        let ask = || {
+            let owner = self.live_session()?;
+            let slot = owner
+                .resolve(&self.consultation_session(session)?)
+                .map_err(denied)?;
+            let id = original(consultation)?;
+            owner
+                .turn(slot, |s| (s.consultation_may_switch(&id), Vec::new()))
+                .map_err(denied)
+        };
+        ask().unwrap_or(false)
+    }
+
+    /// The state in which the live Session holds a consultation, and its three
+    /// people: on hold, agent, consultant. `None` once it is over.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn live_consultation_for_test(
+        &self,
+        session: &str,
+        consultation: &str,
+    ) -> Result<Option<(&'static str, [String; 3])>> {
+        let owner = self.live_session()?;
+        let slot = owner
+            .resolve(&self.consultation_session(session)?)
+            .map_err(denied)?;
+        let id = original(consultation)?;
+        owner
+            .read(slot, |s| {
+                let people = s.consultation_people(&id)?;
+                Some((
+                    s.consultation(&id)?.name(),
+                    people.map(|p| p.as_str().into()),
+                ))
+            })
+            .map_err(denied)
+    }
+
+    /// A telephone call is over: nothing of it is heard or said in Connect any
+    /// more. A Session without an attachment for it learns this only here.
+    pub(crate) fn consultation_call_ended(
+        &self,
+        source: &connect_store::InitialTelephoneSource,
+        call: &rvoip_core::ids::ConnectionId,
+    ) -> Result<()> {
+        let session = &source.session_id;
+        let person = &source.target.participant_id;
+        // A finished move has put the person on another public device. The
+        // consulted person's private device can't be moved.
+        let now = if source.is_private_candidate() {
+            None
+        } else {
+            let phones = self.media.scene_sip_origins(session).map_err(denied)?;
+            let phone = phones
+                .iter()
+                .find(|o| o.participant_id() == person)
+                .map(|o| o.runtime_connection_id().to_owned());
+            phone.or_else(|| {
+                let devices = self.media.scene_origins(session).ok()?;
+                let device = devices.iter().find(|o| o.participant_id() == person)?;
+                Some(device.runtime_connection_id().to_owned())
+            })
+        };
+        let now = now.map(LiveId::new).transpose().map_err(denied)?;
+        let call = LiveId::new(call.as_str()).map_err(denied)?;
+        let owner = self.live_session()?;
+        let slot = match owner.resolve(&self.consultation_session(session)?) {
+            // Nobody has ever been in a consultation there.
+            Err(RuntimeError::UnknownSession) => return Ok(()),
+            known => known.map_err(denied)?,
+        };
+        owner
+            .turn(slot, |s| {
+                (s.consultation_call_ended(&call, now.as_ref()), Vec::new())
+            })
+            .map_err(denied)
+    }
+
+    fn consultation_session(&self, session: &str) -> Result<SessionKey> {
+        let installation = self.media.store.installation_id()?;
+        crate::session_runtime::session_key(Some(&installation), session)
+            .ok_or_else(Error::forbidden)
+    }
+
+    fn carry_consultation(self: &Arc<Self>, decided: Decided<'_>) {
+        tracing::debug!(target: "connect_service::canonical_consultation",
+            original = %decided.original.as_str(), row = decided.row,
+            asked = decided.request.is_some(), "The Session decided");
+        let record = decided.original.as_str().to_owned();
+        if decided.effects.contains(&Command::JournalSettleOriginal) {
+            self.settle_expired_consultation(record);
+        }
+        self.run_consultation_row(&decided);
+    }
+
+    /// Every other end is in the journal already. Only the Session's own
+    /// timer comes first, and then the record has to follow.
+    fn settle_expired_consultation(self: &Arc<Self>, record: String) {
+        let runtime = self.clone();
+        let Ok(mut work) = self.work.lock() else {
+            return;
+        };
+        work.spawn(async move {
+            let settled = retry_metadata(&runtime.media.store, &runtime.stop, || {
+                let (store, record) = (runtime.media.store.clone(), record.clone());
+                store_call(move || store.settle_expired_consultation(&record))
+            })
+            .await;
+            if let Err(error) = settled {
+                tracing::warn!(target: "connect_service::canonical_consultation",
+                    original = %record, code = %error.code,
+                    "The end of an expired consultation is not recorded yet");
+            }
+        });
+    }
+}
+
+pub(super) fn call_leg(call: &connect_store::SipAudienceOrigin) -> Result<Leg> {
+    Ok(Leg::Call {
+        connection: LiveId::new(call.runtime_connection_id()).map_err(denied)?,
+        participant: ParticipantId::new(call.participant_id()).map_err(denied)?,
+    })
+}
+
+pub(super) fn leg(origin: &ConsultationMediaOrigin) -> Result<Leg> {
+    match origin {
+        ConsultationMediaOrigin::Native(native) => Ok(Leg::Attached(
+            LiveId::new(native.runtime_connection_id()).map_err(denied)?,
+        )),
+        ConsultationMediaOrigin::Sip(call) => call_leg(call),
+    }
+}
+
+pub(crate) fn original(id: &str) -> Result<OriginalId> {
+    OriginalId::new(id).map_err(denied)
+}
+
+type Answer = std::result::Result<(), RowRefusal>;
+
+fn answer(done: std::result::Result<Vec<Effect>, RowRefusal>) -> (Answer, Vec<Effect>) {
+    match done {
+        Ok(effects) => (Ok(()), effects),
+        Err(refused) => (Err(refused), Vec::new()),
+    }
+}
+
+fn report_to(
+    owner: &SessionRuntime,
+    slot: SlotRef,
+    consultation: &str,
+    report: Report,
+) -> Result<()> {
+    let id = original(consultation)?;
+    owner
+        .turn(slot, |s| answer(s.report_consultation(&id, report)))
+        .map_err(denied)?
+        .map_err(refusal)
+}
+
+impl Owner {
+    fn slot(&self, owner: &SessionRuntime, turn: &ConsultationTurn) -> Result<SlotRef> {
+        let key = crate::session_runtime::session_key(Some(&self.installation), &turn.session)
+            .ok_or_else(Error::forbidden)?;
+        match owner.resolve(&key) {
+            // Everyone in it is on the telephone.
+            Err(RuntimeError::UnknownSession)
+                if matches!(turn.command, ConsultationCommand::Consult { .. }) =>
+            {
+                owner.open(key.clone()).or_else(|_| owner.resolve(&key))
+            }
+            known => known,
+        }
+        .map_err(denied)
+    }
+
+    fn report(&self, turn: &ConsultationTurn, report: Report) -> Result<()> {
+        let runtime = self.runtime.upgrade().ok_or_else(Error::forbidden)?;
+        let owner = runtime.live_session()?;
+        report_to(&owner, self.slot(&owner, turn)?, &turn.consultation, report)
+    }
+
+    fn note(&self, turn: &ConsultationTurn, report: Report) {
+        if let Err(error) = self.report(turn, report) {
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %turn.record, code = %error.code,
+                "The Session had already left this step");
+        }
+    }
+}
+
+impl connect_store::ConsultationOwner for Owner {
+    fn decide(&self, turn: &ConsultationTurn) -> Result<()> {
+        let runtime = self
+            .runtime
+            .upgrade()
+            .filter(|r| !r.stop.is_cancelled())
+            .ok_or_else(Error::forbidden)?;
+        let owner = runtime.live_session()?;
+        let slot = self.slot(&owner, turn)?;
+        let id = original(&turn.consultation)?;
+        let deadline = deadline(&owner, turn.expires_at);
+        let decided = match &turn.command {
+            ConsultationCommand::Consult {
+                agent,
+                remote,
+                private,
+            } => {
+                let agent = runtime.consultation_leg(&owner, &turn.session, agent)?;
+                let remote = runtime.consultation_leg(&owner, &turn.session, remote)?;
+                owner.turn(slot, |s| {
+                    let mut effects = project(s, turn);
+                    let speaking = match &agent {
+                        Leg::Attached(c) => s.attachment(c).map(|a| a.participant.clone()),
+                        Leg::Call { participant, .. } => Some(participant.clone()),
+                    };
+                    // The other one of the two people in the private talk.
+                    let consultant = speaking.and_then(|agent| {
+                        let mut others = private.iter().filter(|p| *p != agent.as_str());
+                        let one = others.next().filter(|_| others.next().is_none())?;
+                        ParticipantId::new(one).ok()
+                    });
+                    let Some(consultant) = consultant else {
+                        return (Err(RowRefusal::GuardRejected("privateScope")), effects);
+                    };
+                    let (done, more) = answer(s.begin_consultation(Consult {
+                        original: id,
+                        remote,
+                        agent,
+                        consultant,
+                        revision: turn.revision,
+                        deadline,
+                        durable: true,
+                        authorized: true,
+                        capacity: true,
+                    }));
+                    effects.extend(more);
+                    (done, effects)
+                })
+            }
+            ConsultationCommand::Return => {
+                let report = Report::Return {
+                    original: original(&turn.record)?,
+                    revision: turn.revision,
+                    authorized: true,
+                };
+                owner.turn(slot, |s| {
+                    let mut effects = project(s, turn);
+                    let (done, more) = answer(s.report_consultation(&id, report));
+                    effects.extend(more);
+                    (done, effects)
+                })
+            }
+            ConsultationCommand::Handoff { from, to, heard } => {
+                let report = Report::Handoff(ConsultationHandoff {
+                    original: original(&turn.record)?,
+                    from: ParticipantId::new(from).map_err(denied)?,
+                    to: ParticipantId::new(to).map_err(denied)?,
+                    // The same transaction has checked that the Session is
+                    // active, that the overlap is allowed and that it fits.
+                    engagement: SessionEngagement::Active,
+                    overlap: true,
+                    capacity: true,
+                    revision: turn.revision,
+                    deadline,
+                    durable: true,
+                    authorized: true,
+                    heard: *heard,
+                });
+                owner.turn(slot, |s| {
+                    let mut effects = project(s, turn);
+                    let (done, more) = answer(s.report_consultation(&id, report));
+                    effects.extend(more);
+                    (done, effects)
+                })
+            }
+        };
+        decided.map_err(denied)?.map_err(|refused| {
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %turn.record, ?refused, "The Session refused the command");
+            refusal(refused)
+        })
+    }
+
+    fn recorded(&self, turn: &ConsultationTurn, record: ConsultationRecord) {
+        let report = match (&turn.command, record) {
+            // Its deadline ends the waiting. No later answer exists, because
+            // the journal takes nothing more until a restart.
+            (_, ConsultationRecord::Uncertain) => return,
+            (ConsultationCommand::Consult { .. }, ConsultationRecord::Kept) => Report::Reserved,
+            (_, ConsultationRecord::Kept) => return,
+            (ConsultationCommand::Consult { .. }, ConsultationRecord::Absent) => {
+                Report::ReservationAbsent
+            }
+            (_, ConsultationRecord::Absent) => match self.not_applied(turn) {
+                Ok(report) => report,
+                Err(_) => return,
+            },
+        };
+        self.note(turn, report);
+    }
+
+    fn ended(&self, turn: &ConsultationTurn, cancelled: bool) {
+        let report = match &turn.command {
+            ConsultationCommand::Consult { .. } => {
+                // Once Core may have been asked, only its answer counts.
+                let waiting = || {
+                    let runtime = self.runtime.upgrade()?;
+                    let owner = runtime.live_session().ok()?;
+                    let id = original(&turn.consultation).ok()?;
+                    let slot = self.slot(&owner, turn).ok()?;
+                    owner.read(slot, |s| s.consultation(&id)).ok()?
+                };
+                if !matches!(waiting(), Some(At::Reserving | At::Preparing)) {
+                    return;
+                }
+                if cancelled {
+                    Report::Cancel { authorized: true }
+                } else {
+                    Report::Refused
+                }
+            }
+            _ => match self.not_applied(turn) {
+                Ok(report) => report,
+                Err(_) => return,
+            },
+        };
+        self.note(turn, report);
+    }
+}
+
+impl Owner {
+    /// A return or a handoff that never reached Core.
+    fn not_applied(&self, turn: &ConsultationTurn) -> Result<Report> {
+        let id = original(&turn.record)?;
+        Ok(match turn.command {
+            ConsultationCommand::Handoff { .. } => Report::HandoffUnpublished(id),
+            _ => Report::ReturnRefused(id),
+        })
+    }
+}

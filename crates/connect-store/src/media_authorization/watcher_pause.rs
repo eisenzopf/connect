@@ -1,5 +1,6 @@
 //! TEST SUPPORT ONLY. Owns no registry, Store, SQL connection or authority guard.
 use super::*;
+use std::sync::Condvar;
 
 pub struct MediaAuthorizationWatcherPause {
     state: Arc<State>,
@@ -89,7 +90,7 @@ impl Registry {
         }
         *slot = Some(state.clone());
         drop(slot);
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
         Ok(MediaAuthorizationWatcherPause { state })
     }
     pub(super) fn take_worker_pause_for_test(&self) -> Option<Arc<State>> {

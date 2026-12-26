@@ -59,6 +59,19 @@ impl AssistantJoin {
     }
 }
 
+/// The people in one Session at one moment. Nothing is polled: the join or
+/// leave that ends this group also wakes its waiters.
+pub struct AssistantGroup(Generation);
+
+impl AssistantGroup {
+    pub fn current(&self) -> bool {
+        self.0.current()
+    }
+    pub async fn changed(&self) {
+        self.0.invalidated().await;
+    }
+}
+
 impl Session {
     pub(super) fn transfer_assistant(
         &self,
@@ -322,6 +335,7 @@ impl Store {
     /// An empty host registry after restart cannot establish release of a
     /// call whose original provider receipt still lacks terminal evidence.
     pub fn require_session_provider_releases(&self, cid: &str, sid: &str) -> Result<()> {
+        self.free_unanswered_calls_of(sid)?;
         let owner = self.require_runtime_owner()?;
         let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
         let directory = index.directory.read().map_err(|_| Error::storage())?;
@@ -337,6 +351,20 @@ impl Store {
             ));
         }
         Ok(())
+    }
+
+    /// Take this before a check of the group, then wait on it after a refusal.
+    pub fn assistant_group(&self, session_id: &str) -> Result<AssistantGroup> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::forbidden)?;
+        let directory = index.directory.read().map_err(|_| Error::storage())?;
+        let session = directory
+            .sessions
+            .get(session_id)
+            .ok_or_else(Error::forbidden)?;
+        Ok(AssistantGroup(
+            session.audience.get_or_init(Generation::default).clone(),
+        ))
     }
 
     /// Match a committed Accept notification to the current original member.
@@ -393,15 +421,7 @@ impl Store {
     }
 }
 
-// One bounded installation scan of the existing provider recovery ledger.
-// Never turn these facts into an authorization or resubmit a provider call.
-pub(super) fn restore_providers(
-    connection: &rusqlite::Connection,
-    capacity: u64,
-) -> Result<BTreeSet<(String, String, String)>> {
-    let mut pending = BTreeSet::new();
-    let mut statement = connection.prepare(
-        "SELECT d.conversation_id,d.session_id,'assistant:' || p.delivery_id
+const RESTART_SCAN: &str = "SELECT d.conversation_id,d.session_id,'assistant:' || p.delivery_id
          FROM native_assistant_providers p LEFT JOIN context_deliveries d ON d.id=p.delivery_id
          WHERE p.creation_started=1 AND p.closed_at IS NULL
            AND (p.provider_ref IS NOT NULL OR p.rejected_at IS NULL)
@@ -441,8 +461,18 @@ pub(super) fn restore_providers(
                 AND issued.state='confirmed' AND allocated.correlation_key=issued.correlation_key
                 AND json_extract(s.observation_json,'$.call_reference.kind')='sip.call-id'
                 AND json_extract(s.observation_json,'$.call_reference.value')=issued.correlation_key)
-         LIMIT ?1",
-    ).map_err(|_| Error::storage())?;
+         LIMIT ?1";
+
+// One bounded installation scan of the existing provider recovery ledger.
+// Never turn these facts into an authorization or resubmit a provider call.
+pub(super) fn restore_providers(
+    connection: &rusqlite::Connection,
+    capacity: u64,
+) -> Result<BTreeSet<(String, String, String)>> {
+    let mut pending = BTreeSet::new();
+    let mut statement = connection
+        .prepare(RESTART_SCAN)
+        .map_err(|_| Error::storage())?;
     let rows = statement
         .query_map([capacity.saturating_add(1)], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -460,31 +490,172 @@ pub(super) fn restore_providers(
 mod recovery_tests {
     use super::*;
 
+    /// The migrated schema, with its real columns, checks, unique keys and
+    /// views. Parent rows (foreign keys) and the mutation triggers are out of
+    /// scope here: every case states ledger facts directly, including ones
+    /// those guards would refuse to let a live writer reach.
+    fn installed() -> (tempfile::TempDir, rusqlite::Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite3");
+        drop(crate::Store::initialize(&path, Default::default()).unwrap());
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.pragma_update(None, "foreign_keys", false).unwrap();
+        let triggers: Vec<String> = c
+            .prepare("SELECT name FROM sqlite_schema WHERE type='trigger'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for name in triggers {
+            c.execute_batch(&format!("DROP TRIGGER \"{name}\""))
+                .unwrap();
+        }
+        (dir, c)
+    }
+
+    /// One assistant provider; a provider reference implies its creation.
+    fn assistant(
+        c: &rusqlite::Connection,
+        id: &str,
+        started: bool,
+        closed: Option<i64>,
+        provider: Option<&str>,
+        rejected: Option<i64>,
+    ) {
+        c.execute(
+            "INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,
+                selection_json,state,created_at,updated_at,sequence)
+             SELECT ?1,'c','s','fixture',0,'{}','prepared',1,1,count(*)+1 FROM context_deliveries",
+            [id],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO native_assistant_providers(delivery_id,owner_id,operation_id,
+                context_credential_id,connection_id,ready_sequence,generation,runtime_epoch,
+                endpoint_id,endpoint_json,audience_json,attempt_id,prepared_expires_at,
+                creation_started,creation_expires_at,provider_ref,created_at,rejected_at,closed_at)
+             VALUES(?1,'owner',?1,'credential','connection',1,1,'run','endpoint','{}','[]',
+                ?1,100,?2,iif(?2,100,NULL),?3,iif(?3 IS NULL,NULL,10),?4,?5)",
+            rusqlite::params![id, started, provider, rejected, closed],
+        )
+        .unwrap();
+    }
+
+    fn voice(c: &rusqlite::Connection, id: &str, started: bool) {
+        c.execute(
+            "INSERT INTO provider_session_voice(id,invitation_record_id,caller_credential_id,
+                target_participant_id,endpoint_id,source_json,policy_json,projection_json,
+                expires_at,create_started,create_effect_id,attempt_runtime)
+             VALUES(?1,?1,'credential','participant','endpoint',
+                '{\"request\":{\"conversation_id\":\"c\",\"session_id\":\"s\"}}','{}','{}',100,
+                ?2,iif(?2,?1||'-create',NULL),iif(?2,'run',NULL))",
+            rusqlite::params![id, started],
+        )
+        .unwrap();
+    }
+
+    /// One signalled initial call and its confirmed cleanup. The schema
+    /// derives which attempt a cleanup compensates from the call itself.
+    fn initial(c: &rusqlite::Connection, id: &str, cleanup_ref: &str) {
+        c.execute(
+            "INSERT INTO initial_telephone_operations(operation_record_id,parent_record_id,
+                parent_kind,caller_credential_id,target_participant_id,endpoint_id,source_json,
+                policy_json,allocation_started,attempt_id,attempt_runtime,runtime_connection_id,
+                sip_call_id,signaling_started,effect_id)
+             VALUES(?1,?1,'invitation','credential','participant','endpoint',
+                '{\"conversation_id\":\"c\",\"session_id\":\"s\"}','{}',1,?1,'run',?1,'orig',1,'attempt')",
+            [id],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO external_effects(id,operation_record_id,provider,idempotency_key,state,
+                provider_ref,created_at,updated_at)
+             VALUES(?1||'-cleanup',?1,'sip-initial',?1||'-cleanup','confirmed',?2,1,1)",
+            [id, cleanup_ref],
+        )
+        .unwrap();
+    }
+
+    /// One started telephone replacement whose start effect is `state`.
+    fn replacement(c: &rusqlite::Connection, plan: &str, state: &str, observed: Option<&str>) {
+        c.execute_batch(
+            "INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,
+                conversation_id,session_id,state,created_at,updated_at)
+             VALUES('swap','tenant','owner','swap',printf('%064d',0),'connection.replace','c','s',
+                'preparing',1,1);",
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO native_replacements(operation_record_id,credential_id,runtime_epoch,
+                original_digest,reservation_id,candidate_connection_id,candidate_runtime_id,
+                generation,plan_json,selection_json,plan_digest,expires_at)
+             VALUES('swap','credential','run','digest','reservation','new','runtime',2,?1,'{}',
+                'digest',100)",
+            [plan],
+        )
+        .unwrap();
+        effect(
+            c,
+            "invite",
+            "native-replacement-start",
+            r#"{"transport":"sip"}"#,
+            state,
+            "call-a",
+        );
+        c.execute(
+            "INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id,
+                started,observation_json) VALUES('swap','start','attempt','invite',1,?1)",
+            [observed],
+        )
+        .unwrap();
+    }
+
+    fn effect(
+        c: &rusqlite::Connection,
+        id: &str,
+        provider: &str,
+        observation: &str,
+        state: &str,
+        call: &str,
+    ) {
+        c.execute(
+            "INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,
+                idempotency_mode,state,observation_json) VALUES(?1,'swap',?2,?3,'none',?4,?5)",
+            [id, provider, call, state, observation],
+        )
+        .unwrap();
+    }
+
+    /// The confirmed media allocation and retired lifetime of the candidate.
+    fn media(c: &rusqlite::Connection, call: &str) {
+        effect(
+            c,
+            "media",
+            "telephone-replacement-resources",
+            "{}",
+            "confirmed",
+            call,
+        );
+        c.execute_batch(
+            "INSERT INTO telephone_replacement_resources(operation_record_id,runtime_epoch,
+                attempt_id,effect_id,descriptor_json) VALUES('swap','run','media','media','{}');
+             INSERT INTO telephone_connection_lifetimes VALUES('swap','new','run',2,1);",
+        )
+        .unwrap();
+    }
+
+    const CALL_A: &str = r#"{"call_reference":{"kind":"sip.call-id","value":"call-a"}}"#;
+
     #[test]
     fn only_exact_terminal_provider_evidence_drops_a_restart_obligation() {
-        let c = rusqlite::Connection::open_in_memory().unwrap();
-        c.execute_batch(r#"
-            CREATE TABLE native_replacements(operation_record_id,plan_json,runtime_epoch,generation,candidate_connection_id);
-            CREATE TABLE operations(record_id,conversation_id,session_id);
-            CREATE TABLE native_replacement_steps(operation_record_id,phase,started,effect_id,observation_json);
-            CREATE TABLE operation_effects(id,operation_record_id,provider,observation_json,state,correlation_key);
-            CREATE TABLE telephone_connection_lifetimes(operation_record_id,runtime_epoch,generation,connection_id,retired);
-            CREATE TABLE telephone_replacement_resources(operation_record_id,runtime_epoch,effect_id);
-            CREATE TABLE context_deliveries(id,conversation_id,session_id);
-            CREATE TABLE native_assistant_providers(delivery_id,creation_started,closed_at,provider_ref,rejected_at);
-            CREATE TABLE provider_session_voice(id,source_json,create_started,closed_at);
-            CREATE TABLE initial_telephone_operations(operation_record_id,source_json,signaling_started,sip_call_id,effect_id);
-            CREATE TABLE external_operation_effects(id,operation_record_id,state,provider,provider_ref,compensates_effect_id);
-            INSERT INTO context_deliveries VALUES ('a','c','s'),('b','c','s'),('c','c','s'),('d','c','s');
-            INSERT INTO native_assistant_providers VALUES
-              ('a',1,NULL,NULL,NULL),('b',1,NULL,'external',11),('c',1,NULL,NULL,11),('d',1,12,'closed',NULL);
-            INSERT INTO provider_session_voice VALUES
-              ('a','{"request":{"conversation_id":"c","session_id":"s"}}',1,NULL);
-            INSERT INTO initial_telephone_operations VALUES
-              ('a','{"conversation_id":"c","session_id":"s"}',1,'orig','attempt');
-            INSERT INTO external_operation_effects VALUES
-              ('a-cleanup','a','confirmed','sip-initial','wrong','attempt');
-        "#).unwrap();
+        let (_dir, c) = installed();
+        assistant(&c, "a", true, None, None, None);
+        assistant(&c, "b", true, None, Some("external"), Some(11));
+        assistant(&c, "c", true, None, None, Some(11));
+        assistant(&c, "d", true, Some(12), Some("closed"), None);
+        voice(&c, "a", true);
+        initial(&c, "a", "wrong");
         for _ in 0..2 {
             let pending = restore_providers(&c, 4).unwrap();
             assert_eq!(pending.len(), 4);
@@ -494,19 +665,14 @@ mod recovery_tests {
             assert!(restore_providers(&c, 3).is_err());
         }
         c.execute_batch(
-            "UPDATE external_operation_effects SET provider_ref='orig';
+            "UPDATE external_effects SET provider_ref='orig';
                          UPDATE provider_session_voice SET closed_at=14;",
         )
         .unwrap();
         assert_eq!(restore_providers(&c, 2).unwrap().len(), 2);
         // An issued start with no known media and a crossed call
         // reference both stay outstanding across repeated recovery.
-        c.execute_batch(r#"
-            INSERT INTO operations VALUES('swap','c','s');
-            INSERT INTO native_replacements VALUES('swap','{"telephone_route":{}}','run',2,'new');
-            INSERT INTO native_replacement_steps VALUES('swap','start',1,'invite',NULL);
-            INSERT INTO operation_effects VALUES('invite','swap','native-replacement-start','{"transport":"sip"}','submitting','call-a');
-        "#).unwrap();
+        replacement(&c, r#"{"telephone_route":{}}"#, "submitting", None);
         for _ in 0..2 {
             assert!(restore_providers(&c, 4).unwrap().contains(&(
                 "c".into(),
@@ -514,13 +680,14 @@ mod recovery_tests {
                 "sip-replacement:swap".into()
             )));
         }
-        c.execute_batch(r#"
-            UPDATE operation_effects SET state='confirmed';
-            UPDATE native_replacement_steps SET observation_json='{"call_reference":{"kind":"sip.call-id","value":"call-a"}}';
-            INSERT INTO operation_effects VALUES('media','swap','telephone-replacement-resources','{}','confirmed','other');
-            INSERT INTO telephone_replacement_resources VALUES('swap','run','media');
-            INSERT INTO telephone_connection_lifetimes VALUES('swap','run',2,'new',1);
-        "#).unwrap();
+        c.execute("UPDATE operation_effects SET state='confirmed'", [])
+            .unwrap();
+        c.execute(
+            "UPDATE native_replacement_steps SET observation_json=?1",
+            [CALL_A],
+        )
+        .unwrap();
+        media(&c, "other");
         assert_eq!(restore_providers(&c, 4).unwrap().len(), 3);
         c.execute_batch("UPDATE operation_effects SET correlation_key='call-a' WHERE id='media'")
             .unwrap();
@@ -528,5 +695,127 @@ mod recovery_tests {
         c.execute_batch("DELETE FROM context_deliveries WHERE id='a'")
             .unwrap();
         assert!(restore_providers(&c, 4).is_err());
+    }
+
+    /// ALIGN-028: one fully released replacement start and one confirmed SIP
+    /// initial cleanup on the migrated schema. Every release conjunct holds.
+    fn released() -> (tempfile::TempDir, rusqlite::Connection) {
+        let (dir, c) = installed();
+        replacement(&c, r#"{"telephone_route":{}}"#, "confirmed", Some(CALL_A));
+        media(&c, "call-a");
+        initial(&c, "i", "orig");
+        (dir, c)
+    }
+
+    fn keys(c: &rusqlite::Connection) -> Vec<String> {
+        restore_providers(c, 8)
+            .unwrap()
+            .into_iter()
+            .map(|(cid, sid, key)| {
+                assert_eq!((cid.as_str(), sid.as_str()), ("c", "s"));
+                key
+            })
+            .collect()
+    }
+
+    /// ALIGN-028 A1 to A10: each release conjunct, falsified alone in an
+    /// otherwise exact row, keeps the restart obligation. Nothing is inferred.
+    #[test]
+    fn each_release_conjunct_alone_keeps_the_restart_obligation() {
+        let (_dir, c) = released();
+        assert!(keys(&c).is_empty(), "the exact evidence releases both");
+        for (mutant, change, kept) in [
+            ("A1 retired", "UPDATE telephone_connection_lifetimes SET retired=0", "sip-replacement:swap"),
+            ("A2 lifetime epoch", "UPDATE telephone_connection_lifetimes SET runtime_epoch='prior'", "sip-replacement:swap"),
+            ("A3 generation", "UPDATE telephone_connection_lifetimes SET generation=3", "sip-replacement:swap"),
+            ("A4 connection", "UPDATE telephone_connection_lifetimes SET connection_id='old'", "sip-replacement:swap"),
+            ("A5 resource epoch", "UPDATE telephone_replacement_resources SET runtime_epoch='prior'", "sip-replacement:swap"),
+            ("A6 allocation", "UPDATE operation_effects SET state='submitting' WHERE id='media'", "sip-replacement:swap"),
+            ("A7 issued start", "UPDATE operation_effects SET state='submitting' WHERE id='invite'", "sip-replacement:swap"),
+            ("A8 reference kind", "UPDATE native_replacement_steps SET observation_json='{\"call_reference\":{\"kind\":\"tel\",\"value\":\"call-a\"}}'", "sip-replacement:swap"),
+            ("A14 reference value", "UPDATE native_replacement_steps SET observation_json='{\"call_reference\":{\"kind\":\"sip.call-id\",\"value\":\"call-b\"}}'", "sip-replacement:swap"),
+            ("A9 compensated attempt", "INSERT INTO provider_session_voice(id,invitation_record_id,caller_credential_id,target_participant_id,endpoint_id,source_json,policy_json,projection_json,expires_at,create_started,create_effect_id,attempt_runtime,end_started,end_effect_id,end_runtime,provider_id,closed_at) VALUES('v','v','credential','participant','endpoint','{}','{}','{}',100,1,'other','run',1,'i-cleanup','run','v',12)", "sip:i"),
+            ("A10 cleanup provider", "UPDATE external_effects SET provider='sip-replacement',observation_json='{\"compensates\":\"attempt\"}'", "sip:i"),
+            ("cleanup state", "UPDATE external_effects SET state='submitting'", "sip:i"),
+        ] {
+            c.execute_batch(&format!("BEGIN; {change};")).unwrap();
+            assert_eq!(keys(&c), vec![kept.to_owned()], "{mutant}");
+            c.execute_batch("ROLLBACK").unwrap();
+        }
+    }
+
+    /// ALIGN-028 A11 to A13: work that never started owes no release, while
+    /// the same row once started does.
+    #[test]
+    fn only_started_provider_work_is_held_as_an_obligation() {
+        let (_dir, c) = released();
+        voice(&c, "v", false);
+        assistant(&c, "d", false, None, None, None);
+        c.execute_batch(
+            "UPDATE native_replacement_steps SET started=0,observation_json=NULL;
+             UPDATE telephone_connection_lifetimes SET retired=0;",
+        )
+        .unwrap();
+        assert!(keys(&c).is_empty(), "nothing has started");
+        for (mutant, start, key) in [
+            (
+                "A11 voice",
+                "UPDATE provider_session_voice SET create_started=1,
+                    create_effect_id='v-create',attempt_runtime='run'",
+                "voice:v",
+            ),
+            (
+                "A12 assistant",
+                "UPDATE native_assistant_providers SET creation_started=1,creation_expires_at=100",
+                "assistant:d",
+            ),
+            (
+                "A13 replacement step",
+                "UPDATE native_replacement_steps SET started=1",
+                "sip-replacement:swap",
+            ),
+        ] {
+            c.execute_batch(&format!("BEGIN; {start};")).unwrap();
+            assert_eq!(keys(&c), vec![key.to_owned()], "{mutant}: started");
+            c.execute_batch("ROLLBACK").unwrap();
+        }
+    }
+
+    /// ALIGN-028 vocabulary: the migrated schema refuses a replacement start
+    /// or media allocation whose effect names any other provider, so the
+    /// scan and every writer spell both the way these installed guards do.
+    #[test]
+    fn the_restart_scan_spells_replacement_providers_as_the_schema_enforces() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::Store::initialize(&dir.path().join("state.sqlite3"), Default::default())
+            .unwrap();
+        let scanned = |column: &str| {
+            let scan = RESTART_SCAN.to_owned();
+            let (_, rest) = scan.split_once(&format!("{column}='")).unwrap();
+            format!("'{}'", rest.split_once('\'').unwrap().0)
+        };
+        let guards = |table: &str, marker: &str| -> Vec<String> {
+            store
+                .connection()
+                .unwrap()
+                .prepare(
+                    "SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name=?1
+                     AND instr(sql,?2)>0",
+                )
+                .unwrap()
+                .query_map([table, marker], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let birth = guards("operation_effects", "'effect-birth'");
+        assert_eq!(birth.len(), 1, "one guard admits a new start effect");
+        assert!(birth[0].contains(&scanned("issued.provider")));
+        let binding = guards(
+            "telephone_replacement_resources",
+            "resource binding mismatch",
+        );
+        assert_eq!(binding.len(), 1, "one guard binds the media allocation");
+        assert!(binding[0].contains(&format!("e.provider={}", scanned("allocated.provider"))));
     }
 }

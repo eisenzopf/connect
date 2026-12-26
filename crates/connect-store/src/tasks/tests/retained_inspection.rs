@@ -1,5 +1,6 @@
 //! Retained owner reads never revive the original continuation authority.
 use super::{effect_helpers, fixture::Fixture, recall_helpers};
+use crate::changed_rows::Changed as _;
 use crate::{IssuedCredential, Scope};
 use connect_protocol::{tasks::*, Operation};
 
@@ -231,7 +232,7 @@ fn retained_inspection_still_requires_current_reader_scope_owner_membership_and_
             "UPDATE participants SET active=0 WHERE conversation_id=?1",
             [&f.cid],
         )
-        .unwrap();
+        .changed();
     assert_eq!(
         f.store
             .execute_task_at(&inspector.id, &source, f.now)

@@ -23,7 +23,7 @@ Use the same identifier in a review comment, a test description or a link. A doc
 | STEP, RS, TS, PY | Reviewed route positions and actual Rust, TypeScript and Python functions. A historical name points at its replacement. |
 | SQL, DDL | Referenced tables and the migration or inventory that declares each one. A table without a traced caller still requires a writer audit. |
 | PROD, EVID, FAIL | Production bindings, evidence and original failures in the verification ledger. |
-| OPS | [Runtime ownership and journal checkpoints](../../contracts/connect-operations.md#L172) govern every transaction, including internal workers and adapters. |
+| OPS | [Runtime ownership and journal checkpoints](../../contracts/connect-operations.md#L291) govern every transaction, including internal workers and adapters. |
 | G1 … G6 | Gate acceptance items retain their original IDs and historical evidence limits. Require requalification for changed paths. |
 | ALIGN | [Findings](connect-contract-master.html#gaps) point to the earliest layer to correct. Priority and evidence come from the existing review register and orchestration ledger. |
 | CHANGE | [Change review](connect-runtime-edit-plan.html#changes) connects edited files to applicable transactions, requirements, runtime obligations, SDK methods, findings and indexed functions. |
@@ -33,16 +33,16 @@ Use the same identifier in a review comment, a test description or a link. A doc
 
 | Item | Invariant | Counterexample to exercise |
 | --- | --- | --- |
-| [OPS-001](../../contracts/connect-operations.md#L179) | Rust owns live state and indexes. | Remove access to legacy tables during a live read. No result cache may mask a dependency. |
-| [OPS-002](../../contracts/connect-operations.md#L186) | One immutable fact INSERT plus at most one batched delivery INSERT per append, including trigger work. | Fail the second INSERT. Neither batch may persist. Compare one recipient with many. |
-| [OPS-003](../../contracts/connect-operations.md#L197) | Publish the Rust change and issue the receipt after confirmed commit. | Lose the commit acknowledgement and retry the same logical ID. |
-| [OPS-004](../../contracts/connect-operations.md#L204) | Split only at distinct decision or physical evidence boundaries. | Interrupt between issue and observation. Recover without a second dispatch. |
-| [OPS-005](../../contracts/connect-operations.md#L214) | Validate the correlated physical witness and YAML disposition before commit. | Deliver a stale generation, refusal or unknown outcome. |
-| [OPS-006](../../contracts/connect-operations.md#L224) | Authorize at admission, allow at most one fresh precommit check and fence revocation immediately. | Withdraw authority while jobs share a pending commit. |
-| [OPS-007](../../contracts/connect-operations.md#L235) | Rebuild from the ordered journal before admission. | Reopen after eviction, missing evidence or an unsupported version. |
-| [OPS-008](../../contracts/connect-operations.md#L245) | Keep protected bytes out of general journal fields. | Inspect retained facts, receipts and logs after restart. |
-| [OPS-009](../../contracts/connect-operations.md#L253) | Record Sessions, recipients, elapsed time, reads, writes, trigger work and VM steps per append and for the full operation. | Vary fanout and compare distinct paths without summing alternatives. |
-| [OPS-010](../../contracts/connect-operations.md#L163) | Wait on registered wakes and actual deadlines. | Drop a hint or race subscription with publication. No periodic probes or lost completion. |
+| [OPS-001](../../contracts/connect-operations.md#L298) | Rust owns live state and indexes. | Remove access to legacy tables during a live read. No result cache may mask a dependency. |
+| [OPS-002](../../contracts/connect-operations.md#L305) | One immutable fact INSERT plus at most one batched delivery INSERT per append, including trigger work. | Fail the second INSERT. Neither batch may persist. Compare one recipient with many. |
+| [OPS-003](../../contracts/connect-operations.md#L316) | Publish the Rust change and issue the receipt after confirmed commit. | Lose the commit acknowledgement and retry the same logical ID. |
+| [OPS-004](../../contracts/connect-operations.md#L323) | Split only at distinct decision or physical evidence boundaries. | Interrupt between issue and observation. Recover without a second dispatch. |
+| [OPS-005](../../contracts/connect-operations.md#L333) | Validate the correlated physical witness and YAML disposition before commit. | Deliver a stale generation, refusal or unknown outcome. |
+| [OPS-006](../../contracts/connect-operations.md#L343) | Authorize at admission, allow at most one fresh precommit check and fence revocation immediately. | Withdraw authority while jobs share a pending commit. |
+| [OPS-007](../../contracts/connect-operations.md#L354) | Rebuild from the ordered journal before admission. | Reopen after eviction, missing evidence or an unsupported version. |
+| [OPS-008](../../contracts/connect-operations.md#L364) | Keep protected bytes out of general journal fields. | Inspect retained facts, receipts and logs after restart. |
+| [OPS-009](../../contracts/connect-operations.md#L372) | Record Sessions, recipients, elapsed time, reads, writes, trigger work and VM steps per append and for the full operation. | Vary fanout and compare distinct paths without summing alternatives. |
+| [OPS-010](../../contracts/connect-operations.md#L226) | Wait on registered wakes and actual deadlines. | Drop a hint or race subscription with publication. No periodic probes or lost completion. |
 
 ## Validation order
 
@@ -132,3 +132,9 @@ python3 -B scripts/check-top-down-validation.py --self-test
 The function index checks the writer inventory before indexing. Use the same Python environment for both scripts and review changed writer ownership in the [writer inventory](connect-writer-inventory.html).
 
 The syntax index covers the reviewed references, including the shared SDK and server routes. It records enclosing definitions and calls at the cited lines. It does not infer runtime dispatch from matching names. Implementation steps, document pointers and shared scope remain separate from executable behavior. The strict check follows the ledger and rejects unqualified work.
+
+## Runtime workstreams
+
+The [runtime evidence page](connect-runtime-workstreams.html) joins the 14 migration workstreams to the 27 transactions and the original 254 outstanding checks. A listed transaction must have a reviewed path through a selected RTEST. The [supplemental register](connect-runtime-supplemental.json) tracks additional tests without renumbering older evidence.
+
+Run `python3 scripts/check-runtime-workstreams.py` after regenerating the master and top-down index. Use `--log-dir` with the local proof directory to verify exact Cargo binaries, module paths, results, runner lists and log fingerprints. `--write` regenerates the linked report after review. Raw logs stay outside the repository.

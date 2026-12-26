@@ -32,6 +32,22 @@ impl StoreCommits {
     }
 }
 
+/// Resolve once Core's media selection moved past `seen`. Read the generation
+/// before the attempt: this registers first and then compares, so a change
+/// made since is not lost.
+pub(crate) async fn selection_changed(
+    clock: &rvoip_core::staged_streams::subscription_plan::SelectionChangeSignal,
+    seen: u64,
+) {
+    let notify = clock.notifier();
+    let changed = notify.notified();
+    tokio::pin!(changed);
+    changed.as_mut().enable();
+    if clock.generation() == seen {
+        changed.await;
+    }
+}
+
 /// It remembers a commit made while nobody waited.
 #[derive(Default)]
 pub(crate) struct CommitWaiter {

@@ -17,29 +17,9 @@ async fn original_callback(
         Ok(Err(_)) => "control receive failed".into(),
         Err(_) => "original cutoff elapsed".into(),
     };
-    let original = db
-        .query_row(
-            "SELECT state,revision,problem_json FROM operations WHERE record_id=?1",
-            [record],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            },
-        )
-        .map(|(state, revision, problem)| {
-            let problem = problem.and_then(|value| serde_json::from_str::<Value>(&value).ok());
-            let code = problem
-                .as_ref()
-                .and_then(|value| value.get("code"))
-                .and_then(Value::as_str)
-                .map(|value| value.chars().take(128).collect::<String>());
-            (state, revision, code)
-        });
+    let original = movement(db, "sip-cut-native-g2");
     panic!(
-        "original SIP/native replacement did not deliver {expected} within its existing cutoff: record={record}, original_state_revision_code={original:?}, receive={receive}"
+        "original SIP/native replacement did not deliver {expected} within its existing cutoff: record={record}, original_checkpoints={original:?}, receive={receive}"
     );
 }
 
@@ -56,8 +36,13 @@ async fn production_native_device_cut_preserves_unchanged_sip_duplex_before_read
     .await;
 }
 
-pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: &str) {
-    let mut retained = enroll(f, &mut old.client, cid, "sip-cut-retained", 460, true).await;
+pub(super) async fn exercise(
+    f: &Fixture,
+    phone: &PeerSip,
+    old: &mut Peer,
+    mut retained: Peer,
+    cid: &str,
+) {
     stream_control(
         &mut old.client,
         cid,
@@ -83,6 +68,42 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
         json!({"subscriptions":[{"strm_id":"initial-native-audio"}]}),
     )
     .await;
+    // Each sendrecv binding must carry traffic in both directions. The
+    // initial SIP duplex probe ended before the retained selector existed.
+    // Continue each peer's own RTP timeline until the owner has published
+    // all three first flows, before signing against the active topology.
+    let cutoff = tokio::time::Instant::now() + Duration::from_secs(5);
+    let activation = f
+        .server
+        .service
+        .session_activation_for_test(cid, "native-session", 3);
+    let retained_audio = decoded_readiness::while_retained_audio_from(
+        &retained.client,
+        retained.handle,
+        &mut retained.sequence,
+        retained.clock,
+        audio_probe_ssrc(1),
+        cutoff,
+        activation,
+    );
+    let (session, flows, started) = decoded_readiness::while_retained_audio(
+        &old.client,
+        old.handle,
+        &mut old.sequence,
+        old.clock,
+        cutoff,
+        retained_audio,
+    )
+    .await
+    .expect("installed Session owner");
+    assert_eq!(session.state, "active");
+    assert!(started.is_some());
+    assert_eq!(flows.len(), 3);
+    for leg in [&*old, &retained] {
+        assert!(flows
+            .iter()
+            .any(|flow| flow.connid == leg.id && flow.participant_id == leg.participant));
+    }
     let db = rusqlite::Connection::open(&f.config.database).unwrap();
     let admin = f.server.store.authenticate(&f.admin).unwrap();
     let mut scope = Scope::collaboration(vec!["*".into()]);
@@ -102,13 +123,7 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
     let mut target_scope = Scope::collaboration(vec!["*".into()]);
     target_scope.operations.push("stream.subscribe".into());
     let target = party_with_scope(f, &old.identity, 461, vec!["audio".into()], target_scope);
-    let endpoint: String = db
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&target.device_id],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let endpoint = endpoint_of(f, &target.device_id);
     let command = TransitionCommand {
         operation_id: "sip-cut-native-g2".into(),
         conversation_id: cid.into(),
@@ -129,16 +144,38 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
         .as_ref()
         .expect("the accepted SIP/native replacement must carry its original record ID")
         .as_str();
-    let prepared = wait_prepared(f, &key.id, &command.operation_id).await;
+    let prepared = operation_watch::observe(
+        f,
+        &key.id,
+        &command.operation_id,
+        operation_watch::Need::State(OperationState::Preparing),
+        Duration::from_secs(10),
+    )
+    .await;
     assert_eq!(prepared.record_id.as_str(), root_record);
     let cutoff = decoded_readiness::original_cutoff(&prepared);
-    let candidate: String = db
-        .query_row(
-            "SELECT candidate_connection_id FROM native_replacements WHERE operation_record_id=?1",
-            [&prepared.record_id],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let steps = movement(&db, &command.operation_id);
+    assert_eq!(
+        steps.len(),
+        3,
+        "one accepted, prepared and confirmed target"
+    );
+    assert_eq!(steps[1]["Setup"]["step"], "Prepare");
+    assert_eq!(
+        steps[1]["Setup"]["endpoint"],
+        endpoint_of(f, &target.device_id)
+    );
+    // Setup binds the Session attachment after the two native originals
+    // and the SIP leg. The moved participant's physical generation is
+    // independently reported by the confirmed Core result below.
+    assert_eq!(steps[1]["Setup"]["generation"], 4);
+    assert_eq!(steps[2], "Prepared");
+    // The journal pins Core's private target. The signed SDK, projection
+    // and receipt all name the separate public replacement Connection.
+    let physical = steps[1]["Setup"]["target"].as_str().unwrap();
+    let candidate = format!("replacement_{root_record}");
+    assert!(physical.starts_with("replace-target-"));
+    assert_ne!(candidate, physical);
     let offer = json!({
         "substrate":"quic", "capabilities":capabilities(),
         "streams_offered":[{"id":"sip-cut-candidate-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}],
@@ -157,12 +194,16 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
         .begin_native_replacement_media(&command, &root, serde_json::from_value(offer).unwrap())
         .await
         .unwrap();
+    assert_eq!(scope.connection_id.as_deref(), Some(candidate.as_str()));
     let answer =
         original_callback(&mut client, &db, root_record, cutoff, "connection.answer").await;
     assert_eq!(answer.original()["in_reply_to"], request);
     let callback =
         original_callback(&mut client, &db, root_record, cutoff, "connection.offer").await;
     let readiness = decoded_readiness::answer(&mut client, &callback, &scope, cutoff).await;
+    // The candidate starts its own RTP source during decoded preparation.
+    // Keep that SSRC, sequence and clock through the cut and later revocation.
+    let selected_ssrc = readiness.input_ssrc;
     let mut selected = Peer {
         client,
         config: Some(target),
@@ -193,11 +234,14 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
         .await
         .unwrap();
     let candidate_missing = || {
-        db.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM connections WHERE id=?1 AND state IN ('ready','active'))",
-        [&candidate], |row| row.get::<_, bool>(0),
-    ).unwrap()
+        let steps = movement(&db, &command.operation_id);
+        assert_eq!(steps.iter().filter(|s| s.get("Issue").is_some()).count(), 1);
+        !steps.iter().any(|s| s.get("Finish").is_some())
     };
+    assert_eq!(
+        pause.pending_public_target_current(root_record, &candidate, false),
+        Some(true)
+    );
     assert!(
         candidate_missing(),
         "Core candidate is selected before durable Ready proof"
@@ -210,7 +254,7 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
         tokio::time::timeout(Duration::from_secs(2), pause.left())
             .await
             .unwrap();
-        first_sip_markers(phone, &mut selected, 4, 20).await;
+        first_sip_markers_from(phone, &mut selected, selected_ssrc, 4, 20).await;
         assert!(
             candidate_missing(),
             "held SQLite writer still excludes the original Ready write"
@@ -218,31 +262,41 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
     })
     .catch_unwind()
     .await;
+    if observed.is_err() {
+        eprintln!(
+            "retained SIP before Ready: {:?}",
+            pause.retained_sip_evidence(root_record)
+        );
+    }
     sql.execute_batch("ROLLBACK").unwrap();
     drop(sql);
     if let Err(failure) = observed {
         std::panic::resume_unwind(failure);
     }
-    let completed = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let observed = status(f, &key.id, &command.operation_id).await;
-            if observed.state == OperationState::Completed {
-                break observed;
-            }
-            assert!(!matches!(
-                observed.state,
-                OperationState::Failed | OperationState::Cancelled
-            ));
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(completed.record_id.as_str(), root_record);
+    let completed = operation_watch::observe(
+        f,
+        &key.id,
+        &command.operation_id,
+        operation_watch::Need::Completed,
+        Duration::from_secs(10),
+    )
+    .await;
+    let steps = movement(&db, &command.operation_id);
     assert_eq!(
-        completed.result.as_ref().unwrap()["connection_id"],
-        candidate
+        steps.iter().filter(|s| s.get("Finish").is_some()).count(),
+        1
     );
+    assert_eq!(completed.record_id.as_str(), root_record);
+    let result = completed.result.as_ref().unwrap();
+    assert_eq!(result["connection_id"], candidate);
+    assert_eq!(result["generation"], 2);
+    let sibling_runtime = f
+        .server
+        .store
+        .held_origin_for_test("native-session", &retained.id)
+        .unwrap()
+        .runtime_connection_id()
+        .to_owned();
     let sibling = f
         .server
         .store
@@ -252,27 +306,38 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
         .store
         .revoke(&admin, &sibling.credential_id)
         .unwrap();
-    let sibling_runtime: String = db
-        .query_row(
-            "SELECT runtime_connection_id FROM connection_offers WHERE connection_id=?1",
-            [&retained.id],
-            |row| row.get(0),
-        )
-        .unwrap();
     let session = f
         .server
         .service
         .canonical_session_metadata_for_test("native-session")
         .unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
-        let sibling = rvoip_core::ids::ConnectionId::from_string(sibling_runtime);
-        while session.read().unwrap().connections.contains_key(&sibling) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        let sibling = rvoip_core::ids::ConnectionId::from_string(sibling_runtime.clone());
+        loop {
+            let changed = f.server.service.journal_change_for_test();
+            if !session.read().unwrap().connections.contains_key(&sibling) {
+                break;
+            }
+            changed.await;
         }
     })
     .await
     .expect("exact revoked sibling must leave the Core");
-    first_sip_markers(phone, &mut selected, 10, 40).await;
+    first_sip_markers_from(phone, &mut selected, selected_ssrc, 10, 40).await;
+    let denied = pause.check_independent_sip_publisher(root_record, &sibling_runtime);
+    let signer = f
+        .server
+        .store
+        .authenticate(&selected.config.as_ref().unwrap().credential)
+        .unwrap();
+    f.server
+        .store
+        .revoke(&admin, &signer.credential_id)
+        .unwrap();
+    assert!(
+        denied(),
+        "a revoked candidate must fence both a queued packet and fresh SIP ingress"
+    );
     selected.client.shutdown().await.unwrap();
     retained.client.close();
     assert_eq!(

@@ -1,7 +1,9 @@
 //! Current audio authority after an attributed native handoff, never an old
 //! execution grant. Private provenance remains retained for every other use.
 mod lineage;
+mod private_floor;
 use super::*;
+use crate::runtime_membership::topology::attempts::occupancy::{self, Cut, Lookup};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,12 +21,29 @@ pub(super) struct Current {
 }
 /// Recorded membership only, used to require closure of an audience being
 /// consumed. This neither issues a Core handle nor supplies media permission.
+/// An audience that a later private consultation replaced is not consumed
+/// again: that consultation's own members are, and they are named separately.
 pub(super) fn previous_members(
     store: &Store,
     c: &Connection,
     session: &str,
     source_runtime: &str,
+    retained: &str,
+    parent: Option<&str>,
 ) -> Result<BTreeSet<String>> {
+    if let Lookup::Mounted(last) =
+        occupancy::last_audience(c, store.runtime_epoch(), session, source_runtime)?
+    {
+        let Some((handoff, members)) = last else {
+            return Ok(BTreeSet::new());
+        };
+        return Ok(if replaced(store, c, &handoff, retained, parent)? {
+            BTreeSet::new()
+        } else {
+            members
+        });
+    }
+    // A pre-mount physical handoff can still finish in its original store.
     let plan: Option<String> = c.query_row(
         "SELECT n.plan_json FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.runtime_epoch=?1 AND o.session_id=?2 AND n.applied_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(n.plan_json,'$.private_connections') g WHERE g.value=?3) ORDER BY json_extract(n.applied_json,'$.audience_revision') DESC,o.record_id DESC LIMIT 1",
         params![store.runtime_epoch(),session,source_runtime],|r|r.get(0)
@@ -40,6 +59,25 @@ pub(super) fn previous_members(
         .map(|v| v.as_str().map(str::to_owned).ok_or_else(Error::storage))
         .collect()
 }
+/// Only a consultation whose sealed selection names this handoff took over its
+/// audience: the one that the next handoff ends, or one that has returned.
+fn replaced(
+    store: &Store,
+    c: &Connection,
+    handoff: &str,
+    retained: &str,
+    parent: Option<&str>,
+) -> Result<bool> {
+    use crate::transitions::private_execution::floor;
+    if let Some(parent) = parent {
+        let named = floor::selection(c, parent, store.runtime_epoch(), true)?
+            .is_some_and(|selection| selection["predecessor_handoff_record"] == handoff);
+        if named {
+            return Ok(true);
+        }
+    }
+    floor::returned_after(c, retained, handoff)
+}
 pub(super) fn current(
     store: &Store,
     c: &Connection,
@@ -47,6 +85,91 @@ pub(super) fn current(
 ) -> Result<Option<Current>> {
     current_except(store, c, origin, None, Use::Programme)
 }
+/// The live Session owner supplies the ports' current grants. This checks only
+/// that the latest other handoff over the same device has a recorded outcome.
+pub(super) fn require_no_other(
+    store: &Store,
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    own: Option<&str>,
+) -> Result<()> {
+    let ancestors = lineage::predecessors(store, c, origin)?;
+    let observed = match occupancy::current(
+        c,
+        store.runtime_epoch(),
+        origin.session_id(),
+        &ancestors,
+        own,
+    )? {
+        Lookup::Mounted(cut) => cut.map(|cut| cut.observed),
+        Lookup::Historical => {
+            historical_cut(c, store.runtime_epoch(), &ancestors, own)?.map(|(cut, _)| cut.observed)
+        }
+    };
+    if matches!(observed, Some(None)) {
+        return Err(Error::new(
+            "handoff-pending",
+            "Another native handoff on this connection is unfinished",
+        ));
+    }
+    Ok(())
+}
+
+/// The last handoff that kept this phone. A connection identifies one
+/// generation of a phone, so a newer one never inherits its answer.
+fn kept_phone(store: &Store, c: &Connection, session: &str, phone: &str) -> Result<Option<String>> {
+    let Lookup::Mounted(Some(cut)) =
+        occupancy::current(c, store.runtime_epoch(), session, &[phone.to_owned()], None)?
+    else {
+        return Ok(None);
+    };
+    if cut.observed.is_none() {
+        return Err(Error::new(
+            "handoff-pending",
+            "Native handoff outcome is not yet attributed",
+        ));
+    }
+    Ok(Some(cut.record))
+}
+
+/// What a handoff gave a device and a phone it put together. Never nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct HandedPhonePair {
+    pub device_hears: bool,
+    pub phone_hears: bool,
+}
+
+/// Whether a handoff put this device and this phone together. It stands in for
+/// one thing only: having been in the original invitation of the phone. Every
+/// caller still checks both credentials, their recipients, members and roles.
+/// Refused when a handoff kept this phone for other people.
+pub(crate) fn handed_phone_pair(
+    store: &Store,
+    c: &Connection,
+    native: &NativeMediaOrigin,
+    phone: &str,
+) -> Result<Option<HandedPhonePair>> {
+    let Some(record) = kept_phone(store, c, native.session_id(), phone)? else {
+        return Ok(None);
+    };
+    // A phone inside a private talk belongs to that talk alone.
+    if crate::connection_control::private_consultation::replacement_lineage::open_floor(c, phone)?
+        .is_some()
+    {
+        return Err(Error::forbidden());
+    }
+    let life = current(store, c, native)?.ok_or_else(Error::forbidden)?;
+    let pair = |target: &str, source: &str| life.pairs.contains(&(target.into(), source.into()));
+    let handed = HandedPhonePair {
+        device_hears: pair(native.connection_id(), phone),
+        phone_hears: pair(phone, native.connection_id()),
+    };
+    if life.record != record || !(handed.device_hears || handed.phone_hears) {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(handed))
+}
+
 pub(super) fn current_except(
     store: &Store,
     c: &Connection,
@@ -54,17 +177,44 @@ pub(super) fn current_except(
     own_unpublished: Option<&str>,
     purpose: Use,
 ) -> Result<Option<Current>> {
-    let ancestors = serde_json::to_string(&lineage::predecessors(
-        store,
+    if crate::runtime_membership::topology::attempts::excludes_handoff(
         c,
-        origin.connection_id(),
-        origin.generation(),
-    )?)
-    .map_err(|_| Error::storage())?;
-    let saved:Option<(String,String,String,String,Option<String>,String,Option<String>)>=crate::authority_facts::row(c, "SELECT /*completed replacements only*/ n.operation_record_id,o.intent_json,n.plan_json,n.selection_json,n.applied_json,o.operation_id,connect_topology_result_v1(o.record_id) FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state IN ('submitting','unknown','confirmed') WHERE n.runtime_epoch=?1 AND n.operation_record_id IS NOT ?3 AND n.started=1 AND n.operation_state IN ('preparing','unknown','completed') AND EXISTS(SELECT 1 FROM json_each(n.selection_json) s WHERE json_extract(s.value,'$.connection_id') IN (SELECT value FROM json_each(?2)) AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant') OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained')))) ORDER BY o.created_at DESC,o.record_id DESC LIMIT 1", params![store.runtime_epoch(),ancestors,own_unpublished], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
-    let Some((record, request, plan, selected, observed, operation, result)) = saved else {
+        store.runtime_epoch(),
+        origin.session_id(),
+    )? {
         return Ok(None);
+    }
+    let ancestors = lineage::predecessors(store, c, origin)?;
+    let (saved, settled) = match occupancy::current(
+        c,
+        store.runtime_epoch(),
+        origin.session_id(),
+        &ancestors,
+        own_unpublished,
+    )? {
+        Lookup::Mounted(None) => return Ok(None),
+        Lookup::Mounted(Some(cut)) => {
+            let settled = crate::runtime_membership::topology::settled(c, &cut.record)?
+                .is_some_and(|decision| decision.has_result());
+            (cut, settled)
+        }
+        Lookup::Historical => {
+            let Some(saved) =
+                historical_cut(c, store.runtime_epoch(), &ancestors, own_unpublished)?
+            else {
+                return Ok(None);
+            };
+            saved
+        }
     };
+    let Cut {
+        record,
+        request,
+        plan,
+        selected,
+        observed,
+        operation,
+    } = saved;
     let Some(observed) = observed else {
         return Err(Error::new(
             "handoff-pending",
@@ -88,10 +238,72 @@ pub(super) fn current_except(
         &plan,
         &selected,
         &observed["participant_handoff"]["incoming_role"],
-        result.is_some(),
+        settled,
         purpose,
     )?;
     Ok(Some(current))
+}
+
+#[cfg(test)]
+impl Store {
+    /// Whether an old private floor keeps this port out of a handoff's audience.
+    pub(crate) fn private_floor_blocks_for_test(
+        &self,
+        origin: &NativeMediaOrigin,
+        handoff: &crate::NativeHandoffOrigin,
+        plan: &serde_json::Value,
+    ) -> Result<bool> {
+        let request = handoff.request();
+        let parent = request
+            .payload_extensions
+            .get("consultation_record_id")
+            .and_then(|record| record.as_str());
+        let c = self.connection()?;
+        private_floor::blocks(
+            &c,
+            self.runtime_epoch(),
+            origin,
+            request,
+            parent,
+            handoff.record_id(),
+            plan,
+            false,
+        )
+    }
+}
+
+fn historical_cut(
+    c: &Connection,
+    runtime: &str,
+    ancestors: &[String],
+    own_unpublished: Option<&str>,
+) -> Result<Option<(Cut, bool)>> {
+    let ancestors = serde_json::to_string(ancestors).map_err(|_| Error::storage())?;
+    crate::authority_facts::row(
+        c,
+        "SELECT /*completed replacements only*/ n.operation_record_id,o.intent_json,n.plan_json,
+                n.selection_json,n.applied_json,o.operation_id,connect_topology_result_v1(o.record_id)
+           FROM issued_native_handoffs n
+           JOIN handoff_operations o ON o.record_id=n.operation_record_id
+           JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id
+            AND e.state IN ('submitting','unknown','confirmed')
+          WHERE n.runtime_epoch=?1 AND n.operation_record_id IS NOT ?3 AND n.started=1
+            AND n.operation_state IN ('preparing','unknown','completed')
+            AND EXISTS(SELECT 1 FROM json_each(n.selection_json) s
+                WHERE json_extract(s.value,'$.connection_id') IN (SELECT value FROM json_each(?2))
+                  AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant')
+                    OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained'))))
+          ORDER BY o.expected_revision DESC,o.created_at DESC,o.record_id DESC LIMIT 1",
+        params![runtime, ancestors, own_unpublished],
+        |r| Ok((Cut {
+            record: r.get(0)?,
+            request: r.get(1)?,
+            plan: r.get(2)?,
+            selected: r.get(3)?,
+            observed: r.get(4)?,
+            operation: r.get(5)?,
+        }, r.get::<_, Option<String>>(6)?.is_some())),
+    )
 }
 
 /// Shared physical validation. Only the original Started cut's sealed installer
@@ -150,7 +362,7 @@ pub(super) fn validate_physical(
             .ok_or_else(Error::storage)?;
         if group.contains(runtime) {
             let current = if settled {
-                lineage::latest_slot(store, c, slot.clone())?
+                lineage::latest_slot(store, c, &request.session_id, slot.clone())?
             } else {
                 slot.clone()
             };
@@ -189,18 +401,96 @@ pub(super) fn validate_physical(
             .ok_or_else(Error::storage)?
             .to_owned();
         let key = slot["credential_id"].as_str().ok_or_else(Error::storage)?;
-        let physical:Option<(String,i64,Vec<u8>,String,String,i64)>=c.query_row(
-            "SELECT v.identity_id,k.expires_at,k.public_key,n.operation_record_id,n.credential_id,n.source_expires_at FROM current_native_connections v JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN current_native_sources n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN current_native_offers m ON m.connection_id=v.id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints ep ON ep.id=v.endpoint_id AND ep.verification_state='verified' AND ep.device_id=n.device_id JOIN devices d ON d.id=ep.device_id AND d.identity_id=v.identity_id AND d.revoked=0 JOIN credentials cr ON cr.id=n.credential_id AND cr.identity_id=v.identity_id AND cr.revoked=0 AND cr.expires_at>?9 JOIN peer_signing_keys k ON k.key_id=n.key_id AND k.identity_id=v.identity_id AND k.device_id=d.id AND k.revoked=0 AND k.not_before<=?9 AND k.expires_at>?9 JOIN issued_signing_bindings b ON b.credential_id=cr.id AND b.key_id=k.key_id JOIN identities i ON i.id=v.identity_id AND i.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND m.runtime_connection_id=?7 AND (n.credential_id=?8 OR EXISTS(
+        let held = held_connection(c, &request.session_id, &id)?;
+        let physical: Option<(String, String, String, i64)> = if let Some(live) = &held {
+            if !live.is_incarnation(
+                &request.conversation_id,
+                runtime,
+                (
+                    &pid,
+                    slot["membership_epoch"]
+                        .as_u64()
+                        .ok_or_else(Error::storage)?,
+                ),
+                slot["generation"].as_u64().ok_or_else(Error::storage)?,
+                (
+                    text(&slot, "endpoint_id")?,
+                    text(&slot, "device_id")?,
+                    text(&slot, "key_id")?,
+                ),
+                key,
+            ) {
+                return Err(Error::forbidden());
+            }
+            Some((
+                live.identity()?.to_owned(),
+                live.origin().offer_record_id().to_owned(),
+                live.credential()?.to_owned(),
+                live.origin().expires_at,
+            ))
+        } else if lineage::journal_connection(c, &id)? {
+            let leg = crate::transitions::native_command::consultation_leg(
+                c,
+                store.runtime_epoch(),
+                &request.session_id,
+                &request.conversation_id,
+                &id,
+                runtime,
+                (
+                    &pid,
+                    slot["membership_epoch"]
+                        .as_u64()
+                        .ok_or_else(Error::storage)?,
+                ),
+                slot["generation"].as_u64().ok_or_else(Error::storage)?,
+                text(&slot, "endpoint_id")?,
+                text(&slot, "device_id")?,
+                text(&slot, "key_id")?,
+                key,
+            )?;
+            Some((leg.identity, leg.offer, leg.credential, leg.expires))
+        } else {
+            c.query_row(
+            "SELECT v.identity_id,n.operation_record_id,n.credential_id,n.source_expires_at FROM current_native_connections v JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN current_native_sources n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN current_native_offers m ON m.connection_id=v.id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=v.identity_id AND i.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND m.runtime_connection_id=?7 AND (n.credential_id=?8 OR EXISTS(
                 SELECT 1 FROM current_native_rotations applied
                 WHERE applied.parent_record_id=l.operation_record_id AND applied.runtime_epoch=l.runtime_epoch
                  AND applied.state='applied' AND applied.started=1 AND applied.core_credential_revision=applied.epoch+1
                  AND applied.credential_id=n.credential_id AND applied.key_id=n.key_id
                  AND applied.source_expires_at=n.source_expires_at
-            )) AND v.state IN ('ready','active') AND ep.id=?10 AND d.id=?11 AND d.kind=?12 AND d.platform=?13 AND k.key_id=?14 AND k.algorithm=?15",
-            params![&id,request.session_id,&pid,slot["membership_epoch"].as_u64().ok_or_else(Error::storage)?,slot["generation"].as_u64().ok_or_else(Error::storage)?,store.runtime_epoch(),runtime,key,crate::now(),slot["endpoint_id"].as_str().ok_or_else(Error::storage)?,slot["device_id"].as_str().ok_or_else(Error::storage)?,slot["device_kind"].as_str().ok_or_else(Error::storage)?,slot["device_platform"].as_str().ok_or_else(Error::storage)?,slot["key_id"].as_str().ok_or_else(Error::storage)?,slot["key_algorithm"].as_str().ok_or_else(Error::storage)?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
-        ).optional().map_err(|_|Error::storage())?;
-        let (identity, key_expiry, public_key, offer, credential, physical_expires_at) =
+            )) AND v.state IN ('ready','active') AND v.endpoint_id=?9 AND n.device_id=?10 AND n.key_id=?11",
+            params![&id,request.session_id,&pid,slot["membership_epoch"].as_u64().ok_or_else(Error::storage)?,slot["generation"].as_u64().ok_or_else(Error::storage)?,store.runtime_epoch(),runtime,key,text(&slot,"endpoint_id")?,text(&slot,"device_id")?,text(&slot,"key_id")?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        ).optional().map_err(|_|Error::storage())?
+        };
+        let (identity, offer, credential, physical_expires_at) =
             physical.ok_or_else(Error::forbidden)?;
+        // The mounted owner keeps devices, endpoints, credentials and keys.
+        // Their SQL tables have no row for anything it issued.
+        let (_, device) = crate::transitions::authority::verified_endpoint(
+            c,
+            text(&slot, "endpoint_id")?,
+            &identity,
+        )?;
+        if device != text(&slot, "device_id")? {
+            return Err(Error::forbidden());
+        }
+        let (signing_key, key_expiry) = {
+            let claim = crate::PeerDeviceClaim {
+                id: device,
+                kind: text(&slot, "device_kind")?.into(),
+                platform: text(&slot, "device_platform")?.into(),
+            };
+            let bound = crate::peer_credentials::signing::device_signing_key(
+                c,
+                &credential,
+                text(&slot, "key_id")?,
+                text(&slot, "key_algorithm")?,
+                &claim,
+            )?;
+            if bound.identity_id != identity {
+                return Err(Error::forbidden());
+            }
+            (bound.public_key, bound.expires_at)
+        };
         let member = crate::runtime_membership::adapters::require(
             c,
             &request.session_id,
@@ -223,7 +513,7 @@ pub(super) fn validate_physical(
         } else if credential != key {
             return Err(Error::forbidden());
         }
-        if slot["public_key_sha256"] != hex::encode(Sha256::digest(&public_key)) {
+        if slot["public_key_sha256"] != hex::encode(Sha256::digest(&signing_key)) {
             return Err(Error::forbidden());
         }
         // Historical candidate provenance stays private. A newly registered
@@ -232,7 +522,19 @@ pub(super) fn validate_physical(
         // A prepared successor's primary floor is a content boundary. Only the
         // exact current physical lifetime may cross it; every programme still
         // needs its own route grant and an unrelated floor still refuses.
-        let other_floor: bool = c.query_row(
+        let other_floor: bool = if crate::transitions::private_execution::floor::mounted(c, &id)? {
+            private_floor::blocks(
+                c,
+                store.runtime_epoch(),
+                origin,
+                request,
+                parent,
+                record,
+                plan,
+                purpose == Use::Presence && settled,
+            )?
+        } else {
+            c.query_row(
             "SELECT EXISTS(SELECT 1 FROM native_private_content_floors f
              WHERE f.connection_id=?1 AND f.operation_record_id IS NOT ?2 AND NOT EXISTS(
                  SELECT 1 FROM issued_native_consultations n
@@ -257,7 +559,8 @@ pub(super) fn validate_physical(
                 purpose == Use::Presence && settled && plan["handoff"]["incoming"].as_str() == Some(origin.runtime_connection_id()),
                 record, plan["handoff"]["retained"].as_str(), origin.runtime_connection_id(), origin.generation(),
                 origin.participant_id(), origin.membership_epoch()], |r| r.get(0),
-        ).map_err(|_| Error::storage())?;
+        ).map_err(|_| Error::storage())?
+        };
         if other_floor {
             return Err(Error::forbidden());
         }
@@ -327,4 +630,8 @@ pub(super) fn validate_physical(
         expires_at,
         role: role_override,
     })
+}
+
+fn text<'a>(slot: &'a serde_json::Value, field: &str) -> Result<&'a str> {
+    slot[field].as_str().ok_or_else(Error::storage)
 }

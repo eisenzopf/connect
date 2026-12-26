@@ -16,6 +16,10 @@ pub(crate) struct Shift {
     previous: u64,
     revision: u64,
     gates: Vec<AudienceStreamState>,
+    // The movement owner journals route-only changes separately. Carry
+    // their exact start forward with the next signed audience delta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routed_from: Option<u64>,
 }
 
 pub(crate) struct Projection {
@@ -25,6 +29,10 @@ pub(crate) struct Projection {
     base: u64,
     revision: u64,
     descriptor: Option<Arc<str>>,
+    routed_from: Option<u64>,
+    // The Session owner describes its own receivers. It learns from here only
+    // which streams the last journaled change moved.
+    gates: Vec<AudienceStreamState>,
 }
 
 pub(crate) type Index = HashMap<String, Arc<Projection>>;
@@ -47,7 +55,9 @@ pub(crate) fn original(
             generation,
             base: revision,
             revision,
+            routed_from: None,
             descriptor: metadata.map(|v| Arc::from(v.to_string())),
+            gates: Vec::new(),
         }),
     );
 }
@@ -77,7 +87,9 @@ pub(crate) fn sip_receive(
         generation: 1,
         base,
         revision: next,
+        routed_from: None,
         descriptor: None,
+        gates: Vec::new(),
     }))
 }
 pub(crate) fn directory(owner: &InstallationOwnership) -> Result<&RwLock<Index>> {
@@ -85,8 +97,114 @@ pub(crate) fn directory(owner: &InstallationOwnership) -> Result<&RwLock<Index>>
 }
 
 impl Projection {
+    // A private cut moves routes only. Descriptor gates, stream generations
+    // and the public metadata counter belong to their last observed change.
+    fn routed_descriptor(&self, revision: u64) -> Result<Option<String>> {
+        if revision <= self.revision || revision > 9_007_199_254_740_991 {
+            return Err(Error::storage());
+        }
+        let Some(raw) = &self.descriptor else {
+            return Ok(None);
+        };
+        let mut value: Value = serde_json::from_str(raw).map_err(err)?;
+        if value["stream_metadata_generation"] != self.generation
+            || value["stream_metadata_revision"] != self.revision
+        {
+            return Err(Error::storage());
+        }
+        value["stream_metadata_revision"] = Value::from(revision);
+        Ok(Some(value.to_string()))
+    }
+
+    fn before_change(&self, previous: u64, routed_from: Option<u64>) -> Result<Option<String>> {
+        if previous == self.revision && routed_from == self.routed_from {
+            return Ok(self.descriptor.as_deref().map(str::to_owned));
+        }
+        // Replay has the original descriptor and a signed interval. It must
+        // start exactly there, never on another or partially advanced chain.
+        if self.routed_from.is_none() && routed_from == Some(self.revision) {
+            return self.routed_descriptor(previous);
+        }
+        Err(Error::storage())
+    }
+
+    /// Tell the Session owner about its own receiver once this is committed.
+    pub(crate) fn publish(&self, owner: &InstallationOwnership, session: &str) {
+        owner.session_offers.audience_applied(
+            session,
+            &self.connection,
+            self.base,
+            self.revision,
+            &self.gates,
+        );
+    }
     fn covers(&self, generation: u64, epoch: &str, base: u64) -> bool {
         self.generation == generation && self.epoch == epoch && self.base == base
+    }
+}
+
+/// One exact receiver of an already applied consultation, pinned at
+/// preparation. No offer, media authorization or SQLite reader is retained.
+pub(crate) struct PrivateReceiver {
+    runtime: String,
+    prior: Arc<Projection>,
+}
+
+impl PrivateReceiver {
+    pub(crate) fn pin(index: &Index, binding: &Value, epoch: &str) -> Result<Self> {
+        let id = binding["connection_id"]
+            .as_str()
+            .ok_or_else(Error::forbidden)?;
+        let prior = index
+            .get(id)
+            .filter(|p| {
+                p.epoch == epoch && binding["generation"] == p.generation && p.connection == id
+            })
+            .ok_or_else(Error::forbidden)?
+            .clone();
+        let runtime = binding["runtime_connection_id"]
+            .as_str()
+            .ok_or_else(Error::forbidden)?
+            .to_owned();
+        Ok(Self { runtime, prior })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_cut(&self) -> (String, (u64, u64)) {
+        (
+            self.runtime.clone(),
+            (self.prior.revision, self.prior.revision + 1),
+        )
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        index: &Index,
+        actual: &std::collections::BTreeMap<String, (u64, u64)>,
+    ) -> Result<Option<(u64, Arc<Projection>)>> {
+        let (before, after) = *actual.get(&self.runtime).ok_or_else(Error::forbidden)?;
+        let p = &self.prior;
+        if !index.get(&p.connection).is_some_and(|v| Arc::ptr_eq(v, p))
+            || before != p.revision
+            || before == 0
+            || (before != after && before.checked_add(1) != Some(after))
+        {
+            return Err(Error::forbidden());
+        }
+        if before == after {
+            return Ok(None);
+        }
+        let next = Projection {
+            connection: p.connection.clone(),
+            generation: p.generation,
+            epoch: p.epoch.clone(),
+            base: p.base,
+            revision: after,
+            descriptor: p.routed_descriptor(after)?.map(Arc::from),
+            routed_from: Some(p.routed_from.unwrap_or(before)),
+            gates: Vec::new(),
+        };
+        Ok(Some((before, Arc::new(next))))
     }
 }
 
@@ -94,6 +212,7 @@ impl Projection {
 /// historical recording boundary. No routing privilege comes from a Shift.
 pub(crate) fn capture(
     c: &Connection,
+    session: &str,
     binding: &Value,
     epoch: &str,
     previous: u64,
@@ -129,6 +248,79 @@ pub(crate) fn capture(
         }
         _ => (0, "", ""),
     };
+    let held = if source == 0 {
+        crate::authority_facts::active_owner(c).and_then(|owner| {
+            crate::authority_facts::used_process_state();
+            owner
+                .session_offers
+                .receiver(session, id, generation, receiver)
+        })
+    } else {
+        None
+    };
+    if let Some(base) = held {
+        return Ok((base == previous).then(|| Shift {
+            connection: id.into(),
+            receiver: receiver.into(),
+            generation,
+            base,
+            previous,
+            revision,
+            gates: gates.to_vec(),
+            routed_from: None,
+        }));
+    }
+    // Record late observations without reviving a retired or superseded
+    // receiver. Only imported names and legacy lifetimes need the adapter.
+    if source == 1 {
+        use crate::transitions::private_execution::sip::{captured, Captured};
+        if let Some(call) = captured(c, binding, Some(epoch), Some(session))? {
+            let Captured::Live { revision: base } = call else {
+                return Ok(None);
+            };
+            let current = latest(c, id)?.filter(|p| p.covers(generation, epoch, base));
+            if current.as_ref().map_or(base, |p| p.revision) != previous {
+                return Ok(None);
+            }
+            return Ok(Some(Shift {
+                connection: id.into(),
+                receiver: receiver.into(),
+                generation,
+                base,
+                previous,
+                revision,
+                gates: gates.to_vec(),
+                routed_from: current.and_then(|p| p.routed_from),
+            }));
+        }
+    }
+    if source == 0
+        && crate::operations::application::history::installed(c)?
+            .is_some_and(|names| !names.prior_connection(id))
+    {
+        let Some((item, base)) = crate::transitions::native_command::receiver_base(
+            c, session, id, generation, receiver,
+        )?
+        else {
+            return Ok(None);
+        };
+        let current = latest(c, id)?.filter(|p| p.covers(generation, epoch, base));
+        if item.runtime.as_deref() != Some(epoch)
+            || current.as_ref().map_or(base, |p| p.revision) != previous
+        {
+            return Ok(None);
+        }
+        return Ok(Some(Shift {
+            connection: id.into(),
+            receiver: receiver.into(),
+            generation,
+            base,
+            previous,
+            revision,
+            gates: gates.to_vec(),
+            routed_from: current.and_then(|p| p.routed_from),
+        }));
+    }
     let base:Option<u64> = c.query_row(
         "SELECT json_extract(v.readiness_json,'$.stream_revision') FROM current_native_connections v
          WHERE v.id=?1 AND v.generation=?2 AND v.observed_runtime_id=?3 AND v.state IN ('ready','active')
@@ -154,6 +346,9 @@ pub(crate) fn capture(
              ELSE 0 END",
         params![id,generation,epoch,previous,source,record,receiver,call],|r|r.get(0),
     ).optional().map_err(err)?;
+    let routed_from = latest(c, id)?
+        .filter(|p| p.revision == previous && base.is_some_and(|b| p.covers(generation, epoch, b)))
+        .and_then(|p| p.routed_from);
     Ok(base.map(|base| Shift {
         connection: id.into(),
         receiver: receiver.into(),
@@ -162,6 +357,7 @@ pub(crate) fn capture(
         previous,
         revision,
         gates: gates.to_vec(),
+        routed_from,
     }))
 }
 
@@ -214,6 +410,9 @@ pub(crate) fn project(
         if !seen.insert(id)
             || generation == 0
             || change.base > change.previous
+            || change
+                .routed_from
+                .is_some_and(|r| r < change.base || r >= change.previous)
             || change.previous.checked_add(1) != Some(change.revision)
             || plan["expected_receiver_revisions"][change.receiver.as_str()] != change.previous
             || observed["receiver_revisions"][change.receiver.as_str()] != change.revision
@@ -238,6 +437,11 @@ pub(crate) fn project(
                 crate::transitions::native_command::snapshot(c, id)?
             {
                 (g == generation && version == change.base && available).then_some(raw)
+            } else if crate::operations::application::history::installed(c)?
+                .is_some_and(|names| !names.prior_connection(id))
+            {
+                // A Session-owned receiver has no imported stream descriptor.
+                None
             } else {
                 c.query_row(
                     "SELECT projection_json FROM native_stream_snapshots WHERE connection_id=?1
@@ -251,11 +455,9 @@ pub(crate) fn project(
         } else {
             let previous = index
                 .get(id)
-                .filter(|v| {
-                    v.covers(generation, epoch, change.base) && v.revision == change.previous
-                })
+                .filter(|v| v.covers(generation, epoch, change.base))
                 .ok_or_else(Error::storage)?;
-            previous.descriptor.as_deref().map(str::to_owned)
+            previous.before_change(change.previous, change.routed_from)?
         };
         let descriptor = if let Some(raw) = raw {
             crate::native_stream_projection::advance_audience(
@@ -275,7 +477,9 @@ pub(crate) fn project(
             generation,
             base: change.base,
             revision: change.revision,
+            routed_from: None,
             descriptor,
+            gates: change.gates.clone(),
         }));
     }
     connect_protocol::native_audience::validate(&gates, &receivers)?;
@@ -369,12 +573,74 @@ mod tests {
             epoch: "boot".into(),
             base: 3,
             revision: 4,
+            routed_from: None,
             descriptor: None,
+            gates: Vec::new(),
         };
         assert!(p.covers(7, "boot", 3));
         assert!(!p.covers(8, "boot", 3));
         assert!(!p.covers(7, "old", 3));
         assert!(!p.covers(7, "boot", 4));
         assert!(!p.covers(7, "boot", 5));
+    }
+    #[test]
+    fn private_cut_requires_exact_receiver_and_current_signed_predecessor() {
+        let mut index = Index::new();
+        original(&mut index, "partner", 7, "boot", 4, None);
+        let binding = serde_json::json!({
+            "connection_id": "partner", "runtime_connection_id": "physical", "generation": 7
+        });
+        let pin = PrivateReceiver::pin(&index, &binding, "boot").unwrap();
+        assert!(PrivateReceiver::pin(&index, &binding, "other").is_err());
+        let mut forged = binding.clone();
+        forged["generation"] = Value::from(6);
+        assert!(PrivateReceiver::pin(&index, &forged, "boot").is_err());
+        for (name, pair) in [
+            ("wrong", (4, 5)),
+            ("physical", (3, 4)),
+            ("physical", (4, 6)),
+        ] {
+            let facts = std::collections::BTreeMap::from([(name.to_string(), pair)]);
+            assert!(pin.prepare(&index, &facts).is_err());
+            assert_eq!(index["partner"].revision, 4);
+        }
+        let unchanged = std::collections::BTreeMap::from([("physical".into(), (4, 4))]);
+        assert!(pin.prepare(&index, &unchanged).unwrap().is_none());
+        let observed = std::collections::BTreeMap::from([pin.test_cut()]);
+        let (previous, next) = pin.prepare(&index, &observed).unwrap().unwrap();
+        assert_eq!((previous, next.revision), (4, 5));
+        index.insert("partner".into(), next);
+        assert!(pin.prepare(&index, &observed).is_err());
+    }
+
+    #[test]
+    fn successive_private_cuts_replay_only_from_the_original_routing_revision() {
+        let mut index = Index::new();
+        let metadata = serde_json::json!({
+            "stream_metadata_generation": 7, "stream_metadata_revision": 4,
+            "stream_metadata_counter": 2, "stream_metadata": []
+        });
+        original(&mut index, "partner", 7, "boot", 4, Some(&metadata));
+        let start = index["partner"].clone();
+        let binding = serde_json::json!({
+            "connection_id": "partner", "runtime_connection_id": "physical", "generation": 7
+        });
+        for _ in 0..2 {
+            let pin = PrivateReceiver::pin(&index, &binding, "boot").unwrap();
+            let observed = std::collections::BTreeMap::from([pin.test_cut()]);
+            let (_, next) = pin.prepare(&index, &observed).unwrap().unwrap();
+            index.insert("partner".into(), next);
+        }
+        let current = &index["partner"];
+        assert_eq!((current.routed_from, current.revision), (Some(4), 6));
+        let live = current.before_change(6, Some(4)).unwrap().unwrap();
+        let replayed = start.before_change(6, Some(4)).unwrap().unwrap();
+        assert_eq!(live, replayed);
+        let mut expected = metadata;
+        expected["stream_metadata_revision"] = Value::from(6);
+        assert_eq!(serde_json::from_str::<Value>(&live).unwrap(), expected);
+        assert!(start.before_change(6, None).is_err());
+        assert!(start.before_change(6, Some(5)).is_err());
+        assert!(current.before_change(7, Some(6)).is_err());
     }
 }

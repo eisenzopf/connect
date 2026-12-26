@@ -23,22 +23,24 @@ fn movement_inbox_binds_installation_keys_before_pagination() {
                (6,2,9,1), (7,2,4,2), (8,2,4,1), (9,2,4,1), (10,2,4,2), (11,2,4,1);",
     )
     .unwrap();
-    let ranks = |after: i64, through: i64, sessions: bool, movements: bool, rooms: bool| {
+    // The unmounted query returns Session sequence numbers. Mounted
+    // conversion to installation rank is covered in tests::mixed_order.
+    let sequences = |after: i64, through: i64, sessions: bool, movements: bool, rooms: bool| {
         c.prepare_cached(session_inbox::DELIVERY_QUERY)
             .unwrap()
             .query_map(
                 params![2, 3, 4, 1, after, through, sessions, movements, rooms, false],
-                |r| r.get::<_, i64>(6),
+                |r| r.get::<_, i64>(0),
             )
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap()
     };
-    assert_eq!(ranks(0, 11, false, true, true), [4, 13, 14]);
-    assert_eq!(ranks(1, 8, false, true, true), [13]);
-    assert_eq!(ranks(0, 11, true, false, true), [14, 15, 16]);
-    assert_eq!(ranks(0, 11, true, true, false), [4, 13, 15, 16]);
-    assert!(ranks(0, 11, false, false, false).is_empty());
+    assert_eq!(sequences(0, 11, false, true, true), [1, 8, 9]);
+    assert_eq!(sequences(1, 8, false, true, true), [8]);
+    assert_eq!(sequences(0, 11, true, false, true), [9, 10, 11]);
+    assert_eq!(sequences(0, 11, true, true, false), [1, 8, 10, 11]);
+    assert!(sequences(0, 11, false, false, false).is_empty());
 }
 
 #[test]
@@ -168,7 +170,7 @@ fn device_inbox_separates_owner_and_public_scope_and_resolves_only_its_own_origi
             .unwrap()
             .query_map(
                 params![2, 3, 4, 1, 0, 6, public, false, false, owner],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(10)?)),
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(9)?)),
             )
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()

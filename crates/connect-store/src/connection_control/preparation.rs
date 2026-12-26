@@ -77,6 +77,9 @@ struct Envelope {
 struct State {
     connections: BTreeMap<String, Arc<Preparation>>,
     by_session: BTreeMap<String, BTreeMap<String, Arc<Preparation>>>,
+    // A private reservation alone is not yet a native Connection. Only
+    // admitted offers enter this set and retirement preserves their history.
+    private_sessions: BTreeSet<String>,
     originals: BTreeMap<(String, String), Arc<Preparation>>,
     events: BTreeMap<i64, Arc<Preparation>>,
 }
@@ -94,6 +97,9 @@ impl State {
             return Err(Error::storage());
         }
         if d.problem.is_none() {
+            if d.offer.get("private_consultation").is_some() {
+                self.private_sessions.insert(d.value.session_id.clone());
+            }
             self.connections
                 .insert(d.value.connection_id.clone(), d.clone());
             self.by_session
@@ -143,6 +149,22 @@ impl State {
     }
 }
 impl Index {
+    pub(crate) fn named(&self, id: &str) -> Result<Option<Arc<Preparation>>> {
+        Ok(self.0.read().map_err(io)?.connections.get(id).cloned())
+    }
+    pub(crate) fn contains_name(&self, id: &str) -> Result<bool> {
+        Ok(self.0.read().map_err(io)?.connections.contains_key(id))
+    }
+
+    pub(crate) fn private_session(&self, session: &str) -> Result<bool> {
+        Ok(self
+            .0
+            .read()
+            .map_err(io)?
+            .private_sessions
+            .contains(session))
+    }
+
     pub(crate) fn restore_originals(
         &self,
         vault: &Arc<Vault>,
@@ -167,6 +189,24 @@ pub(crate) fn get(c: &Connection, id: &str) -> Result<Option<Arc<Preparation>>> 
     let state = v.preparations.0.read().map_err(io)?;
     Ok(state.connections.get(id).cloned())
 }
+pub(crate) fn issued_count(c: &Connection) -> Result<usize> {
+    let v = installed(c).ok_or_else(Error::forbidden)?;
+    let state = v.preparations.0.read().map_err(io)?;
+    Ok(state.connections.len())
+}
+/// Take only the selected session's immutable preparation handles. Release
+/// the preparation lock before reading physical observations.
+pub(crate) fn session_sources(c: &Connection, session: &str) -> Result<Vec<Arc<Preparation>>> {
+    let v = installed(c).ok_or_else(Error::forbidden)?;
+    let state = v.preparations.0.read().map_err(io)?;
+    Ok(state
+        .by_session
+        .get(session)
+        .into_iter()
+        .flat_map(|sources| sources.values().cloned())
+        .collect())
+}
+
 /// Only committed, successful preparations enter this index. Both replay
 /// and publication use State::insert, with the same ordering by connection ID.
 pub(crate) fn snapshot_connections(
@@ -343,9 +383,11 @@ impl Preparation {
             || self.recipients.len() > 256
             || self.problem.is_some() != self.recipients.is_empty()
             || self.problem.is_some() != self.runtime_connection_id.is_empty()
+            // An accepted Session starts at revision 0 and stays there while
+            // nobody else is invited. Only a refusal records no revision.
+            || (self.problem.is_some() && self.session_revision != 0)
             || (self.problem.is_none()
-                && (self.session_revision == 0
-                    || self.resources.len() != self.recipients.len()
+                && (self.resources.len() != self.recipients.len()
                     || !self
                         .resources
                         .iter()
@@ -509,64 +551,52 @@ pub(crate) fn stage(
     let tenant = info.tenant;
     let room = info.key;
     let (tenant_k, actor_k) = crate::identity::directory::keys(c, &actor.identity_id, &tenant)?;
-    let installation = originals.identities.installation()?;
-    let sequence: i64 = c
-        .query_row_cached(
-            "SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(io)?;
+    let (installation, sequence) = crate::ephemeral_journal::application_address(c)?;
     let mut recipients = Vec::new();
-    let (session_revision, runtime_connection_id, problem) = match validate(
-        c, actor, request, store,
-    ) {
-        Ok((m, scope, ids, revision)) => {
-            if m.participant_id != member.participant_id
-                || m.membership_epoch != member.membership_epoch
-                || scope != tenant
-                || resources != ids
-            {
-                return Err(Error::forbidden());
-            }
-            let mut q = c.prepare_cached("SELECT i.id, i.durable_principal_k FROM json_each(?1) a
-                JOIN identities i ON i.id=a.value AND i.tenant_id=?2 AND i.revoked=0 ORDER BY a.key").map_err(io)?;
-            let mut rows = q
-                .query(params![serde_json::to_string(&ids).map_err(io)?, tenant])
-                .map_err(io)?;
-            for id in ids {
-                let a = crate::audience::member(c, &id, &r.conversation_id, true)?;
-                let row = rows.next().map_err(io)?.ok_or_else(Error::forbidden)?;
-                if row.get::<_, String>(0).map_err(io)? != id {
+    let (session_revision, runtime_connection_id, problem) =
+        match validate(c, actor, request, store) {
+            Ok((m, scope, ids, revision)) => {
+                if m.participant_id != member.participant_id
+                    || m.membership_epoch != member.membership_epoch
+                    || scope != tenant
+                    || resources != ids
+                {
                     return Err(Error::forbidden());
                 }
-                recipients.push(Address {
-                    identity: id,
-                    participant: a.participant_id,
-                    epoch: a.membership_epoch,
-                    principal: row.get(1).map_err(io)?,
-                });
+                for id in ids {
+                    let a = crate::audience::member(c, &id, &r.conversation_id, true)?;
+                    let (recipient_tenant, principal) =
+                        crate::identity::directory::keys(c, &id, &tenant)?;
+                    if recipient_tenant != tenant_k {
+                        return Err(Error::forbidden());
+                    }
+                    recipients.push(Address {
+                        identity: id,
+                        participant: a.participant_id,
+                        epoch: a.membership_epoch,
+                        principal,
+                    });
+                }
+                (
+                    revision,
+                    format!("conn_{}", uuid::Uuid::new_v4().simple()),
+                    None,
+                )
             }
-            (
-                revision,
-                format!("conn_{}", uuid::Uuid::new_v4().simple()),
-                None,
-            )
-        }
-        Err(e)
-            if matches!(
-                e.code.as_str(),
-                "storage-unavailable"
-                    | "authority-unavailable"
-                    | "authority-busy"
-                    | "forbidden"
-                    | "unauthorized"
-            ) =>
-        {
-            return Err(e)
-        }
-        Err(e) => (0, String::new(), Some(e)),
-    };
+            Err(e)
+                if matches!(
+                    e.code.as_str(),
+                    "storage-unavailable"
+                        | "authority-unavailable"
+                        | "authority-busy"
+                        | "forbidden"
+                        | "unauthorized"
+                ) =>
+            {
+                return Err(e)
+            }
+            Err(e) => (0, String::new(), Some(e)),
+        };
     let mut offer = r.offer.clone();
     let mut object = None;
     if let Some(slot) = offer.pointer_mut("/substrate_setup/sdp") {
@@ -682,7 +712,7 @@ mod tests {
             digest: "0".repeat(64),
             participant: None,
             expected_revision: None,
-            session_revision: 1,
+            session_revision: u64::from(accepted),
             recipients: if accepted {
                 vec![Address {
                     identity: "owner".into(),
@@ -699,6 +729,29 @@ mod tests {
         d.record = d.original().record()?;
         d.fact(serde_json::to_vec(&d).map_err(io)?)?;
         Ok(Arc::new(d))
+    }
+
+    /// The caller of a Session without invitees prepares at revision 0.
+    #[test]
+    fn an_accepted_preparation_keeps_the_first_session_revision() -> Result<()> {
+        let seal = |accepted, revision| -> Result<()> {
+            let mut d = Arc::into_inner(source("one", "solo", 1, accepted)?).unwrap();
+            d.session_revision = revision;
+            let env = Envelope {
+                decision: d,
+                tag: [0; 32],
+            };
+            let fact = env.decision.fact(serde_json::to_vec(&env).map_err(io)?)?;
+            // A restart reads the same fact back.
+            let restored = decode(&Entry { seq: 1, fact })?;
+            assert_eq!(restored.decision.session_revision, revision);
+            Ok(())
+        };
+        seal(true, 0)?;
+        seal(true, 1)?;
+        seal(false, 0)?;
+        assert_eq!(seal(false, 1).unwrap_err().code, "storage-unavailable");
+        Ok(())
     }
 
     #[test]

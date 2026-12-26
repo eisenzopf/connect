@@ -18,11 +18,12 @@ impl Index {
         actor: &Actor,
         offer: &crate::RuntimeOffer,
         subjects: &[String],
+        status: bool,
     ) -> Result<Generation> {
         if actor.identity_id != offer.owner {
             return Err(Error::forbidden());
         }
-        self.connection(
+        self.connection_access(
             actor,
             ConnectionScope {
                 tenant: &offer.tenant,
@@ -49,6 +50,8 @@ impl Index {
                     None
                 },
             },
+            false,
+            status,
         )
     }
 
@@ -65,6 +68,16 @@ impl Index {
         actor: &Actor,
         scope: ConnectionScope<'_>,
         ending: bool,
+    ) -> Result<Generation> {
+        self.connection_access(actor, scope, ending, false)
+    }
+
+    fn connection_access(
+        &self,
+        actor: &Actor,
+        scope: ConnectionScope<'_>,
+        ending: bool,
+        status: bool,
     ) -> Result<Generation> {
         let permits = |session: &Session| {
             session.view.is_open()
@@ -110,11 +123,14 @@ impl Index {
                 grant
                     .current()
                     .then(|| grant.clone())
-                    .ok_or_else(Error::forbidden)
+                    .ok_or_else(|| session.retired())
             })?
             .ok_or_else(Error::forbidden)
         } else if scope.epochs.is_some() {
             self.control_access(scope.session, permits)
+        } else if status {
+            self.status_read(scope.session, permits)?
+                .ok_or_else(Error::forbidden)
         } else {
             self.resolve(scope.session, permits)?
                 .ok_or_else(Error::forbidden)
@@ -124,12 +140,16 @@ impl Index {
 
 use connect_protocol::{connection_control::OfferIntent, membership::MemberView};
 
+use crate::connection_control::private_consultation::session::Audience;
+
 pub(crate) struct NativeMember {
     pub session: crate::PeerSessionProjection,
     pub presence_role: String,
     pub accepted: Arc<serde_json::Value>,
     pub subjects: Vec<String>,
     pub memberships: Arc<[(String, u64)]>,
+    /// For a private leg, whom an ordinary offer would have addressed now.
+    pub once_public: Arc<[(String, u64)]>,
     pub generation: Generation,
     pub presence: Arc<Presence>,
     pub reconnect_deadline: Option<i64>,
@@ -143,6 +163,28 @@ pub(crate) struct SignedOfferScope {
 }
 
 impl Index {
+    pub(crate) fn require_offer_topology(
+        &self,
+        session: &str,
+        tenant: &str,
+        conversation: &str,
+        revision: u64,
+    ) -> Result<()> {
+        self.inspect(session, |s| {
+            let view = &s.view.session;
+            if s.tenant != tenant
+                || !s.view.is_open()
+                || view.conversation_id != conversation
+                || view.topology_revision != revision
+                || !matches!(view.state.as_str(), "accepted" | "ready" | "active")
+            {
+                return Err(Error::forbidden());
+            }
+            Ok(())
+        })?
+        .ok_or_else(Error::forbidden)
+    }
+
     /// Determine the exact signed scope without a preparation or a ledger
     /// read. A history share never expands an offer's original audience.
     pub(crate) fn signed_offer_scope(
@@ -150,6 +192,7 @@ impl Index {
         actor: &Actor,
         tenant: &str,
         intent: &OfferIntent,
+        audience: &Audience,
     ) -> Result<SignedOfferScope> {
         use crate::{AuthorityMode::Read, AuthorityScope};
         actor.require("connection.offer")?;
@@ -169,7 +212,12 @@ impl Index {
                 AuthorityScope::conversation(&intent.conversation_id, Read)?,
                 AuthorityScope::connection(&intent.connection_id, Read)?,
             ];
+            let mut count = 0;
             for (id, m) in session.original.iter().filter(|(_, member)| member.active) {
+                if !audience.includes(actor, &m.identity, id, m.epoch) {
+                    continue;
+                }
+                count += 1;
                 if !actor.permits_recipient(&m.identity) {
                     return Err(Error::forbidden());
                 }
@@ -185,6 +233,7 @@ impl Index {
                 }
                 scopes.push(AuthorityScope::identity(&m.identity, Read)?);
             }
+            audience.require_complete(count)?;
             Ok(SignedOfferScope {
                 generation: session.generation.clone(),
                 participant: participant.ok_or_else(Error::forbidden)?,
@@ -203,6 +252,18 @@ impl Index {
         intent: &OfferIntent,
         participant: &str,
         epoch: u64,
+    ) -> Result<NativeMember> {
+        self.prepare_scoped_offer(actor, tenant, intent, participant, epoch, &Audience::Public)
+    }
+
+    pub(crate) fn prepare_scoped_offer(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        intent: &OfferIntent,
+        participant: &str,
+        epoch: u64,
+        audience: &Audience,
     ) -> Result<NativeMember> {
         actor.require("connection.offer")?;
         self.inspect(&intent.session_id, |session| {
@@ -240,9 +301,10 @@ impl Index {
             let mut current: Vec<_> = session
                 .original
                 .iter()
-                .filter(|(_, m)| m.active)
+                .filter(|(id, m)| m.active && audience.includes(actor, &m.identity, id, m.epoch))
                 .map(|(id, m)| (m.identity.as_str(), id, m.epoch))
                 .collect();
+            audience.require_complete(current.len())?;
             current.sort_unstable();
             if current.is_empty() || current.len() > 256 {
                 return Err(Error::new(
@@ -261,6 +323,15 @@ impl Index {
                 .into_iter()
                 .map(|(identity, id, epoch)| (identity.to_owned(), (id.clone(), epoch)))
                 .unzip();
+            let once_public = match audience {
+                Audience::Private(..) => session
+                    .original
+                    .iter()
+                    .filter(|(_, m)| m.active && actor.permits_recipient(&m.identity))
+                    .map(|(id, m)| (id.clone(), m.epoch))
+                    .collect(),
+                _ => Arc::default(),
+            };
             let actor = MemberView {
                 participant_id: participant.into(),
                 conversation_id: intent.conversation_id.clone(),
@@ -285,6 +356,7 @@ impl Index {
                 accepted,
                 subjects,
                 memberships: memberships.into(),
+                once_public,
                 generation: session.generation.clone(),
                 reconnect_deadline: session.reconnect_deadline,
             })

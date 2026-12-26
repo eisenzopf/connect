@@ -1,0 +1,388 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+@@ -453,6 +453,14 @@
+         drop(self.writer.take());
+     }
+ }
++/// Nothing of this route submission reached IO, so it cannot retire a healthy
++/// peer. Its submitter learns that nothing was sent. The same change may have
++/// retired the peer. Only the drive can judge that, so it runs before another
++/// frame is taken.
++async fn refuse_unsent(done: oneshot::Sender<Result<Identifier, DispatchError>>) {
++    let _ = done.send(Err(DispatchError::Authority));
++    tokio::task::yield_now().await;
++}
+ #[cfg(test)]
+ async fn writes<W: Sink<Bytes, Error = DispatchError> + Send + Unpin>(
+     writer: W,
+@@ -555,12 +563,17 @@
+                 .as_ref()
+                 .is_some_and(|lease| !lease.current())
+         {
++            if let Some(done) = job.completion.take() {
++                refuse_unsent(done).await;
++                continue;
++            }
+             return Err(DispatchError::Authority);
+         }
+         let mut io = IoCustody {
+             writer: writer.take(),
+             _guard: job.output._lease.as_ref().map(AuthorityLease::retained),
+         };
++        let touched = AtomicBool::new(false);
+         let result=async{
+    for envelope in job.output.envelopes(){
+     let bytes=Bytes::from(serde_json::to_vec(envelope).map_err(|_|DispatchError::Closed)?);
+@@ -568,12 +581,21 @@
+     let sending=io.writer.as_mut().ok_or(DispatchError::Closed)?.send(bytes);tokio::pin!(sending);
+     let delivery=std::future::poll_fn(|cx| {
+         if !job.bye && job.output._lease.as_ref().is_some_and(|lease| !lease.current()) { return std::task::Poll::Ready(Err(DispatchError::Authority)); }
++        touched.store(true, Ordering::Release);
+         std::future::Future::poll(sending.as_mut(),cx)
+     });
+     tokio::select!{biased;_=async{match &job.authority{Some(token)=>token.cancelled().await,None=>std::future::pending().await}},if !job.bye=>return Err(DispatchError::Authority),_=job.lifetime.cancelled(),if !job.bye=>return Err(DispatchError::Closed),_=stop.cancelled(),if !job.bye=>return Err(DispatchError::Closed),_=async{match &job.cancel{Some(c)=>c.cancelled().await,None=>std::future::pending().await}},if !job.bye=>return Err(DispatchError::Closed),_=tokio::time::sleep_until(job.deadline)=>return Err(DispatchError::Closed),r=delivery=>r?}
+    }
+    Ok(())
+   }.await;
++        if result == Err(DispatchError::Authority) && !touched.load(Ordering::Acquire) {
++            if let Some(done) = job.completion.take() {
++                writer = io.writer.take();
++                drop(io);
++                refuse_unsent(done).await;
++                continue;
++            }
++        }
+         if result.is_ok() {
+             writer = io.writer.take();
+         } else {
+@@ -1892,6 +1914,149 @@
+         }
+     }
+     #[tokio::test]
++    async fn a_withdrawn_route_submission_is_refused_unsent_and_keeps_the_peer_writing() {
++        let physical = CancellationToken::new();
++        let deadline = Instant::now() + Duration::from_secs(1);
++        let submission = |live: Arc<AtomicBool>| {
++            let lease = AuthorityLease::checking((), deadline, move || live.load(Ordering::Acquire));
++            let mut queued = job(
++                output(vec![event_frame()], Some(lease)),
++                deadline,
++                &physical,
++                None,
++                None,
++            );
++            let started = Arc::new(AtomicBool::new(false));
++            let (done, outcome) = oneshot::channel();
++            queued.started = Some(started.clone());
++            queued.completion = Some(done);
++            (queued, started, outcome)
++        };
++        let live = Arc::new(AtomicBool::new(true));
++        let (withdrawn, unsent, refused) = submission(live.clone());
++        let (next, _, written) = submission(Arc::new(AtomicBool::new(true)));
++        let sink = CountingSink::default();
++        let count = sink.0.clone();
++        let (send, receive) = mpsc::channel(2);
++        send.send(withdrawn).await.unwrap();
++        send.send(next).await.unwrap();
++        drop(send);
++        live.store(false, Ordering::Release);
++        assert_eq!(writes(sink, receive, CancellationToken::new()).await, Ok(()));
++        assert_eq!(refused.await.unwrap(), Err(DispatchError::Authority));
++        assert!(!unsent.load(Ordering::Acquire));
++        assert_eq!(written.await.unwrap().unwrap().as_str(), "event_probe");
++        assert_eq!(count.load(Ordering::Acquire), 1);
++        assert!(!physical.is_cancelled());
++    }
++    #[tokio::test]
++    async fn a_route_submission_withdrawn_after_dequeue_is_refused_before_io_and_keeps_the_writer() {
++        let physical = CancellationToken::new();
++        let deadline = Instant::now() + Duration::from_secs(1);
++        let sink = CountingSink::default();
++        let count = sink.0.clone();
++        let (send, receive) = mpsc::channel(2);
++        let mut outcomes = Vec::new();
++        // The first lease is current when the writer takes the item and stale
++        // at its next check, before the first IO poll.
++        for allowed in [1, usize::MAX] {
++            let checks = AtomicUsize::new(0);
++            let lease = AuthorityLease::checking((), deadline, move || {
++                checks.fetch_add(1, Ordering::AcqRel) < allowed
++            });
++            let mut queued = job(
++                output(vec![event_frame()], Some(lease)),
++                deadline,
++                &physical,
++                None,
++                None,
++            );
++            let (done, outcome) = oneshot::channel();
++            queued.completion = Some(done);
++            send.send(queued).await.unwrap();
++            outcomes.push(outcome);
++        }
++        drop(send);
++        assert_eq!(writes(sink, receive, CancellationToken::new()).await, Ok(()));
++        assert_eq!(outcomes.remove(0).await.unwrap(), Err(DispatchError::Authority));
++        assert_eq!(outcomes.remove(0).await.unwrap().unwrap().as_str(), "event_probe");
++        assert_eq!(count.load(Ordering::Acquire), 1);
++        assert!(!physical.is_cancelled());
++    }
++    /// Accepts a frame, then loses the authority while it is being flushed.
++    struct WithdrawingSink(Arc<AtomicBool>);
++    impl Sink<Bytes> for WithdrawingSink {
++        type Error = DispatchError;
++        fn poll_ready(
++            self: std::pin::Pin<&mut Self>,
++            _: &mut std::task::Context<'_>,
++        ) -> std::task::Poll<Result<(), Self::Error>> {
++            std::task::Poll::Ready(Ok(()))
++        }
++        fn start_send(self: std::pin::Pin<&mut Self>, _: Bytes) -> Result<(), Self::Error> {
++            Ok(())
++        }
++        fn poll_flush(
++            self: std::pin::Pin<&mut Self>,
++            cx: &mut std::task::Context<'_>,
++        ) -> std::task::Poll<Result<(), Self::Error>> {
++            self.0.store(false, Ordering::Release);
++            cx.waker().wake_by_ref();
++            std::task::Poll::Pending
++        }
++        fn poll_close(
++            self: std::pin::Pin<&mut Self>,
++            cx: &mut std::task::Context<'_>,
++        ) -> std::task::Poll<Result<(), Self::Error>> {
++            self.poll_flush(cx)
++        }
++    }
++    #[tokio::test]
++    async fn a_route_submission_withdrawn_during_io_stays_unknown_and_retires_the_writer() {
++        let deadline = Instant::now() + Duration::from_secs(1);
++        let live = Arc::new(AtomicBool::new(true));
++        let current = live.clone();
++        let lease = AuthorityLease::checking((), deadline, move || current.load(Ordering::Acquire));
++        let mut queued = job(
++            output(vec![event_frame()], Some(lease)),
++            deadline,
++            &CancellationToken::new(),
++            None,
++            None,
++        );
++        let (done, outcome) = oneshot::channel();
++        queued.completion = Some(done);
++        let (send, receive) = mpsc::channel(1);
++        send.send(queued).await.unwrap();
++        drop(send);
++        assert_eq!(
++            writes(WithdrawingSink(live), receive, CancellationToken::new()).await,
++            Err(DispatchError::Authority)
++        );
++        assert_eq!(outcome.await.unwrap(), Err(DispatchError::SubmissionUnknown));
++    }
++    #[tokio::test]
++    async fn a_stale_command_reply_still_retires_the_peer_unsent() {
++        let deadline = Instant::now() + Duration::from_secs(1);
++        let lease = AuthorityLease::checking((), deadline, || false);
++        let reply = job(
++            output(vec![event_frame()], Some(lease)),
++            deadline,
++            &CancellationToken::new(),
++            None,
++            None,
++        );
++        let sink = CountingSink::default();
++        let count = sink.0.clone();
++        let (send, receive) = mpsc::channel(1);
++        send.send(reply).await.unwrap();
++        assert_eq!(
++            writes(sink, receive, CancellationToken::new()).await,
++            Err(DispatchError::Authority)
++        );
++        assert_eq!(count.load(Ordering::Acquire), 0);
++    }
++    #[tokio::test]
+     async fn native_request_stale_dequeue_never_marks_submission_or_touches_writer() {
+         let domain = Arc::new(tokio::sync::RwLock::new(()));
+         let permit = AnswerPermit::request(
+diff --git a/crates/uctp/rvoip-uctp/tests/v2_reachability.rs b/crates/uctp/rvoip-uctp/tests/v2_reachability.rs
+--- a/crates/uctp/rvoip-uctp/tests/v2_reachability.rs
++++ b/crates/uctp/rvoip-uctp/tests/v2_reachability.rs
+@@ -169,6 +169,7 @@
+ }
+ #[derive(Default)]
+ struct Policy {
++    lifetime: CancellationToken,
+     require_stepup: AtomicBool,
+     deny_stepup: AtomicBool,
+     task_requirement: AtomicBool,
+@@ -211,7 +212,7 @@
+         _held: &AuthorityLease,
+     ) -> Result<AuthorityLifetime, DispatchError> {
+         Ok(AuthorityLifetime::new(
+-            CancellationToken::new(),
++            self.lifetime.clone(),
+             RetirementReason::AuthorityRetired,
+         ))
+     }
+@@ -503,6 +504,10 @@
+     entered: Notify,
+     release: Notify,
+     deliveries: AtomicUsize,
++    /// Which delivery is withdrawn while it is queued, counted from one.
++    withdrawn: AtomicUsize,
++    /// The withdrawal comes from the recipient's own credential.
++    revokes: AtomicBool,
+ }
+ impl RoutePolicy {
+     fn new(policy: Arc<Policy>) -> Arc<Self> {
+@@ -515,6 +520,8 @@
+             entered: Notify::new(),
+             release: Notify::new(),
+             deliveries: AtomicUsize::new(0),
++            withdrawn: AtomicUsize::new(0),
++            revokes: AtomicBool::new(false),
+         })
+     }
+     fn revoke(&self, token: &str, device: &str) {
+@@ -557,7 +564,7 @@
+         _origin: &rvoip_uctp::v2::reachability::RouteOrigin,
+         e: &Envelope,
+     ) -> Result<AuthorityLease, DispatchError> {
+-        self.deliveries.fetch_add(1, Ordering::SeqCst);
++        let turn = self.deliveries.fetch_add(1, Ordering::SeqCst) + 1;
+         self.entered.notify_one();
+         if self.hold.load(Ordering::SeqCst) {
+             self.release.notified().await;
+@@ -568,7 +575,20 @@
+         {
+             return Err(DispatchError::Authority);
+         }
+-        self.policy.guard(c, d, i, e).await
++        let lease = self.policy.guard(c, d, i, e).await?;
++        if turn != self.withdrawn.load(Ordering::SeqCst) {
++            return Ok(lease);
++        }
++        let revoked = self
++            .revokes
++            .load(Ordering::SeqCst)
++            .then(|| self.policy.lifetime.clone());
++        Ok(AuthorityLease::checking(lease, deadline(), move || {
++            if let Some(credential) = &revoked {
++                credential.cancel();
++            }
++            false
++        }))
+     }
+ }
+ fn owner() -> rvoip_auth_core::PrincipalOwnershipKey {
+@@ -962,6 +982,108 @@
+     assert!(lifetime.is_cancelled());
+     assert!(!parent.is_cancelled());
+     assert_eq!(registry.usage().0, 0);
++}
++/// One frame holds the writer while a withdrawn submission and two later ones
++/// wait behind it. Returns every frame written and each submission's result.
++async fn withdrawn_behind_a_busy_writer(
++    revokes: bool,
++) -> (Vec<Envelope>, Vec<Result<(), DispatchError>>, bool, Fixture) {
++    let mut f = Fixture::new();
++    // Room for every submission to wait behind the busy writer.
++    f.config = Arc::new(PeerConfig {
++        methods: f.config.methods.clone(),
++        verifier: f.config.verifier.clone(),
++        signer: f.config.signer.clone(),
++        authority: f.config.authority.clone(),
++        pending_capacity: 8,
++    });
++    let registry = ReachabilityRegistry::new(8).unwrap();
++    let policy = RoutePolicy::new(f.policy.clone());
++    policy.withdrawn.store(2, Ordering::SeqCst);
++    policy.revokes.store(revokes, Ordering::SeqCst);
++    let mut peer = routed_peer(&f, registry.clone(), policy.clone(), 5);
++    authenticate_device(&f, &mut peer, "device-alice", "old").await;
++    let handle = current(&registry).remove(0);
++    let lifetime = peer.cancellation();
++    let entered = Arc::new(Notify::new());
++    let gate = CancellationToken::new();
++    let (wire, mut written) = tokio::sync::mpsc::unbounded_channel();
++    let (busy, open) = (entered.clone(), gate.clone());
++    let writer = futures::sink::unfold((), move |(), bytes: Bytes| {
++        let (busy, open, wire) = (busy.clone(), open.clone(), wire.clone());
++        async move {
++            busy.notify_one();
++            open.cancelled().await;
++            wire.send(Envelope::parse(&bytes).unwrap()).unwrap();
++            Ok::<_, DispatchError>(())
++        }
++    });
++    let (end, ended) = tokio::sync::oneshot::channel::<()>();
++    let reader = futures::stream::pending().take_until(ended);
++    let server = tokio::spawn(async move {
++        peer.run_frames(Box::pin(reader), Box::pin(writer), &Handler::default())
++            .await
++    });
++    let mut submissions = Vec::new();
++    for turn in 1..=4 {
++        let handle = handle.clone();
++        submissions.push(tokio::spawn(async move {
++            handle.submit(event(), deadline()).await.map(drop)
++        }));
++        // The drive takes one submission at a time. Once it asks about the
++        // next one, the one before is already in the writer's queue.
++        while policy.deliveries.load(Ordering::SeqCst) < turn {
++            policy.entered.notified().await;
++        }
++    }
++    entered.notified().await;
++    gate.cancel();
++    let mut results = Vec::new();
++    for submission in submissions {
++        results.push(submission.await.unwrap());
++    }
++    let retired = lifetime.is_cancelled();
++    let _ = end.send(());
++    let _ = server.await.unwrap();
++    let mut frames = Vec::new();
++    while let Ok(frame) = written.try_recv() {
++        f.verify_server(&frame).await;
++        frames.push(frame);
++    }
++    (frames, results, retired, f)
++}
++#[tokio::test]
++async fn a_notice_withdrawn_in_the_queue_is_refused_and_the_healthy_peer_keeps_its_route() {
++    let (frames, results, retired, _f) = withdrawn_behind_a_busy_writer(false).await;
++    assert_eq!(
++        results,
++        [Ok(()), Err(DispatchError::Authority), Ok(()), Ok(())]
++    );
++    assert!(!retired, "a stale notice retired a healthy peer");
++    let kinds: Vec<_> = frames.iter().map(|frame| frame.kind()).collect();
++    assert_eq!(kinds, ["conversation.event"; 3]);
++}
++#[tokio::test]
++async fn a_revoked_peer_with_a_stale_queued_notice_gets_only_its_signed_terminal_frames() {
++    let (frames, results, _, _f) = withdrawn_behind_a_busy_writer(true).await;
++    assert_eq!(results[0], Ok(()));
++    // Both say that nothing was sent. Neither is an unknown outcome.
++    assert!(
++        results[1..].iter().all(|result| matches!(
++            result,
++            Err(DispatchError::Authority | DispatchError::Closed)
++        )),
++        "{results:?}"
++    );
++    let kinds: Vec<_> = frames.iter().map(|frame| frame.kind()).collect();
++    assert_eq!(
++        kinds,
++        ["conversation.event", "identity.assurance-changed", "auth.bye"]
++    );
++    assert_eq!(
++        frames[2].original()["payload"]["reason"],
++        "authority-retired"
++    );
+ }
+ #[tokio::test]
+ async fn queued_old_incarnation_cannot_borrow_refreshed_credential_and_new_route_is_usable() {

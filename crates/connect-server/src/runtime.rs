@@ -2,7 +2,7 @@ use crate::{config::ServerConfig, tls};
 use anyhow::{Context, Result};
 use connect_service::{Service, StoreSessionBindingResolver, StoreValidator};
 use connect_store::Store;
-use rvoip_core::{adapter::ConnectionAdapter, Orchestrator};
+use rvoip_core::adapter::ConnectionAdapter;
 use rvoip_quic::{UctpQuicAdapter, UctpQuicConfig};
 use rvoip_vapi::{VapiAdapter, VapiApiKey};
 use std::{sync::Arc, time::Duration};
@@ -30,7 +30,6 @@ pub struct RunningServer {
     providers: Option<crate::providers::Worker>,
     conversation_policy: Option<crate::conversation_policy::Worker>,
     voice: Option<crate::voice::Worker>,
-    orchestrator: Arc<Orchestrator>,
     media_lifecycle: Option<crate::media_lifecycle::MediaLifecycle>,
     sip_outbound: Option<crate::sip_outbound::Worker>,
     media_transports: crate::media_transports::MediaTransports,
@@ -47,6 +46,10 @@ impl RunningServer {
     #[cfg(unix)]
     pub(crate) fn telephone_worker(&self) -> Option<&crate::voice::Worker> {
         self.voice.as_ref()
+    }
+    #[cfg(unix)]
+    pub(crate) fn message_worker(&self) -> Option<&crate::providers::Worker> {
+        self.providers.as_ref()
     }
     pub(crate) fn media_registrar(&self) -> Result<crate::media_lifecycle::MediaRegistrar> {
         Ok(self
@@ -119,7 +122,6 @@ impl RunningServer {
             while store.recover_transition_work(1000)? > 0 {}
             store.integrity_check()?;
             store.reconcile_interrupted_video_connections()?;
-            Service::mount_connector_store(&store)?;
             Ok((installation, store))
         })
         .await??;
@@ -228,7 +230,20 @@ impl RunningServer {
                 .map_err(|e| anyhow::anyhow!("Endpoint profile: {}", e.code))?;
         }
         let readiness = Arc::new(connect_service::readiness::OperationalReadiness::default());
-        let orchestrator = Orchestrator::new(crate::media_profile::orchestrator_config());
+        // Offline initialization mounts only the writer. A live listener
+        // needs the routed Session command owner before admitting any task.
+        let startup = store.clone();
+        let health = readiness.clone();
+        let (mut service, orchestrator) = tokio::task::spawn_blocking(move || {
+            Service::connector_host(
+                startup,
+                discovery,
+                health,
+                crate::media_profile::orchestrator_config(),
+            )
+        })
+        .await??;
+        service.activate_session_journal().await?;
         let media_diagnostics = orchestrator.media_diagnostics();
         readiness.set_media_snapshot(Arc::new(move || {
             crate::media_diagnostics::snapshot(media_diagnostics.snapshot())
@@ -266,6 +281,9 @@ impl RunningServer {
                 webrtc: config.webrtc.as_ref().map(|value| value.route.clone()),
             },
         )?;
+        if config.sip.is_some() && !store.takes_incoming_calls() {
+            crate::restored_copy::refuse(&readiness, "sip-incoming");
+        }
         let media_transports = crate::media_transports::MediaTransports::start(
             &config,
             &orchestrator,
@@ -273,12 +291,11 @@ impl RunningServer {
             readiness.clone(),
         )
         .await?;
-        if let (Some(browser), Some(address)) =
-            (&mut discovery.browser, media_transports.webrtc_address)
-        {
-            browser.binding.signaling_url = format!("ws://{address}");
+        if let Some(address) = media_transports.webrtc_address {
+            Arc::get_mut(&mut service)
+                .context("Connector service shared before discovery was ready")?
+                .bind_browser_signaling_url(format!("ws://{address}"));
         }
-        let service = Service::with_readiness(store.clone(), discovery, readiness.clone());
         let mcp_capacity =
             connect_mcp::McpCapacity::with_connection_limit(service.store.limits().connections)?;
         let mcp = if let Some(mcp) = &config.mcp {
@@ -369,6 +386,7 @@ impl RunningServer {
         } else {
             None
         };
+        crate::restored_copy::report_unfinished(&store);
         let providers = if providers {
             Some(crate::providers::Worker::start(service.clone()).await?)
         } else {
@@ -462,7 +480,6 @@ impl RunningServer {
             providers,
             conversation_policy,
             voice,
-            orchestrator,
             media_lifecycle: Some(media_lifecycle),
             sip_outbound,
             media_transports,
@@ -540,13 +557,11 @@ impl RunningServer {
         }
         stage("media-transports");
         self.media_transports.shutdown(&mut failures).await;
-        stage("prepared-core");
-        self.orchestrator
-            .drain_prepared_outbound_connections()
-            .await;
-        stage("core-lifecycle");
-        if let Err(error) = self.orchestrator.drain_connection_lifecycle_tasks().await {
-            failures.push(format!("Core lifecycle retirement: {error}"));
+        // Session shutdown owns the shared Core. Drain prepared outbound
+        // connections and lifecycle workers once, under its absolute deadline.
+        stage("session-journal");
+        if let Err(error) = self.service.drain_canonical_runtime().await {
+            failures.push(format!("Session journal drain failed ({})", error.code));
         }
         stage("websocket");
         if let Some(websocket) = self.websocket.take() {

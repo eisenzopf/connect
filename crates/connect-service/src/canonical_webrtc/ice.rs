@@ -243,6 +243,17 @@ impl Restart {
             .ok_or_else(Error::forbidden)?
             .current_with_held(&invocation)
             .map_err(media_error)?;
+        // Baseline persistence can outlive the original allocation. Never
+        // dispatch a selected repair to a successor under the old lease.
+        if !self
+            .adapter
+            .is_peer_webrtc_preparation_current(&self.id, &self.peer)
+            || self.stop.is_cancelled()
+            || self.physical.is_cancelled()
+            || Instant::now() >= self.deadline
+        {
+            return Err(Error::forbidden());
+        }
         self.rtc = Some(rtc.clone());
         // Set before the first possible physical effect, including an engine
         // error or cancelled observer. Those outcomes cannot become no-effect.
@@ -332,6 +343,14 @@ impl Restart {
             return Err(Error::forbidden());
         }
         if ready {
+            // Only the current physical witness can enter native.repaired.
+            // Answer delivery and a transport progress notice cannot do so.
+            if self.stop.is_cancelled()
+                || self.physical.is_cancelled()
+                || Instant::now() >= self.deadline
+            {
+                return Err(Error::forbidden());
+            }
             let generation = intent.expected_generation() + 1;
             self.receipt = Some(
                 self.lease
@@ -403,7 +422,7 @@ fn reply(record: connect_protocol::transitions::OperationRecord) -> Reply {
     }
 }
 impl Runtime {
-    pub(super) async fn ice_stream(
+    pub(crate) async fn ice_stream(
         self: &Arc<Self>,
         a: Arc<AuthorizedEnvelope>,
         physical: Arc<Physical>,
@@ -419,9 +438,9 @@ impl Runtime {
             {
                 return Err(Error::new("busy", "RTC control workers are at capacity"));
             }
-            work.spawn(async move {
+            work.spawn(self.drive_admitted(async move {
                 Box::pin(runtime.ice_worker(a, physical, credential, tx)).await;
-            });
+            }));
         }
         rx.await.map_err(|_| Error::storage())?
     }
@@ -568,8 +587,26 @@ impl Runtime {
             // Subscribe before checking readiness. Progress coalesces and
             // cannot be lost between the core observation and changed().
             let mut progress = attempt.rtc.as_ref().map(|rtc| rtc.ice_progress());
-            while let Some(rx) = progress.as_mut() {
-                match attempt.observe().await {
+            // Withdrawn authority commits no ICE progress. Observe again after
+            // a committed change so that the original is retired promptly.
+            // Without it a withdrawal could go unseen, so fail closed: skip
+            // the observation and retire the original, but say why.
+            let mut commits = match store.movement_cursor() {
+                Ok(commits) => Some(commits),
+                Err(error) => {
+                    tracing::warn!(target: "connect_service::canonical_webrtc", code = %error.code,
+                        "ICE restart cannot observe Store commits; retiring the original peer");
+                    attempt.diagnostic("commit-cursor", Some(&error));
+                    None
+                }
+            };
+            while let (Some(rx), Some(commits)) = (progress.as_mut(), commits.as_mut()) {
+                commits.begin_scan();
+                // A busy Store refuses this one observation. It says nothing
+                // about the original peer, so wait for the holder's release.
+                let scope = store.release_scope();
+                let mut released = None;
+                match scope.scoped(attempt.observe()).await {
                     Ok(true) => {
                         attempt.release_slot();
                         if let Some(receipt) = attempt.receipt.take() {
@@ -578,6 +615,7 @@ impl Runtime {
                         return;
                     }
                     Ok(false) => (),
+                    Err(e) if e.code == "authority-busy" => released = Some(scope.busy()),
                     Err(e) => {
                         attempt.diagnostic("observe", Some(&e));
                         break;
@@ -587,6 +625,8 @@ impl Runtime {
                     _ = self.stop.cancelled() => break,
                     _ = physical.lifetime.cancelled() => break,
                     _ = tokio::time::sleep_until(attempt.deadline()) => break,
+                    _ = async { released.as_mut().expect("busy observation").await }, if released.is_some() => (),
+                    _ = commits.changed() => (),
                     changed=rx.changed()=>if changed.is_err(){break;},
                 }
             }

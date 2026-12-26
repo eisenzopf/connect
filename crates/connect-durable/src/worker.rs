@@ -124,7 +124,14 @@ struct Published {
     backfilled: AtomicBool,
     wal_restarts: AtomicI64,
     period_close_failures: AtomicI64,
+    /// Test fault: the next group whose Session batch matches fails its
+    /// COMMIT once, with the rollback proven. Absent from production builds.
+    #[cfg(feature = "fault-injection")]
+    commit_fault: std::sync::Mutex<Option<CommitFault>>,
 }
+
+#[cfg(feature = "fault-injection")]
+pub(crate) type CommitFault = Box<dyn Fn(&[crate::session_journal::Fact]) -> bool + Send>;
 
 // The closure owns admission leases. It is called once, and stays alive
 // in the ready group until the commit or rollback callback returns.
@@ -153,10 +160,15 @@ pub struct Tx<'c> {
     pub(crate) pending_control_publications: usize,
     /// One bounded batch per job, including all of its deliveries.
     pub(crate) session_appended: bool,
+    pub(crate) session_run: Option<(i64, i64)>,
     session_guard: Option<SessionGuard>,
     pub(crate) appended: Vec<i64>,
     pub(crate) bytes: usize,
     poisoned: Option<Error>,
+    #[cfg(feature = "fault-injection")]
+    pub(crate) commit_fault: &'c std::sync::Mutex<Option<CommitFault>>,
+    #[cfg(feature = "fault-injection")]
+    pub(crate) fault_hit: bool,
 }
 
 impl Tx<'_> {
@@ -216,6 +228,7 @@ impl Tx<'_> {
     /// restart recovery judges and then closes in the same transaction.
     pub fn reads(&self) -> Reads<'_> {
         Reads {
+            keys: Some(self.keys),
             sql: self.sql,
             addresses: Some(&self.live.originals.addresses),
             originals: None,
@@ -250,6 +263,23 @@ impl Tx<'_> {
         });
     }
 
+    /// Mark this job's group for the armed one-shot commit fault.
+    #[cfg(feature = "fault-injection")]
+    pub(crate) fn arm_commit_fault(
+        &mut self,
+        facts: &[crate::session_journal::Fact],
+    ) -> Result<()> {
+        if self.fault_hit {
+            return Ok(());
+        }
+        let mut armed = self.commit_fault.lock().map_err(|_| Error::Storage)?;
+        if armed.as_ref().is_some_and(|hit| hit(facts)) {
+            *armed = None;
+            self.fault_hit = true;
+        }
+        Ok(())
+    }
+
     /// Test fault: abort the whole transaction from inside a job, as an I/O
     /// error would. Every job of the group fails and every counter the group
     /// moved is restored.
@@ -279,6 +309,7 @@ impl Tx<'_> {
 
 /// Reads on the worker connection, ordered after every earlier write.
 pub struct Reads<'c> {
+    pub(crate) keys: Option<&'c Keys>,
     pub(crate) addresses: Option<&'c crate::provisioning::Addresses>,
     pub(crate) moves: Option<&'c crate::movement_ledger::Ledger>,
     // Only an ordered, committed read may rule out an absent operation.
@@ -297,9 +328,9 @@ struct Ran {
     reply: Reply,
 }
 
-/// Runs the job's closure; given no transaction (it could not start), it
-/// answers the caller with [`Error::Storage`] without running the closure.
-type WriteRun = Box<dyn for<'t, 'c> FnOnce(Option<&'t mut Tx<'c>>) -> Option<Ran> + Send>;
+/// Runs the job's closure; given the reason that no transaction could start,
+/// it answers the caller with that error without running the closure.
+type WriteRun = Box<dyn for<'t, 'c> FnOnce(Result<&'t mut Tx<'c>>) -> Option<Ran> + Send>;
 
 /// A failed external COMMIT must release parked waiters even when no
 /// further work arrives. A full queue already gives the worker a turn.
@@ -375,11 +406,81 @@ impl<R> Pending<R> {
 }
 
 impl Durable {
+    /// Test fault: the next write group containing a Session batch that
+    /// `hit` selects is rolled back instead of committed, exactly once. Its
+    /// guarded jobs observe a proven rollback (`Busy`), as after a lost
+    /// group. Later groups commit normally.
+    #[cfg(feature = "fault-injection")]
+    pub fn fault_fail_next_commit(
+        &self,
+        hit: impl Fn(&[crate::session_journal::Fact]) -> bool + Send + 'static,
+    ) {
+        *self
+            .published
+            .commit_fault
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hit));
+    }
+
+    /// Resolve the original, validated device acceptance. The Store must
+    /// still check the caller, appearance and recipient ceiling at disclosure.
+    pub fn device_acceptance(
+        &self,
+        owner: crate::PrincipalKey,
+        conversation: i64,
+        id: &str,
+        original: Option<i64>,
+    ) -> Result<Option<Arc<crate::device_ledger::Projection>>> {
+        self.published.sequence.ensure_current()?;
+        self.published
+            .devices
+            .accepted(owner, conversation, id, original)
+    }
+
+    /// Read a bounded page of committed Session lifetimes for one original
+    /// appearance. Store owns the recovery cut and current authorization.
+    pub fn retired_device_offers(
+        &self,
+        recipient: &crate::device_ledger::Recipient,
+        room: i64,
+        conversation: &str,
+        previous: i64,
+        through: i64,
+    ) -> Result<crate::device_ledger::RetiredPage> {
+        self.published.sequence.ensure_current()?;
+        self.published
+            .devices
+            .retired(recipient, room, conversation, previous, through)
+    }
+
     /// Exposes no owner or operation data. This is only a veto for a
     /// preparation that might reuse an active or retired device name.
     pub fn device_name_taken(&self, id: &str) -> Result<bool> {
         self.published.sequence.ensure_current()?;
         self.published.devices.contains(id)
+    }
+
+    /// A successful Ready followed by its exact committed physical release.
+    /// This never treats an absent name or a restart projection as a release.
+    pub fn device_offer_released(&self, id: &str, op: crate::OpKey) -> Result<bool> {
+        self.published.sequence.ensure_current()?;
+        self.published.devices.released(id, op)
+    }
+
+    /// Inspect the last committed Session operation without queuing a
+    /// database job. Scope and authorization still belong to the caller.
+    pub fn committed_session_operation(
+        &self,
+        owner: PrincipalKey,
+        id: &[u8],
+    ) -> Result<crate::movement_ledger::SessionLookup> {
+        if self.sender()?.is_closed() {
+            return Err(Error::Closed);
+        }
+        crate::check::key_bytes(id, "operation_id")?;
+        self.published
+            .sequence
+            .operation(crate::originals::Name::new(owner.tenant, owner.key, id))
     }
 
     /// A committed expiry only identifies the original audience. It does
@@ -445,6 +546,62 @@ impl Durable {
         external_effects::idempotency_key(&self.installation, effect)
     }
 
+    /// Stop standalone setup before Store snapshots the address frontier.
+    /// This ordered barrier runs after earlier writes have committed or rolled
+    /// back. Later jobs must use the signed Store identity decision. There is
+    /// no second tenant or principal allocator while this writer is installed.
+    pub fn seal_identity_setup(&self) -> Result<()> {
+        if self.journal_database.is_none()
+            || self
+                .thread
+                .as_ref()
+                .is_none_or(|t| t.thread().id() == std::thread::current().id())
+        {
+            return Err(Error::Invalid("expected a shared Store installation"));
+        }
+        let (reply, done) = std::sync::mpsc::sync_channel(1);
+        let job = Job::Other(Box::new(move |state| {
+            state.live.store_identities = true;
+            let _ = reply.send(());
+        }));
+        self.sender()?.try_send(job).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => Error::Busy,
+            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })?;
+        done.recv().map_err(|_| Error::Closed)
+    }
+
+    /// Finish Store imports and retire the shared operation-name table.
+    /// Runs once at installation on this writer's own file, before intake.
+    /// The caller must release its own Store transaction before entering.
+    pub fn mount_store_originals(&self, receipt_limit: u64) -> Result<()> {
+        if self.journal_database.is_none()
+            || self
+                .thread
+                .as_ref()
+                .is_none_or(|t| t.thread().id() == std::thread::current().id())
+        {
+            return Err(Error::Invalid("expected a shared Store installation"));
+        }
+        let (reply, done) = std::sync::mpsc::sync_channel(1);
+        let job = Job::Other(Box::new(move |state| {
+            let result = state.installation_lease().and_then(|_lease| {
+                state.published.sequence.mount_originals(
+                    &mut state.connection,
+                    &mut state.keys,
+                    &mut state.live.originals,
+                    receipt_limit,
+                )
+            });
+            let _ = reply.send(result);
+        }));
+        self.sender()?.try_send(job).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => Error::Busy,
+            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })?;
+        done.recv().map_err(|_| Error::Closed)?
+    }
+
     fn sender(&self) -> Result<&mpsc::Sender<Job>> {
         self.sender.as_ref().ok_or(Error::Closed)
     }
@@ -458,6 +615,31 @@ impl Durable {
         R: Send + 'static,
     {
         self.queue_write(body).await?.wait().await
+    }
+
+    /// Publish one precomputed local result while an installed resource is
+    /// pinned. The worker obtains the SQLite writer before entering the
+    /// synchronous callback. Declining the callback runs no application job.
+    /// No resource guard is carried through queue or database contention.
+    pub async fn write_published<R, F, P>(&self, pin: P, body: F) -> Result<Done<R>>
+    where
+        F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+        P: FnOnce(&mut dyn FnMut()) + Send + 'static,
+    {
+        let (run, done) = write_run(body);
+        let (released, receipt) = oneshot::channel();
+        self.sender()?
+            .send(Job::Other(Box::new(move |state| {
+                let result = state.publish_one(run, pin);
+                let _ = released.send(result);
+            })))
+            .await
+            .map_err(|_| Error::Closed)?;
+        // Joining the pin before disclosing success also preserves the
+        // distinction between a denied pin and an unknown writer outcome.
+        receipt.await.map_err(|_| Error::Storage)??;
+        Pending(done).wait().await
     }
 
     /// Queue one job in order, waiting only for queue space. Startup can
@@ -536,6 +718,7 @@ impl Durable {
                 .sequence
                 .adopt(&mut state.keys, &mut state.live.originals)?;
             let value = body(&Reads {
+                keys: Some(&state.keys),
                 sql: &state.connection,
                 addresses: Some(&state.live.originals.addresses),
                 moves: (!state.fenced && state.connection.is_autocommit())
@@ -674,10 +857,13 @@ where
     F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
     R: Send + 'static,
 {
-    Box::new(move |tx: Option<&mut Tx<'_>>| {
-        let Some(tx) = tx else {
-            deliver(Err(Error::Storage));
-            return None;
+    Box::new(move |tx: Result<&mut Tx<'_>>| {
+        let tx = match tx {
+            Ok(tx) => tx,
+            Err(error) => {
+                deliver(Err(error));
+                return None;
+            }
         };
         Some(match body(tx) {
             Ok(value) => Ran {

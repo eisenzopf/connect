@@ -420,9 +420,31 @@ impl OwnedNativeIo {
     pub(crate) fn terminal_error(&self) -> Option<ClientError> {
         self.status.terminal_error()
     }
+    /// A single non-waiting enqueue attempt; production media uses
+    /// `submission` so a full queue parks on the transport's capacity notice.
+    #[cfg(test)]
     pub(crate) fn send(&self, bytes: &[u8]) -> Result<()> {
         super::native::datagram(bytes)?;
         self.submit(bytes)
+    }
+    /// One original RTP/clock submission that may wait for local queue space.
+    /// The transport's capacity listener is armed when this is created, before
+    /// the first atomic non-evicting enqueue attempt. Dropping a pending
+    /// submission enqueues nothing. Each poll rechecks this physical owner.
+    pub(crate) fn submission(&self, bytes: &[u8]) -> Result<NativeSubmission<'_>> {
+        super::native::datagram(bytes)?;
+        self.current()?;
+        if self
+            .connection
+            .max_datagram_size()
+            .is_none_or(|n| bytes.len() > n)
+        {
+            return Err(ClientError::Protocol);
+        }
+        Ok(NativeSubmission {
+            io: self,
+            send: Box::pin(self.connection.send_datagram_wait(bytes.to_vec().into())),
+        })
     }
     pub(crate) fn send_feedback(&self, bytes: &[u8]) -> Result<()> {
         rvoip_uctp::substrate::observe_video_feedback_datagram(bytes)
@@ -440,18 +462,51 @@ impl OwnedNativeIo {
         }
         super::native_admission::try_submit(&self.connection, bytes)
     }
+    pub(crate) async fn settled(&self, error: ClientError) -> ClientError {
+        self.status.settled_error(&self.connection, error).await
+    }
     pub(crate) async fn receive(&self) -> Result<Vec<u8>> {
-        self.current()?;
-        let bytes = self.connection.read_datagram().await.map_err(|_| {
-            self.status
-                .terminal_error()
-                .unwrap_or(ClientError::Transport)
-        })?;
-        self.current()?;
+        // A close can outrun the signed notice that explains it.
+        if let Err(error) = self.current() {
+            return Err(self.settled(error).await);
+        }
+        let Ok(bytes) = self.connection.read_datagram().await else {
+            return Err(self.settled(ClientError::Transport).await);
+        };
+        if let Err(error) = self.current() {
+            return Err(self.settled(error).await);
+        }
         if bytes.len() > super::native::MAX_NATIVE_MEDIA_DATAGRAM + 16 {
             return Err(ClientError::Protocol);
         }
         Ok(bytes.to_vec())
+    }
+}
+/// A pending original datagram on the owned native reader's connection. It is
+/// woken by the transport when queued datagrams drain or the connection ends;
+/// no timer or retry interval exists here.
+pub(crate) struct NativeSubmission<'a> {
+    io: &'a OwnedNativeIo,
+    send: std::pin::Pin<Box<quinn::SendDatagram<'a>>>,
+}
+impl NativeSubmission<'_> {
+    /// Ready(Ok) means local enqueue only. Pending registers `cx` for the
+    /// transport's capacity notice and leaves nothing in the queue.
+    pub(crate) fn poll_submit(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<()>> {
+        if let Err(problem) = self.io.current() {
+            return std::task::Poll::Ready(Err(problem));
+        }
+        std::future::Future::poll(self.send.as_mut(), cx).map(|result| {
+            result.map_err(|_| {
+                self.io
+                    .status
+                    .terminal_error()
+                    .unwrap_or(ClientError::Transport)
+            })
+        })
     }
 }
 impl CanonicalClient {

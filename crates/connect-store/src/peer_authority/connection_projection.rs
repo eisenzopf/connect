@@ -103,8 +103,15 @@ impl OfferAudience {
 
 impl PreparedOffer {
     pub fn audience(&self) -> Result<Arc<OfferAudience>> {
-        if self.view.handoff_preparation
-            || self.view.private_consultation.is_some()
+        let private = self.view.private_consultation.as_deref();
+        let handoff = self.view.handoff_preparation;
+        if ((handoff || private.is_some())
+            && !matches!(self.preparation, PreparedSource::Session(_)))
+            || (handoff && (private.is_some() || self.recipients.len() != 1))
+            || (private.is_some() && self.recipients.len() != 2)
+            || self.intent.offer.get("handoff_preparation").is_some() != handoff
+            || self.intent.offer.get("private_consultation").is_some() != private.is_some()
+            || self.intent.offer["private_consultation"]["operation_record_id"].as_str() != private
             || self.intent.offer.get("replacement_preparation").is_some()
             || self.recipients.is_empty()
             || self.recipients.len() > 256
@@ -353,7 +360,7 @@ pub(crate) fn current_projection(
     )?;
         row.ok_or_else(Error::forbidden)?
     };
-    let appearance = crate::runtime_membership::adapters::require(
+    let (appearance, grant) = crate::runtime_membership::adapters::granted(
         c,
         &intent.session_id,
         &member.participant_id,
@@ -382,16 +389,13 @@ pub(crate) fn current_projection(
         serde_json::from_str(&row.endpoint_caps).map_err(|_| Error::storage())?;
     if private.is_some()
         || handoff_preparation
-        || crate::connection_control::private_consultation::private_partner(
-            c,
-            &intent.connection_id,
-        )?
-        .is_some()
+        || crate::connection_control::private_consultation::open_partner(c, &intent.connection_id)?
+            .is_some()
     {
         endpoint_capabilities.retain(|v| v == "audio");
     }
     Ok(PeerConnectionProjection {
-        session_lifetime: Default::default(),
+        session_lifetime: super::connection_media::SessionLifetime::role(grant),
         private_consultation: private.map(|p| p.record),
         handoff_preparation,
         publication_suspended,

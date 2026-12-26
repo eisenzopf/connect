@@ -9,7 +9,11 @@ fn rejection_error(status: u16, rejection: contract::Rejection) -> ClientError {
     if rejection.profile != contract::PROFILE || rejection.problem.code != status {
         return ClientError::Protocol;
     }
-    remote_error(u64::from(status))
+    remote_problem(
+        u64::from(status),
+        &rejection.problem.category,
+        &rejection.problem.reason,
+    )
 }
 
 pub struct CanonicalHttpClient {

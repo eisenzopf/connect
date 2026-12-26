@@ -179,7 +179,8 @@ fn captured_voice_recording_outage_preserves_same_result_through_revoke_and_dupl
         ("in-progress".into(), Some("captured-remote-call".into()))
     );
     let foreign =
-        Store::initialize(&f._dir.path().join("foreign.sqlite3"), Limits::default()).unwrap();
+        Store::initialize_owned_for_test(&f._dir.path().join("foreign.sqlite3"), Limits::default())
+            .unwrap();
     assert_eq!(
         foreign.record_voice_dispatch(&captured).unwrap_err().code,
         "forbidden"

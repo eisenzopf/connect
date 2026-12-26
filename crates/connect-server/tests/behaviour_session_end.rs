@@ -71,6 +71,8 @@ use journal::{only_end, position, resume, snapshot};
 mod public_contracts;
 #[path = "behaviour/session_end/restart.rs"]
 mod restart;
+#[path = "behaviour/session_end/withdrawn.rs"]
+mod withdrawn;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_current_participant_needs_the_exact_end_scope_and_topology_before_commit() {
@@ -162,7 +164,8 @@ async fn leaving_and_ending_a_sibling_preserves_the_live_call_until_its_own_end(
         .guest
         .session_command(end(&r.cid, OTHER, "departed-end", 2))
         .await;
-    assert!(matches!(denied, Err(ClientError::Application(e)) if e.code == "forbidden"));
+    let live_refusal = rights::refusal(denied);
+    assert_eq!(live_refusal.0, "forbidden");
     let mut owner = http(&r.f, &r.f.client.credential).await;
     let ended = owner
         .session_command(end(&r.cid, OTHER, "other-end", 2))
@@ -174,6 +177,11 @@ async fn leaving_and_ending_a_sibling_preserves_the_live_call_until_its_own_end(
     assert_eq!(control.session.id, OTHER);
     assert_eq!(control.session.state, "ended");
     assert_eq!(control.session.topology_revision, 3);
+    // Having left first, the guest cannot learn that this Session has ended.
+    for (sid, id) in [(OTHER, "departed-after"), ("never-opened", "unknown-end")] {
+        let denied = r.guest.session_command(end(&r.cid, sid, id, 3)).await;
+        assert_eq!(rights::refusal(denied), live_refusal, "{sid}");
+    }
     probes.check(&mut r, Audio::Live, None).await;
     let current = snapshot(&r.f, &r.guest_config.credential, &r.cid).await;
     let mut members = BTreeMap::new();
@@ -246,5 +254,9 @@ async fn leaving_and_ending_a_sibling_preserves_the_live_call_until_its_own_end(
     r.f.server.shutdown().await.unwrap();
 }
 
+#[path = "behaviour/session_end/interrupted.rs"]
+mod interrupted;
 #[path = "behaviour/session_end/owned.rs"]
 mod owned;
+#[path = "behaviour/session_end/rights.rs"]
+mod rights;

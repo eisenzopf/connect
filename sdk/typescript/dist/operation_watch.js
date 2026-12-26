@@ -2,10 +2,14 @@
 export function operationNotice(frame) {
     return frame.type === "operation.updated" &&
         frame.in_reply_to === undefined &&
-        frame.payload.journal_hint === undefined &&
-        frame.payload.record_id === undefined &&
         typeof frame.operation_id === "string" &&
-        frame.payload.operation_id === frame.operation_id
+        frame.payload.operation_id === frame.operation_id &&
+        typeof frame.payload.state === "string" &&
+        frame.payload.state.length > 0 &&
+        typeof frame.payload.revision === "number" &&
+        Number.isSafeInteger(frame.payload.revision) &&
+        frame.payload.revision >= 0 &&
+        Object.keys(frame.payload).length === 3
         ? frame.operation_id
         : undefined;
 }
@@ -35,7 +39,7 @@ export class OperationWatch {
         return moved;
     }
     async next(maximumMs) {
-        await this.waitForChange(maximumMs);
+        return this.waitForChange(maximumMs);
     }
     /** @internal A local decoder wake or cancellation is never a server hint. */
     async waitForChange(maximumMs, signal) {
@@ -68,11 +72,6 @@ export class OperationWatch {
         for (const wake of this.waits)
             wake("closed");
     }
-}
-/** The next replay time, unless it already passed: then only news helps. */
-export function until(next) {
-    const left = next - performance.now();
-    return left > 0 ? left : Infinity;
 }
 /** One client's watches, keyed by operation. */
 export class OperationWatches {

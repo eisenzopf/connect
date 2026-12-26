@@ -6,7 +6,7 @@ use std::time::Duration;
 
 #[test]
 fn a_pending_offer_supplies_only_its_own_ordinary_attempt_and_bound_target() {
-    let mut scope = Scope::collaboration(vec!["*".into()]);
+    let mut scope = listener();
     scope.operations.push("connection.replace".into());
     let scene = Scene::with_scope(scope);
     let store = &scene.f.store;

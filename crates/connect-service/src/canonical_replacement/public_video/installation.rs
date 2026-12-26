@@ -6,7 +6,7 @@ use rvoip_uctp::v2::auth_dispatch::{AuthorityLease, ReceiverVideoReleaseOrigin};
 
 pub(super) struct ReleaseOrigin {
     pub(super) track_digest: Option<String>,
-    pub(super) physical: std::sync::Weak<crate::canonical_runtime::Physical>,
+    pub(super) physical: crate::back_reference::BackRef<crate::canonical_runtime::Physical>,
     pub(super) dispatch: Arc<ReceiverVideoReleaseOrigin>,
     pub(super) reservation: crate::canonical_receiver_video_release::Reservation,
 }
@@ -118,7 +118,9 @@ impl Preparation {
                                 && current.is_published() && current.is_current())
                 })
         });
-        owner.dispatch.record_publication_effect(commit_effect)
+        owner
+            .dispatch
+            .record_publication_effect(commit_effect)
             .map_err(super::super::readiness::admission::authority_error)?;
         owner
             .reservation

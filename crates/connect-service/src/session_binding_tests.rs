@@ -5,7 +5,7 @@ use connect_protocol::{tasks::*, Limits, Operation, Outcome};
 use connect_store::Scope;
 use rvoip_auth_core::BearerValidator;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_resource_projection_checks_origin_binding_and_current_authority() {
     let dir = tempfile::tempdir().unwrap();
     let store =
@@ -17,6 +17,7 @@ async fn native_resource_projection_checks_origin_binding_and_current_authority(
     let peer_key = store
         .issue(&peer, Scope::communications(vec![owner]), now + 3600)
         .unwrap();
+    let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Conversation(conversation) = store
         .execute(
             &key.id,
@@ -252,7 +253,7 @@ async fn native_resource_projection_checks_origin_binding_and_current_authority(
         .unwrap());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_video_grant_admits_exact_profile_and_rejects_duplicate_unsupported_streams() {
     let dir = tempfile::tempdir().unwrap();
     let store =
@@ -264,6 +265,7 @@ async fn native_video_grant_admits_exact_profile_and_rejects_duplicate_unsupport
     let peer_key = store
         .issue(&peer, Scope::communications(vec![owner]), now + 3600)
         .unwrap();
+    let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Conversation(conversation) = store
         .execute(
             &key.id,

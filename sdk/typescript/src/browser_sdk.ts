@@ -168,7 +168,7 @@ import {
     type BrowserTransportClientOptions,
     type BrowserOperationReference,
 } from "./browser_transport_client.js";
-import { BrowserClient, type RequestOptions } from "./browser_client.js";
+import { BrowserAuthorityRetired, BrowserClient, type RequestOptions } from "./browser_client.js";
 import {
     CanonicalError,
     type CanonicalErrorKind,
@@ -184,6 +184,7 @@ import {
     type BrowserMediaCaptureOptions,
 } from "./browser_media_capture.js";
 import { BrowserMediaRenderer } from "./browser_media_renderer.js";
+import { problemKind, problemUncertain } from "./canonical_validation.js";
 import { ConnectError } from "./errors.js";
 import {
     canonicalJson,
@@ -219,13 +220,17 @@ export type {
 } from "./sdk_identity.js";
 
 export class BrowserSdkError extends CanonicalError {
+    /** The recorded end of this operation, with the server's reason. */
+    readonly observation?: BrowserOperationSnapshot;
     constructor(
         kind: CanonicalErrorKind,
         certainty: Certainty,
         operation?: BrowserOperationReference,
         problem?: CanonicalError["problem"],
+        observation?: BrowserOperationSnapshot,
     ) {
         super(kind, certainty, operation, problem);
+        this.observation = observation;
         this.name = "BrowserSdkError";
     }
 }
@@ -307,6 +312,8 @@ export interface BrowserOperationSnapshot {
     /** Original replacement reservation recorded; not allocation or media readiness. */
     readonly replacementPrepared?: boolean;
     readonly problem?: Json;
+    /** Present only for a telephone call that the server lost in a restart. */
+    readonly custody?: "held" | "released";
 }
 export interface BrowserCompletion<T> {
     readonly snapshot: BrowserOperationSnapshot;
@@ -1009,12 +1016,16 @@ function mutationRemainder(
         );
     }
 }
+// The notice arrived after this call's command may have been written.
+const retiredAfterSubmission = new WeakSet<BrowserSdkError>();
 function translated(
     error: unknown,
     certainty: Certainty,
     key?: BrowserOperationReference,
 ): BrowserSdkError {
     if (error instanceof BrowserSdkError) {
+        if (key && certainty === "uncertain" && retiredAfterSubmission.has(error))
+            return new BrowserSdkError("authentication", "uncertain", key);
         if (key && !error.operation)
             return new BrowserSdkError(
                 error.kind,
@@ -1024,6 +1035,13 @@ function translated(
             );
         return error;
     }
+    // A signed retirement refuses every read and every command not yet written.
+    if (error instanceof BrowserAuthorityRetired)
+        return new BrowserSdkError(
+            "authentication",
+            error.submitted && certainty === "uncertain" ? "uncertain" : "refused",
+            key,
+        );
     if (error instanceof ConnectError) {
         if (error.code === "media-denied")
             return new BrowserSdkError("application", certainty, key, {
@@ -1051,29 +1069,27 @@ function translated(
             "media-input-failed": "application",
             "resync-required": "resync-required",
         };
-        // A signed, scoped unsupported-feature response is an explicit refusal,
-        // including its 501 code. Other 5xx failures retain submission uncertainty.
-        const unsupportedRefusal =
-            error.code === "refused" &&
-            error.problem?.code === 501 &&
-            error.problem.category === "unsupported" &&
-            error.problem.reason === "unsupported_feature";
+        // A server problem maps by the shared table, as in every SDK: a read
+        // stays read-only, and a command the server answered is uncertain
+        // only when the problem says it may have happened.
+        if (error.code === "refused" && error.problem !== undefined)
+            return new BrowserSdkError(
+                problemKind(error.problem),
+                certainty === "read-only"
+                    ? certainty
+                    : problemUncertain(error.problem)
+                      ? "uncertain"
+                      : "refused",
+                key,
+                error.problem,
+            );
         const kind: CanonicalErrorKind =
             error.code === "refused"
-                ? error.problem?.code === 401 || error.problem?.code === 403
-                    ? "authentication"
-                    : unsupportedRefusal
-                      ? "unsupported"
-                      : "application"
+                ? "application"
                 : (kinds[error.code] ?? "transport-uncertain");
         return new BrowserSdkError(
             kind,
-            unsupportedRefusal ||
-                ["forbidden", "unauthorized"].includes(error.code) ||
-                (error.code === "refused" &&
-                    error.problem !== undefined &&
-                    error.problem.code >= 400 &&
-                    error.problem.code < 500)
+            ["forbidden", "unauthorized"].includes(error.code)
                 ? "refused"
                 : certainty,
             key,
@@ -1163,6 +1179,14 @@ class State {
         throw new BrowserSdkError("protocol", certainty, key);
     }
     observe(peer: BrowserClient, epoch: number) {
+        if (peer.retired(true)) {
+            const error = new BrowserSdkError("authentication", "refused");
+            retiredAfterSubmission.add(error);
+            throw error;
+        }
+        // Losing the transport is not a cancellation by the caller.
+        if (peer.lost)
+            throw new BrowserSdkError("transport-uncertain", "read-only");
         if (
             peer.closed ||
             this.owner.status.physicalEpoch !== epoch ||
@@ -1339,7 +1363,8 @@ class State {
                         "present",
                         "left",
                         "removed",
-                    ].includes(String(d.state))
+                    ].includes(String(d.state)) ||
+                    !["undefined", "boolean"].includes(typeof d.alone)
                 )
                     this.malformed();
                 const id = d.session_id + ":" + d.participant_id;
@@ -1533,6 +1558,9 @@ export class BrowserOperation<T> {
                 ...(value.problem === undefined
                     ? {}
                     : { problem: copy(value.problem) }),
+                ...(value.custody === undefined
+                    ? {}
+                    : { custody: value.custody as "held" | "released" }),
             });
         if (value.state === "preparing" && this.#receiveReservation !== undefined &&
             value.webrtc_video_receive_reservation === undefined)
@@ -1578,7 +1606,11 @@ export class BrowserOperation<T> {
                 if (
                     budget.signal?.aborted ||
                     !(error instanceof BrowserSdkError) ||
-                    !["cancelled", "transport-uncertain"].includes(error.kind) ||
+                    !(
+                        ["cancelled", "transport-uncertain"].includes(error.kind) ||
+                        // The old peer's notice, not a server refusal.
+                        (error.kind === "authentication" && !error.problem)
+                    ) ||
                     !moved.changed
                 )
                     throw error;
@@ -1609,11 +1641,7 @@ export class BrowserOperation<T> {
                     return Object.freeze({ snapshot: o.snapshot, value });
                 }
                 if (["failed", "cancelled"].includes(o.snapshot.state))
-                    throw new BrowserSdkError(
-                        "application",
-                        "recorded",
-                        this.reference,
-                    );
+                    throw ended(o.snapshot);
                 await budget.news(moved, this.reference);
             }
         } finally {
@@ -1632,11 +1660,7 @@ export class BrowserOperation<T> {
                 if (["ready", "committing", "completed"].includes(s.state))
                     return s;
                 if (["failed", "cancelled"].includes(s.state))
-                    throw new BrowserSdkError(
-                        "application",
-                        "recorded",
-                        this.reference,
-                    );
+                    throw ended(s);
                 await budget.news(moved, this.reference);
             }
         } finally {
@@ -1750,6 +1774,52 @@ export class BrowserOperation<T> {
             options,
         );
     }
+    /** End what the server still holds for a telephone call that it lost in a
+     * restart. The recorded outcome stays and nothing is sent to the phone. */
+    releaseLostCall(
+        input: {
+            /** The revision of the call that this decision was made for. */
+            readonly expectedRevision: number;
+            /** What the caller knows about the call, 1 to 512 bytes. */
+            readonly attestation: string;
+            /** The call was dialled without a ring limit. */
+            readonly withoutRingLimit?: boolean;
+        },
+        options: BrowserSdkMutationOptions,
+    ): Promise<BrowserOperation<BrowserDecisionReceipt>> {
+        if (this.reference.command === codecCommand)
+            throw new BrowserSdkError("unsupported", "not-submitted");
+        fields(
+            input,
+            ["expectedRevision", "attestation", "withoutRingLimit"],
+            invalid,
+        );
+        if (
+            !Number.isSafeInteger(input.expectedRevision) ||
+            input.expectedRevision < 0 ||
+            typeof input.attestation !== "string" ||
+            !input.attestation ||
+            new TextEncoder().encode(input.attestation).length > 512 ||
+            /[\x00-\x1f\x7f-\x9f]/u.test(input.attestation) ||
+            (input.withoutRingLimit !== undefined &&
+                typeof input.withoutRingLimit !== "boolean")
+        )
+            invalid();
+        return this.decide(
+            browserOperationKinds.operation_reconcile,
+            {
+                outcome: "unresolved",
+                release: {
+                    expected_revision: input.expectedRevision,
+                    attestation: input.attestation,
+                    ...(input.withoutRingLimit
+                        ? { without_ring_limit: true }
+                        : {}),
+                },
+            },
+            options,
+        );
+    }
     private decide(
         kind: BrowserOperationKind<BrowserDecisionReceipt>,
         reconciliation: JsonObject | undefined,
@@ -1817,6 +1887,17 @@ function featureSet(values: string[]): ReadonlySet<string> {
             ),
     });
     return result;
+}
+/** A recorded end is the caller's own cancellation, or a failure whose reason
+ * is in the observation. */
+function ended(snapshot: BrowserOperationSnapshot): BrowserSdkError {
+    return new BrowserSdkError(
+        snapshot.state === "cancelled" ? "cancelled" : "application",
+        "recorded",
+        snapshot.key,
+        undefined,
+        snapshot,
+    );
 }
 const submit = Symbol("submit");
 export class BrowserSdkClient {
@@ -1894,6 +1975,7 @@ export class BrowserSdkClient {
             const budget = new Budget(options),
                 s = current(this),
                 transport = s.owner.status;
+            if (s.owner.retired) void s.peer;
             if (transport.state !== "connected" || !transport.selectedTransport)
                 throw new BrowserSdkError("cancelled", "read-only");
             const expiresAt = s.peer.authenticationExpiresAt;
@@ -2362,7 +2444,10 @@ export class BrowserSdkClient {
                 );
                 if (
                     result.target !== captured.operation_id ||
-                    result.evidenceId !== captured.evidence_id
+                    // The server names the attestation that it stored.
+                    (captured.outcome === "unresolved"
+                        ? result.disposition !== "custody_released"
+                        : result.evidenceId !== captured.evidence_id)
                 )
                     bad();
             }

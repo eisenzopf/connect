@@ -13,6 +13,16 @@ pub(crate) mod journal;
 mod termination;
 mod worker;
 pub(crate) use commands::{members, original, owner, saved, stage};
+pub(crate) fn source_revision(c: &Connection, cid: &str, id: &str) -> Result<i64> {
+    let index = required(c)?;
+    let state = index.read()?;
+    Ok(state
+        .legs
+        .get(id)
+        .filter(|r| r.scope.cid == cid)
+        .ok_or_else(Error::forbidden)?
+        .revision)
+}
 pub use termination::SipConnectionEnd;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +64,10 @@ pub(crate) fn status(c: &Connection, conversation_id: &str, id: &str) -> Result<
     if row.leg.conversation_id != conversation_id {
         return Err(Error::forbidden());
     }
-    Ok(row.leg)
+    Ok(SipLeg {
+        custody: row.custody(),
+        ..row.leg
+    })
 }
 fn require_dial_authority(actor: &Actor, session: &Session) -> Result<()> {
     if actor.identity_id != session.initiator_id

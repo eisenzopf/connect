@@ -1,8 +1,8 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 88,
+  "revision": 90,
   "status": "cos-03-component-ready",
-  "updated_at": "2026-12-14",
+  "updated_at": "2026-12-21",
   "html": "connect-orchestration-state-machine-plan.html",
   "html_sha256": "e9df4a0446232e15a8cafd4c1d5f477f5c434818207a658dad12fcd17c2425e3",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
@@ -885,7 +885,7 @@
     },
     {
       "path": "connect-voip3-uctp-design.html",
-      "sha256": "907ce87ddc4bc8b310879b4a175fbeb2b18749795443102f2de58bd9e9d142b6"
+      "sha256": "d36c93f433a8e2867c32e855167fa273b649bff82e15499f01a9f14d80657ee8"
     },
     {
       "path": "diagrams/connect-message-file-lifecycle.svg",
@@ -957,7 +957,7 @@
     },
     {
       "path": "orchestration-readiness/writer-rules.json",
-      "sha256": "7c2f34d2de5756e167e5cc555d99cd1a8b8d440df403351e4ad95d3d3e8bbffd"
+      "sha256": "90ef41276843272a01421462870352e99bc33ef696c13ade557435b0f24b12d5"
     },
     {
       "path": "connect-session-runtime-proposal.md",
@@ -1101,19 +1101,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical.rs",
+            "symbol": "fn execute_command(",
+            "boundary": "statechart/compiler/server",
+            "entry_point": "Dispatch a canonical envelope to the command selected by its typed payload."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R001-P",
             "kind": "positive",
             "expectation": "Every semantic mutation resolves to one versioned transition owner through all aliases.",
-            "binding": null
+            "binding": {
+              "path": "scripts/check-orchestration-entries.py",
+              "selector": "def check_envelopes(",
+              "assertion_id": "owners and semantic == owners",
+              "command": "python3 scripts/check-orchestration-entries.py",
+              "coverage": "Compares discovered UCTP owners with transition families and reviewed envelopes."
+            }
           },
           {
             "id": "CO-R001-N",
             "kind": "counterexample",
             "expectation": "Inject a second decision owner or undeclared alias; wiring validation must reject it.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_entries.py",
+              "selector": "def test_an_existing_but_unrelated_family_cannot_own_send(",
+              "assertion_id": "wrong semantic owner for message.send",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_entries.py -k test_an_existing_but_unrelated_family_cannot_own_send",
+              "coverage": "Inject a second decision owner or undeclared alias; wiring validation must reject it."
+            }
           }
         ],
         "evidence": [],
@@ -1139,19 +1158,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-orchestration/src/compiler.rs",
+            "symbol": "fn production_model(",
+            "boundary": "statechart/compiler",
+            "entry_point": "Load the compiled YAML model used by ordinary requests."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R002-P",
             "kind": "positive",
             "expectation": "Compile all six domain charts with typed guard/effect/outcome bindings.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-orchestration/tests/compiler_validation.rs",
+              "selector": "fn output_is_deterministic_and_review_views_share_the_compiled_digest(",
+              "assertion_id": "stale review artifact {name}",
+              "command": "cargo test --locked --offline -p connect-orchestration --features docs-validation --test compiler_validation output_is_deterministic_and_review_views_share_the_compiled_digest -- --test-threads=1",
+              "coverage": "Compiles and compares the chart registry and every generated transition."
+            }
           },
           {
             "id": "CO-R002-N",
             "kind": "counterexample",
             "expectation": "Unknown predicate, ambiguous guard, missing outcome or unreachable required state fails validation.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-orchestration/tests/compiler_validation.rs",
+              "selector": "fn overlapping_source_states_remain_ambiguous_with_different_guards(",
+              "assertion_id": "ambiguous state match",
+              "command": "cargo test --locked --offline -p connect-orchestration --features docs-validation --test compiler_validation overlapping_source_states_remain_ambiguous_with_different_guards -- --test-threads=1",
+              "coverage": "Unknown predicate, ambiguous guard, missing outcome or unreachable required state fails validation."
+            }
           }
         ],
         "evidence": [],
@@ -1178,19 +1216,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical_sessions.rs",
+            "symbol": "fn runtime_session_command(",
+            "boundary": "SDK/server/adapter",
+            "entry_point": "Apply SDK Session intent through the server's runtime command handler."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R003-P",
             "kind": "positive",
             "expectation": "SDK intent enters server-hosted shared orchestration; adapters report physical facts.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/gate6_canonical_runtime.rs",
+              "selector": "fn canonical_http_sdk_uses_shared_commands_receipts_membership_and_cursor_facts(",
+              "assertion_id": "assert_eq!(sent.receipt, replay.receipt)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime canonical_http_sdk_uses_shared_commands_receipts_membership_and_cursor_facts -- --test-threads=1",
+              "coverage": "HTTP and Native SDK replay enter one shared Message command."
+            }
           },
           {
             "id": "CO-R003-N",
             "kind": "counterexample",
             "expectation": "SDK completion/status or a generic Core handler cannot invent authority or execute a second command.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/orchestration_owner/tests.rs",
+              "selector": "fn held_publication_cannot_block_a_second_handoff_in_same_conversation(",
+              "assertion_id": "caller-supplied appliedWitness must never publish before A's worker returns",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib held_publication_cannot_block_a_second_handoff_in_same_conversation -- --test-threads=1",
+              "coverage": "A caller cannot claim an adapter result in place of the original physical effect."
+            }
           }
         ],
         "evidence": [],
@@ -1216,19 +1273,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/orchestration_owner/effects.rs",
+            "symbol": "fn try_reserve(",
+            "boundary": "executor",
+            "entry_point": "Reserve a bounded executor slot before issuing an original effect."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R004-P",
             "kind": "positive",
             "expectation": "Effects execute outside reducer turns with declared prerequisites, deadlines and capacity.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/orchestration_owner/effects.rs",
+              "selector": "fn stalled_tenant_bulk_queues_cleanup_while_fencing_and_other_tenants_run(",
+              "assertion_id": "other_upload.completion().await.outcome.kind()",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib stalled_tenant_bulk_queues_cleanup_while_fencing_and_other_tenants_run -- --test-threads=1",
+              "coverage": "Other tenant work and a fence complete before the held bulk effect is released."
+            }
           },
           {
             "id": "CO-R004-N",
             "kind": "counterexample",
             "expectation": "Hold an effect and fill its queue; unrelated decisions/media progress and capacity refusal is explicit.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/orchestration_owner/effects.rs",
+              "selector": "fn bulk_and_ordinary_saturation_preserve_restrictive_work_and_its_receipts(",
+              "assertion_id": "assert!(executor.try_reserve(BULK).is_err())",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib bulk_and_ordinary_saturation_preserve_restrictive_work_and_its_receipts -- --test-threads=1",
+              "coverage": "Full ordinary and bulk queues refuse further admission and reserve capacity for fencing."
+            }
           }
         ],
         "evidence": [],
@@ -1253,19 +1329,44 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs",
+            "symbol": "fn session_end(",
+            "boundary": "Conversation chart/Store",
+            "entry_point": "End the Session within the membership lifecycle."
+          },
+          {
+            "path": "crates/connect-store/src/session_admission/explicit_close.rs",
+            "symbol": "fn admit_conversation_close(",
+            "boundary": "Conversation chart/Store",
+            "entry_point": "Authorize explicit closure separately against the Conversation."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R005-P",
             "kind": "positive",
             "expectation": "Session End preserves authorized Conversation context; explicit close follows its own contract.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+              "selector": "fn solo_is_one_present_issuer_until_addressed_join_and_close_replays_after_restart(",
+              "assertion_id": "assert_eq!(http_status[\"result\"][\"data\"][\"closed\"], true)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_session_end public_contracts::solo_is_one_present_issuer_until_addressed_join_and_close_replays_after_restart -- --exact --test-threads=1",
+              "coverage": "Explicit Conversation close ends both Sessions and recovers the same close receipt."
+            }
           },
           {
             "id": "CO-R005-N",
             "kind": "counterexample",
             "expectation": "Transport reconnect or Session End must not silently create membership or destroy Conversation history.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/session_grace.rs",
+              "selector": "fn rejoining_within_the_grace_window_keeps_the_same_session(",
+              "assertion_id": "assert_eq!(again.created_at, before.created_at)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_session_presence rejoining_within_the_grace_window_keeps_the_same_session -- --test-threads=1",
+              "coverage": "A grace-window reconnect retains the Session and its original creation time."
+            }
           }
         ],
         "evidence": [],
@@ -1290,19 +1391,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/messages.rs",
+            "symbol": "fn canonical_message_send_held(",
+            "boundary": "Message chart",
+            "entry_point": "A signed message.send enters the shared Message service."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R006-P",
             "kind": "positive",
             "expectation": "Addressed Message remains attributable through receipt and authorized history.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/gate6_messages.rs",
+              "selector": "fn addressed_binary_message_has_identical_receipt_and_private_history_across_current_facades(",
+              "assertion_id": "matches!(decoded.result.unwrap(),Outcome::History{messages,..} if messages==history.messages)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_messages addressed_binary_message_has_identical_receipt_and_private_history_across_current_facades -- --test-threads=1",
+              "coverage": "Addressed binary send and receipt agree across SDKs and private history."
+            }
           },
           {
             "id": "CO-R006-N",
             "kind": "counterexample",
             "expectation": "A media Stream or provider callback cannot substitute an unrelated Message identity.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/src/messages/journal/tests.rs",
+              "selector": "fn provider_message_recovery_rejects_substituted_sender_even_if_resealed(",
+              "assertion_id": "assert!(source.verify(&c).is_err())",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --lib messages::journal::tests::provider_message_recovery_rejects_substituted_sender_even_if_resealed -- --exact --test-threads=1",
+              "coverage": "A resealed provider record with another sender fails recovery."
+            }
           }
         ],
         "evidence": [],
@@ -1327,19 +1447,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-session-runtime/src/directory/membership.rs",
+            "symbol": "fn stage_membership(",
+            "boundary": "Session chart",
+            "entry_point": "Stage a membership decision for its target Session."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R007-P",
             "kind": "positive",
             "expectation": "Two Sessions and heterogeneous eligible Connections retain independent topology.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-installation-conformance/tests/orchestration_qualification/sibling_sessions.rs",
+              "selector": "fn co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex(",
+              "assertion_id": "assert_ne!(owner_a.incarnation(), owner_b.incarnation())",
+              "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex -- --test-threads=1",
+              "coverage": "Two independently activated Sessions in one Conversation retain separate owners."
+            }
           },
           {
             "id": "CO-R007-N",
             "kind": "counterexample",
             "expectation": "One Session mutation cannot silently end or reconfigure another Session.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/session_end/owned.rs",
+              "selector": "fn a_completed_session_end_wakes_only_that_sessions_pending_sdk_reader(",
+              "assertion_id": "assert!(second.native_negotiation().unwrap().is_some())",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_session_end owned::a_completed_session_end_wakes_only_that_sessions_pending_sdk_reader -- --exact --test-threads=1",
+              "coverage": "Ending one Session leaves the sibling receiver live."
+            }
           }
         ],
         "evidence": [],
@@ -1366,19 +1505,38 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical_membership.rs",
+            "symbol": "fn canonical_membership_held(",
+            "boundary": "Participant chart/authority",
+            "entry_point": "Apply the authenticated membership request at the shared service boundary."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R008-P",
             "kind": "positive",
             "expectation": "Identity appearances retain Conversation scope and membership epochs.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/gate6_membership_control.rs",
+              "selector": "fn all_membership_actions_share_receipts_across_mcp_native_http_and_public_sdks(",
+              "assertion_id": "assert_eq!(added[\"participant\"][\"membership_epoch\"], 2)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_membership_control all_membership_actions_share_receipts_across_mcp_native_http_and_public_sdks -- --test-threads=1",
+              "coverage": "Identity appearances retain Conversation scope and membership epochs."
+            }
           },
           {
             "id": "CO-R008-N",
             "kind": "counterexample",
             "expectation": "Removed/rejoined membership or another Conversation cannot reuse the old grant.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/gate6_membership_control.rs",
+              "selector": "fn all_membership_actions_share_receipts_across_mcp_native_http_and_public_sdks(",
+              "assertion_id": "A still-live history grant for epoch 1 must never transfer to epoch 2",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_membership_control all_membership_actions_share_receipts_across_mcp_native_http_and_public_sdks -- --test-threads=1",
+              "coverage": "Removed/rejoined membership or another Conversation cannot reuse the old grant."
+            }
           }
         ],
         "evidence": [],
@@ -1404,19 +1562,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-session-runtime/src/session/admission.rs",
+            "symbol": "fn admit_replacement(",
+            "boundary": "Connection chart/Core",
+            "entry_point": "Admit the device replacement against the original participant and connection generation."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R009-P",
             "kind": "positive",
             "expectation": "Replacement preserves Participant identity and creates exact Connection/generation lineage.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/connection_replace.rs",
+              "selector": "fn replace_moves_call_to_new_device_without_disturbing_retained_audio(",
+              "assertion_id": "assert_eq!(replay.binding.generation, 2)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_connection_replace connection_replace::replace_moves_call_to_new_device_without_disturbing_retained_audio -- --exact --test-threads=1",
+              "coverage": "Signed replacement returns the same successor generation and retires the old device."
+            }
           },
           {
             "id": "CO-R009-N",
             "kind": "counterexample",
             "expectation": "Stale physical incarnation cannot regain selected ownership after reconnect.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/replace_native.rs",
+              "selector": "fn replace_native_target_lost_after_the_switch_keeps_the_completed_outcome(",
+              "assertion_id": "retired device came back after the successor was lost",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_replace_mac replace_native::replace_native_target_lost_after_the_switch_keeps_the_completed_outcome -- --exact --test-threads=1",
+              "coverage": "Losing the target does not restore the retired device."
+            }
           }
         ],
         "evidence": [],
@@ -1442,19 +1619,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical_native_streams/selection.rs",
+            "symbol": "fn session_selection(",
+            "boundary": "Stream chart/adapter",
+            "entry_point": "Select media on the authorized Connection and revision."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R010-P",
             "kind": "positive",
             "expectation": "Negotiate explicit media/data kinds, directions and eligible subscriptions.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/media.rs",
+              "selector": "fn public_sdk_native_rtp_publisher_routes_independently_decoded_audio_video_and_keeps_control_live(",
+              "assertion_id": "SDK-produced AV must reach the independent subscribed peer",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime public_sdk_native_rtp_publisher_routes_independently_decoded_audio_video_and_keeps_control_live -- --test-threads=1",
+              "coverage": "Negotiate explicit media/data kinds, directions and eligible subscriptions."
+            }
           },
           {
             "id": "CO-R010-N",
             "kind": "counterexample",
             "expectation": "Unsupported direction, kind or recipient must be refused without changing admitted routes.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/session_future_stale.rs",
+              "selector": "fn stale_participant_revision_cannot_extend_an_audio_selection_to_a_new_camera(",
+              "assertion_id": "assert!(!negotiation.streams.iter().any(|s| s.id.as_str() == CAMERA))",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_session_future stale_participant_revision_cannot_extend_an_audio_selection_to_a_new_camera -- --test-threads=1",
+              "coverage": "Stale revision cannot expand an audio-only subscription."
+            }
           }
         ],
         "evidence": [],
@@ -1480,19 +1676,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-protocol/src/application_api.rs",
+            "symbol": "fn response_kind(",
+            "boundary": "protocol/server/SDK",
+            "entry_point": "Classify the named application operation before dispatch."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R011-P",
             "kind": "positive",
             "expectation": "Map all verbs and named application selectors to owners, scopes and actual API bindings.",
-            "binding": null
+            "binding": {
+              "path": "scripts/check-orchestration-entries.py",
+              "selector": "def check(",
+              "assertion_id": "misclassified named operation sample",
+              "command": "python3 scripts/check-orchestration-entries.py",
+              "coverage": "Compares task and named operation dispatch with the installed registry and samples."
+            }
           },
           {
             "id": "CO-R011-N",
             "kind": "counterexample",
             "expectation": "Unregistered HTTP/UCTP/SDK/task/admin/timer/provider mutation fails the wiring check.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_entries.py",
+              "selector": "def test_new_product_registration_requires_classification(",
+              "assertion_id": "unreviewed .*'message.purge'",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_entries.py -k test_new_product_registration_requires_classification",
+              "coverage": "Unregistered HTTP/UCTP/SDK/task/admin/timer/provider mutation fails the wiring check."
+            }
           }
         ],
         "evidence": [],
@@ -1518,19 +1733,44 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-session-runtime/src/membership/lifecycle/changes.rs",
+            "symbol": "fn set_role(",
+            "boundary": "Conversation/Session charts",
+            "entry_point": "Apply an explicit role change under the Session membership owner."
+          },
+          {
+            "path": "crates/connect-service/src/canonical_transitions.rs",
+            "symbol": "fn submit_replace(",
+            "boundary": "Conversation/Session charts",
+            "entry_point": "Issue a separate replacement intent for the participant's device."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R012-P",
             "kind": "positive",
             "expectation": "Role handoff changes the declared responsibility scope; device move preserves that responsibility.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/session_runtime/publications/history_tests.rs",
+              "selector": "fn evicted_current_boot_replacement_replays_before_role_on_same_writer(",
+              "assertion_id": "assert_eq!(changed.session.topology_revision, before + 2)",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib session_runtime::publications::history::tests::evicted_current_boot_replacement_replays_before_role_on_same_writer -- --exact --test-threads=1",
+              "coverage": "A role change on the same Session has a separate revision after a replayed device move."
+            }
           },
           {
             "id": "CO-R012-N",
             "kind": "counterexample",
             "expectation": "Device replacement cannot grant another Identity a role or refresh unrelated Sessions.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/connection_replace.rs",
+              "selector": "fn replace_without_permission_is_refused_and_call_is_untouched(",
+              "assertion_id": "replace without permission must be refused",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_connection_replace connection_replace::replace_without_permission_is_refused_and_call_is_untouched -- --exact --test-threads=1",
+              "coverage": "An unauthorized controller cannot move an attachment or disturb the admitted call."
+            }
           }
         ],
         "evidence": [],
@@ -1556,19 +1796,44 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-client/src/canonical.rs",
+            "symbol": "fn rebind_network(",
+            "boundary": "Connection chart/adapter",
+            "entry_point": "Rebind a live QUIC connection under the original authenticated owner."
+          },
+          {
+            "path": "crates/connect-service/src/canonical_webrtc/ice.rs",
+            "symbol": "fn ice_worker(",
+            "boundary": "Connection chart/adapter",
+            "entry_point": "Dispatch a scoped WebRTC ICE operation at the adapter."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R013-P",
             "kind": "positive",
             "expectation": "Native ICE/path repair retains authorized logical attachment under exact generation rules.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-client/src/canonical/tests.rs",
+              "selector": "fn quic_path_repair_keeps_the_authenticated_peer_and_refuses_an_expired_owner(",
+              "assertion_id": "assert_eq!(client.connection.stable_id(), id)",
+              "command": "cargo test --locked --offline -p connect-client --features test-support --lib canonical::tests::quic_path_repair_keeps_the_authenticated_peer_and_refuses_an_expired_owner -- --exact --test-threads=1",
+              "coverage": "Native ICE/path repair retains authorized logical attachment under exact generation rules."
+            }
           },
           {
             "id": "CO-R013-N",
             "kind": "counterexample",
             "expectation": "Repair must not masquerade as role handoff or bypass changed authority.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-client/src/canonical/tests.rs",
+              "selector": "fn quic_path_repair_keeps_the_authenticated_peer_and_refuses_an_expired_owner(",
+              "assertion_id": "assert_eq!(client.endpoint.local_addr().unwrap(), moved)",
+              "command": "cargo test --locked --offline -p connect-client --features test-support --lib canonical::tests::quic_path_repair_keeps_the_authenticated_peer_and_refuses_an_expired_owner -- --exact --test-threads=1",
+              "coverage": "After expiry a fresh repair attempt fails authentication and cannot rebind the endpoint."
+            }
           }
         ],
         "evidence": [],
@@ -1594,19 +1859,44 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/transitions/native_consultations.rs",
+            "symbol": "fn complete_native_consultation(",
+            "boundary": "Session chart/Core",
+            "entry_point": "Apply the private consultation's observed disposition."
+          },
+          {
+            "path": "crates/connect-service/src/canonical_consultation_return.rs",
+            "symbol": "fn begin_original_return(",
+            "boundary": "Session chart/Core",
+            "entry_point": "Recover the original private leg before returning to public traffic."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R014-P",
             "kind": "positive",
             "expectation": "Consult/return retains intended remote legs and explicitly scoped private/public edges.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
+              "selector": "fn production_completed_private_replacement_retains_partner_and_excludes_public_remote(",
+              "assertion_id": "private-successor-return-held-remote-to-new-device",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_completed_private_replacement_retains_partner_and_excludes_public_remote -- --exact --test-threads=1",
+              "coverage": "The original held remote returns to the selected device after the private leg."
+            }
           },
           {
             "id": "CO-R014-N",
             "kind": "counterexample",
             "expectation": "Private source markers must not appear at public receivers during any overlap.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
+              "selector": "fn production_paused_private_replacement_refusal_never_falls_back_to_public_media(",
+              "assertion_id": "actual private ancestry must definitively refuse public continuation",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_paused_private_replacement_refusal_never_falls_back_to_public_media -- --exact --test-threads=1",
+              "coverage": "Private source ownership stays isolated during a paused replacement."
+            }
           }
         ],
         "evidence": [],
@@ -1632,19 +1922,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-protocol/src/messages.rs",
+            "symbol": "fn bytes(",
+            "boundary": "protocol/SDK/Message worker",
+            "entry_point": "Decode the requested body encoding when validating a typed Message."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R015-P",
             "kind": "positive",
             "expectation": "Public SDK/server paths preserve validated MIME, UTF-8/base64 and declared bounds.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/gate6_messages.rs",
+              "selector": "fn addressed_binary_message_has_identical_receipt_and_private_history_across_current_facades(",
+              "assertion_id": "assert_eq!(history.messages[0].body, \"AP9hAA==\")",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_messages addressed_binary_message_has_identical_receipt_and_private_history_across_current_facades -- --test-threads=1",
+              "coverage": "Explicit application/octet-stream and base64 bytes survive authorized history."
+            }
           },
           {
             "id": "CO-R015-N",
             "kind": "counterexample",
             "expectation": "Malformed encoding, oversized body or excess references fails before dispatch.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-protocol/src/messages.rs",
+              "selector": "fn malformed_sets_metadata_and_claimed_authority_are_rejected(",
+              "assertion_id": "assert!(draft.normalize().is_err())",
+              "command": "cargo test --locked --offline -p connect-protocol --lib malformed_sets_metadata_and_claimed_authority_are_rejected -- --test-threads=1",
+              "coverage": "Malformed MIME values, forged authority and duplicate attachment IDs are refused at normalization."
+            }
           }
         ],
         "evidence": [],
@@ -1670,19 +1979,38 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/messages.rs",
+            "symbol": "fn recipients(",
+            "boundary": "Message chart/Store",
+            "entry_point": "Validate the original recipient set and reply ancestry before fanout."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R016-P",
             "kind": "positive",
             "expectation": "Freeze audience epochs and preserve original mutation/Message identity through retry.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/src/messages/journal/tests.rs",
+              "selector": "fn native_history_freezes_the_addressed_message_without_a_second_control_receipt(",
+              "assertion_id": "assert_eq!(state.deliveries, 3)",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --lib messages::journal::tests::native_history_freezes_the_addressed_message_without_a_second_control_receipt -- --exact --test-threads=1",
+              "coverage": "Freezes the addressed Native Message audience and original in the journal."
+            }
           },
           {
             "id": "CO-R016-N",
             "kind": "counterexample",
             "expectation": "Membership expansion or retry cannot widen the original audience or duplicate provider send.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/src/messages/journal/tests.rs",
+              "selector": "fn native_history_freezes_the_addressed_message_without_a_second_control_receipt(",
+              "assertion_id": "assert!(state.check(&change).is_err())",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --lib messages::journal::tests::native_history_freezes_the_addressed_message_without_a_second_control_receipt -- --exact --test-threads=1",
+              "coverage": "A changed participant set cannot replace the original Native audience."
+            }
           }
         ],
         "evidence": [],
@@ -1708,19 +2036,44 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/messages.rs",
+            "symbol": "fn message_history_with_peer(",
+            "boundary": "Message chart/Store/SDK",
+            "entry_point": "Authorize the Message history page against current peer custody."
+          },
+          {
+            "path": "crates/connect-service/src/canonical_receipts.rs",
+            "symbol": "fn canonical_read_receipt_held(",
+            "boundary": "Message chart/Store/SDK",
+            "entry_point": "Record an explicit read separately from history access."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R017-P",
             "kind": "positive",
             "expectation": "Enforce authorized ancestry/history and distinguish local, delivered and client-read receipts.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+              "selector": "fn history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance(",
+              "assertion_id": "assert_eq!(first.snapshot.record_id, duplicate.snapshot.record_id)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_session_end public_contracts::history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance -- --exact --test-threads=1",
+              "coverage": "History is passive. Only an explicit read creates the recoverable read receipt."
+            }
           },
           {
             "id": "CO-R017-N",
             "kind": "counterexample",
             "expectation": "History read cannot fabricate human attention; inaccessible parent or file is not disclosed.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/session_end/restart.rs",
+              "selector": "fn signed_end_recovers_one_original_receipt_and_one_event_through_http_and_restart(",
+              "assertion_id": "a removed recipient read its history",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_session_end restart::signed_end_recovers_one_original_receipt_and_one_event_through_http_and_restart -- --exact --test-threads=1",
+              "coverage": "Being addressed by a recovered End does not restore revoked history."
+            }
           }
         ],
         "evidence": [],
@@ -1745,19 +2098,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/artifacts/verification.rs",
+            "symbol": "fn prepare_artifact_io<",
+            "boundary": "Artifact chart/bulk worker",
+            "entry_point": "Reserve and verify the staged generation before committing its ready state."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R018-P",
             "kind": "positive",
             "expectation": "Exact file generation, declared length/hash and bounded reservations produce an immutable ready artifact.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+              "selector": "fn ranges_have_private_receipts_and_links_do_not_become_durable_authority(",
+              "assertion_id": "assert_eq!(f.store.execute(&f.credential, &request).unwrap(), ready)",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --lib artifacts::retention::tests::ranges_have_private_receipts_and_links_do_not_become_durable_authority -- --exact --test-threads=1",
+              "coverage": "Finish retries return the same ready artifact without repeating a range."
+            }
           },
           {
             "id": "CO-R018-N",
             "kind": "counterexample",
             "expectation": "Missing/corrupt/conflicting chunks and duplicate finish cannot publish inconsistent bytes.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+              "selector": "fn finish_rejects_a_committed_range_changed_on_disk_as_storage_corruption(",
+              "assertion_id": "assert_eq!(f.stored(&a).0, \"uploading\")",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --lib artifacts::retention::tests::finish_rejects_a_committed_range_changed_on_disk_as_storage_corruption -- --exact --test-threads=1",
+              "coverage": "A corrupted range prevents publication. Restoring it permits exact byte verification."
+            }
           }
         ],
         "evidence": [],
@@ -1783,19 +2155,44 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/artifacts.rs",
+            "symbol": "fn authorize_attachment(",
+            "boundary": "Artifact/Message authority",
+            "entry_point": "Check attachment access at Message admission."
+          },
+          {
+            "path": "crates/connect-store/src/artifacts/read.rs",
+            "symbol": "fn prepare_artifact_window<",
+            "boundary": "Artifact/Message authority",
+            "entry_point": "Authorize each protected read window before returning bytes."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R019-P",
             "kind": "positive",
             "expectation": "Authorized attachment references and protected retrieval honor their respective frozen audiences.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/gate6_attachment_links.rs",
+              "selector": "fn issued_links_upload_once_and_download_only_for_current_message_and_file_recipient(",
+              "assertion_id": "assert_eq!(response.bytes().await.unwrap().as_ref(), b\"secret\")",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_attachment_links issued_links_upload_once_and_download_only_for_current_message_and_file_recipient -- --test-threads=1",
+              "coverage": "Authenticated message and file recipient retrieves exactly the attached bytes."
+            }
           },
           {
             "id": "CO-R019-N",
             "kind": "counterexample",
             "expectation": "Message history, direct grant or later membership must not accidentally grant unrelated file access.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/tests/gate6_attachments.rs",
+              "selector": "fn link_redemption_rechecks_revoked_file_share_even_while_message_remains_visible(",
+              "assertion_id": "assert!(messages[0].attachments.is_empty())",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --test gate6_attachments link_redemption_rechecks_revoked_file_share_even_while_message_remains_visible -- --test-threads=1",
+              "coverage": "Revoking file access hides its reference even though the message remains visible."
+            }
           }
         ],
         "evidence": [],
@@ -1823,19 +2220,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": "VC-D08",
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "sdk/python/connect_sdk/protocol.py",
+            "symbol": "if kind == \"artifact_link\":",
+            "boundary": "protocol/SDK",
+            "entry_point": "Validate the protected link response at the Python SDK transport boundary."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R020-P",
             "kind": "positive",
             "expectation": "Review U6-REQ-0152/0154 resolution and test the chosen typed profile through public SDKs.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/gate6_signed_artifact_task.rs",
+              "selector": "fn signed_conversation_and_named_task_retain_the_original_file_and_bytes(",
+              "assertion_id": "assert_eq!(STANDARD.decode(window.data).unwrap(), bytes)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_signed_artifact_task signed_conversation_and_named_task_retain_the_original_file_and_bytes -- --test-threads=1",
+              "coverage": "Named task and signed conversation share a file ID and retrieve its original bytes."
+            }
           },
           {
             "id": "CO-R020-N",
             "kind": "counterexample",
             "expectation": "Caller-supplied URLs or incompatible peers cannot silently bypass the approved artifact policy.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_profiles.py",
+              "selector": "def test_foreign_url_cannot_replace_a_protected_download_reference(",
+              "assertion_id": "self.assertEqual(rejected.exception.code, \"protocol\")",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_profiles.py -k test_foreign_url_cannot_replace_a_protected_download_reference",
+              "coverage": "Python SDK decoder accepts signed relative references but refuses absolute URLs and foreign file scope."
+            }
           }
         ],
         "evidence": [],
@@ -1860,19 +2276,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/artifacts/retention.rs",
+            "symbol": "fn sweep_expired_artifact_payloads(",
+            "boundary": "Artifact worker/Store",
+            "entry_point": "Reclaim only eligible payloads in a bounded sweep."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R021-P",
             "kind": "positive",
             "expectation": "Expiry retires eligible artifacts and reservations with bounded cleanup.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+              "selector": "fn ephemeral_artifact_expiry_clamps_and_durable_policy_is_unchanged(",
+              "assertion_id": "assert_eq!(disk.store.sweep_expired_artifact_payloads(10).unwrap(), 0)",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --lib artifacts::retention::tests::ephemeral_artifact_expiry_clamps_and_durable_policy_is_unchanged -- --exact --test-threads=1",
+              "coverage": "Expiry clamps the ephemeral mode without rewriting durable retention."
+            }
           },
           {
             "id": "CO-R021-N",
             "kind": "counterexample",
             "expectation": "One-hour cleanup cannot erase active authority, unresolved effects or required replay protection.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+              "selector": "fn ephemeral_artifact_sweep_preserves_references_and_unrelated_admissions(",
+              "assertion_id": "assert!(crate::messages::has_attachment",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --lib artifacts::retention::tests::ephemeral_artifact_sweep_preserves_references_and_unrelated_admissions -- --exact --test-threads=1",
+              "coverage": "The sweep preserves authorized references and unrelated admissions."
+            }
           }
         ],
         "evidence": [],
@@ -1899,19 +2334,40 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/artifacts/verification.rs",
+            "symbol": "fn prepare_artifact_io<",
+            "boundary": "bulk executor/media",
+            "entry_point": "Enter the file verification and staging operation."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R022-P",
             "kind": "positive",
             "expectation": "Fresh decoded A/V and RTCP repair continue under held file hashing/storage and slow transfer.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/bulk_progress.rs",
+              "selector": "async fn co_r022_decoded_av_and_keyframe_repair_during_file_verification(",
+              "assertion_id": "fresh A/V and PLI repair must precede file completion",
+              "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_video_feedback co_r022_decoded_av_and_keyframe_repair_during_file_verification -- --test-threads=1",
+              "coverage": "The server holds a verified HTTP upload before publication. Concurrent signed media must deliver decoded PCMU and a fresh VP8 keyframe requested over the actual feedback route.",
+              "prerequisites": "FFmpeg with libvpx encoding and decoding."
+            }
           },
           {
             "id": "CO-R022-N",
             "kind": "counterexample",
             "expectation": "Restore file work inside a control/media owner; the media-progress assertion must fail.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/bulk_progress.rs",
+              "selector": "async fn co_r022_file_work_on_the_media_owner_blocks_decoded_progress(",
+              "assertion_id": "held file verification blocked fresh A/V and PLI repair",
+              "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_video_feedback co_r022_file_work_on_the_media_owner_blocks_decoded_progress -- --ignored --test-threads=1",
+              "coverage": "The file client deliberately retains the media owner. The same media operation must recover on release before the causal assertion fails.",
+              "prerequisites": "FFmpeg with libvpx. This intentional negative must fail only at the named assertion."
+            }
           }
         ],
         "evidence": [],
@@ -1937,19 +2393,44 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/providers.rs",
+            "symbol": "fn claim_provider_job_scope(",
+            "boundary": "Message chart/provider worker",
+            "entry_point": "Reserve a provider attempt separately from Message acceptance."
+          },
+          {
+            "path": "crates/connect-store/src/providers.rs",
+            "symbol": "fn finish_provider_job(",
+            "boundary": "Message chart/provider worker",
+            "entry_point": "Record an attributed provider result for that attempt."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R023-P",
             "kind": "positive",
             "expectation": "Separate journal acceptance from bounded provider effect and attributed receipt.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/connector_template.rs",
+              "selector": "fn wrong_attempt_receipt_preserves_original_uncertainty_and_exact_id_reconciliation(",
+              "assertion_id": "assert_eq!(uncertain.observation.mutation_id, second)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test connector_template wrong_attempt_receipt_preserves_original_uncertainty_and_exact_id_reconciliation -- --test-threads=1",
+              "coverage": "Durable acceptance and provider reconciliation preserve the original mutation identity."
+            }
           },
           {
             "id": "CO-R023-N",
             "kind": "counterexample",
             "expectation": "Timeout or duplicate callback cannot cause blind resend or fabricated delivery.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/connector_template.rs",
+              "selector": "fn wrong_attempt_receipt_preserves_original_uncertainty_and_exact_id_reconciliation(",
+              "assertion_id": "assert_eq!(provider.effects(&second), 1)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test connector_template wrong_attempt_receipt_preserves_original_uncertainty_and_exact_id_reconciliation -- --test-threads=1",
+              "coverage": "A mismatched receipt keeps delivery uncertain and exact-ID reconciliation sends once."
+            }
           }
         ],
         "evidence": [],
@@ -1976,19 +2457,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/orchestration_owner.rs",
+            "symbol": "fn turn_after<",
+            "boundary": "Conversation policy owner, Rust Session owner and bounded executor",
+            "entry_point": "Resume the scoped owner from its original effect ticket."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R024-P",
             "kind": "positive",
             "expectation": "Disjoint Sessions/Conversations progress while one transport or SQL effect is held.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/orchestration_owner/tests.rs",
+              "selector": "fn held_publication_cannot_block_a_handoff_in_another_conversation(",
+              "assertion_id": "B did not finish with A's publication held",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib held_publication_cannot_block_a_handoff_in_another_conversation -- --test-threads=1",
+              "coverage": "At the real asynchronous effect boundary another Conversation completes before release."
+            }
           },
           {
             "id": "CO-R024-N",
             "kind": "counterexample",
             "expectation": "Hold one effect under an ownership lock; independent-progress counter-test must detect blocking.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/orchestration_owner/tests.rs",
+              "selector": "fn held_publication_cannot_block_a_second_handoff_in_same_conversation(",
+              "assertion_id": "B did not finish with A's publication held",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib held_publication_cannot_block_a_second_handoff_in_same_conversation -- --test-threads=1",
+              "coverage": "Same-Conversation sibling handoff has to finish with the first publication deliberately held."
+            }
           }
         ],
         "evidence": [],
@@ -2028,13 +2528,26 @@
             "id": "CO-R025-P",
             "kind": "positive",
             "expectation": "Fresh source-marked PCM/pixels and repair continue while actual signaling, SQL and registry owners are held.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/src/connection_control/tests/native_stream_authority/established_route.rs",
+              "selector": "fn established_route_keeps_its_epoch_under_sql_and_matching_metadata_writer(",
+              "assertion_id": "assert_eq!(route.admit().unwrap(), origin.connection_id())",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --lib established_route_keeps_its_epoch_under_sql_and_matching_metadata_writer -- --test-threads=1",
+              "coverage": "The installed epoch and packet admissions make progress within a real SQLite writer lock. This probe does not measure decoded audio or video."
+            }
           },
           {
             "id": "CO-R025-N",
             "kind": "counterexample",
             "expectation": "Restore any audited media-to-control dependency and require the intended media-progress failure.",
-            "binding": null
+            "binding": {
+              "path": "sdk/tests/browser_media.test.mjs",
+              "selector": "admitted audio RTP and clock reports continue while control status is held",
+              "assertion_id": "clocked audio not decoded",
+              "command": "node --test --test-name-pattern '^admitted\\ audio\\ RTP\\ and\\ clock\\ reports\\ continue\\ while\\ control\\ status\\ is\\ held' sdk/tests/browser_media.test.mjs",
+              "coverage": "The BrowserMediaPeer decoder callback must run while operation status is withheld. The encoder and transport are local doubles.",
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+            }
           }
         ],
         "evidence": [],
@@ -2073,13 +2586,25 @@
             "id": "CO-R026-P",
             "kind": "positive",
             "expectation": "Required-operation revocation fences its routes immediately; DTMF-only reduction preserves media.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs",
+              "selector": "fn rust_session_owner_journal_operation_loss_preserves_only_the_physical_exemption(",
+              "assertion_id": "retained DTMF permission authorized a handoff",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --lib rust_session_owner_journal_operation_loss_preserves_only_the_physical_exemption -- --test-threads=1",
+              "coverage": "Removing dtmf.send preserves the handoff candidate. Removing session.handoff fences the candidate even when dtmf.receive remains authorized."
+            }
           },
           {
             "id": "CO-R026-N",
             "kind": "counterexample",
             "expectation": "Hold SQL after unrelated scope change; no media suspension; stale revoked grant must still fail.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-store/src/connection_control/tests/native_stream_authority/established_route.rs",
+              "selector": "fn established_route_keeps_its_epoch_under_sql_and_matching_metadata_writer(",
+              "assertion_id": "local direction/owner retirement fences queued packets",
+              "command": "cargo test --locked --offline -p connect-store --features test-support --lib established_route_keeps_its_epoch_under_sql_and_matching_metadata_writer -- --test-threads=1",
+              "coverage": "Checks independent scope expansion and exact owner retirement after SQL exclusion."
+            }
           }
         ],
         "evidence": [],
@@ -2104,19 +2629,39 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical_webrtc.rs",
+            "symbol": "fn webrtc_start(",
+            "boundary": "Rvoip adapters",
+            "entry_point": "Start the native WebRTC adapter from a server-owned request."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R027-P",
             "kind": "positive",
             "expectation": "SIP SDP/dialog/RTP/RTCP/SRTP, WebRTC ICE/DTLS, QUIC/WT profiles retain native contracts.",
-            "binding": null
+            "binding": {
+              "path": "sdk/tests/browser_sdk_webrtc.test.mjs",
+              "selector": "WSS typed media offer requests no devices and separates signed answer acceptance from connected local readiness",
+              "assertion_id": "assert.equal(ready,false)",
+              "command": "node --test --test-name-pattern '^WSS\\ typed\\ media\\ offer\\ requests\\ no\\ devices\\ and\\ separates\\ signed\\ answer\\ acceptance\\ from\\ connected\\ local\\ readiness' sdk/tests/browser_sdk_webrtc.test.mjs",
+              "coverage": "Public browser SDK separates WSS signaling from actual RTC readiness. This uses a controlled local peer.",
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+            }
           },
           {
             "id": "CO-R027-N",
             "kind": "counterexample",
             "expectation": "Unsupported native negotiation fails honestly without fabricated browser-style readiness.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/src/canonical_webrtc/tests.rs",
+              "selector": "fn signaling_host_refuses_unimplemented_trickle_and_unbounded_or_ambiguous_profiles(",
+              "assertion_id": "assert!(SignalingHost::new(config, 1).is_err())",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --lib canonical_webrtc::tests::signaling_host_refuses_unimplemented_trickle_and_unbounded_or_ambiguous_profiles -- --exact --test-threads=1",
+              "coverage": "Refuses unsupported trickle and ambiguous WebRTC profiles before an offer."
+            }
           }
         ],
         "evidence": [],
@@ -2142,19 +2687,39 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-client/src/sdk/worker.rs",
+            "symbol": "fn send_media(",
+            "boundary": "transport/adapter",
+            "entry_point": "Send negotiated Native media through the SDK datagram path."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R028-P",
             "kind": "positive",
             "expectation": "Reliable UCTP control and negotiated QUIC/WT media run independently; WSS fallback uses companion WebRTC.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-client/src/canonical/tests.rs",
+              "selector": "fn atomic_native_datagram_wait_does_not_retire_signed_control_peer(",
+              "assertion_id": "assert!(client.connection.close_reason().is_none())",
+              "command": "cargo test --locked --offline -p connect-client --features test-support --lib atomic_native_datagram_wait_does_not_retire_signed_control_peer -- --test-threads=1",
+              "coverage": "A native QUIC datagram timeout leaves the signed control response usable."
+            }
           },
           {
             "id": "CO-R028-N",
             "kind": "counterexample",
             "expectation": "Congest reliable control; no audio behind that TCP queue and no forced SIP-to-QUIC conversion.",
-            "binding": null
+            "binding": {
+              "path": "sdk/tests/browser_media.test.mjs",
+              "selector": "admitted audio RTP and clock reports continue while control status is held",
+              "assertion_id": "the original audio crossed both directions while the control result was held",
+              "command": "node --test --test-name-pattern '^admitted\\ audio\\ RTP\\ and\\ clock\\ reports\\ continue\\ while\\ control\\ status\\ is\\ held' sdk/tests/browser_media.test.mjs",
+              "coverage": "The browser cannot queue datagrams behind an unfinished control result. Uses an instrumented channel.",
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+            }
           }
         ],
         "evidence": [],
@@ -2181,19 +2746,38 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical_native_streams/selection.rs",
+            "symbol": "fn session_selection(",
+            "boundary": "Core/media graph",
+            "entry_point": "Select permitted publisher and subscriber edges for the session."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R029-P",
             "kind": "positive",
             "expectation": "Core executes authorized source/recipient edges with required forwarding/mixing/transcoding.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
+              "selector": "fn production_completed_private_replacement_retains_partner_and_excludes_public_remote(",
+              "assertion_id": "completed-private-partner-to-replacement",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_completed_private_replacement_retains_partner_and_excludes_public_remote -- --exact --test-threads=1",
+              "coverage": "Checks the actual edge and its decoded private partner markers before return."
+            }
           },
           {
             "id": "CO-R029-N",
             "kind": "counterexample",
             "expectation": "A slow receiver or unauthorized recorder cannot stall others or acquire media.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
+              "selector": "fn production_completed_private_replacement_retains_partner_and_excludes_public_remote(",
+              "assertion_id": "completed-private-public-remote-remains-excluded",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_completed_private_replacement_retains_partner_and_excludes_public_remote -- --exact --test-threads=1",
+              "coverage": "A held public receiver cannot hear private replacement traffic."
+            }
           }
         ],
         "evidence": [],
@@ -2219,19 +2803,39 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "sdk/typescript/src/browser_rtcp.ts",
+            "symbol": "export class RtcpReceiveClock",
+            "boundary": "adapter/receiver/media",
+            "entry_point": "Map RTCP sender reports and RTP timestamps per allocated receiver."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R030-P",
             "kind": "positive",
             "expectation": "Retain source timestamps, clock reports and receiver jitter/clock mapping across moves.",
-            "binding": null
+            "binding": {
+              "path": "sdk/tests/browser_source_clock.test.mjs",
+              "selector": "receive reports share one clock across audio/video and later per-track arrival variation",
+              "assertion_id": "assert.ok(Math.abs(a.timestampUs-v.timestampUs)<=1)",
+              "command": "node --test --test-name-pattern '^receive\\ reports\\ share\\ one\\ clock\\ across\\ audio/video\\ and\\ later\\ per\\-track\\ arrival\\ variation' sdk/tests/browser_source_clock.test.mjs",
+              "coverage": "The browser receiver maps RTCP sender reports across rates and arrival offsets.",
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+            }
           },
           {
             "id": "CO-R030-N",
             "kind": "counterexample",
             "expectation": "Clock-offset, rate and generation discontinuities cannot be treated as one server wall clock.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-client/src/canonical/native.rs",
+              "selector": "fn native_wire_validator_refuses_malformed_clocks_without_rtp_fallback(",
+              "assertion_id": "assert!(matches!(datagram(&invalid), Err(ClientError::Protocol)))",
+              "command": "cargo test --locked --offline -p connect-client --features test-support --lib native_wire_validator_refuses_malformed_clocks_without_rtp_fallback -- --test-threads=1",
+              "coverage": "Rejects invalid native clock metadata before RTP fallback."
+            }
           }
         ],
         "evidence": [],
@@ -2256,19 +2860,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/peer_authority/connection_media/assistant/provider.rs",
+            "symbol": "fn prepare_native_assistant_provider_timed(",
+            "boundary": "application/server",
+            "entry_point": "Authorize the assistant's context before provider work begins."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R031-P",
             "kind": "positive",
             "expectation": "Applications request authorized operations; communication completion means only its declared result.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/canonical_auxiliary_clauses.rs",
+              "selector": "fn production_owned_invitation_decisions_require_configured_human_consent_and_new_waiter(",
+              "assertion_id": "assert_ne!(invitation.id(), previous.id())",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime production_owned_invitation_decisions_require_configured_human_consent_and_new_waiter -- --test-threads=1",
+              "coverage": "An owned invitation requires fresh human consent and a distinct waiter."
+            }
           },
           {
             "id": "CO-R031-N",
             "kind": "counterexample",
             "expectation": "LLM output or completed call cannot fabricate human approval or business success.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/assistant.rs",
+              "selector": "fn assistant_joins_hears_the_call_and_leaves(",
+              "assertion_id": "an invitation alone starts no provider",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_assistant assistant::assistant_joins_hears_the_call_and_leaves -- --exact --test-threads=1",
+              "coverage": "A signed assistant invitation cannot start provider work before acceptance."
+            }
           }
         ],
         "evidence": [],
@@ -2295,19 +2918,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-orchestration/src/lib.rs",
+            "symbol": "fn decide_runtime(",
+            "boundary": "statecharts/service/SDK",
+            "entry_point": "Evaluate registered runtime events against their generated statechart group."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R032-P",
             "kind": "positive",
             "expectation": "Conversation, Message, Session, Participant, Connection and Stream events enter registered owners.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/canonical_native_connections/participants.rs",
+              "selector": "fn production_participant_presence_joins_once_across_connections_and_leaves_only_last_then_rejoins_same_session(",
+              "assertion_id": "assert_eq!(live.original()[\"sid\"], departure.session.id)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime canonical_native_connections::participants::production_participant_presence_joins_once_across_connections_and_leaves_only_last_then_rejoins_same_session -- --exact --test-threads=1",
+              "coverage": "A Session-scoped Participant departure is the same journal fact observed via the live transport."
+            }
           },
           {
             "id": "CO-R032-N",
             "kind": "counterexample",
             "expectation": "A legacy Service/SDK Phase/Turn branch cannot mutate a migrated Conversation.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/canonical_session_decisions.rs",
+              "selector": "fn legacy_application_profile_cannot_dispatch_new_invitation_decisions(",
+              "assertion_id": "\"unsupported-command\"",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib legacy_application_profile_cannot_dispatch_new_invitation_decisions -- --test-threads=1",
+              "coverage": "Legacy application dispatch cannot decide a pending invitation."
+            }
           }
         ],
         "evidence": [],
@@ -2333,19 +2975,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/session_runtime/replace/operations.rs",
+            "symbol": "fn published(",
+            "boundary": "executor/Store/Core",
+            "entry_point": "Settle the exact observed physical publication for this movement."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R033-P",
             "kind": "positive",
             "expectation": "Expose original intent, physical fact, receipt and resource join as independently attributable states.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/replacement_stop.rs",
+              "selector": "fn public_target_revoked_after_cut_before_install_replays_one_stopped_move(",
+              "assertion_id": "assert_eq!(proof[\"operation_record_id\"], record)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_connection_replace connection_replace::replacement_stop::public_target_revoked_after_cut_before_install_replays_one_stopped_move -- --exact --test-threads=1",
+              "coverage": "Physical publication and stopped activation remain attributable to the original command."
+            }
           },
           {
             "id": "CO-R033-N",
             "kind": "counterexample",
             "expectation": "Ready/Completed/End acknowledgment cannot be treated as physical publication or joined cleanup.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/replacement_stop.rs",
+              "selector": "fn public_target_revoked_after_install_before_projection_replays_one_stopped_move(",
+              "assertion_id": "assert_eq!(result[\"activation_state\"], \"stopped\")",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_connection_replace connection_replace::replacement_stop::public_target_revoked_after_install_before_projection_replays_one_stopped_move -- --exact --test-threads=1",
+              "coverage": "A completed command cannot assert usable media after target revocation."
+            }
           }
         ],
         "evidence": [],
@@ -2371,19 +3032,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/session_runtime/replace/admission.rs",
+            "symbol": "fn reserve_command(",
+            "boundary": "executor/Store",
+            "entry_point": "Reserve one original replacement intent before physical work."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R034-P",
             "kind": "positive",
             "expectation": "Duplicates/lost outcomes reconcile original effect and logical mutation with a nonrenewable deadline.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/connection_replace.rs",
+              "selector": "fn replace_retry_with_same_operation_id_returns_original_and_moves_once(",
+              "assertion_id": "assert_eq!(prepared.record_id, lost.record_id)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_connection_replace connection_replace::replace_retry_with_same_operation_id_returns_original_and_moves_once -- --exact --test-threads=1",
+              "coverage": "Recover original accepted movement and consume one reservation."
+            }
           },
           {
             "id": "CO-R034-N",
             "kind": "counterexample",
             "expectation": "Fresh envelope or delayed callback cannot create a second cut, renew deadline or select stale owner.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/connection_replace.rs",
+              "selector": "fn replace_retry_with_same_operation_id_returns_original_and_moves_once(",
+              "assertion_id": "a replayed completed replace must not move again",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_connection_replace connection_replace::replace_retry_with_same_operation_id_returns_original_and_moves_once -- --exact --test-threads=1",
+              "coverage": "Fresh envelope or delayed callback cannot create a second cut, renew deadline or select stale owner."
+            }
           }
         ],
         "evidence": [],
@@ -2415,7 +3095,7 @@
             "stable_path": "crates/connect-store/src/transitions/handoff_source/owned.rs",
             "stable_symbol": "digest(&handoff_model::admission(incarnation))",
             "path": "crates/connect-store/src/transitions/handoff_control.rs",
-            "symbol": "digest(&handoff_model::admission(id))",
+            "symbol": "let binding = handoff_model::admission(id);",
             "boundary": "Signed native Session owner admission",
             "entry_point": "The installed handoff command binds the selected model version, SHA-256, Store schema and owner incarnation to the original native control admission in the journal."
           },
@@ -2435,7 +3115,8 @@
               "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption/recovery.rs",
               "selector": "pub(super) async fn open(",
               "assertion_id": "replay modified a settled original",
-              "command": "python3 scripts/check-native-handoff-model-recovery.py"
+              "command": "python3 scripts/check-native-handoff-model-recovery.py",
+              "coverage": "Durable recovery reconciles exact original witness/model version after each uncertain boundary."
             }
           },
           {
@@ -2446,7 +3127,8 @@
               "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption/model.rs",
               "selector": "pub(super) fn assert_no_second_switch(",
               "assertion_id": "recovery published a second switch",
-              "command": "python3 scripts/check-native-handoff-model-recovery.py"
+              "command": "python3 scripts/check-native-handoff-model-recovery.py",
+              "coverage": "Restart cannot reuse physical incarnation, blindly roll back a possible cut or replay stale authority."
             }
           }
         ],
@@ -2473,19 +3155,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-server/src/cli/media_diagnostics.rs",
+            "symbol": "fn buffered(",
+            "boundary": "executor/media/diagnostics",
+            "entry_point": "Send a bounded diagnostic record to the independent writer."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R036-P",
             "kind": "positive",
             "expectation": "Slow observers/log sinks stay bounded; declared budgets hold and owned resources retire.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/gate3_media_faults.rs",
+              "selector": "fn production_audio_configuration_obeys_the_frozen_queue_budget(",
+              "assertion_id": "assert_eq!(core.audio_queue_capacity, Some(AUDIO_QUEUE_CAPACITY))",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate3_media_faults production_audio_configuration_obeys_the_frozen_queue_budget -- --exact --test-threads=1",
+              "coverage": "Enforces declared queue and jitter limits in production audio configuration."
+            }
           },
           {
             "id": "CO-R036-N",
             "kind": "counterexample",
             "expectation": "Observer backlog must not block media; zero cold-RSS growth is not substituted for approved budgets.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/src/cli/media_diagnostics.rs",
+              "selector": "fn full_and_oversized_queue_events_do_not_block_and_preserve_retained_lines(",
+              "assertion_id": "Media diagnostics dropped_events=2",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --lib full_and_oversized_queue_events_do_not_block_and_preserve_retained_lines -- --test-threads=1",
+              "coverage": "A blocked diagnostic sink and oversized events cannot block the next event producer."
+            }
           }
         ],
         "evidence": [],
@@ -2512,19 +3213,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/orchestration_owner.rs",
+            "symbol": "fn reserve_original<",
+            "boundary": "migration/server",
+            "entry_point": "Reserve the original journal identity under one live owner."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R037-P",
             "kind": "positive",
             "expectation": "Adopt new/quiescent exact incarnations; shadow reducer issues no effects; all overlapping mutations use one owner.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/orchestration_owner/scope_tests.rs",
+              "selector": "fn fresh_admission_and_release_require_original_journal_state(",
+              "assertion_id": "assert_eq!(record.state().await.unwrap_err(), OwnerError::Stale)",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib fresh_admission_and_release_require_original_journal_state -- --test-threads=1",
+              "coverage": "Admits the original journal owner and stops it only after matching settlement."
+            }
           },
           {
             "id": "CO-R037-N",
             "kind": "counterexample",
             "expectation": "Old/new controllers racing, or admission without usable revoke/end, must be refused.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/orchestration_owner/scope_tests.rs",
+              "selector": "fn fresh_admission_and_release_require_original_journal_state(",
+              "assertion_id": "assert!(matches!(result,Err(observed) if observed==error))",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib fresh_admission_and_release_require_original_journal_state -- --test-threads=1",
+              "coverage": "Rejects unknown or mismatched original commands at owner admission."
+            }
           }
         ],
         "evidence": [],
@@ -2553,19 +3273,40 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical_sessions.rs",
+            "symbol": "fn canonical_session_held(",
+            "boundary": "server/SDK/integration",
+            "entry_point": "Carry the authorized Conversation through canonical Session commands."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R038-P",
             "kind": "positive",
             "expectation": "Message, call, mixed-native attachment, consultation, handoff, device move, End and follow-up retain context.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-installation-conformance/tests/orchestration_qualification/conversation_journey.rs",
+              "selector": "async fn co_r038_original_and_follow_up_survive_private_handoff_move_and_end(",
+              "assertion_id": "the original recipient must retain both Messages after End",
+              "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification co_r038_original_and_follow_up_survive_private_handoff_move_and_end -- --test-threads=1",
+              "coverage": "The authorized recipient reads both Messages across a signed Native QUIC call, private consultation, handoff, device move and End. SIP, provider and browser interoperability remain separate.",
+              "prerequisites": "Build this package alone so server dev features are excluded."
+            }
           },
           {
             "id": "CO-R038-N",
             "kind": "counterexample",
             "expectation": "A fixture-only route or skipped stage cannot qualify the public normal-entry journey.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-installation-conformance/tests/orchestration_qualification/conversation_journey.rs",
+              "selector": "async fn co_r038_skipped_message_cannot_qualify_the_public_journey(",
+              "assertion_id": "the initial Message stage was skipped",
+              "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification co_r038_skipped_message_cannot_qualify_the_public_journey -- --ignored --test-threads=1",
+              "coverage": "The same signed journey omits the initial send. The follow-up must be visible after Session End before the missing-stage assertion fails.",
+              "prerequisites": "Build this package alone. This intentional negative must fail only at the named assertion."
+            }
           }
         ],
         "evidence": [],
@@ -2592,19 +3333,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-client/src/sdk/streams.rs",
+            "symbol": "fn receive_packet(",
+            "boundary": "adapter/server/receiver",
+            "entry_point": "Receive actual negotiated media on an owned SDK stream."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R039-P",
             "kind": "positive",
             "expectation": "Qualify supported phone-audio/laptop-video and authorized receive-only recorder/transcriber edges.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-client/src/canonical/tests/sdk_native/selections.rs",
+              "selector": "fn signed_selection_adds_receive_only_video_and_data_keeps_publication_and_receipt_binding_identity(",
+              "assertion_id": "assert_eq!(data.parameters.direction, Direction::Recvonly)",
+              "command": "cargo test --locked --offline -p connect-client --features test-support --lib signed_selection_adds_receive_only_video_and_data_keeps_publication_and_receipt_binding_identity -- --test-threads=1",
+              "coverage": "A signed SDK selection adds a receive-only data edge and receives camera RTP without losing local publication."
+            }
           },
           {
             "id": "CO-R039-N",
             "kind": "counterexample",
             "expectation": "Metadata projection or model vocabulary alone cannot count as implemented media capability.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/session_runtime/offer_journal/tests/lifetime/registration.rs",
+              "selector": "fn signal_only_custody_cannot_qualify_an_incumbent_or_retained_media_leg(",
+              "assertion_id": "assert!(policy.connection_lifetime_current(origin, None).is_err())",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib session_runtime::offer_journal::tests::lifetime::registration::signal_only_custody_cannot_qualify_an_incumbent_or_retained_media_leg -- --exact --test-threads=1",
+              "coverage": "Signal-only permission cannot substitute for a usable incumbent media leg."
+            }
           }
         ],
         "evidence": [],
@@ -2630,19 +3390,40 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-session-runtime/src/session/cut.rs",
+            "symbol": "fn begin_cut(",
+            "boundary": "Core/adapter",
+            "entry_point": "Begin a staged switch only after the candidate satisfies the cut preconditions."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R040-P",
             "kind": "positive",
             "expectation": "Delay/fail candidate transport, audio or keyframe; old eligible route keeps playing.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "fn co_r041_handoff_waits_for_candidate_video_keyframe(",
+              "assertion_id": "actual Native OLD camera and retained native decoder advance through F/warm",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_video_keyframe -- --ignored --test-threads=1",
+              "coverage": "A delayed candidate keyframe preserves old camera output.",
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+            }
           },
           {
             "id": "CO-R040-N",
             "kind": "counterexample",
             "expectation": "Restore early retirement or old-video quiescing; intended continuity assertion must fail.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "fn co_r041_handoff_waits_for_candidate_audio(",
+              "assertion_id": "old Native retired while candidate decoder was held",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_audio -- --ignored --test-threads=1",
+              "coverage": "Withheld candidate audio must leave the incumbent live.",
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+            }
           }
         ],
         "evidence": [],
@@ -2670,19 +3451,39 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": "VC-D03",
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical_handoff/managed_final/publication.rs",
+            "symbol": "fn authorize(",
+            "boundary": "receiver/Core",
+            "entry_point": "Check the original preparation and media disposition before physical publication."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R041-P",
             "kind": "positive",
             "expectation": "Match operation, source/receiver generation and required audio/video observations before selection.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "fn co_r041_handoff_waits_for_candidate_audio(",
+              "assertion_id": "assert!(proof[\"readiness\"][\"audio\"][\"decoded_samples\"].as_u64().unwrap() >= 960)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_audio -- --ignored --test-threads=1",
+              "coverage": "Requires fresh receiver audio at the original candidate before selection.",
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+            }
           },
           {
             "id": "CO-R041-N",
             "kind": "counterexample",
             "expectation": "Cached frame, unrelated keyframe or unsupported SIP presentation claim cannot satisfy readiness.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-client/src/canonical/native_readiness/tests.rs",
+              "selector": "fn ready_reply_rejects_crossed_or_delayed_receipts_and_allows_exact_replay(",
+              "assertion_id": "assert!(reply(crossed).is_err()",
+              "command": "cargo test --locked --offline -p connect-client --features test-support --lib canonical::native_readiness::tests::ready_reply_rejects_crossed_or_delayed_receipts_and_allows_exact_replay -- --exact --test-threads=1",
+              "coverage": "Crossed readiness receipts and a delayed reply cannot authorize the candidate."
+            }
           }
         ],
         "evidence": [],
@@ -2721,13 +3522,25 @@
             "id": "CO-R042-P",
             "kind": "positive",
             "expectation": "Race revocation and publication in both orders at one exact ordered boundary.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/replacement_stop.rs",
+              "selector": "fn public_target_revoked_after_cut_before_install_replays_one_stopped_move(",
+              "assertion_id": "assert_eq!(result[\"retired_connection_ids\"], json!([OLD, candidate]))",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_connection_replace connection_replace::replacement_stop::public_target_revoked_after_cut_before_install_replays_one_stopped_move -- --exact --test-threads=1",
+              "coverage": "Revocation after publication and before installation stops the successor and retires both affected legs."
+            }
           },
           {
             "id": "CO-R042-N",
             "kind": "counterexample",
             "expectation": "Separate preflight-check then publish must expose the revoked-target counterexample.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/connection_replace.rs",
+              "selector": "fn replace_target_revoked_before_readiness_never_completes_and_call_continues(",
+              "assertion_id": "assert!(terminal.result.is_none())",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_connection_replace connection_replace::replace_target_revoked_before_readiness_never_completes_and_call_continues -- --exact --test-threads=1",
+              "coverage": "Revocation before readiness prevents completion and preserves incumbent duplex."
+            }
           }
         ],
         "evidence": [],
@@ -2785,7 +3598,9 @@
               "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
               "selector": "async fn co_r043_signed_takeover_ends_old_receive_drain",
               "assertion_id": "takeover ends the drain before the deadline",
-              "command": "python3 .local/co-r043/integrated/run.py r048 co_r043_signed_takeover_ends_old_receive_drain <label>"
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r043_signed_takeover_ends_old_receive_drain -- --ignored --test-threads=1",
+              "coverage": "Original signed takeover with a live candidate ends the drain before the deadline.",
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
             }
           },
           {
@@ -2796,7 +3611,8 @@
               "path": ".deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs",
               "selector": "async fn co_r043_old_receiver_drains_until_takeover_then_retires",
               "assertion_id": "no takeover before publication",
-              "command": "cargo test --features test-support -p rvoip-core co_r043_"
+              "command": "cargo test --locked --offline --manifest-path .deps/rvoip/crates/foundation/rvoip-core/Cargo.toml --features test-support --lib co_r043_old_receiver_drains_until_takeover_then_retires -- --test-threads=1",
+              "coverage": "Lost release, repeated status or replay cannot renew drain or retire old receiver before publication."
             }
           }
         ],
@@ -2824,19 +3640,39 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-session-runtime/src/session/cut.rs",
+            "symbol": "fn complete_cut(",
+            "boundary": "Core/SDK renderer",
+            "entry_point": "Settle old and new owners for the selected connection."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R044-P",
             "kind": "positive",
             "expectation": "Temporary receiver fan-out is explicit; one selected publisher and correct local audio sink remain.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/replace_native.rs",
+              "selector": "fn replace_native_success_switches_device_without_a_gap_beyond_the_bound(",
+              "assertion_id": "assert_eq!(late_old, 0",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_replace_mac replace_native::replace_native_success_switches_device_without_a_gap_beyond_the_bound -- --exact --test-threads=1",
+              "coverage": "An attributed old-to-new cut at the same retained listener excludes old audio after selection."
+            }
           },
           {
             "id": "CO-R044-N",
             "kind": "counterexample",
             "expectation": "Duplicate source acceptance or private predecode output at public sink must be rejected.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "fn co_r041_handoff_waits_for_candidate_video_keyframe(",
+              "assertion_id": "assert_eq!(before_ready[\"private_preview\"][\"public_draws\"], 0)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_video_keyframe -- --ignored --test-threads=1",
+              "coverage": "No candidate frames at the public output while still private.",
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+            }
           }
         ],
         "evidence": [],
@@ -2864,19 +3700,39 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": "VC-D03",
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "sdk/typescript/src/browser_handoff_receipts.ts",
+            "symbol": "export class BrowserHandoffReceipt",
+            "boundary": "protocol/adapter/SDK",
+            "entry_point": "Verify the publication notice against the prepared physical receiver."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R045-P",
             "kind": "positive",
             "expectation": "Reviewed successor profile preserves stale-frame checks without freezing the old feed.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "fn actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder(",
+              "assertion_id": "assert_eq!(rendered[\"same_warmed_element\"],true)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder -- --ignored --test-threads=1",
+              "coverage": "The successor adopts its prepared decoder after the cut.",
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+            }
           },
           {
             "id": "CO-R045-N",
             "kind": "counterexample",
             "expectation": "Reuse old v1 final-ordinal meanings or admit retired generation and require contract/receiver failure.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/replace_native.rs",
+              "selector": "fn replace_native_success_switches_device_without_a_gap_beyond_the_bound(",
+              "assertion_id": "old device still heard after the cut",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_replace_mac replace_native::replace_native_success_switches_device_without_a_gap_beyond_the_bound -- --exact --test-threads=1",
+              "coverage": "A late old-generation marker at the retained listener fails the overlap assertion."
+            }
           }
         ],
         "evidence": [],
@@ -2904,19 +3760,40 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": "VC-D04",
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical.rs",
+            "symbol": "fn next_receiver_video_release(",
+            "boundary": "Core outbox/SDK",
+            "entry_point": "Deliver the receiver-specific release for the selected operation."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R046-P",
             "kind": "positive",
             "expectation": "Drop first signed release while terminal SQL held; original runtime outbox recovers valid selection and media.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "async fn co_r046_lost_first_release_recovers_public_av_before_terminal_sql(",
+              "assertion_id": "retransmission has a fresh signed envelope identity",
+              "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_replacement_video co_r046_lost_first_release_recovers_public_av_before_terminal_sql -- --ignored --test-threads=1",
+              "coverage": "The original publication reaches the Firefox renderer after the first signed release is dropped under terminal write exclusion.",
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+            }
           },
           {
             "id": "CO-R046-N",
             "kind": "counterexample",
             "expectation": "Status completion, unrelated receipt or revoked generation cannot grant public playback.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "async fn co_r046_revoke_target_while_receiver_ack_is_in_flight(",
+              "assertion_id": "assert_eq!(quiet[\"before\"], revoked[\"output_at_close\"])",
+              "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_replacement_video co_r046_revoke_target_while_receiver_ack_is_in_flight -- --ignored --test-threads=1",
+              "coverage": "Revocation in flight must stop playback for that generation while unrelated peers retain their bindings.",
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+            }
           }
         ],
         "evidence": [],
@@ -2943,7 +3820,14 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/session_runtime/replace/operations.rs",
+            "symbol": "fn unobserved_publication(",
+            "boundary": "statechart/executor/Core",
+            "entry_point": "Retain uncertainty when publication cannot be directly observed."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R047-P",
@@ -2953,14 +3837,22 @@
               "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
               "selector": "async fn co_r047_target_lost_permanently_after_publication",
               "assertion_id": "a lost successor never restores the retired source",
-              "command": "python3 .local/co-r043/integrated/run.py r049 co_r047_target_lost_permanently_after_publication <label>"
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r047_target_lost_permanently_after_publication -- --ignored --test-threads=1",
+              "coverage": "Original target-loss assertion. Port the retired connection query before qualifying this Firefox path.",
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
             }
           },
           {
             "id": "CO-R047-N",
             "kind": "counterexample",
             "expectation": "Late journal failure cannot blindly restore old public ownership or leak candidate resources.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/session_runtime/replace/tests/publication.rs",
+              "selector": "fn a_lost_installation_fences_only_the_published_candidate_and_never_resends(",
+              "assertion_id": "assert_eq!(session.work().publications, 1)",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib session_runtime::replace::tests::publication::a_lost_installation_fences_only_the_published_candidate_and_never_resends -- --exact --test-threads=1",
+              "coverage": "Lost installation after publication fences only the successor and never resubmits the cut."
+            }
           }
         ],
         "evidence": [],
@@ -2986,19 +3878,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical.rs",
+            "symbol": "fn execute_command(",
+            "boundary": "server/client/SDK",
+            "entry_point": "Reach the canonical server command dispatcher from the public transports."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R048-P",
             "kind": "positive",
             "expectation": "Rust, browser/Node TypeScript and Python plus HTTP/UCTP drive declared ingress.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/language_sdks.rs",
+              "selector": "fn python_and_typescript_sdks_use_verified_native_quic_and_share_http_receipts(",
+              "assertion_id": "js.status.success()",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test language_sdks python_and_typescript_sdks_use_verified_native_quic_and_share_http_receipts -- --test-threads=1",
+              "coverage": "Installed Python and Node clients exchange signed Native and HTTP receipts. Browser and Rust require their own integrated receipts."
+            }
           },
           {
             "id": "CO-R048-N",
             "kind": "counterexample",
             "expectation": "Test-only bypass or application connect.request fallback cannot count as integrated proof.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/canonical_session_decisions.rs",
+              "selector": "fn legacy_application_profile_cannot_dispatch_new_invitation_decisions(",
+              "assertion_id": "unsupported-command",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib legacy_application_profile_cannot_dispatch_new_invitation_decisions -- --test-threads=1",
+              "coverage": "The application profile cannot tunnel a canonical invitation decision."
+            }
           }
         ],
         "evidence": [],
@@ -3024,19 +3935,40 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "sdk/typescript/src/browser_replacement.ts",
+            "symbol": "function replacementRoot(",
+            "boundary": "browser SDK/receiver",
+            "entry_point": "Check the original movement scope for the browser preparation handle."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R049-P",
             "kind": "positive",
             "expectation": "Prepare/capture/render through usable candidate handle before terminal operation completion.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "fn co_r041_handoff_waits_for_candidate_video_keyframe(",
+              "assertion_id": "assert!(proof[\"readiness\"][\"video\"][\"decoded_frames\"].as_u64().unwrap() > 0)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_video_keyframe -- --ignored --test-threads=1",
+              "coverage": "The prepared candidate reports decoded video before completion.",
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+            }
           },
           {
             "id": "CO-R049-N",
             "kind": "counterexample",
             "expectation": "Waiting for Completed before decoder readiness must be caught by held-terminal-SQL test.",
-            "binding": null
+            "binding": {
+              "path": "sdk/tests/browser_replacement.test.mjs",
+              "selector": "native replacement exposes prepared IO, then actual decoder output drives one original ready continuation",
+              "assertion_id": "assert.equal(finished,false)",
+              "command": "node --test --test-name-pattern '^native\\ replacement\\ exposes\\ prepared\\ IO,\\ then\\ actual\\ decoder\\ output\\ drives\\ one\\ original\\ ready\\ continuation' sdk/tests/browser_replacement.test.mjs",
+              "coverage": "The SDK must return a usable prepared handle before terminal completion. This unit fixture does not hold server SQL.",
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+            }
           }
         ],
         "evidence": [],
@@ -3062,19 +3994,38 @@
         "reviewer": "/root/ephemeral_store",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-client/src/canonical/calls.rs",
+            "symbol": "fn history(",
+            "boundary": "SDK/examples/protocol",
+            "entry_point": "Fetch the authorized history page through the named client method."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R050-P",
             "kind": "positive",
             "expectation": "Current canonical public APIs perform rich content, named file operations and history with documented capability limits.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/gate6_attachment_links.rs",
+              "selector": "fn issued_links_upload_once_and_download_only_for_current_message_and_file_recipient(",
+              "assertion_id": "assert_eq!(response.headers()[\"cache-control\"], \"no-store\")",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_attachment_links issued_links_upload_once_and_download_only_for_current_message_and_file_recipient -- --test-threads=1",
+              "coverage": "Named attachment operations and authenticated retrieval on current interfaces."
+            }
           },
           {
             "id": "CO-R050-N",
             "kind": "counterexample",
             "expectation": "Retired facade, wrong return type or Native DataMessage attachment assumption fails fixture/API validation.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-protocol/src/native_data.rs",
+              "selector": "fn malformed_audience_actor_payload_and_unsupported_delivery_modes_refuse_before_admission(",
+              "assertion_id": "assert!(bad.validate().is_err(), \"{field}\")",
+              "command": "cargo test --locked --offline -p connect-protocol --lib malformed_audience_actor_payload_and_unsupported_delivery_modes_refuse_before_admission -- --test-threads=1",
+              "coverage": "Native DataMessage rejects attachments, replies and unsupported delivery types at admission."
+            }
           }
         ],
         "evidence": [],
@@ -3102,19 +4053,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-client/src/canonical.rs",
+            "symbol": "fn open_inner(",
+            "boundary": "protocol/server",
+            "entry_point": "Verify the authenticated ALPN and application profile during SDK startup."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R051-P",
             "kind": "positive",
             "expectation": "Negotiate v:2, uctp/2, connect/2 while preserving rtp-datagram/1 and HTTP h3 semantics.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-client/src/canonical/tests/sdk_compatibility.rs",
+              "selector": "fn public_sdk_current_signed_profile_connects_and_joins_through_both_configuration_entry_points(",
+              "assertion_id": "client.close(options).await.unwrap()",
+              "command": "cargo test --locked --offline -p connect-client --features test-support --lib public_sdk_current_signed_profile_connects_and_joins_through_both_configuration_entry_points -- --test-threads=1",
+              "coverage": "Current ALPN and signed envelope profile from both public SDK configurations."
+            }
           },
           {
             "id": "CO-R051-N",
             "kind": "counterexample",
             "expectation": "Unsupported profile is refused before effects; illustrative v1 slides cannot override current contract.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-client/src/canonical/tests/sdk_compatibility.rs",
+              "selector": "fn public_sdk_refuses_incompatible_server_alpn_envelopes_profiles_and_bindings_without_fallback(",
+              "assertion_id": "incompatible server admitted",
+              "command": "cargo test --locked --offline -p connect-client --features test-support --lib public_sdk_refuses_incompatible_server_alpn_envelopes_profiles_and_bindings_without_fallback -- --test-threads=1",
+              "coverage": "Unsupported profile is refused before effects; illustrative v1 slides cannot override current contract."
+            }
           }
         ],
         "evidence": [],
@@ -3141,19 +4111,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical.rs",
+            "symbol": "fn execute_command(",
+            "boundary": "protocol/inventory",
+            "entry_point": "Map current wire commands to the common service boundary."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R052-P",
             "kind": "positive",
             "expectation": "Baseline 49 plus 18 extensions and named HTTP/SDK surfaces have owner, scope, capability and proof mapping.",
-            "binding": null
+            "binding": {
+              "path": "scripts/check-orchestration-entries.py",
+              "selector": "def check_envelopes(",
+              "assertion_id": "same(names, set(reviewed) | installed",
+              "command": "python3 scripts/check-orchestration-entries.py",
+              "coverage": "Checks discovered baseline and negotiated envelopes against the registered set. SDK qualification is separate."
+            }
           },
           {
             "id": "CO-R052-N",
             "kind": "counterexample",
             "expectation": "Schema recognition alone or one unregistered family cannot count as conformance.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_entries.py",
+              "selector": "def test_missing_model_route_is_detected_even_if_family_exists(",
+              "assertion_id": "wrong semantic owner for message.send",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_entries.py -k test_missing_model_route_is_detected_even_if_family_exists",
+              "coverage": "Schema recognition alone or one unregistered family cannot count as conformance."
+            }
           }
         ],
         "evidence": [],
@@ -3193,13 +4182,25 @@
             "id": "CO-R053-P",
             "kind": "positive",
             "expectation": "Preserve original logical IDs across uncertainty; verify current authority and declared revision footprint.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/session_end/restart.rs",
+              "selector": "fn signed_end_recovers_one_original_receipt_and_one_event_through_http_and_restart(",
+              "assertion_id": "assert_refused(denied, sdk::ErrorKind::Authentication, ID)",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_session_end restart::signed_end_recovers_one_original_receipt_and_one_event_through_http_and_restart -- --exact --test-threads=1",
+              "coverage": "Original End receipt recovers through signed and HTTP routes. Revocation blocks replay."
+            }
           },
           {
             "id": "CO-R053-N",
             "kind": "counterexample",
             "expectation": "Stale membership, wrong correlation or envelope timestamp cannot establish mutation order or new permission.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+              "selector": "fn history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance(",
+              "assertion_id": "assert!(matches!(restored.status(options()).await",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_session_end public_contracts::history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance -- --exact --test-threads=1",
+              "coverage": "A restored SDK operation cannot reuse an earlier membership appearance."
+            }
           }
         ],
         "evidence": [],
@@ -3230,13 +4231,25 @@
             "id": "CO-R054-P",
             "kind": "positive",
             "expectation": "Record stable clause identity, artifact role, applicability and supported profile for every inventory entry.",
-            "binding": null
+            "binding": {
+              "path": "scripts/check-orchestration-contract-audit.py",
+              "selector": "def validate(",
+              "assertion_id": "Unclassified artifact:",
+              "command": "python3 scripts/check-orchestration-contract-audit.py",
+              "coverage": "Audited artifact roles and UCTP source IDs."
+            }
           },
           {
             "id": "CO-R054-N",
             "kind": "counterexample",
             "expectation": "Missing leaf obligation, silent renumbering or unsupported-as-pass classification fails coverage review.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_contract_audit.py",
+              "selector": "def test_missing_clause(",
+              "assertion_id": "Missing source clause",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_contract_audit.py -k test_missing_clause",
+              "coverage": "Missing leaf obligation, silent renumbering or unsupported-as-pass classification fails coverage review."
+            }
           }
         ],
         "evidence": [],
@@ -3268,13 +4281,25 @@
             "id": "CO-R055-P",
             "kind": "positive",
             "expectation": "Native/media/Store rules keep their actual enforcement owner; Connect transitions reference relevant contracts.",
-            "binding": null
+            "binding": {
+              "path": "scripts/check-orchestration-contract-audit.py",
+              "selector": "def validate(",
+              "assertion_id": "Unmapped clause:",
+              "command": "python3 scripts/check-orchestration-contract-audit.py",
+              "coverage": "Clause transition or owner boundary classifications."
+            }
           },
           {
             "id": "CO-R055-N",
             "kind": "counterexample",
             "expectation": "Per-packet statechart call or mandatory native clause misclassified as optional fails boundary review.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_model.py",
+              "selector": "def test_codified_inputs_reject_unknown_event_without_state_change(",
+              "assertion_id": "Unregistered event",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_model.py -k test_codified_inputs_reject_unknown_event_without_state_change",
+              "coverage": "Rejects native RTP packet dispatch as a chart event."
+            }
           }
         ],
         "evidence": [],
@@ -3306,13 +4331,25 @@
             "id": "CO-R056-P",
             "kind": "positive",
             "expectation": "Track exact contract, model and source versions; generated view derives from one ledger.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_verification.py",
+              "selector": "def test_render_is_deterministic_and_keeps_all_requirements(",
+              "assertion_id": "self.assertEqual(result, checker.render(copy.deepcopy(self.data)))",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_verification.py -k test_render_is_deterministic_and_keeps_all_requirements",
+              "coverage": "Track exact contract, model and source versions; generated view derives from one ledger."
+            }
           },
           {
             "id": "CO-R056-N",
             "kind": "counterexample",
             "expectation": "Changed relevant input invalidates old evidence; a matching function name alone cannot mark verified.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_verification.py",
+              "selector": "def test_stale_input_rejected(",
+              "assertion_id": "Stale relevant evidence inputs",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_verification.py -k test_stale_input_rejected",
+              "coverage": "Changed relevant input invalidates old evidence; a matching function name alone cannot mark verified."
+            }
           }
         ],
         "evidence": [],
@@ -3339,19 +4376,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-session-runtime/src/session/cut.rs",
+            "symbol": "fn begin_cut(",
+            "boundary": "executor/Store/Core",
+            "entry_point": "Check permission and the current generation at the physical cut."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R057-P",
             "kind": "positive",
             "expectation": "Closed effects and exact scope/generation capabilities are enforced at actual write/publication.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/behaviour/connection_replace.rs",
+              "selector": "fn replace_moves_call_to_new_device_without_disturbing_retained_audio(",
+              "assertion_id": "old device must be retired after the cut",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_connection_replace connection_replace::replace_moves_call_to_new_device_without_disturbing_retained_audio -- --exact --test-threads=1",
+              "coverage": "The real physical replacement retires exactly the old route and advances the new generation."
+            }
           },
           {
             "id": "CO-R057-N",
             "kind": "counterexample",
             "expectation": "Inject undeclared mutation or stale capability; actual boundary rejects it.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/orchestration_owner/tests.rs",
+              "selector": "fn held_publication_cannot_block_a_second_handoff_in_same_conversation(",
+              "assertion_id": "B's applied witness cannot publish A's route",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib held_publication_cannot_block_a_second_handoff_in_same_conversation -- --test-threads=1",
+              "coverage": "Crossed physical effect credentials cannot publish a different Session."
+            }
           }
         ],
         "evidence": [],
@@ -3383,13 +4439,25 @@
             "id": "CO-R058-P",
             "kind": "positive",
             "expectation": "Independently discover ingress/writers and match to manifest; all requirements have implementation bindings.",
-            "binding": null
+            "binding": {
+              "path": "scripts/check-orchestration-entries.py",
+              "selector": "def check(",
+              "assertion_id": "installed vs declared OpenAPI operations",
+              "command": "python3 scripts/check-orchestration-entries.py",
+              "coverage": "Discovers methods and mount sites independently from the OpenAPI declarations."
+            }
           },
           {
             "id": "CO-R058-N",
             "kind": "counterexample",
             "expectation": "Add an orphan ingress or remove its requirement; validation fails in either direction.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_entries.py",
+              "selector": "def test_orphan_plan_entry_requires_an_installed_registration(",
+              "assertion_id": "missing .*'message.send'",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_entries.py -k test_orphan_plan_entry_requires_an_installed_registration",
+              "coverage": "Add an orphan ingress or remove its requirement; validation fails in either direction."
+            }
           }
         ],
         "evidence": [],
@@ -3421,13 +4489,25 @@
             "id": "CO-R059-P",
             "kind": "positive",
             "expectation": "Author and reviewer differ; integrated positive and intended causal negative share attributable provenance.",
-            "binding": null
+            "binding": {
+              "path": "scripts/check-orchestration-verification.py",
+              "selector": "def validate(",
+              "assertion_id": "Missing independent acceptance:",
+              "command": "python3 scripts/check-orchestration-verification.py",
+              "coverage": "The acceptance guard checks independent provenance whenever a requirement is marked verified."
+            }
           },
           {
             "id": "CO-R059-N",
             "kind": "counterexample",
             "expectation": "Startup failure, skipped check or generated self-oracle cannot close a behavioral requirement.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_verification.py",
+              "selector": "def test_unrelated_failure_cannot_satisfy_counterexample(",
+              "assertion_id": "Wrong causal assertion",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_verification.py -k test_unrelated_failure_cannot_satisfy_counterexample",
+              "coverage": "Startup failure, skipped check or generated self-oracle cannot close a behavioral requirement."
+            }
           }
         ],
         "evidence": [],
@@ -3453,19 +4533,38 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": "VC-D05",
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/lib.rs",
+            "symbol": "fn initialize_ephemeral(",
+            "boundary": "Store/server",
+            "entry_point": "Create a fresh ephemeral installation under its mode-specific owner."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R060-P",
             "kind": "positive",
             "expectation": "Ephemeral and persistent modes expose actual supported lifetimes; durable mode qualifies recovery/history.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-service/src/session_runtime/ephemeral_journal_tests.rs",
+              "selector": "fn ephemeral_bootstrap_shares_one_journal_and_restarts_without_any_prior_state(",
+              "assertion_id": "assert_ne!(journal.installation_id(), installation)",
+              "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib ephemeral_bootstrap_shares_one_journal_and_restarts_without_any_prior_state -- --test-threads=1",
+              "coverage": "Ephemeral mode restarts with a new installation and no prior session authority."
+            }
           },
           {
             "id": "CO-R060-N",
             "kind": "counterexample",
             "expectation": "In-memory proof cannot qualify SIP/provider/durable-history behavior excluded by that profile.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/ephemeral_canonical.rs",
+              "selector": "fn canonical_ephemeral_state_is_lost_after_abrupt_process_exit(",
+              "assertion_id": "assert!(next.store.authenticate(&first.credential).is_err())",
+              "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test ephemeral_canonical canonical_ephemeral_state_is_lost_after_abrupt_process_exit -- --test-threads=1",
+              "coverage": "An abruptly terminated ephemeral server cannot resume credentials or durable history."
+            }
           }
         ],
         "evidence": [],
@@ -3492,19 +4591,40 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": "VC-D06",
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-client/src/sdk/capabilities.rs",
+            "symbol": "fn capabilities(",
+            "boundary": "adapter/protocol",
+            "entry_point": "Expose the SDK's support for the selected transport and local features."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R061-P",
             "kind": "positive",
             "expectation": "Advertise only qualified supported modes and refuse unsupported path without disturbing admitted route.",
-            "binding": null
+            "binding": {
+              "path": "sdk/tests/browser_sdk_capabilities.test.mjs",
+              "selector": "browser capability support",
+              "assertion_id": "assert.deepEqual([...snapshot.features],expected)",
+              "command": "node --test --test-name-pattern '^browser\\ capability\\ support' sdk/tests/browser_sdk_capabilities.test.mjs",
+              "coverage": "The two physical browser paths declare only their supported local features.",
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+            }
           },
           {
             "id": "CO-R061-N",
             "kind": "counterexample",
             "expectation": "Vocabulary for MoQ, recorder or attachment support cannot be advertised as an implemented capability.",
-            "binding": null
+            "binding": {
+              "path": "sdk/tests/browser_sdk_capabilities.test.mjs",
+              "selector": "browser capability support",
+              "assertion_id": "assert.equal(f.sent.length,before);assert.deepEqual(counts(),count)",
+              "command": "node --test --test-name-pattern '^browser\\ capability\\ support' sdk/tests/browser_sdk_capabilities.test.mjs",
+              "coverage": "Unsupported delivery and media claims are refused without sending any control frame.",
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+            }
           }
         ],
         "evidence": [],
@@ -3534,13 +4654,25 @@
             "id": "CO-R062-P",
             "kind": "positive",
             "expectation": "RA-F01 through RA-F12 each has diagnosed cause, integrated fix and intended negative plus passing positive.",
-            "binding": null
+            "binding": {
+              "path": "scripts/check-orchestration-verification.py",
+              "selector": "def failure_coverage(",
+              "assertion_id": "Missing reviewed causal pair for ",
+              "command": "python3 scripts/check-orchestration-verification.py --failure-coverage",
+              "coverage": "Requires each historical failure to have diagnosed and independently reviewed integrated evidence. This validation fails until those records exist."
+            }
           },
           {
             "id": "CO-R062-N",
             "kind": "counterexample",
             "expectation": "Diagnostics, component pass or fewer assertions cannot silently close a matrix failure.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_verification.py",
+              "selector": "def test_failure_pair_needs_both_outcomes_on_the_same_profile(",
+              "assertion_id": "self.assertIn(missing, checker.failure_coverage(self.data))",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_verification.py -k test_failure_pair_needs_both_outcomes_on_the_same_profile",
+              "coverage": "An unmatched profile or a component-only result cannot supply the counterexample leg."
+            }
           }
         ],
         "evidence": [],
@@ -3570,13 +4702,25 @@
             "id": "CO-R063-P",
             "kind": "positive",
             "expectation": "Review all gates for impact, requalify affected behavior and present scoped readiness before requesting matrix.",
-            "binding": null
+            "binding": {
+              "path": "scripts/check-orchestration-verification.py",
+              "selector": "def validate(",
+              "assertion_id": "Gate acceptance inventory incomplete",
+              "command": "python3 scripts/check-orchestration-verification.py",
+              "coverage": "Checks exact acceptance item coverage across all six gates. Requalification and approval are still required."
+            }
           },
           {
             "id": "CO-R063-N",
             "kind": "counterexample",
             "expectation": "Historical passes or a green local matrix cannot imply carrier scale, HA or unauthorized provider qualification.",
-            "binding": null
+            "binding": {
+              "path": "scripts/tests/test_orchestration_verification.py",
+              "selector": "def test_false_gate_completion_rejected(",
+              "assertion_id": "Gate impact needs exact acceptance IDs and review",
+              "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_verification.py -k test_false_gate_completion_rejected",
+              "coverage": "Historical passes or a green local matrix cannot imply carrier scale, HA or unauthorized provider qualification."
+            }
           }
         ],
         "evidence": [],
@@ -3665,7 +4809,7 @@
       },
       {
         "section": "state-model",
-        "sha256": "7cd91f1bac4ea33c52940598f256e64d47f4ae4ba11496e18f0675de9617e012",
+        "sha256": "0429ddf184c947169cd0d86e7abdbddb302fb624574466163e20fe4ab3dbc2c2",
         "requirements": [
           "CO-R032",
           "CO-R033",
@@ -9581,7 +10725,7 @@
             "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
             "output_sha256": "c53e0420d8ec65d1c03dd1952342137b3f648e7e0fb3ab40b541b28144acb1eb",
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
-            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:178:9. See the recorded phase counts and findings.",
             "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
           },
           {
@@ -9590,7 +10734,7 @@
             "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
             "output_sha256": "530c41a4e472007613e05a6dfb96b5e3a086ee7dab8a76a53a63111093e9ac9e",
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
-            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:178:9. See the recorded phase counts and findings.",
             "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
           },
           {
@@ -9599,7 +10743,7 @@
             "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
             "output_sha256": "d43eaa1ac6c5ce58369d50afb3325fb23c4346680338b78a472666fa96a8ca0e",
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
-            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:178:9. See the recorded phase counts and findings.",
             "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
           },
           {
@@ -9608,7 +10752,7 @@
             "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
             "output_sha256": "99eb623a6a944996c1020a4cf9c2dde9daa755476f7e325f64066344c0d1134d",
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
-            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:178:9. See the recorded phase counts and findings.",
             "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::return_native::production_telephone_source_returns_to_signed_native_generation_three_without_redial -- --exact --test-threads=1 --nocapture"
           },
           {
@@ -10720,7 +11864,7 @@
     "alignment_status": "53 tracked findings. 53 corrected at source. 0 remain open, including 0 P1s. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "b12bb4c7a376690b81bf48de2f3aa3792b50680a04f24a486658db5a865fc3b5",
+    "validation_requirements_sha256": "0408d091eb7a2e7ac45c522d1e590dd6bd912264e8b3cf6e179364f87afa4d7e",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",

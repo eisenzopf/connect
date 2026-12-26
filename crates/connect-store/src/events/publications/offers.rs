@@ -3,6 +3,25 @@
 use super::*;
 mod history;
 
+/// One connection and the block of its streams that directly follows it.
+struct Publication {
+    parent: ConnectionState,
+    streams: Vec<StreamState>,
+}
+impl Publication {
+    fn charged(
+        parent: ConnectionState,
+        streams: Vec<StreamState>,
+        bytes: &mut usize,
+    ) -> Result<Self> {
+        snapshots::charge(bytes, &SnapshotItem::Connection(parent.clone()))?;
+        for stream in &streams {
+            snapshots::charge(bytes, &SnapshotItem::Stream(stream.clone()))?;
+        }
+        Ok(Self { parent, streams })
+    }
+}
+
 pub(super) fn merge(
     store: &Store,
     c: &Connection,
@@ -22,7 +41,9 @@ pub(super) fn merge(
         return Ok(changed);
     };
     let member = audience::member(c, &actor.identity_id, cid, true)?;
-    let mut additions = history::retired(c, actor, &member, bound.previous, items, &mut bytes)?;
+    // The cursor may already include the completion of such an offer.
+    owner.session_offers.require_listed(cid, &member)?;
+    let mut additions = history::retired(c, actor, &member, bound, items, &mut bytes)?;
     for item in items.iter() {
         let SnapshotItem::Session(session) = item else {
             continue;
@@ -34,12 +55,18 @@ pub(super) fn merge(
             continue;
         }
         for origin in store.session_origins(cid, &session.id)? {
-            let Some(state) = origin.session_publication(actor, &member)? else {
+            let public = origin.left_private_consultation(c)?;
+            let Some(mut state) = origin.session_publication(actor, &member, public)? else {
                 continue;
             };
+            // The signed audience already excludes other members from a
+            // hidden preparation or an open private leg. Ask its owner too.
+            if !private_consultation::listed(c, actor, &state.connection_id)? {
+                continue;
+            }
             let id = state.connection_id.clone();
-            let fact = SnapshotItem::Connection(state);
-            snapshots::charge(&mut bytes, &fact)?;
+            let streams = origin.published_streams(&mut state)?;
+            let fact = Publication::charged(state, streams, &mut bytes)?;
             if additions.insert(id, fact).is_some() {
                 return Err(Error::storage());
             }
@@ -50,7 +77,8 @@ pub(super) fn merge(
     }
     for (id, item) in additions {
         changed.insert(id);
-        items.push(item);
+        items.push(SnapshotItem::Connection(item.parent));
+        items.extend(item.streams.into_iter().map(SnapshotItem::Stream));
     }
     Ok(changed)
 }

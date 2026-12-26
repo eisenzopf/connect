@@ -1,7 +1,6 @@
 //! Immutable admission kind. Replacement origins retain their real operation,
 //! candidate and generation, independently of the retired source's authority.
 use super::*;
-mod recovery;
 #[derive(Clone)]
 pub(super) enum NativeMediaAdmission {
     Offer(crate::transitions::NativeOfferMediaBinding),
@@ -202,8 +201,6 @@ impl Store {
             origin.conversation_id(),
             origin.session_id(),
             absent,
-            false,
-            true,
             Some(origin),
         )? {
             return Ok(());
@@ -213,40 +210,17 @@ impl Store {
             origin.conversation_id(),
             origin.session_id(),
             absent,
-            false,
-            true,
             None,
         )
         .map(|_| ())
     }
 
-    fn settle_replacement_retirement(
-        &self,
-        attempt: &NativeMediaAdmission,
-        conversation: &str,
-        session: &str,
-        absent: &dyn crate::NativeOfferRuntimeObservation,
-        successor: bool,
-    ) -> Result<()> {
-        self.settle_replacement_retirement_mode(
-            attempt,
-            conversation,
-            session,
-            absent,
-            successor,
-            false,
-            None,
-        )
-        .map(|_| ())
-    }
     fn settle_replacement_retirement_mode(
         &self,
         attempt: &NativeMediaAdmission,
         conversation: &str,
         session: &str,
         absent: &dyn crate::NativeOfferRuntimeObservation,
-        successor: bool,
-        absence_checked: bool,
         scoped_origin: Option<&NativeMediaOrigin>,
     ) -> Result<bool> {
         use crate::authority_writer_boundary::phase_ledger::scoped::{self, Witness};
@@ -262,16 +236,13 @@ impl Store {
             return Err(Error::forbidden());
         };
         let owner = self.require_runtime_owner()?;
-        if (runtime != self.runtime_epoch()) != successor || !owner.current() {
+        if runtime != self.runtime_epoch() || !owner.current() {
             return Err(Error::forbidden());
         }
         let expected = crate::NativeOfferObservation::Retired {
             runtime_connection_id: core.clone(),
             generation: *generation,
         };
-        if !absence_checked && absent.observe()? != expected {
-            return Err(Error::forbidden());
-        }
         let scoped_facts = if let Some(origin) = scoped_origin {
             let c = self.try_connection()?;
             let facts = match origin.scoped_replacement_retire_facts(self, &c) {
@@ -369,7 +340,11 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|_| Error::storage())?;
-        tx.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1 AND connection_id=?2 AND retired=0",params![record,connection]).map_err(|_| Error::storage())?;
+        crate::operations::budget::retire_lifetimes(
+            &tx,
+            "operation_record_id=?1 AND connection_id=?2",
+            params![record, connection],
+        )?;
         if !retired {
             // A local Session end/leave fences its original route before the
             // physical owner joins. That exact one-generation terminal slot
@@ -379,7 +354,7 @@ impl Store {
                 "SELECT participant_id,membership_epoch FROM current_native_connections WHERE id=?1 AND session_id=?2 AND state='retiring' AND generation=?3+1",
                 params![connection,session,generation], |r| Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?;
             let departed = match retiring {
-                Some((pid, epoch)) if !successor => crate::runtime_membership::adapters::departed(
+                Some((pid, epoch)) => crate::runtime_membership::adapters::departed(
                     &tx,
                     conversation,
                     session,
@@ -394,19 +369,14 @@ impl Store {
                      SET state='retired',generation=generation+1,revision=revision+1,
                          observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL
                      WHERE id=?1 AND (
-                         (generation=?2 AND observed_runtime_id=?3 AND NOT ?4)
+                         (generation=?2 AND observed_runtime_id=?3)
                          OR (
-                             ?4 AND generation>?2
+                             state='retiring' AND generation=?2+1
                              AND observed_runtime_id IS NULL AND readiness_json IS NULL
-                             AND state IN ('interrupted','retiring')
-                         )
-                         OR (
-                             NOT ?4 AND state='retiring' AND generation=?2+1
-                             AND observed_runtime_id IS NULL AND readiness_json IS NULL
-                             AND ?5
+                             AND ?4
                          )
                      )",
-                    params![connection, generation, runtime, successor, departed],
+                    params![connection, generation, runtime, departed],
                 )
                 .map_err(|_| Error::storage())?;
             if changed != 1 {

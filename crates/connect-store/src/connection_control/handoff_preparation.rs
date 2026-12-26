@@ -5,6 +5,22 @@
 use super::*;
 
 pub(crate) fn current(c: &Connection, actor: &Actor, intent: &OfferIntent) -> Result<bool> {
+    if !validate(actor, intent)? {
+        return Ok(false);
+    }
+    let request = PrepareRequest::new(intent.clone(), "scope-only".into());
+    own(c, actor, &request)?;
+    crate::audience::require_original(
+        c,
+        actor,
+        &intent.conversation_id,
+        ContentKind::Session,
+        &intent.session_id,
+    )?;
+    Ok(true)
+}
+
+pub(crate) fn validate(actor: &Actor, intent: &OfferIntent) -> Result<bool> {
     let Some(marker) = intent.offer.get("handoff_preparation") else {
         return Ok(false);
     };
@@ -29,15 +45,6 @@ pub(crate) fn current(c: &Connection, actor: &Actor, intent: &OfferIntent) -> Re
             "Handoff preparation requires one duplex audio stream",
         ));
     }
-    let request = PrepareRequest::new(intent.clone(), "scope-only".into());
-    own(c, actor, &request)?;
-    crate::audience::require_original(
-        c,
-        actor,
-        &intent.conversation_id,
-        ContentKind::Session,
-        &intent.session_id,
-    )?;
     Ok(true)
 }
 
@@ -60,6 +67,17 @@ fn preparation(c: &Connection, connection: &str) -> Result<Option<Preparation>> 
                 epoch: original.value.membership_epoch,
                 runtime: original.runtime_connection_id.clone(),
             }));
+    }
+    // A signed Session offer never installs a Store preparation. Its owner
+    // keeps the profile that the target signed, also before readiness and
+    // after the end. An owner that cannot be resolved refuses.
+    if let Some(hidden) = crate::peer_authority::hidden_preparation(c, connection)? {
+        return Ok(Some(Preparation {
+            session: hidden.session,
+            participant: hidden.participant,
+            epoch: hidden.epoch,
+            runtime: hidden.runtime,
+        }));
     }
     if let Some(index) = crate::participant_routes::bindings::installed(c) {
         return Ok(index.routing.physical.preparation(connection)?.map(
@@ -85,8 +103,11 @@ fn preparation(c: &Connection, connection: &str) -> Result<Option<Preparation>> 
 /// Connection metadata only. Original preparation events still have their own
 /// target-only recipients; a captured handoff never republishes those events.
 pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
-    let Some(source) = preparation(c, connection)? else {
-        return Ok(true);
+    let source = match preparation(c, connection) {
+        Ok(Some(source)) => source,
+        Ok(None) => return Ok(true),
+        Err(error) if error.code == "forbidden" => return Ok(false),
+        Err(error) => return Err(error),
     };
     let view = crate::runtime_membership::adapters::live(c, &source.session)?;
     let member =
@@ -116,6 +137,21 @@ pub(crate) fn observation_audience(
     preparation(c, connection)?
         .map(|source| allowed_receivers(c, source))
         .transpose()
+}
+
+/// The people a confirmed handoff left this connection with, whichever side of
+/// it the connection was on. `None` when no handoff named it.
+pub(crate) fn handed_audience(
+    c: &Connection,
+    session: &str,
+    runtime: &str,
+) -> Result<Option<Vec<(String, u64)>>> {
+    if crate::operations::application::installed(c).is_none() {
+        return Ok(None);
+    }
+    let named =
+        crate::runtime_membership::topology::attempts::receivers::current(c, session, runtime)?;
+    Ok((!named.is_empty()).then_some(named))
 }
 
 fn allowed_receivers(c: &Connection, source: Preparation) -> Result<Vec<(String, u64)>> {

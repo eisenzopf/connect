@@ -1,6 +1,6 @@
 //! Wait on the actual physical endpoint, lifetime publication and Core
-//! selection. An unavailable projection keeps custody and retries with
-//! backoff. Only confirmed retirement or withdrawal ends the original.
+//! selection. Incomplete projections keep custody and wait on the refusing
+//! resource. Only confirmed retirement or withdrawal ends the original.
 use super::*;
 use crate::canonical_media::PhysicalRetirement;
 use rvoip_core::staged_streams::metadata_release;
@@ -9,46 +9,11 @@ use tokio_util::sync::CancellationToken;
 mod cleanup;
 pub(super) use cleanup::Cleanup;
 
-const RECOVERY: Duration = Duration::from_secs(30);
-const RETRY: Duration = Duration::from_millis(100);
-
-#[derive(Default)]
-struct Retry(u32);
-
-impl Retry {
-    /// Signed membership, physical removal and selection are all latched.
-    /// A settled owner with all three watches needs only the real expiry.
-    fn next(
-        &mut self,
-        settled: bool,
-        exact_route: bool,
-        expires: Option<i64>,
-        now: i64,
-    ) -> Duration {
-        if settled && exact_route {
-            if let Some(at) = expires {
-                self.0 = 0;
-                return Duration::from_millis(at.saturating_sub(now).max(1) as u64);
-            }
-        }
-        self.delay(settled, expires, now)
-    }
-
-    fn delay(&mut self, settled: bool, expires: Option<i64>, now: i64) -> Duration {
-        if !settled {
-            let delay = RETRY * (1 << self.0.min(4));
-            self.0 = self.0.saturating_add(1);
-            return delay;
-        }
-        self.0 = 0;
-        expires.map_or(RECOVERY, |at| {
-            let remaining = at.saturating_sub(now).max(1);
-            Duration::from_millis(remaining as u64).min(RECOVERY)
-        })
-    }
+fn expires_in(until: i64, now: i64) -> Duration {
+    Duration::from_millis(until.saturating_sub(now).max(0) as u64)
 }
 
-async fn wait_for<T: std::future::Future<Output = ()>>(signal: Option<T>) {
+pub(super) async fn wait_for<T: std::future::Future<Output = ()>>(signal: Option<T>) {
     match signal {
         Some(signal) => signal.await,
         None => std::future::pending().await,
@@ -99,12 +64,11 @@ impl Runtime {
         live: &(dyn Fn() -> Result<bool> + Sync),
     ) {
         let mut reconciled = None;
-        let mut retry = Retry::default();
         // Route removal, unlike cancellation, is published only after the
         // original adapter has actually erased that incarnation.
-        let route = adapter.and_then(|a| a.route_removal(id));
-        let latched = route.is_some();
-        let removed = wait_for(route);
+        // RTC original and successor owners select driver.closed() alongside
+        // this future. Native callers own the route before entering custody.
+        let removed = wait_for(adapter.and_then(|a| a.route_removal(id)));
         tokio::pin!(removed);
         loop {
             // Arm first. A credential swap keeps the physical token and
@@ -123,9 +87,14 @@ impl Runtime {
             if retirement.end.pending() {
                 return;
             }
-            let (offer_expiry, lifetime) = entry.observe_lifetime();
             let session = SessionId::from_string(entry.origin.session_id());
-            let selection = self.core.staged_media_selection_clock(&session).ok();
+            let scope = self.media.store.release_scope();
+            let ((offer_expiry, lifetime), registration) = metadata_release::recording(|| {
+                scope.enter(|| entry.custody_lifetime(&self.media.store))
+            });
+            let (selection, scene) = metadata_release::recording(|| {
+                self.core.staged_media_selection_clock(&session).ok()
+            });
             let mut changed = selection
                 .as_ref()
                 .map(|s| Box::pin(s.notifier().notified_owned()));
@@ -138,13 +107,18 @@ impl Runtime {
             {
                 return;
             }
-            let current = match live().and_then(|active| {
-                if active {
-                    self.media.connection_custody_current(&entry.origin)
-                } else {
-                    Ok(false)
-                }
-            }) {
+            let (observation, resource) = metadata_release::recording(|| {
+                scope.enter(|| {
+                    live().and_then(|active| {
+                        if active {
+                            self.media.connection_custody_current(&entry.origin)
+                        } else {
+                            Ok(false)
+                        }
+                    })
+                })
+            });
+            let current = match observation {
                 Ok(false) => return,
                 Err(error) if error.code == "forbidden" => {
                     // The Store may publish the verified successor before
@@ -178,28 +152,25 @@ impl Runtime {
                 .principal
                 .expires_at
                 .map(|t| t.timestamp_millis())
-                .into_iter()
-                .chain(offer_expiry)
-                .min();
-            if expires.is_some_and(|until| until <= chrono::Utc::now().timestamp_millis()) {
+                .map_or(offer_expiry, |principal| principal.min(offer_expiry));
+            if expires <= chrono::Utc::now().timestamp_millis() {
                 return;
             }
             // A sleeping task retains no old credential view or SQL reader.
             drop(entry);
             // A busy Core metadata lock arms its own release epoch during
             // this observation. A prior release cannot satisfy a newer pass.
-            let (registered, refused) = observe_registration(
-                current,
-                self.reconcile_connection_role_generation(id, &mut reconciled),
-            )
-            .await;
-            let settled = registered && lifetime.is_some() && changed.is_some();
-            let delay = retry.next(
-                settled,
-                latched && offer_expiry.is_some(),
-                expires,
-                chrono::Utc::now().timestamp_millis(),
-            );
+            let mut role = None;
+            let (registered, refused) = scope
+                .scoped(observe_registration(
+                    current,
+                    self.reconcile_connection_role_generation(id, &mut reconciled, &mut role),
+                ))
+                .await;
+            // First registration may have been busy even if a later read
+            // succeeded. Re-arm that lifetime before relying on it.
+            let store = scope.refused().then(|| scope.busy());
+            let delay = expires_in(expires, chrono::Utc::now().timestamp_millis());
             tokio::select! {
                 biased;
                 _=self.stop.cancelled()=>return,
@@ -213,7 +184,12 @@ impl Runtime {
                 // leaving the physical lifetime publication unchanged.
                 _=wait_for(lifetime)=>reconciled=None,
                 _=wait_for(changed)=>{},
-                _=refused.released(),if !settled=>{},
+                _=registration.released()=>{},
+                _=scene.released(),if selection.is_none()=>{},
+                _=resource.released(),if !current=>{},
+                _=refused.released(),if !registered=>{},
+                _=wait_for(store)=>{},
+                _=wait_for(role)=>{},
                 _=tokio::time::sleep(delay)=>{},
             }
         }
@@ -257,33 +233,30 @@ mod tests {
 
     #[test]
     fn complete_signed_watches_wait_for_the_real_expiry() {
-        let mut retry = Retry::default();
-        let deadline = Some(3_600_000);
-        assert_eq!(
-            retry.next(true, true, deadline, 0),
-            Duration::from_secs(3600)
-        );
-        assert_eq!(retry.next(true, false, deadline, 0), RECOVERY);
-        assert_eq!(retry.next(false, true, deadline, 0), RETRY);
-        assert_eq!(
-            retry.next(true, true, deadline, 3_599_952),
-            Duration::from_millis(48)
-        );
-        assert_eq!(retry.next(false, true, deadline, 0), RETRY);
+        assert_eq!(expires_in(3_600_000, 0), Duration::from_secs(3600));
+        assert_eq!(expires_in(3_600_000, 3_599_952), Duration::from_millis(48));
+        assert_eq!(expires_in(3_600_000, 3_600_001), Duration::ZERO);
     }
 
-    #[test]
-    fn only_pending_reconciliation_uses_short_retries_and_expiry_precedes_recovery() {
-        let mut retry = Retry::default();
-        assert_eq!(retry.delay(true, None, 0), RECOVERY);
-        assert_eq!(retry.delay(true, Some(900), 829), Duration::from_millis(71));
-        assert_eq!(retry.delay(false, None, 0), RETRY);
-        assert_eq!(retry.delay(false, None, 0), RETRY * 2);
-        for _ in 0..100 {
-            assert!(retry.delay(false, None, 0) <= RETRY * 16);
+    #[tokio::test(start_paused = true)]
+    async fn pending_registration_parks_past_recovery_ticks_until_its_own_release() {
+        let metadata = metadata_release::ReleaseMutex::new(());
+        let held = metadata.lock().unwrap();
+        let (registered, refused) =
+            observe_registration(true, async { metadata.try_lock().is_ok() }).await;
+        assert!(!registered);
+        let start = Instant::now();
+        let wake = refused.released();
+        tokio::pin!(wake);
+        tokio::select! {biased;
+            _=&mut wake=>panic!("pending registration retried without its release"),
+            _=tokio::time::sleep(Duration::from_secs(300))=>{},
         }
-        assert_eq!(retry.delay(true, Some(i64::MAX), 0), RECOVERY);
-        assert_eq!(retry.delay(false, None, 0), RETRY);
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(1), wake)
+            .await
+            .unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(300));
     }
 
     #[tokio::test(start_paused = true)]
@@ -298,8 +271,10 @@ mod tests {
         let start = tokio::time::Instant::now();
         physical.changed.notify_waiters();
         clock.notify_waiters();
-        tokio::time::timeout(RETRY, changed).await.unwrap();
-        tokio::time::timeout(RETRY, wait_for(Some(selected)))
+        tokio::time::timeout(Duration::from_secs(1), changed)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), wait_for(Some(selected)))
             .await
             .unwrap();
         assert_eq!(start.elapsed(), Duration::ZERO);

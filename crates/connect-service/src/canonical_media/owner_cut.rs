@@ -1,7 +1,15 @@
 //! One managed native cut. No owner, permission, or resource guards
 //! survive a cold wait. Only Core can return a reusable preparation.
-use super::{owner_continuation::Invocation, owner_move::NativeMove, *};
-use crate::{canonical_runtime::Runtime, session_runtime::replace_participant_control::HeldPhase};
+use super::{
+    owner_continuation::Invocation,
+    owner_move::NativeMove,
+    owner_others::{is_audio, Stale},
+    *,
+};
+use crate::{
+    canonical_runtime::Runtime, lock_release,
+    session_runtime::replace_participant_control::HeldPhase,
+};
 use connect_protocol::{Error, Result};
 use connect_session_runtime::CutPlan;
 use rvoip_core::{
@@ -19,6 +27,22 @@ pub(super) struct Prepared {
     pub(super) cancel: CancellationToken,
     pub(super) plan: ManagedAudioDeviceReplacementPlan,
     pub(super) token: PreparedManagedCut,
+    /// What the Session holds now. It can name fewer people than the plan that
+    /// was dispatched, under the same attempt.
+    pub(super) issued: CutPlan,
+}
+
+/// Why no cut was prepared.
+pub(super) enum Unprepared {
+    Refused,
+    /// Whose newest selection the Session needs before it plans again.
+    Behind(Arc<Connection>),
+}
+
+impl From<Error> for Unprepared {
+    fn from(_: Error) -> Self {
+        Self::Refused
+    }
 }
 
 impl NativeMove {
@@ -28,9 +52,18 @@ impl NativeMove {
         let old = self.source.origin.runtime_connection_id();
         let remote = self.retained.origin.runtime_connection_id();
         let new = self.candidate.as_str();
-        // The pair profile may not silently drop another receiver, track,
-        // private consultation, or an unrelated retiring attachment.
+        // A move may not silently drop another receiver, track, private
+        // consultation, or an unrelated retiring attachment. Anybody besides
+        // the retained person is matched with the captured set below.
+        let others = self.moves_others();
+        let further = |edge: &connect_session_runtime::Edge| {
+            others
+                && is_audio(edge)
+                && edge.source.as_str() != remote
+                && edge.receiver.as_str() != remote
+        };
         let exact = |edges: &[connect_session_runtime::Edge], from: &str, to: &str, video: bool| {
+            let edges: Vec<_> = edges.iter().filter(|edge| !further(edge)).collect();
             edges.len() == 1 + usize::from(video)
                 && edges
                     .iter()
@@ -38,16 +71,53 @@ impl NativeMove {
                 && edges.iter().any(|edge| edge.track.as_str() == "audio")
                 && (!video || edges.iter().any(|edge| edge.track.as_str() == "video"))
         };
+        // The signed preparation fixes the role. A missing or revoked
+        // speaker selection must never be interpreted as an Observer.
+        let observer = self
+            .started
+            .get()
+            .is_some_and(|active| active.start.target.presence_role == "observer");
+        let switches = if observer {
+            !self.publishes_video() && issued.switch_sources.iter().all(further)
+        } else {
+            self.edges.local_current()
+                && exact(&issued.switch_sources, old, remote, self.publishes_video())
+        };
+        let removed = if self.video_overlap().is_some() {
+            // This profile drains old audio only. Video stops at the cut.
+            self.receives_video()
+                && matches!(issued.remove.as_slice(), [edge]
+                if edge.source.as_str()==remote && edge.receiver.as_str()==old && edge.track.as_str()=="video")
+        } else {
+            exact(&issued.remove, remote, old, self.receives_video())
+        };
+        let heard = issued.add_receivers.iter().map(|edge| {
+            let mut edge = edge.clone();
+            edge.receiver = self.edges.replaced().clone();
+            edge
+        });
+        let moved: Vec<_> = issued
+            .switch_sources
+            .iter()
+            .cloned()
+            .chain(heard)
+            .filter(further)
+            .collect();
+        let captured = self.edges.others();
         if issued.attempt.original != self.original
+            || !captured.match_plan(moved.iter())
+            || (others && !captured.current())
+            || !issued
+                .remove
+                .iter()
+                .filter(|edge| further(edge))
+                .all(|edge| edge.source.as_str() == old || edge.receiver.as_str() == old)
             || !matches!(issued.fence_senders.as_slice(), [id] if id.as_str() == old)
-            || !exact(&issued.switch_sources, old, remote, self.publishes_video())
+            || !switches
             || !exact(&issued.add_receivers, remote, new, self.receives_video())
-            // The public pair retires both old directions. Any negotiated
-            // receive-only overlap is a separate bounded physical drain.
-            || !exact(&issued.remove, remote, old, self.receives_video())
+            || !removed
             || !self.video_selected()
             || !self.edges.remote_current()
-            || !self.edges.local_current()
             || owner.read(self.slot, |s| s.owns_cut(issued)).ok() != Some(true)
         {
             return Err(Error::forbidden());
@@ -55,7 +125,12 @@ impl NativeMove {
         Ok(runtime)
     }
 
-    pub(super) async fn prepare_cut(self: &Arc<Self>, issued: &CutPlan) -> Result<Prepared> {
+    pub(super) async fn prepare_cut(
+        self: &Arc<Self>,
+        issued: &CutPlan,
+    ) -> std::result::Result<Prepared, Unprepared> {
+        let runtime = self.current()?;
+        self.recapture_others(&runtime)?;
         let runtime = self.check_cut(issued)?;
         let preparation = self.prepared.get().ok_or_else(Error::forbidden)?;
         let cancel = preparation.cancellation();
@@ -77,9 +152,47 @@ impl NativeMove {
                 .await?
             }
         };
-        if plan.media().private_predecessor().is_some() {
-            return Err(Error::forbidden());
-        }
+        let plan = match (&self.private, plan.media().private_predecessor()) {
+            (None, None) => plan,
+            // Core also retains a closed receiver group after a public
+            // handoff. Its original operation alone cannot release it.
+            // Require both published audio directions and the exact Core
+            // handoff handle before capturing public sequence cursors.
+            (None, Some(parent))
+                if self.video.is_none()
+                    && self.provisional.is_none()
+                    && matches!(
+                        self.endpoint.transport,
+                        connect_protocol::provisioning::EndpointTransport::Quic
+                            | connect_protocol::provisioning::EndpointTransport::Webtransport
+                    ) =>
+            {
+                established_native::private_rtp::PrivateMove::public_handoff(
+                    &runtime,
+                    &self.source,
+                    &self.retained,
+                )?;
+                let original =
+                    runtime.committed_handoff_handle(self.source.origin.session_id(), parent)?;
+                plan.with_public_handoff(&original)
+                    .map_err(|_| Error::forbidden())?
+            }
+            (Some(pair), Some(parent))
+                if pair.grant.consultation() == parent
+                    && pair.handle.primary_connection() == &plan.media().request().source
+                    && pair.current() =>
+            {
+                plan.with_private_consultation(&pair.handle)
+                    .map_err(|_| Error::forbidden())?
+            }
+            _ => return Err(Unprepared::Refused),
+        };
+        // Everybody else in the call goes along, or is left out because they
+        // lost their own part, in Core and in the Session alike.
+        let (plan, issued) = match self.settle_others(&runtime, plan, issued)? {
+            Ok(settled) => settled,
+            Err(Stale::Behind(person)) => return Err(Unprepared::Behind(person)),
+        };
         let held = Invocation {
             root: self.clone(),
             phase: HeldPhase::Commit(plan.clone()),
@@ -102,13 +215,13 @@ impl NativeMove {
             })
             .await?;
         let token = tokio::select! {
-            _ = self.cancel.cancelled() => return Err(Error::forbidden()),
-            _ = cancel.cancelled() => return Err(Error::forbidden()),
-            _ = tokio::time::sleep_until(self.deadline) => return Err(Error::forbidden()),
+            _ = self.cancel.cancelled() => return Err(Unprepared::Refused),
+            _ = cancel.cancelled() => return Err(Unprepared::Refused),
+            _ = tokio::time::sleep_until(self.deadline) => return Err(Unprepared::Refused),
             result = runtime.core.prepare_staged_managed_cut(facts) =>
                 result.map_err(|_| Error::forbidden())?,
         };
-        self.check_cut(issued)?;
+        self.check_cut(&issued)?;
         Ok(Prepared {
             runtime,
             held,
@@ -116,25 +229,50 @@ impl NativeMove {
             cancel,
             plan,
             token,
+            issued,
         })
     }
 
     pub(super) async fn when_available<T>(
         &self,
         cancel: &CancellationToken,
-        mut attempt: impl FnMut() -> std::result::Result<T, ParticipantControlError>,
+        attempt: impl FnMut() -> std::result::Result<T, ParticipantControlError>,
     ) -> Result<T> {
-        loop {
-            self.current()?;
-            let (result, refused) = metadata_release::recording(&mut attempt);
-            match result {
-                Ok(value) => return Ok(value),
-                Err(ParticipantControlError::Media(
-                    StreamControlError::MetadataBusy | StreamControlError::Backpressure,
-                )) => self.wait_release(cancel, refused).await?,
-                Err(_) => return Err(Error::forbidden()),
+        self.when_released(cancel, lock_release::only_busy, attempt)
+            .await
+    }
+
+    /// For Core's endpoint preparation, which reports a held lock as
+    /// `Conflict` (see [`lock_release::held_lock_conflict`]).
+    pub(super) async fn when_lock_released<T>(
+        &self,
+        cancel: &CancellationToken,
+        attempt: impl FnMut() -> std::result::Result<T, ParticipantControlError>,
+    ) -> Result<T> {
+        self.when_released(cancel, lock_release::held_lock_conflict, attempt)
+            .await
+    }
+
+    async fn when_released<T>(
+        &self,
+        cancel: &CancellationToken,
+        held_lock: impl Fn(&ParticipantControlError) -> bool,
+        attempt: impl FnMut() -> std::result::Result<T, ParticipantControlError>,
+    ) -> Result<T> {
+        lock_release::until_released(
+            &[&self.cancel, cancel],
+            Some(self.deadline),
+            || self.current().map(drop),
+            held_lock,
+            attempt,
+        )
+        .await
+        .map_err(|stop| {
+            if let lock_release::Stop::Refused(error) = &stop {
+                super::owner_turn::cut_refused("planning", error);
             }
-        }
+            stopped(stop)
+        })
     }
 
     pub(super) async fn wait_release(
@@ -142,21 +280,18 @@ impl NativeMove {
         cancel: &CancellationToken,
         refused: metadata_release::Refused,
     ) -> Result<()> {
-        if refused.is_empty() {
-            tracing::warn!(
-                stage = "metadata-release",
-                "Missing replacement release signal"
-            );
-            return Err(Error::new(
-                "authority-busy",
-                "No release signal for the busy resource",
-            ));
+        lock_release::released(refused, &[&self.cancel, cancel], Some(self.deadline))
+            .await
+            .map_err(stopped)
+    }
+}
+
+fn stopped(stop: lock_release::Stop) -> Error {
+    match stop {
+        lock_release::Stop::Current(error) => error,
+        lock_release::Stop::NoSignal => {
+            Error::new("authority-busy", "No release signal for the busy resource")
         }
-        tokio::select! {
-            _ = self.cancel.cancelled() => Err(Error::forbidden()),
-            _ = cancel.cancelled() => Err(Error::forbidden()),
-            _ = tokio::time::sleep_until(self.deadline) => Err(Error::forbidden()),
-            _ = refused.released() => Ok(()),
-        }
+        _ => Error::forbidden(),
     }
 }

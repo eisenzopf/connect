@@ -218,6 +218,32 @@ actual peer close before recording Store retirement. SDP and ICE/DTLS leave the
 operation preparing, with no admitted managed Session Connection, media-ready result or fabricated
 lifecycle success. The default host continues to advertise control only.
 
+### One owner for every browser connection
+
+The in-memory Session owner holds a browser's media connection from its offer to
+its end, as it does for QUIC and WebTransport. The choice is made once, when the
+offer is admitted. Subscribe, unsubscribe, hold, mute, codec change, ICE restart
+and `connection.end` follow that owner. Results go to the Session journal; no
+setup state is stored.
+
+Two answers differ from the earlier browser path, and match native applications:
+
+- An offer that was answered but not confirmed when the server is killed is
+  settled as `unknown`. It was `failed` with `interrupted`. The server cannot
+  know whether the browser had taken the answer.
+- After the Endpoint is revoked, a repeated offer is refused with 403,
+  because a revocation is final. It returned the earlier outcome. That outcome
+  stays readable with `operation.get`.
+
+The recorded attempt of a browser command is no longer listed under `effects`
+of its operation.
+
+A browser cannot yet renew its credential during a call: `auth.refresh` is
+refused with 403 and leaves the call as it was. When the credential expires, that
+person's connection ends; the other people's connections stay.
+The owner accepted this on December 24, 2026 until the migration is finished; see
+[the exception](../../contracts/connect-uctp.md#credential-renewal-during-a-browser-call).
+Give a browser a credential that outlasts the longest expected call.
 
 Temporary metadata contention grants no IO. RTC setup and answer observations
 wait for fresh read admission within the original preparation/observation deadline,
@@ -327,14 +353,13 @@ keeps those limits explicit.
 
 ## Fresh original-offer continuation
 
-`Store::resume_webrtc_offer_authority` reacquires current control for the exact
-original Store-issued WebRTC origin and non-cloneable attempt after the SDP
-handler releases its readers. It restores the original offer request, checks the
-current credential, key, Device, Endpoint, membership, runtime owner and original
-attempt, and derives a media read under that same new proof. It never prepares or
-begins another attempt. Caller cancellation/deadline and the original source and
-operation expiry bound acquisition; fresh authorization cannot renew those bounds.
-An expired attempted operation remains uncertain, rather than becoming successful.
+`Store::resume_session_offer` reacquires current control for the exact answered
+offer after the SDP handler releases its readers. The Session owner holds the
+offer in memory. It checks the current credential, key, Device, Endpoint,
+membership and runtime owner, and it never prepares or begins another attempt.
+Caller cancellation or deadline and the expiry of the original admission bound
+the call; fresh authorization cannot extend them. A revocation ends the offer, a
+busy writer only postpones it.
 
 The protected G.711 service path now waits for the original handler to finish
 and releases its originating readers before network resource observation. A

@@ -3,17 +3,14 @@ use super::*;
 use futures_util::FutureExt;
 use std::{
     panic::AssertUnwindSafe,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
+    sync::{atomic::Ordering, Arc},
 };
 use tokio::sync::oneshot;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 async fn reached(
-    probe: &AtomicUsize,
+    probe: &connect_service::RegistryProbe,
     expected: usize,
     until: tokio::time::Instant,
 ) -> TestResult<()> {
@@ -28,8 +25,10 @@ async fn reached(
             )
             .into());
         }
-        tokio::time::sleep_until(until.min(tokio::time::Instant::now() + Duration::from_millis(1)))
-            .await;
+        tokio::select! {
+            _ = tokio::time::sleep_until(until) => {}
+            _ = probe.changed_from(actual) => {}
+        }
     }
 }
 
@@ -37,7 +36,7 @@ async fn reached(
 // exact original resume and its known intervening phase, never an arbitrary
 // larger value (including the custody-failure marker99).
 async fn reached_after_resume(
-    probe: &AtomicUsize,
+    probe: &connect_service::RegistryProbe,
     resume: usize,
     expected: usize,
     until: tokio::time::Instant,
@@ -55,8 +54,10 @@ async fn reached_after_resume(
             )
             .into());
         }
-        tokio::time::sleep_until(until.min(tokio::time::Instant::now() + Duration::from_millis(1)))
-            .await;
+        tokio::select! {
+            _ = tokio::time::sleep_until(until) => {}
+            _ = probe.changed_from(actual) => {}
+        }
     }
 }
 
@@ -88,7 +89,7 @@ fn original_resources(
 pub(super) async fn settle_both_under_real_sql_exclusion(
     f: &Fixture,
     record: &str,
-    probe: Arc<AtomicUsize>,
+    probe: Arc<connect_service::RegistryProbe>,
     until: tokio::time::Instant,
 ) -> TestResult<()> {
     let mut release = None;
@@ -158,7 +159,7 @@ pub(super) async fn revoke_after_pre_capture_busy(
     f: &Fixture,
     record: &str,
     credential: &str,
-    probe: Arc<AtomicUsize>,
+    probe: Arc<connect_service::RegistryProbe>,
     until: tokio::time::Instant,
 ) -> TestResult<()> {
     let admin = f.server.store.authenticate(&f.admin)?;
@@ -334,7 +335,7 @@ async fn ready_refusal_scope_requires_all_four_original_resources_and_exact_upda
     for (initial, resume, expected, intermediate) in
         [(9, 9, 5, Some(4)), (4, 9, 5, None), (10, 10, 8, None)]
     {
-        let probe = AtomicUsize::new(initial);
+        let probe = connect_service::RegistryProbe::new(initial);
         let cutoff = tokio::time::Instant::now() + Duration::from_secs(1);
         let mut waiter = Box::pin(reached_after_resume(&probe, resume, expected, cutoff));
         let first_poll = std::future::poll_fn(|cx| Poll::Ready(waiter.as_mut().poll(cx))).await;
@@ -358,14 +359,14 @@ async fn ready_refusal_scope_requires_all_four_original_resources_and_exact_upda
         (10, 8, vec![0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 99]),
     ] {
         for phase in invalid {
-            let probe = AtomicUsize::new(phase);
+            let probe = connect_service::RegistryProbe::new(phase);
             let cutoff = tokio::time::Instant::now() + Duration::from_secs(1);
             assert!(reached_after_resume(&probe, resume, expected, cutoff)
                 .await
                 .is_err());
             assert_eq!(probe.load(Ordering::Acquire), phase);
         }
-        let probe = AtomicUsize::new(expected);
+        let probe = connect_service::RegistryProbe::new(expected);
         let expired = tokio::time::Instant::now();
         assert!(reached_after_resume(&probe, resume, expected, expired)
             .await

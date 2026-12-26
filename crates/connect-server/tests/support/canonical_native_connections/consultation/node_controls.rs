@@ -176,6 +176,7 @@ os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONN
     } else {
         tokio::process::Command::new("node")
     };
+    crate::warm_connect_helper().await;
     let mut child = command
         .arg(&script)
         .arg(input)
@@ -235,27 +236,17 @@ impl Probe {
         process.helpers = 2;
         assert_eq!(value["fresh_observation"], true);
         assert_eq!(value["return_without_grant_refused"], true);
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        let rows: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id=?1",
-                [if process.language == "python" {
-                    "python-return-without-grant"
-                } else {
-                    "node-return-without-grant"
-                }],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(rows, 0);
-        let attempts: i64 = db
-            .query_row(
-                "SELECT SUM(attempt) FROM operation_effects WHERE operation_record_id=?1",
-                [value["record_id"].as_str().unwrap()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(attempts, 1);
+        let denied = if process.language == "python" {
+            "python-return-without-grant"
+        } else {
+            "node-return-without-grant"
+        };
+        assert_eq!(evidence::reservations(f, denied), 0);
+        evidence::attempt(
+            f,
+            value["record_id"].as_str().unwrap(),
+            evidence::Observation::Decoded,
+        );
     }
     pub(super) async fn revoked(&self) {
         let value = self

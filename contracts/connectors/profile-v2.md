@@ -111,3 +111,18 @@ Drop synchronously request fencing. A cleanup deadline is an error, never a clea
 shutdown fact. This installation provisions no Endpoint or principal and grants
 no Conversation, media, context or recording access. Those require the existing
 current host policy and resource custody on every operation.
+
+## Replacement route lifetime
+
+A transport that advertises device replacement must support preparation and
+provide a subscription to loss of the exact physical route. The host and the
+conformance checks derive this capability from the same adapter. A transport
+without a subscription cannot advertise replacement.
+
+Core subscribes before checking liveness for the original, retained and
+allocated connections. Allocation transfers the reservation watch to the
+actual candidate. Loss before the first wait remains observable. Revocation,
+route loss, shutdown and the original deadline end pending preparation without
+a periodic liveness scan. A missing subscription for a specific route refuses
+the move. The incumbent stays selected until the confirmed duplex cut defined
+in [device replacement](../device-replacement.md).

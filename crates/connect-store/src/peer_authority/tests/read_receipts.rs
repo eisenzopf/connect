@@ -86,22 +86,30 @@ impl ReadFixture {
         request.command = PeerCommand::ReadReceipt(command.clone());
         request
     }
-    fn counts(&self) -> (i64, i64) {
+    fn counts(&self) -> (i64, i64, i64) {
+        use connect_durable::session_journal::{SUBJECT_MESSAGE, SUBJECT_RECEIPT_STATE};
         let c = self.f.store.connection().unwrap();
-        (
-            c.query_row(
-                "SELECT COUNT(*) FROM message_receipts WHERE message_id='receipt-source'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap(),
-            c.query_row(
-                "SELECT COUNT(*) FROM journal WHERE kind='message_receipt'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap(),
-        )
+        // One queued source, one independent client read, and its exact
+        // original sender and reader addresses. No implicit delivered report.
+        let (source,reports,edges,extra,legacy):(i64,i64,i64,i64,i64)=c.query_row(
+            "SELECT
+             (SELECT count(*) FROM durable_journal_facts WHERE subject_kind=?1 AND mutation_id='receipt-source-send'
+                AND json_extract(CAST(body AS TEXT),'$.change.message')='receipt-source'),
+             (SELECT count(*) FROM durable_journal_facts WHERE subject_kind=?2 AND mutation_id='canonical-read'
+                AND json_extract(CAST(body AS TEXT),'$.change.receipt')='read'
+                AND json_extract(CAST(body AS TEXT),'$.change.actor.identity')=?3
+                AND json_extract(CAST(body AS TEXT),'$.change.actor.epoch')=1),
+             (SELECT count(*) FROM durable_journal_facts f JOIN durable_journal_deliveries d ON d.seq=f.seq
+                WHERE f.subject_kind=?2 AND f.mutation_id='canonical-read' AND d.membership_epoch=1
+                AND d.projection=1 AND EXISTS(SELECT 1 FROM json_each(CAST(f.body AS TEXT),'$.change.recipients') a
+                    WHERE a.value->>'$.identity' IN (?3,?4) AND a.value->>'$.principal'=d.recipient_k)),
+             (SELECT count(*) FROM durable_journal_facts WHERE subject_kind=?2 AND mutation_id NOT IN ('receipt-preferences','canonical-read')),
+             (SELECT count(*) FROM message_receipts WHERE message_id='receipt-source') +
+             (SELECT count(*) FROM journal WHERE kind='message_receipt')",
+            rusqlite::params![SUBJECT_MESSAGE,SUBJECT_RECEIPT_STATE,self.f.identity,self.sender],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+        assert_eq!((source, extra, legacy), (1, 0, 0));
+        (source, reports, edges)
     }
 }
 #[test]
@@ -110,8 +118,8 @@ fn canonical_read_receipt_exact_claim_and_original_recipient_share_control_ledge
     let f = &r.f;
     let native = f.store.execute(&f.user, &r.command.operation()).unwrap();
     let counts = r.counts();
-    // Acceptance retained its queued fact; the report adds delivered and read.
-    assert_eq!(counts, (3, 2));
+    // UCTP §9 keeps read and delivered independent, even when both are enabled.
+    assert_eq!(counts, (1, 1, 2));
     let proof = f.admit(&r.request(&r.command)).unwrap();
     let record = f
         .store
@@ -260,7 +268,8 @@ fn canonical_read_receipt_source_expiring_behind_sql_wait_leaves_no_fact_or_ledg
     let c = f.store.connection().unwrap();
     let count: i64 = c
         .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='canonical-read'",
+            "SELECT (SELECT COUNT(*) FROM operations WHERE operation_id='canonical-read')
+                 + (SELECT COUNT(*) FROM durable_journal_facts WHERE mutation_id='canonical-read')",
             [],
             |r| r.get(0),
         )
@@ -386,7 +395,18 @@ fn canonical_read_receipt_storage_failure_rolls_back_fact_and_ledger_then_same_i
     let f = &r.f;
     let before = r.counts();
     let proof = f.admit(&r.request(&r.command)).unwrap();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER refuse_receipt_journal BEFORE INSERT ON journal WHEN NEW.kind='message_receipt' BEGIN SELECT RAISE(ABORT,'fixture receipt storage failure'); END;").unwrap();
+    assert_eq!(before, (1, 0, 0));
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_receipt_journal BEFORE INSERT ON durable_journal_deliveries
+         WHEN EXISTS(SELECT 1 FROM durable_journal_facts f WHERE f.seq=NEW.seq
+           AND f.subject_kind={} AND f.mutation_id='canonical-read') BEGIN
+           SELECT RAISE(ABORT,'fixture receipt storage failure'); END;",
+            connect_durable::session_journal::SUBJECT_RECEIPT_STATE
+        ))
+        .unwrap();
     assert_eq!(
         f.store
             .execute_read_receipt_with_peer(&f.user, &r.command, &proof)
@@ -398,7 +418,8 @@ fn canonical_read_receipt_storage_failure_rolls_back_fact_and_ledger_then_same_i
     let c = f.store.connection().unwrap();
     let count: i64 = c
         .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='canonical-read'",
+            "SELECT (SELECT COUNT(*) FROM operations WHERE operation_id='canonical-read')
+                 + (SELECT COUNT(*) FROM durable_journal_facts WHERE mutation_id='canonical-read')",
             [],
             |r| r.get(0),
         )
@@ -412,5 +433,61 @@ fn canonical_read_receipt_storage_failure_rolls_back_fact_and_ledger_then_same_i
         .execute_read_receipt_with_peer(&f.user, &r.command, &proof)
         .unwrap();
     assert_eq!(result.state, OperationState::Completed);
-    assert_eq!(r.counts(), (3, 2));
+    assert_eq!(r.counts(), (1, 1, 2));
+}
+
+/// ALIGN-023 M4 and M5: the recipient's own unrestricted credential may
+/// receipt the message. The sender may not receipt their own message, and a
+/// credential of the same recipient whose recipient scope excludes the
+/// sender may not address a receipt to that sender. Neither refusal records
+/// a fact or a ledger effect.
+#[test]
+fn receipts_exclude_the_sender_and_senders_outside_the_actor_scope() {
+    let r = ReadFixture::new();
+    let f = &r.f;
+    let receipt = |id: &str| Operation::MessageReceipt {
+        request_id: id.into(),
+        conversation_id: f.cid.clone(),
+        message_id: r.command.message_id.clone(),
+        state: ClientReceiptState::Delivered,
+    };
+    let before = r.counts();
+    assert_eq!(
+        f.store
+            .execute(&r.sender_credential, &receipt("own"))
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    // The same recipient, scoped to everyone except the sender.
+    let bystander = f.store.create_identity("receipt-bystander").unwrap().id;
+    let scoped = f
+        .store
+        .issue(
+            &f.identity,
+            Scope::collaboration(vec![bystander.clone(), f.identity.clone()]),
+            crate::now() + 300,
+        )
+        .unwrap()
+        .id;
+    assert_eq!(
+        f.store
+            .execute(&scoped, &receipt("scoped"))
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(r.counts(), before);
+    // Positive control: the same narrowed credential that also names the
+    // sender reaches it with the same command.
+    let named = f
+        .store
+        .issue(
+            &f.identity,
+            Scope::collaboration(vec![bystander, f.identity.clone(), r.sender.clone()]),
+            crate::now() + 300,
+        )
+        .unwrap()
+        .id;
+    f.store.execute(&named, &receipt("scoped")).unwrap();
 }

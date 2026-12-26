@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 fn setup(limits: Limits) -> (tempfile::TempDir, Arc<Store>, String, String, String) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), limits).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), limits).unwrap(),
+    );
     let app = store.create_identity("app").unwrap();
     let agent = store.create_identity("agent").unwrap();
     let expiry = chrono::Utc::now().timestamp() + 60;
@@ -113,7 +115,8 @@ fn replay_conflict_receipt_history_cursor_and_close_survive_restart() {
         .unwrap();
     assert!(matches!(receipt,Outcome::RequestStatus {state,outcome:Some(_)} if state=="accepted"));
     drop(store);
-    let store = Store::open(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::open_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     assert_eq!(accepted, store.execute(&app, &operation).unwrap());
     match store
         .execute(

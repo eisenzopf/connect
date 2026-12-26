@@ -1,11 +1,32 @@
 //! Project each incumbent from its own negotiated connection. The target's
 //! endpoint and identity never stand in for the retained participant.
-use super::Connection;
+use super::{established_native::private_rtp::PrivateMove, owner_move::NativeMove, Connection};
 use connect_media::replace::{
     live::{ConnectionProjection, NativeMedia, SessionProjection},
     target::Refusal,
     OwnerConnection,
 };
+
+impl NativeMove {
+    pub(crate) fn project_incumbents(
+        &self,
+        source: &OwnerConnection,
+        retained: &OwnerConnection,
+        deadline: i64,
+    ) -> Result<(NativeMedia, NativeMedia), Refusal> {
+        let runtime = self.current().map_err(|_| Refusal::forbidden())?;
+        let consultation = self.private_consultation();
+        let promoted = consultation.is_none()
+            && PrivateMove::public_pair(&runtime, &self.source, &self.retained, true)
+                .map_err(|_| Refusal::forbidden())?;
+        Ok((
+            self.source
+                .project_replacement_leg(source, deadline, consultation, promoted)?,
+            self.retained
+                .project_replacement_leg(retained, deadline, consultation, promoted)?,
+        ))
+    }
+}
 
 impl Connection {
     pub(crate) fn project_for_replacement(
@@ -13,17 +34,29 @@ impl Connection {
         expected: &OwnerConnection,
         deadline: i64,
     ) -> Result<NativeMedia, Refusal> {
+        self.project_replacement_leg(expected, deadline, None, false)
+    }
+
+    fn project_replacement_leg(
+        &self,
+        expected: &OwnerConnection,
+        deadline: i64,
+        consultation: Option<&str>,
+        promoted: bool,
+    ) -> Result<NativeMedia, Refusal> {
         let actual = &self.original_view;
         let session = &actual.session;
+        // Preserve the immutable offer for lineage. Only the projection of
+        // this move may use the pair's current public audience.
+        let private_consultation = actual.private_consultation.as_deref().filter(|_| !promoted);
         if expected.runtime_connection_id != actual.runtime_connection_id
             || expected.connection_id != actual.connection.connection_id
             || !self
-                .owner_attachment
-                .get()
-                .is_some_and(|(_, generation)| *generation == expected.generation)
+                .session_attachment()
+                .is_some_and(|(_, generation)| generation == expected.generation)
             || actual.connection.membership_epoch != session.actor.membership_epoch
             || actual.connection.participant_id != session.actor.participant_id
-            || actual.private_consultation.is_some()
+            || private_consultation.is_some_and(|original| Some(original) != consultation)
             || actual.handoff_preparation
             || actual.publication_suspended
         {
@@ -51,7 +84,7 @@ impl Connection {
                 accepted_capabilities: actual.accepted_capabilities.clone(),
                 presence_role: actual.presence_role.clone(),
                 offer: actual.offer.clone(),
-                private_consultation: actual.private_consultation.clone(),
+                private_consultation: private_consultation.map(str::to_owned),
                 handoff_preparation: actual.handoff_preparation,
                 publication_suspended: actual.publication_suspended,
             },

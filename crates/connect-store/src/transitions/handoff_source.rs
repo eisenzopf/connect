@@ -214,6 +214,8 @@ impl Store {
                     | "invalid-request"
                     | "forbidden"
                     | "conflict"
+                    | "telephone-agent-unsupported"
+                    | "telephone-audience-unsupported"
             )
         {
             return Err(invalid());
@@ -474,7 +476,44 @@ fn context(
                     .ok_or_else(Error::storage)?,
             )?;
             let original = slot["connection_id"] == selected;
-            let current:bool=c.query_row(
+            // The caller of the consultation may be on a phone. No device row
+            // describes that call. Its own recorded description must be current.
+            if crate::peer_authority::is_phone(slot) {
+                if !original || selected != retained_connid {
+                    return Err(Error::forbidden());
+                }
+                store.sip_audience_snapshot_facts(
+                    c,
+                    slot,
+                    &origin.request.conversation_id,
+                    &origin.request.session_id,
+                )?;
+                continue;
+            }
+            let current = if let Some(live) =
+                crate::peer_authority::held_connection(c, &origin.request.session_id, selected)?
+            {
+                let now = live.origin();
+                let generation = if original {
+                    if slot["runtime_connection_id"] != now.runtime_connection_id() {
+                        return Err(Error::forbidden());
+                    }
+                    slot["generation"].as_u64()
+                } else {
+                    c.query_row(
+                        "SELECT generation FROM handoff_connections
+                         WHERE operation_record_id=?1 AND connection_id=?2",
+                        params![origin.record, selected],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| Error::storage())?
+                };
+                generation == Some(now.generation())
+                    && slot["participant_id"] == now.participant_id()
+                    && slot["membership_epoch"] == now.membership_epoch()
+            } else {
+                c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM current_native_connections v
                  JOIN connect_current_participants_v161 p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1
 
@@ -488,7 +527,8 @@ fn context(
                     slot["generation"].as_u64().ok_or_else(Error::storage)?,slot["participant_id"].as_str().ok_or_else(Error::storage)?,
                     slot["membership_epoch"].as_u64().ok_or_else(Error::storage)?,store.runtime_epoch(),slot["runtime_connection_id"].as_str().ok_or_else(Error::storage)?,original,origin.record],
                 |r|r.get(0),
-            ).map_err(|_|Error::storage())?;
+            ).map_err(|_|Error::storage())?
+            };
             if !current {
                 return Err(Error::forbidden());
             }

@@ -13,6 +13,7 @@ pub struct RuntimeControllerMembership {
     pub(crate) generation: Generation,
     view: Arc<crate::session_control::SessionProjection>,
     telephone: Option<[Endpoint; 2]>,
+    retained_native: Option<(std::sync::Weak<crate::NativeMediaOrigin>, Endpoint)>,
 }
 
 struct Endpoint {
@@ -24,6 +25,7 @@ struct Endpoint {
 impl Member {
     fn line_endpoint(&self, session: &Session, role: &str) -> Endpoint {
         let physical = self.presence(session, role);
+        physical.hold_whole();
         Endpoint {
             role: physical.role_generation(),
             physical,
@@ -87,6 +89,16 @@ impl Index {
             Ok(RuntimeControllerMembership {
                 generation: session.generation.clone(),
                 view: session.view.clone(),
+                retained_native: matches!(
+                    pair.target.transport,
+                    EndpointTransport::Quic | EndpointTransport::Webtransport
+                )
+                .then(|| {
+                    (
+                        Arc::downgrade(&pair.retained),
+                        retained.line_endpoint(session, remote_role),
+                    )
+                }),
                 telephone,
             })
         })?
@@ -109,6 +121,23 @@ impl RuntimeControllerMembership {
 
     pub async fn invalidated(&self) {
         self.generation.invalidated().await;
+    }
+
+    /// Veto an already selected private route on loss of the exact retained
+    /// incarnation or its presence. A change of role fences the old sender,
+    /// while a listener may still receive from the selected successor.
+    pub fn private_retained_current(
+        &self,
+        origin: &Arc<crate::NativeMediaOrigin>,
+        publishing: bool,
+    ) -> bool {
+        self.retained_native
+            .as_ref()
+            .is_some_and(|(original, end)| {
+                original.as_ptr() == Arc::as_ptr(origin)
+                    && end.physical.active()
+                    && (!publishing || (end.sender && end.role.current()))
+            })
     }
 
     /// A physical observation can veto a line. It grants no packet rights.

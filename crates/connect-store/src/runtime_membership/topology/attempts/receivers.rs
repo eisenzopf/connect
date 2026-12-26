@@ -7,7 +7,8 @@ use serde_json::Value;
 #[derive(Default)]
 pub(super) struct Receivers(HashMap<(String, String), Arc<Group>>);
 struct Group {
-    rank: (u64, i64, String),
+    // Imported handoffs have no turn, so any later one replaces them.
+    rank: (u64, u64, i64, String),
     members: Vec<(String, u64)>,
 }
 pub(super) struct Publication {
@@ -31,7 +32,7 @@ impl Receivers {
             let change = Publication::new(
                 &r.get::<_, String>(0).map_err(err)?,
                 &r.get::<_, String>(1).map_err(err)?,
-                r.get(2).map_err(err)?,
+                (0, r.get(2).map_err(err)?),
                 &r.get::<_, String>(3).map_err(err)?,
                 &r.get::<_, String>(4).map_err(err)?,
                 &r.get::<_, String>(5).map_err(err)?,
@@ -62,7 +63,7 @@ impl Publication {
             return Ok(None);
         };
         let p = &a.progress;
-        let created = if let Some(parent) = parent {
+        let placed = if let Some(parent) = parent {
             if parent.progress.session != p.session
                 || parent.progress.record != p.record
                 || parent.progress.command != "session.handoff"
@@ -71,14 +72,14 @@ impl Publication {
             {
                 return Err(Error::storage());
             }
-            parent.created
+            (parent.turn()?, parent.created)
         } else {
-            a.at
+            (0, a.at)
         };
         Self::new(
             &p.session,
             &p.record,
-            created,
+            placed,
             &a.binding.plan,
             &a.binding.selection,
             applied,
@@ -89,7 +90,7 @@ impl Publication {
     fn new(
         session: &str,
         record: &str,
-        created: i64,
+        (turn, created): (u64, i64),
         plan: &str,
         selection: &str,
         applied: &str,
@@ -124,6 +125,7 @@ impl Publication {
         }
         let rank = (
             applied["audience_revision"].as_u64().unwrap_or_default(),
+            turn,
             created,
             record.into(),
         );

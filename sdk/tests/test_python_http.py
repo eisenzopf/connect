@@ -66,12 +66,26 @@ class TypedPythonHttp(PythonHttpFixture):
         async def respond(value,reader,writer):
             await reply(writer,{'profile':'connect/2','problem':{'code':status,'category':'state','reason':reason}},status)
         client=self.client(await self.server(respond))
-        for status,kind in [(401,'authentication'),(403,'authentication'),(409,'conflict'),(488,'unsupported'),(501,'unsupported'),(400,'validation'),(413,'validation'),(503,'application')]:
-            error=await self.assert_error(kind,'refused',client.request('message.send',{},MUTATION,OPTIONS),'original')
+        for status,kind,certainty in [(401,'authentication','refused'),(403,'authentication','refused'),(409,'conflict','refused'),(488,'unsupported','refused'),(501,'unsupported','refused'),(400,'validation','refused'),(413,'validation','refused'),(503,'application','uncertain'),(504,'deadline','uncertain')]:
+            error=await self.assert_error(kind,certainty,client.request('message.send',{},MUTATION,OPTIONS),'original')
             self.assertEqual(error.problem.code,status);self.assertEqual(error.operation.scope.conversation_id,'room')
         status=409;reason='resync_required'
         await self.assert_error('resync-required','read-only',client.request('conversation.subscribe',{'live':False},READ,OPTIONS))
-        self.assertEqual(len(self.requests),9)
+        self.assertEqual(len(self.requests),10)
+
+    def test_problem_statuses_map_to_the_shared_kind_and_certainty_table(self):
+        from pathlib import Path
+        from connect_sdk._sdk_http_protocol import _refused
+        from connect_sdk.sdk_types import CanonicalProblem,OperationKey
+        table=json.loads((Path(__file__).resolve().parents[2]/'contracts'/'fixtures'/'problem-status-kinds.json').read_text())
+        self.assertGreaterEqual(len(table['rows']),10)
+        key=OperationKey(OperationId('original'),'message.send')
+        for row in table['rows']:
+            problem=CanonicalProblem(row['code'],row['category'],row['reason'])
+            error=_refused(problem,key)
+            self.assertEqual((error.kind,error.certainty),(row['kind'],row['keyed']),row)
+            read=_refused(problem,None)
+            self.assertEqual((read.kind,read.certainty),(row['kind'],row['unkeyed']),row)
 
     async def test_terminal_error_frames_are_typed_and_read_errors_remain_read_only(self):
         async def respond(value,reader,writer):

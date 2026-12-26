@@ -6,36 +6,38 @@ mod offers;
 mod replace;
 mod unowned;
 
-fn writer(store: &Store) -> d::Durable {
+/// Reopen under the fixture's limits as the owner of a metered journal that
+/// records plain rows. The installed journal turns a replacement's finish into
+/// a movement fact; these tests measure the hold accounting beneath it.
+fn metered(store: Store) -> (Store, std::sync::Arc<d::Durable>) {
+    let (path, limits) = (store.path().to_owned(), store.limits.clone());
+    drop(store);
+    let store = Store::open(&path, limits).unwrap();
     let journal = d::TransitionJournal::new(
         register_runtime_journal_writer,
         |c, k| conversation_id_in(c, k).map_err(|_| d::Error::Storage),
         |c, rows| append_runtime_journal_in(c, rows).map_err(|_| d::Error::Storage),
         RuntimeJournalEntry::bound_bytes,
     );
-    d::Durable::open(
-        store.path(),
-        d::Config {
-            installation_id: [4; 16],
-            id_secret: [3; 32],
-            meter: true,
-            transition_journal: Some(store.session_capacity(journal).unwrap()),
-            ..Default::default()
-        },
-    )
-    .unwrap()
+    let writer = std::sync::Arc::new(
+        d::Durable::open(
+            store.path(),
+            d::Config {
+                installation_id: [4; 16],
+                id_secret: [3; 32],
+                meter: true,
+                transition_journal: Some(store.session_capacity(journal).unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    store.own_connector_journal(writer.clone()).unwrap();
+    (store, writer)
 }
 
 fn count(store: &Store) -> u64 {
-    store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
+    crate::session_control::ending::budget::durable_usage(store).0
 }
 
 fn fits_one(store: &Store) -> bool {
@@ -50,7 +52,7 @@ fn fits_one(store: &Store) -> bool {
 async fn committed_append_counts_before_the_receiver_drops_its_unit() {
     let (_dir, mut store, owner, _, cid) = fixture();
     store.limits.journal_events = count(&store) + 1;
-    let db = writer(&store);
+    let (store, db) = metered(store);
     assert!(fits_one(&store));
     let unit = store.runtime_journal_unit().unwrap();
     let reply = db
@@ -73,7 +75,7 @@ async fn committed_append_counts_before_the_receiver_drops_its_unit() {
 async fn ordinary_appends_observe_a_store_commit_and_rollback_without_overbooking() {
     let (_dir, mut store, owner, _, cid) = fixture();
     store.limits.journal_events = count(&store) + 3;
-    let db = writer(&store);
+    let (store, db) = metered(store);
     let first = entry("rt-first", &owner, &cid);
     db.write(move |tx| tx.append_transition_journal(&[first]))
         .await
@@ -132,6 +134,7 @@ fn rolled_back_retention_never_publishes_a_lower_journal_count() {
         tx.commit().unwrap();
     }
     store.limits.journal_events = count(&store);
+    store = store.reopened_for_test();
     let mut c = store.connection_for_local_mutation().unwrap();
     let tx = c.transaction_with_behavior(Immediate).unwrap();
     let (rows, permit) = store
@@ -141,6 +144,7 @@ fn rolled_back_retention_never_publishes_a_lower_journal_count() {
     assert_eq!(rows.len(), 1);
     tx.execute("DELETE FROM journal WHERE sequence=?1", [rows[0]])
         .unwrap();
+    crate::events::order::pruned(&tx, 1, rows[0]).unwrap();
     drop(permit);
     assert!(crate::conversations::capacity(&tx, 1, 0, &store).unwrap());
     tx.rollback().unwrap();
@@ -153,7 +157,7 @@ fn each_store_commit_preempts_the_ordered_writer_before_store_guard_release() {
     let (_dir, mut store, owner, _, cid) = fixture();
     let before = count(&store);
     store.limits.journal_events = before + 4;
-    let db = writer(&store);
+    let (store, db) = metered(store);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

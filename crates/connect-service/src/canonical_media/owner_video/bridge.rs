@@ -105,7 +105,18 @@ impl Bridge {
             return Err(Error::forbidden());
         }
         self.output.set(output).map_err(|_| Error::forbidden())?;
-        self.wait(&closed, until).await?;
+        let output = self.output.get().ok_or_else(Error::forbidden)?;
+        root.video_progress("bridge-feeding");
+        // Each complete keyframe can match a waiting decoder's coordinate.
+        // recorded() retains an earlier edge and is single-consumer.
+        let decoded = self.wait(&closed, until);
+        tokio::pin!(decoded);
+        loop {
+            tokio::select! {biased;
+                result = &mut decoded => { result?; break; }
+                _ = output.recorded() => root.video_progress("bridge-keyframe"),
+            }
+        }
         // The encoder can coalesce adjacent requests. Observe its minimum
         // picture interval on OLD before moving the writer to post-F.
         crate::canonical_replacement::wait_for_post_cut_picture_turn(
@@ -134,6 +145,16 @@ impl Bridge {
             }
             root.wait_release(&cancel, excluded).await?;
         }
+    }
+
+    /// After withdrawal only the first whole post-cut frame can establish
+    /// the provisional floor. A residual pre-cut permit is not that proof.
+    pub(super) async fn wait_first_post_cut(&self) -> Result<()> {
+        let output = self.output.get().ok_or_else(Error::forbidden)?;
+        while output.first_complete().is_none() {
+            output.recorded().await;
+        }
+        Ok(())
     }
 
     fn issue(&self, root: &NativeMove, video: &Video, deadline: Instant) -> Result<Instant> {

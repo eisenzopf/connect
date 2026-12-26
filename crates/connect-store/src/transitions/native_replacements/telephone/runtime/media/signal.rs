@@ -11,13 +11,13 @@ pub enum TelephoneSignalDirection {
     ToTelephone,
 }
 impl TelephoneSignalDirection {
-    fn permission(self) -> &'static str {
+    pub(crate) fn permission(self) -> &'static str {
         match self {
             Self::FromTelephone => "dtmf.send",
             Self::ToTelephone => "dtmf.receive",
         }
     }
-    fn native_permission(self) -> &'static str {
+    pub(crate) fn native_permission(self) -> &'static str {
         match self {
             Self::FromTelephone => "dtmf.receive",
             Self::ToTelephone => "dtmf.send",
@@ -172,15 +172,16 @@ impl Store {
         let actor = self.native_signal_actor(c, &native)?;
         actor.require(direction.native_permission())?;
         let view = native_read.target();
-        self.require_sip_native_pair_context(
+        self.require_sip_native_signal(
             c,
             &phone.snapshot().connection_id,
             &native,
-            view.private_consultation.as_deref(),
+            view,
+            direction,
+            true,
         )?;
         if !phone.current()
             || !native_read.current()
-            || view.handoff_preparation
             || view.publication_suspended
             || !view.session.session.media.iter().any(|m| m == "audio")
             || !view.endpoint_capabilities.iter().any(|m| m == "audio")

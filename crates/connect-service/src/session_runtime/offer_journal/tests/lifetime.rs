@@ -209,6 +209,10 @@ async fn exercise(registered: bool, outcome: OfferOutcome) {
     assert!(open.registered(&lease).is_err());
     live.publish(row.clone()).unwrap();
     lease.retire();
+    // Losing the lease cannot settle private Return. Only the writer's
+    // release of this exact successful offer can do that.
+    let released = || db.device_offer_released("connection-1", open.op()).unwrap();
+    assert!(!released());
     let mut expected = vec![
         ("operation_accepted".into(), 1),
         ("operation_updated".into(), 3),
@@ -251,6 +255,7 @@ async fn exercise(registered: bool, outcome: OfferOutcome) {
             Err(durable::Error::Storage)
         ));
         assert_eq!(events(), expected);
+        assert!(!released(), "a rolled-back release must stay invisible");
         open.attempt
             .lose_retirement
             .store(true, std::sync::atomic::Ordering::Release);
@@ -258,6 +263,11 @@ async fn exercise(registered: bool, outcome: OfferOutcome) {
             open.retire(journal.clone(), &fact).unwrap().wait().await,
             Err(durable::Error::Storage)
         ));
+        // A lost response after COMMIT is distinct from a rollback.
+        assert_eq!(released(), outcome == OfferOutcome::Completed);
+        assert!(!db.device_offer_released("other", open.op()).unwrap());
+        let other = <durable::OpKey as durable::ServerKey>::from_raw(open.op().get() + 1);
+        assert!(!db.device_offer_released("connection-1", other).unwrap());
         expected.push(("connection_retired".into(), 2));
         assert_eq!(events(), expected);
         let before = db.read(|r| r.session_recovery(0, 32)).await.unwrap().value;
@@ -271,6 +281,7 @@ async fn exercise(registered: bool, outcome: OfferOutcome) {
         );
     }
     assert!(open.retire(journal.clone(), &fact).is_err());
+    assert_eq!(released(), outcome == OfferOutcome::Completed);
     assert_eq!(events(), expected);
     let op = open.op();
     let tenant = row.owner.tenant().get();

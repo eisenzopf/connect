@@ -621,7 +621,8 @@ async fn production_native_data_uses_original_signed_send_during_conversation_re
     } = setup(true).await;
     let (source_audio, target_audio) = audio.unwrap();
     let mut clients = vec![source, target];
-    assert_audio_reaches_other_participant(&mut clients, source_audio, &[target_audio], 24000).await;
+    assert_audio_reaches_other_participant(&mut clients, source_audio, &[target_audio], 24000)
+        .await;
 
     let store = f.server.store.clone();
     let (entered, ready) = tokio::sync::oneshot::channel();

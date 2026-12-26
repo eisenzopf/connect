@@ -1,11 +1,22 @@
 //! Controlled provider custody/content probes. These do not call Vapi or claim
 //! actual provider initialization or native audio behavior.
 use super::*;
-mod media_snapshot;
+use crate::changed_rows::Changed as _;
+mod earlier_transcripts;
+mod media_route;
+mod readers;
+pub(super) mod record_custody;
+mod released_claims;
 use crate::{
     NativeConsultationOrigin, NativeMediaOrigin, PrivateProviderApplied, PrivateProviderContext,
 };
+use connect_protocol::transitions::{
+    EffectState, OperationAction, OperationRecord, OperationState,
+};
 use std::sync::Arc;
+mod cancel_during_request;
+mod contention;
+mod session_held;
 type ProviderFixture = (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
@@ -13,66 +24,79 @@ type ProviderFixture = (
     NativeConsultationOrigin,
     String,
     String,
-    crate::NativeConsultationApplied,
 );
+/// An AI consultant with its own execution credential. Nothing is prepared.
 fn fixture() -> ProviderFixture {
-    let (f, sources, candidate, origin, execution, native_receipt) =
-        consultation_audiences::established_fixture();
-    let endpoint_id = ai_endpoint(&f, &candidate);
-
-    (
-        f,
-        sources,
-        candidate,
-        origin,
-        execution,
-        endpoint_id,
-        native_receipt,
-    )
+    let (f, sources, candidate, origin, execution) =
+        consultation_audiences::unprepared_fixture(IdentityKind::Ai, false);
+    let endpoint = ai_endpoint(&f, &candidate);
+    (f, sources, candidate, origin, execution, endpoint)
+}
+/// The private audio, which the Store admits only after `delivered`.
+fn established(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &NativeConsultationOrigin,
+) -> crate::NativeConsultationApplied {
+    consultation_audiences::establish(f, sources, candidate, origin, |_, _, _, _, _| ()).0
+}
+/// A private consultation with an AI: its context delivered, its audio recorded.
+pub(super) fn established_fixture() -> consultation_audiences::EstablishedFixture {
+    let (f, sources, candidate, origin, execution, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    delivered(&f, &context);
+    let receipt = established(&f, &sources, &candidate, &origin);
+    (f, sources, candidate, origin, execution, receipt)
 }
 fn ai_endpoint(f: &Fixture, candidate: &Arc<NativeMediaOrigin>) -> String {
     ai_endpoint_profile(f, candidate, true)
 }
 fn ai_endpoint_profile(f: &Fixture, candidate: &Arc<NativeMediaOrigin>, private: bool) -> String {
-    {
-        let c = f.change_fixture();
-        c.execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM connections WHERE id=?1)",[candidate.connection_id()]).unwrap();
-        c.execute(
-            "UPDATE participants SET kind='ai' WHERE participant_id=?1",
-            [candidate.participant_id()],
-        )
-        .unwrap();
-    }
-    let identity = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
+    let name = if private { "private" } else { "public" };
+    let endpoint_id = unverified_ai_endpoint(f, candidate, 2, name, private);
+    verify_endpoint(&f.store, &f.admin, &endpoint_id);
+    endpoint_id
+}
+/// A provider endpoint of one member, which nobody has verified yet.
+fn unverified_ai_endpoint(
+    f: &Fixture,
+    candidate: &Arc<NativeMediaOrigin>,
+    owner: usize,
+    name: &str,
+    private: bool,
+) -> String {
+    // The consultant was created as an AI; no command changes a kind later.
+    assert_eq!(
+        f.store
+            .membership_snapshot(&f.admin, &f.cid)
+            .unwrap()
+            .participants
+            .iter()
+            .find(|m| m.participant_id == candidate.participant_id())
+            .unwrap()
+            .kind,
+        IdentityKind::Ai
+    );
+    let identity = f.store.revalidate(&f.keys[owner]).unwrap().identity_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .store
         .execute_provisioning(
             &f.admin,
             ProvisioningCommand::Endpoint {
-                operation_id: if private {
-                    "private-provider-endpoint"
-                } else {
-                    "public-provider-endpoint"
-                }
-                .into(),
+                operation_id: format!("{name}-provider-endpoint"),
                 identity_id: identity,
                 device: DeviceSpec {
-                    id: if private {
-                        "private-provider-device"
-                    } else {
-                        "public-provider-device"
-                    }
-                    .into(),
+                    id: format!("{name}-provider-device"),
                     kind: "service".into(),
                     platform: "isolated-provider-fixture".into(),
                 },
                 transport: EndpointTransport::VapiVoice,
-                address: if private {
-                    "fixture-assistant"
+                address: if name == "private" {
+                    "fixture-assistant".into()
                 } else {
-                    "fixture-public-assistant"
-                }
-                .into(),
+                    format!("fixture-{name}-assistant")
+                },
                 capabilities: if private {
                     vec!["audio".into(), "private-consultation".into()]
                 } else {
@@ -85,7 +109,6 @@ fn ai_endpoint_profile(f: &Fixture, candidate: &Arc<NativeMediaOrigin>, private:
     else {
         panic!()
     };
-    f.change_fixture().execute("UPDATE endpoints SET verification_state='verified',verification_evidence='controlled-fixture',verified_at=?2 WHERE id=?1",params![endpoint_id,crate::now()]).unwrap();
     endpoint_id
 }
 fn fresh_fixture() -> (
@@ -95,7 +118,8 @@ fn fresh_fixture() -> (
     NativeConsultationOrigin,
     String,
 ) {
-    let (f, sources, _, origin) = consultation_reads::fixture();
+    let (f, sources, _, origin) =
+        consultation_reads::fixture_with_consultant(IdentityKind::Ai, false);
     let candidate = consultation_audiences::candidate(&f, &origin);
     let endpoint = ai_endpoint(&f, &candidate);
     (f, sources, candidate, origin, endpoint)
@@ -119,18 +143,24 @@ fn read(
     candidate: &Arc<NativeMediaOrigin>,
     origin: &NativeConsultationOrigin,
 ) -> crate::NativeConsultationRead {
-    f.store
-        .try_native_consultation_scene_read(
-            origin,
-            &crate::ConsultationMediaOrigin::Native(sources[1].clone()),
-            &[sources[0].clone(), candidate.clone()]
-                .into_iter()
-                .map(crate::ConsultationMediaOrigin::Native)
-                .collect::<Vec<_>>(),
-            &[sources[2].clone()],
-            &[],
-        )
-        .unwrap()
+    unbusy(|| try_read(f, sources, candidate, origin))
+}
+fn try_read(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &NativeConsultationOrigin,
+) -> crate::Result<crate::NativeConsultationRead> {
+    f.store.try_native_consultation_scene_read(
+        origin,
+        &crate::ConsultationMediaOrigin::Native(sources[1].clone()),
+        &[sources[0].clone(), candidate.clone()]
+            .into_iter()
+            .map(crate::ConsultationMediaOrigin::Native)
+            .collect::<Vec<_>>(),
+        &[sources[2].clone()],
+        &[],
+    )
 }
 fn prepared(
     f: &Fixture,
@@ -139,27 +169,70 @@ fn prepared(
     origin: &NativeConsultationOrigin,
     endpoint: &str,
 ) -> PrivateProviderContext {
-    f.store
-        .prepare_private_provider_context(read(f, sources, candidate, origin), &f.keys[0], endpoint)
-        .unwrap()
+    unbusy(|| {
+        f.store.prepare_private_provider_context(
+            read(f, sources, candidate, origin),
+            &f.keys[0],
+            endpoint,
+        )
+    })
+}
+/// The media preparation of a consultation whose context was delivered.
+fn prepared_media(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &NativeConsultationOrigin,
+) -> crate::NativeConsultationLease {
+    unbusy(|| {
+        f.store.prepare_native_consultation(
+            read(f, sources, candidate, origin),
+            media_plan(origin, sources, candidate),
+        )
+    })
+    .unwrap()
+}
+fn state(f: &Fixture, origin: &NativeConsultationOrigin) -> OperationState {
+    let action = OperationAction::Get {
+        operation_id: origin.request().operation_id.clone(),
+    };
+    unbusy(|| f.store.execute_operation_action(&f.keys[0], action.clone())).state
+}
+/// The immediate reads never wait. A background publication of the last commit
+/// may still hold the fence for a moment, which callers retry as busy.
+fn unbusy<T>(read: impl FnMut() -> crate::Result<T>) -> T {
+    settled(read).unwrap()
+}
+/// The first answer that is not busy.
+fn settled<T>(mut read: impl FnMut() -> crate::Result<T>) -> crate::Result<T> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match read() {
+            Err(error) if error.code == "authority-busy" && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            result => return result,
+        }
+    }
 }
 fn created(
     f: &Fixture,
     context: &PrivateProviderContext,
     reference: &str,
 ) -> crate::PrivateProviderCreated {
-    let read = f.store.try_private_provider_read(context).unwrap();
+    let read = unbusy(|| f.store.try_private_provider_read(context));
     assert_eq!(read.assistant_id().unwrap(), "fixture-assistant");
     assert_eq!(read.secret_ref().unwrap(), "fixture_private_vapi_key");
     assert_eq!(read.json().unwrap_err().code, "not-ready");
-    let attempt = f
-        .store
-        .begin_private_provider_context(context.clone(), read)
-        .unwrap();
-    let read = f
-        .store
-        .try_private_provider_creation_read(&attempt)
-        .unwrap();
+    let mut read = Some(read);
+    let attempt = unbusy(|| {
+        let read = read
+            .take()
+            .map_or_else(|| f.store.try_private_provider_read(context), Ok)?;
+        f.store
+            .begin_private_provider_context(context.clone(), read)
+    });
+    let read = unbusy(|| f.store.try_private_provider_creation_read(&attempt));
     assert!(read.json().is_err());
     drop(read);
     let receipt = attempt.created(reference.into()).unwrap();
@@ -167,14 +240,17 @@ fn created(
     receipt
 }
 fn export_attempt(f: &Fixture, context: &PrivateProviderContext) -> crate::PrivateProviderExport {
-    let read = f.store.try_private_provider_read(context).unwrap();
+    let read = unbusy(|| f.store.try_private_provider_read(context));
     assert!(read.provider_ref().is_ok());
     assert!(read.json().is_ok());
-    let attempt = f
-        .store
-        .begin_private_provider_export(context.clone(), read)
-        .unwrap();
-    let read = f.store.try_private_provider_export_read(&attempt).unwrap();
+    let mut read = Some(read);
+    let attempt = unbusy(|| {
+        let read = read
+            .take()
+            .map_or_else(|| f.store.try_private_provider_read(context), Ok)?;
+        f.store.begin_private_provider_export(context.clone(), read)
+    });
+    let read = unbusy(|| f.store.try_private_provider_export_read(&attempt));
     assert!(read.json().is_ok());
     assert!(read.provider_ref().is_ok());
     drop(read);
@@ -201,8 +277,16 @@ fn protected_initializer_target_is_current_original_member_metadata_without_an_i
     assert!(view.present && view.registered);
     let (other, _, _, _, _) = fresh_fixture();
     assert!(other.store.native_consultation_target(&origin).is_err());
-    f.change_fixture().execute("UPDATE session_participants SET state='invited' WHERE session_id='session' AND participant_id=?1",[candidate.participant_id()]).unwrap();
-    assert!(!f.store.native_consultation_target(&origin).unwrap().present);
+    f.leave_session(2);
+    // The Session changed under the consultation, so it gives no target now.
+    assert_eq!(
+        f.store
+            .native_consultation_target(&origin)
+            .err()
+            .unwrap()
+            .code,
+        "conflict"
+    );
     let admin = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&admin, &f.keys[0]).unwrap();
     assert!(f.store.native_consultation_target(&origin).is_err());
@@ -211,7 +295,6 @@ fn protected_initializer_target_is_current_original_member_metadata_without_an_i
 
 #[test]
 fn captured_initialization_failure_records_only_an_exact_zero_io_intention() {
-    use connect_protocol::transitions::{OperationAction, OperationState};
     for started in [false, true] {
         let (f, sources, candidate, origin, endpoint) = fresh_fixture();
         let _pending = if started {
@@ -259,74 +342,149 @@ fn captured_initialization_failure_records_only_an_exact_zero_io_intention() {
 #[test]
 fn initialization_failure_receipt_survives_source_revocation_and_rolls_back_recording_failure() {
     let (f, _, _, origin, _) = fresh_fixture();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER refuse_initialization_failure BEFORE UPDATE OF state ON operations WHEN NEW.state='failed' BEGIN SELECT RAISE(ABORT,'controlled record failure'); END;").unwrap();
-    assert!(f
-        .store
-        .fail_native_consultation_initialization(&origin, "forbidden")
-        .is_err());
-    {
-        let c = f.store.connection().unwrap();
-        assert_eq!(
-            c.query_row(
-                "SELECT state FROM operations WHERE record_id=?1",
-                [origin.record_id()],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "accepted"
-        );
-        c.execute_batch("DROP TRIGGER refuse_initialization_failure")
-            .unwrap();
-    }
-    let admin = f.store.revalidate(&f.admin).unwrap();
-    f.store.revoke(&admin, &f.keys[0]).unwrap();
-    assert!(f
-        .store
-        .fail_native_consultation_initialization(&origin, "forbidden")
-        .unwrap());
-    assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT state FROM operations WHERE record_id=?1",
-                [origin.record_id()],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-        "failed"
-    );
-}
-
-#[test]
-fn initialization_cancellation_settles_only_after_captured_provider_close_without_native_io() {
-    use connect_protocol::transitions::{OperationAction, OperationState};
-    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
-    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
-    let capture = created(&f, &context, "cancelled-initialization-instance");
-    let cancel = OperationAction::Cancel {
-        operation_id: "cancel-before-native-initialization".into(),
-        target_operation_id: origin.request().operation_id.clone(),
-        reason: None,
-    };
-    f.store
-        .execute_operation_action(&f.keys[0], cancel.clone())
-        .unwrap();
-    assert!(!f
-        .store
-        .fail_native_consultation_initialization(&origin, "forbidden")
-        .unwrap());
-    let get = || {
+    let state = |key: &str| {
         f.store
             .execute_operation_action(
-                &f.keys[0],
+                key,
                 OperationAction::Get {
                     operation_id: origin.request().operation_id.clone(),
                 },
             )
             .unwrap()
+            .state
     };
-    assert_eq!(get().state, OperationState::Unknown);
+    f.fail_native_facts();
+    assert!(f
+        .store
+        .fail_native_consultation_initialization(&origin, "forbidden")
+        .is_err());
+    assert_eq!(state(&f.keys[0]), OperationState::Accepted);
+    f.restore_native_facts();
+    // A second credential of the same owner reads the receipt afterwards.
+    let owner = f.store.revalidate(&f.keys[0]).unwrap();
+    let reader = f
+        .store
+        .issue(&owner.identity_id, owner.scope, crate::now() + 600)
+        .unwrap()
+        .id;
+    f.revoke_key(&f.keys[0]);
+    assert!(f
+        .store
+        .fail_native_consultation_initialization(&origin, "forbidden")
+        .unwrap());
+    assert_eq!(state(&reader), OperationState::Failed);
+}
+
+/// The consultation's owner reads its original operation.
+fn original(f: &Fixture, origin: &NativeConsultationOrigin) -> OperationRecord {
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Get {
+                operation_id: origin.request().operation_id.clone(),
+            },
+        )
+        .unwrap()
+}
+fn lease_end(f: &Fixture, origin: &NativeConsultationOrigin) -> i64 {
+    f.store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT lease_expires_at FROM private_execution_operations WHERE record_id=?1",
+            [origin.record_id()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+fn cancel(f: &Fixture, origin: &NativeConsultationOrigin, id: &str) -> Value {
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Cancel {
+                operation_id: id.into(),
+                target_operation_id: origin.request().operation_id.clone(),
+                reason: None,
+            },
+        )
+        .unwrap()
+        .result
+        .unwrap()
+}
+/// The Session that admitted the consultation is over, but its record stays.
+fn after_restart(f: Fixture, origin: &NativeConsultationOrigin) -> OperationRecord {
+    let (key, action) = (
+        f.keys[0].clone(),
+        OperationAction::Get {
+            operation_id: origin.request().operation_id.clone(),
+        },
+    );
+    let next = f.restart();
+    let written = || -> i64 {
+        let c = next.store.connection().unwrap();
+        c.query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = written();
+    let result = next.store.execute_operation_action(&key, action).unwrap();
+    // Start-up already settled it. This read decided nothing.
+    assert_eq!(written(), before);
+    result
+}
+
+/// The history that this consultation's private pair may read.
+fn private_view(
+    f: &Fixture,
+    origin: &NativeConsultationOrigin,
+) -> crate::Result<connect_protocol::ContextView> {
+    let c = f.store.connection().unwrap();
+    let actor = crate::identity::actor_from_connection(&c, &f.keys[0])?;
+    let delegate = crate::identity::actor_from_connection(&c, &f.keys[2])?;
+    crate::context::view_for_private_scope_at(
+        &f.store,
+        &c,
+        &actor,
+        &f.cid,
+        100,
+        Some(&delegate.identity_id),
+        Some(&delegate),
+        None,
+        Some(origin.record_id()),
+    )
+}
+
+#[test]
+fn initialization_cancellation_settles_only_after_captured_provider_close_without_native_io() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let capture = created(&f, &context, "cancelled-initialization-instance");
+    assert!(private_view(&f, &origin).is_ok());
+    settled(|| f.store.native_consultation_target(&origin)).unwrap();
+    let id = "cancel-before-native-initialization";
+    assert_eq!(cancel(&f, &origin, id)["disposition"], "cancel_requested");
+    assert!(!f
+        .store
+        .fail_native_consultation_initialization(&origin, "forbidden")
+        .unwrap());
+    let waiting = original(&f, &origin);
+    assert_eq!(waiting.state, OperationState::Preparing);
+    assert!(waiting.cancel_requested);
+    // The request already ended every use of the private context.
+    assert_eq!(
+        settled(|| f.store.try_private_provider_read(&context))
+            .err()
+            .unwrap()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(
+        settled(|| f.store.native_consultation_target(&origin))
+            .err()
+            .unwrap()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(private_view(&f, &origin).unwrap_err().code, "forbidden");
     f.store
         .record_private_provider_created_closed(&capture)
         .unwrap();
@@ -334,60 +492,164 @@ fn initialization_cancellation_settles_only_after_captured_provider_close_withou
         .store
         .fail_native_consultation_initialization(&origin, "forbidden")
         .unwrap());
-    let result = get();
+    let result = original(&f, &origin);
     assert_eq!(result.state, OperationState::Cancelled);
     assert!(result.cancel_requested);
-    let problem: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT problem_json FROM operations WHERE record_id=?1",
-            [origin.record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&problem).unwrap()["code"],
-        "cancelled"
-    );
+    assert_eq!(result.problem.as_ref().unwrap()["code"], "cancelled");
     assert!(!f
         .store
         .fail_native_consultation_initialization(&origin, "forbidden")
         .unwrap());
+    // A repeated request returns its first answer and changes nothing.
+    assert_eq!(cancel(&f, &origin, id)["disposition"], "cancel_requested");
+    assert_eq!(original(&f, &origin), result);
+    assert_eq!(f.count("issued_native_consultations"), 0);
+    assert_eq!(after_restart(f, &origin), result);
+}
+
+#[test]
+fn a_provider_closed_before_the_cancellation_leaves_nothing_uncertain() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let capture = created(&f, &context, "closed-before-cancellation");
     f.store
-        .execute_operation_action(&f.keys[0], cancel)
+        .record_private_provider_created_closed(&capture)
         .unwrap();
-    assert_eq!(get().state, OperationState::Cancelled);
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
     assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM native_consultation_attempts WHERE operation_record_id=?1",
-                [origin.record_id()],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        0
+        cancel(&f, &origin, "cancel-after-close")["disposition"],
+        "cancelled_before_commit"
     );
+    let result = original(&f, &origin);
+    assert_eq!(result.state, OperationState::Cancelled);
+    assert_eq!(after_restart(f, &origin), result);
+}
+
+#[test]
+fn an_unconfirmed_provider_end_stays_unknown_even_after_a_later_close() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    assert!(!f
+        .store
+        .abandon_native_consultation_initialization(&origin)
+        .unwrap());
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let capture = created(&f, &context, "never-confirmed-instance");
+    cancel(&f, &origin, "cancel-unconfirmed");
+    // A second request finds the first one and gains no second abort.
+    assert_eq!(
+        cancel(&f, &origin, "cancel-again")["disposition"],
+        "cancel_requested"
+    );
+    assert!(f
+        .store
+        .abandon_native_consultation_initialization(&origin)
+        .unwrap());
+    let result = original(&f, &origin);
+    assert_eq!(result.state, OperationState::Unknown);
+    assert!(!f
+        .store
+        .abandon_native_consultation_initialization(&origin)
+        .unwrap());
+    f.store
+        .record_private_provider_created_closed(&capture)
+        .unwrap();
+    let _ = f
+        .store
+        .fail_native_consultation_initialization(&origin, "forbidden");
+    assert_eq!(
+        cancel(&f, &origin, "cancel-after-unknown")["disposition"],
+        "reconciliation_required"
+    );
+    assert_eq!(original(&f, &origin).state, OperationState::Unknown);
+    assert_eq!(after_restart(f, &origin).state, OperationState::Unknown);
+}
+
+#[test]
+fn an_unconfirmed_creation_stays_unknown_after_its_instance_is_found_and_closed() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let read = unbusy(|| f.store.try_private_provider_read(&context));
+    let attempt = f
+        .store
+        .begin_private_provider_context(context, read)
+        .unwrap();
+    f.store.private_provider_uncertain(&attempt).unwrap();
+    assert_eq!(original(&f, &origin).state, OperationState::Unknown);
+    let capture = attempt.created("found-after-uncertainty".into()).unwrap();
+    f.store.record_private_provider_created(&capture).unwrap();
+    f.store
+        .record_private_provider_created_closed(&capture)
+        .unwrap();
+    assert_eq!(original(&f, &origin).state, OperationState::Unknown);
+    assert_eq!(
+        cancel(&f, &origin, "cancel-found-instance")["disposition"],
+        "reconciliation_required"
+    );
+    assert_eq!(original(&f, &origin).state, OperationState::Unknown);
+}
+
+#[test]
+fn a_cancelled_creation_nobody_reported_is_settled_unknown_at_its_limit() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let read = unbusy(|| f.store.try_private_provider_read(&context));
+    let attempt = f
+        .store
+        .begin_private_provider_context(context, read)
+        .unwrap();
+    cancel(&f, &origin, "cancel-unreported");
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
+    assert_eq!(f.store.recover_transition_work(10).unwrap(), 0);
+    let journal = f.count("journal");
+    {
+        let _clock = crate::test_clock::Clock::at(attempt.expires_at() + 1);
+        assert!(f.store.recover_transition_work(10).unwrap() > 0);
+    }
+    assert!(f.count("journal") > journal);
+    assert_eq!(original(&f, &origin).state, OperationState::Unknown);
+}
+
+#[test]
+fn a_restart_during_cancellation_uses_only_a_close_recorded_before_it() {
+    for closed in [false, true] {
+        let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+        let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+        let capture = created(&f, &context, "instance-at-restart");
+        cancel(&f, &origin, "cancel-before-restart");
+        if closed {
+            f.store
+                .record_private_provider_created_closed(&capture)
+                .unwrap();
+        }
+        // The journaled close settles the original in the same commit.
+        assert_eq!(
+            original(&f, &origin).state,
+            if closed {
+                OperationState::Cancelled
+            } else {
+                OperationState::Preparing
+            }
+        );
+        let result = after_restart(f, &origin);
+        assert!(result.cancel_requested);
+        assert_eq!(
+            result.state,
+            if closed {
+                OperationState::Cancelled
+            } else {
+                OperationState::Unknown
+            }
+        );
+    }
 }
 
 #[test]
 fn stopped_native_preparation_keeps_provider_uncertainty_until_actual_captured_termination() {
-    use connect_protocol::transitions::{OperationAction, OperationState};
     for started in [false, true] {
         let (f, sources, candidate, origin, endpoint) = fresh_fixture();
         let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
         let receipt = delivered(&f, &context);
-        let lease = f
-            .store
-            .prepare_native_consultation(
-                read(&f, &sources, &candidate, &origin),
-                media_plan(&origin, &sources, &candidate),
-            )
-            .unwrap()
-            .unwrap();
+        let lease = prepared_media(&f, &sources, &candidate, &origin);
         let proof = lease.preparation();
         if started {
             let read = f.store.native_consultation_attempt_read(&lease).unwrap();
@@ -411,27 +673,47 @@ fn stopped_native_preparation_keeps_provider_uncertainty_until_actual_captured_t
                 )
                 .unwrap()
         };
-        assert_eq!(get().state, OperationState::Unknown);
-        if !started {
-            assert!(f
-                .store
-                .try_native_media_read(&sources[0], Some(&sources[1]))
-                .is_ok());
-        }
-        f.store.record_private_provider_closed(&receipt).unwrap();
+        // The provider still exists and its owner still reports its end, so a
+        // stopped preparation decides nothing. A possible switch does.
         assert_eq!(
             get().state,
             if started {
                 OperationState::Unknown
             } else {
-                OperationState::Failed
+                OperationState::Preparing
             }
         );
+        if !started {
+            assert_eq!(get().effects[0].state, EffectState::Cancelled);
+            assert_eq!(f.store.recover_transition_work(10).unwrap(), 0);
+            assert!(f
+                .store
+                .try_native_media_read(&sources[0], Some(&sources[1]))
+                .is_ok());
+            // Nothing new may use the private context.
+            assert_eq!(
+                settled(|| f.store.native_consultation_target(&origin))
+                    .err()
+                    .unwrap()
+                    .code,
+                "forbidden"
+            );
+            assert_eq!(private_view(&f, &origin).unwrap_err().code, "forbidden");
+        }
+        f.store.record_private_provider_closed(&receipt).unwrap();
+        let ended = get();
         if started {
+            assert_eq!(ended.state, OperationState::Unknown);
             assert!(f
                 .store
                 .try_native_media_read(&sources[0], Some(&sources[1]))
                 .is_err());
+        } else {
+            assert_eq!(ended.state, OperationState::Failed);
+            assert_eq!(
+                ended.problem.unwrap()["code"],
+                "native-consultation-preflight-stopped"
+            );
         }
         assert!(!f
             .store
@@ -441,25 +723,14 @@ fn stopped_native_preparation_keeps_provider_uncertainty_until_actual_captured_t
 }
 
 #[test]
-fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unknown() {
-    use connect_protocol::transitions::{OperationAction, OperationState};
+fn expired_unstarted_native_preparation_waits_for_its_provider_to_report_its_end() {
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
-    let _lease = f
-        .store
-        .prepare_native_consultation(
-            read(&f, &sources, &candidate, &origin),
-            media_plan(&origin, &sources, &candidate),
-        )
-        .unwrap()
-        .unwrap();
-    f.change_fixture()
-        .execute(
-            "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
-            params![origin.record_id(), crate::now() - 1],
-        )
-        .unwrap();
+    let _lease = prepared_media(&f, &sources, &candidate, &origin);
+    // The worker's lease ends. Nobody renewed it.
+    let expired = lease_end(&f, &origin);
+    let _clock = crate::test_clock::Clock::at(expired);
     let get = || {
         f.store
             .execute_operation_action(
@@ -471,7 +742,7 @@ fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unkno
             .unwrap()
     };
     let pending = get();
-    assert_eq!(pending.state, OperationState::Unknown);
+    assert_eq!(pending.state, OperationState::Preparing);
     assert_eq!(
         pending.effects[0].state,
         connect_protocol::transitions::EffectState::Cancelled
@@ -485,30 +756,111 @@ fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unkno
 }
 
 #[test]
+fn a_cancelled_unstarted_preparation_settles_on_its_providers_end() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let receipt = delivered(&f, &context);
+    let lease = prepared_media(&f, &sources, &candidate, &origin);
+    let decision = cancel(&f, &origin, "cancel-prepared");
+    assert_eq!(decision["disposition"], "cancel_requested");
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
+    // The prepared switch can no longer be submitted.
+    assert!(f.store.native_consultation_attempt_read(&lease).is_err());
+    f.store.record_private_provider_closed(&receipt).unwrap();
+    assert_eq!(original(&f, &origin).state, OperationState::Cancelled);
+}
+
+#[test]
+fn the_providers_owner_does_not_decide_a_submitted_switch() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let _receipt = delivered(&f, &context);
+    let lease = prepared_media(&f, &sources, &candidate, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    drop(read);
+    cancel(&f, &origin, "cancel-submitted");
+    // The switch can still be reported, whatever became of the provider.
+    assert!(!f
+        .store
+        .abandon_native_consultation_initialization(&origin)
+        .unwrap());
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
+    f.store.native_consultation_uncertain(attempt).unwrap();
+}
+
+#[test]
+fn a_cancelled_consultation_admits_no_private_connection_while_its_provider_ends() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let _capture = created(&f, &context, "ending-while-offered");
+    let mut intent = f.request(2, "late-private").intent;
+    intent.session_id = origin.request().session_id.clone();
+    let digest = {
+        let c = f.store.connection().unwrap();
+        crate::runtime_membership::topology::attempts::control::parent(&c, origin.record_id())
+            .unwrap()
+            .unwrap()
+            .progress
+            .original_digest
+    };
+    // Every offer for the private leg first asks for its open consultation.
+    let parent = || {
+        settled(|| {
+            crate::connection_control::private_consultation::session::current_parent(
+                &f.store,
+                origin.record_id(),
+                &digest,
+                &f.keys[0],
+                &intent,
+            )
+            .map(|_| ())
+        })
+    };
+    parent().unwrap();
+    cancel(&f, &origin, "cancel-before-offer");
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
+    assert_eq!(parent().unwrap_err().code, "forbidden");
+}
+
+#[test]
 fn private_provider_context_requires_current_private_source_and_verified_ai_destination_before_reservation(
 ) {
     for refusal in [
         "remote-owner",
         "wrong-endpoint",
+        "other-owner-endpoint",
         "unverified",
+        "revoked-endpoint",
         "context-permission",
         "delegate-permission",
         "public-provider-profile",
     ] {
-        let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+        let (f, sources, candidate, origin, _, endpoint) = fixture();
         let mut key = f.keys[0].clone();
         let mut target = endpoint.clone();
         match refusal {
             "remote-owner" => key = f.keys[1].clone(),
             "wrong-endpoint" => target = f.endpoints[1].clone(),
+            "other-owner-endpoint" => {
+                target = unverified_ai_endpoint(&f, &candidate, 0, "other-owner", true);
+                verify_endpoint(&f.store, &f.admin, &target);
+            }
             "public-provider-profile" => {
                 target = ai_endpoint_profile(&f, &candidate, false);
             }
             "unverified" => {
-                f.change_fixture()
-                    .execute(
-                        "UPDATE endpoints SET verification_state='unverified' WHERE id=?1",
-                        [&endpoint],
+                target = unverified_ai_endpoint(&f, &candidate, 2, "unverified", true);
+            }
+            "revoked-endpoint" => {
+                f.store
+                    .execute_provisioning(
+                        &f.admin,
+                        ProvisioningCommand::RevokeEndpoint {
+                            operation_id: "revoke-private-provider".into(),
+                            endpoint_id: endpoint.clone(),
+                            expected_revision: 1,
+                        },
                     )
                     .unwrap();
             }
@@ -522,19 +874,9 @@ fn private_provider_context_requires_current_private_source_and_verified_ai_dest
                     .unwrap()
                     .id;
             }
-            "delegate-permission" => {
-                let mut scope = f.store.revalidate(&f.keys[2]).unwrap().scope;
-                let c = f.change_fixture();
-                scope.operations.retain(|p| p != "context_view");
-                c.execute(
-                    "UPDATE credentials SET operations=?2 WHERE id=?1",
-                    params![f.keys[2], serde_json::to_string(&scope.operations).unwrap()],
-                )
-                .unwrap();
-            }
+            "delegate-permission" => f.drop_operation(&f.keys[2], "context_view"),
             _ => unreachable!(),
         }
-        let before = f.count("context_deliveries");
         assert!(
             f.store
                 .prepare_private_provider_context(
@@ -545,13 +887,13 @@ fn private_provider_context_requires_current_private_source_and_verified_ai_dest
                 .is_err(),
             "{refusal}"
         );
-        assert_eq!(f.count("context_deliveries"), before);
-        assert_eq!(f.count("private_provider_contexts"), 0);
+        assert_eq!(f.count("issued_private_context_deliveries"), 0);
+        assert_eq!(f.count("issued_private_provider_contexts"), 0);
     }
 }
 #[test]
 fn private_provider_exact_selection_and_one_attempt_cannot_complete_through_generic_context_api() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     f.store
         .execute(
             &f.keys[0],
@@ -629,23 +971,49 @@ fn private_provider_exact_selection_and_one_attempt_cannot_complete_through_gene
     f.store.record_private_provider_delivered(&receipt).unwrap();
     f.store.record_private_provider_delivered(&receipt).unwrap();
     let c = f.store.connection().unwrap();
-    let audience: Vec<String> = {
-        let mut st=c.prepare("SELECT participant_id FROM resource_audiences WHERE kind='context_delivery' AND id=?1 ORDER BY participant_id").unwrap();
-        st.query_map([context.delivery_id()], |r| r.get(0))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect()
-    };
+    let audience: String = c
+        .query_row(
+            "SELECT audience_json FROM issued_private_provider_contexts WHERE delivery_id=?1",
+            [context.delivery_id()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let audience: Value = serde_json::from_str(&audience).unwrap();
+    let audience = audience
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| member[1].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
     assert_eq!(audience.len(), 2);
     assert!(audience.contains(&f.pids[0]));
     assert!(audience.contains(&f.pids[2]));
     assert!(!audience.contains(&f.pids[1]));
 }
 
+/// The participants whose own delivery address the committed transcript has.
+fn transcript_recipients(c: &rusqlite::Connection, message: &str) -> Vec<String> {
+    c.prepare(
+        "SELECT a.value->>'$.participant' FROM durable_journal_facts f
+           JOIN durable_journal_deliveries d ON d.seq=f.seq
+           JOIN json_each(CAST(f.body AS TEXT),'$.change.recipients') a
+             ON a.value->>'$.principal'=d.recipient_k AND a.value->>'$.epoch'=d.membership_epoch
+          WHERE f.subject_kind=?1 AND json_extract(CAST(f.body AS TEXT),'$.change.message')=?2",
+    )
+    .unwrap()
+    .query_map(
+        params![connect_durable::session_journal::SUBJECT_MESSAGE, message],
+        |r| r.get(0),
+    )
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
+}
+
 #[test]
 fn private_provider_final_transcripts_keep_original_audience_and_never_enter_public_provider_memory(
 ) {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
     assert!(f
@@ -664,7 +1032,11 @@ fn private_provider_final_transcripts_keep_original_audience_and_never_enter_pub
         static APPENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
     fn trace(sql: &str) {
-        if sql.trim_start().starts_with("INSERT INTO journal(") {
+        // One immutable fact, whoever it is addressed to, is one append.
+        if sql
+            .trim_start()
+            .starts_with("INSERT INTO durable_journal_facts ")
+        {
             APPENDS.set(APPENDS.get() + 1);
         }
     }
@@ -703,13 +1075,8 @@ fn private_provider_final_transcripts_keep_original_audience_and_never_enter_pub
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::watch(&mut c);
         assert_eq!(APPENDS.get(), 1, "a replay must not journal twice");
-        let recipients: Vec<String> = c
-            .prepare("SELECT recipient_participant_id FROM journal WHERE kind='voice_transcript' AND message_id=?1 ORDER BY sequence")
-            .unwrap()
-            .query_map([&message.id], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
+        // Read who the committed fact was really delivered to.
+        let recipients = transcript_recipients(&c, &message.id);
         assert_eq!(recipients.len(), 2);
         assert!(recipients.contains(&f.pids[0]));
         assert!(recipients.contains(&f.pids[2]));
@@ -815,12 +1182,12 @@ fn private_provider_final_transcripts_keep_original_audience_and_never_enter_pub
 }
 #[test]
 fn private_provider_captured_delivery_survives_revocation_but_cannot_authorize_new_transcripts() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "captured-before-revocation");
     let receipt = export_attempt(&f, &context).delivered();
-    let operator = f.store.revalidate(&f.admin).unwrap();
-    f.store.revoke(&operator, &f.keys[0]).unwrap();
+    let messages = f.count("messages");
+    f.revoke_key(&f.keys[0]);
     f.store.record_private_provider_delivered(&receipt).unwrap();
     assert!(f
         .store
@@ -833,12 +1200,14 @@ fn private_provider_captured_delivery_survives_revocation_but_cannot_authorize_n
             "must not publish"
         )
         .is_err());
-    assert_eq!(f.count("private_content_sources"), 1);
+    // The one private source is the original delivery, without a transcript.
+    assert_eq!(f.count("issued_private_context_deliveries"), 1);
+    assert_eq!(f.count("messages"), messages);
 }
 
 #[test]
 fn private_provider_uncertainty_reserves_the_original_context_and_never_reexports() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let read = f.store.try_private_provider_read(&context).unwrap();
     let attempt = f
@@ -852,7 +1221,7 @@ fn private_provider_uncertainty_reserves_the_original_context_and_never_reexport
             .connection()
             .unwrap()
             .query_row(
-                "SELECT state FROM context_deliveries WHERE id=?1",
+                "SELECT state FROM issued_private_context_deliveries WHERE id=?1",
                 [context.delivery_id()],
                 |r| r.get::<_, String>(0)
             )
@@ -862,28 +1231,26 @@ fn private_provider_uncertainty_reserves_the_original_context_and_never_reexport
 }
 
 #[test]
-fn private_ai_completion_requires_independent_context_and_decoded_audio_then_follows_current_physical_grants(
-) {
-    let (f, sources, candidate, origin, execution, endpoint, native_receipt) = fixture();
-    f.store
-        .record_native_consultation_decoded(&native_receipt)
-        .unwrap();
-    assert!(f
-        .store
-        .complete_native_consultation(&native_receipt)
-        .unwrap()
-        .is_none());
+fn private_ai_completion_requires_independent_context_then_follows_current_physical_grants() {
+    let (f, sources, candidate, origin, execution, endpoint) = fixture();
+    let refused = || {
+        f.store
+            .prepare_native_consultation(
+                read(&f, &sources, &candidate, &origin),
+                media_plan(&origin, &sources, &candidate),
+            )
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(refused(), "not-ready");
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
-    assert!(f
-        .store
-        .complete_native_consultation(&native_receipt)
-        .unwrap()
-        .is_none());
+    assert_eq!(refused(), "not-ready");
     let proof = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
+    // The switch needed that context. Completion doesn't wait for a sound.
     let completed = f
         .store
         .complete_native_consultation(&native_receipt)
-        .unwrap()
         .unwrap();
     assert_eq!(
         completed.state,
@@ -956,7 +1323,7 @@ fn private_provider_context_precedes_native_ai_audience_attempt_and_cancellation
                 .claim_transition_cleanup(&f.admin, &origin.request().operation_id, 60)
                 .unwrap_err()
                 .code,
-            "conflict"
+            "reconciliation-required"
         );
         f.store
             .execute_operation_action(
@@ -980,11 +1347,12 @@ fn private_provider_context_precedes_native_ai_audience_attempt_and_cancellation
         assert_eq!(
             state.state,
             if started {
-                connect_protocol::transitions::OperationState::Unknown
+                connect_protocol::transitions::OperationState::Preparing
             } else {
                 connect_protocol::transitions::OperationState::Cancelled
             }
         );
+        assert!(state.cancel_requested);
         assert!(f.store.try_private_provider_read(&context).is_err());
         if let Some(attempt) = attempt {
             let capture = attempt
@@ -1029,14 +1397,7 @@ fn private_provider_confirmed_initialization_allows_one_native_ai_preparation() 
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
-    let lease = f
-        .store
-        .prepare_native_consultation(
-            read(&f, &sources, &candidate, &origin),
-            media_plan(&origin, &sources, &candidate),
-        )
-        .unwrap()
-        .unwrap();
+    let lease = prepared_media(&f, &sources, &candidate, &origin);
     assert_eq!(lease.record_id(), origin.record_id());
     f.store
         .record_private_provider_transcript(
@@ -1096,30 +1457,57 @@ fn private_provider_context_source_loss_recovery_distinguishes_unstarted_from_po
                 },
             )
             .unwrap();
-        assert_eq!(
-            status.state,
-            if started {
-                connect_protocol::transitions::OperationState::Unknown
-            } else {
-                connect_protocol::transitions::OperationState::Failed
-            }
-        );
+        if started {
+            // The provider may be created. Its owner still has to report that.
+            assert_eq!(status.state, OperationState::Preparing);
+            // A status check now needs no writer, so running audio cannot refuse it.
+            let packet = f.store.try_native_media_read(&sources[1], None).unwrap();
+            let action = OperationAction::Get {
+                operation_id: origin.request().operation_id.clone(),
+            };
+            let again = f
+                .store
+                .execute_operation_action(&f.keys[0], action)
+                .unwrap();
+            assert_eq!(again, status);
+            drop(packet);
+            assert!(!f
+                .store
+                .fail_native_consultation_initialization(&origin, "gave-up")
+                .unwrap());
+            assert!(f
+                .store
+                .abandon_native_consultation_initialization(&origin)
+                .unwrap());
+            assert_eq!(state(&f, &origin), OperationState::Unknown);
+        } else {
+            assert_eq!(status.state, OperationState::Failed);
+        }
         assert_eq!(f.count("native_consultation_attempts"), 0);
     }
 }
 #[test]
 fn private_provider_capture_rolls_back_recording_failure_then_records_exact_result_once() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "captured-controlled-context");
     let receipt = export_attempt(&f, &context).delivered();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fixture_private_provider_capture BEFORE UPDATE OF state ON context_deliveries WHEN NEW.state='delivered' BEGIN SELECT RAISE(ABORT,'fixture context record unavailable'); END;").unwrap();
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER fixture_private_provider_capture BEFORE INSERT ON durable_journal_facts
+              WHEN NEW.subject_kind={}
+              BEGIN SELECT RAISE(ABORT,'fixture context record unavailable'); END;",
+            connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION
+        ))
+        .unwrap();
     assert!(f.store.record_private_provider_delivered(&receipt).is_err());
     {
         let c = f.store.connection().unwrap();
         assert!(c
             .query_row(
-                "SELECT delivered_at FROM private_provider_contexts WHERE delivery_id=?1",
+                "SELECT delivered_at FROM issued_private_provider_contexts WHERE delivery_id=?1",
                 [context.delivery_id()],
                 |r| r.get::<_, Option<i64>>(0)
             )
@@ -1135,7 +1523,7 @@ fn private_provider_capture_rolls_back_recording_failure_then_records_exact_resu
 
 #[test]
 fn private_provider_current_export_reader_blocks_revocation_then_releases_it_without_idle_grants() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "before-export-writer-ordering");
     let read = f.store.try_private_provider_read(&context).unwrap();
@@ -1166,11 +1554,60 @@ fn private_provider_current_export_reader_blocks_revocation_then_releases_it_wit
     assert!(f.store.try_private_provider_read(&context).is_err());
 }
 
+/// An ordinary Session's context, delivered to a public provider memory.
+fn public_delivery(f: &Fixture, reference: &str) -> String {
+    let Outcome::Session(session) = f
+        .store
+        .execute(
+            &f.keys[0],
+            &Operation::SessionInvite {
+                request_id: "public-session".into(),
+                conversation_id: f.cid.clone(),
+                participant_id: f.store.revalidate(&f.keys[1]).unwrap().identity_id,
+                media: vec!["audio".into()],
+            },
+        )
+        .unwrap()
+    else {
+        panic!("invited Session")
+    };
+    f.store
+        .execute(
+            &f.keys[1],
+            &Operation::SessionAccept {
+                request_id: "accept-public-session".into(),
+                conversation_id: f.cid.clone(),
+                session_id: session.id.clone(),
+            },
+        )
+        .unwrap();
+    f.store
+        .execute(
+            &f.keys[0],
+            &Operation::Send {
+                request_id: "public-memory-source".into(),
+                conversation_id: f.cid.clone(),
+                message: connect_protocol::messages::MessageDraft::text_all("public history"),
+            },
+        )
+        .unwrap();
+    let view = f
+        .store
+        .context_for_session(&f.keys[0], &session.id)
+        .unwrap();
+    let id = f
+        .store
+        .begin_context_delivery(&f.keys[0], &session.id, "vapi", &view)
+        .unwrap();
+    f.store
+        .finish_context_delivery(&id, "delivered", Some(reference))
+        .unwrap();
+    id
+}
 #[test]
 fn private_provider_reused_public_memory_refuses_before_private_json_is_exportable() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
-    let owner = f.store.revalidate(&f.keys[0]).unwrap();
-    f.change_fixture().execute("INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,provider_ref,created_at,updated_at,sequence,owner_id) VALUES('old-public-context',?1,'session','vapi',0,'{}','delivered','public-memory',?2,?2,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?3)",params![f.cid,crate::now(),owner.identity_id]).unwrap();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
+    let public = public_delivery(&f, "public-memory");
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let read = f.store.try_private_provider_read(&context).unwrap();
     assert!(read.json().is_err());
@@ -1197,19 +1634,26 @@ fn private_provider_reused_public_memory_refuses_before_private_json_is_exportab
     f.store
         .private_provider_created_uncertain(&creation)
         .unwrap();
+    let Outcome::ContextDeliveries(page) = f
+        .store
+        .execute(
+            &f.keys[0],
+            &Operation::ContextDeliveries {
+                conversation_id: f.cid.clone(),
+                before: None,
+                limit: 100,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("receipts")
+    };
+    let kept = page.deliveries.iter().find(|d| d.id == public).unwrap();
+    assert_eq!(kept.state, "delivered");
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT state FROM context_deliveries WHERE id='old-public-context'",
-            [],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "delivered"
-    );
-    assert_eq!(
-        c.query_row(
-            "SELECT export_started FROM private_provider_contexts WHERE delivery_id=?1",
+            "SELECT export_started FROM issued_private_provider_contexts WHERE delivery_id=?1",
             [context.delivery_id()],
             |r| r.get::<_, u64>(0)
         )
@@ -1220,7 +1664,7 @@ fn private_provider_reused_public_memory_refuses_before_private_json_is_exportab
 #[test]
 fn private_provider_late_export_ack_records_only_the_original_reserved_instance_after_uncertainty()
 {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "one-fresh-private-instance");
     let export = export_attempt(&f, &context);
@@ -1233,7 +1677,7 @@ fn private_provider_late_export_ack_records_only_the_original_reserved_instance_
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT provider_ref FROM context_deliveries WHERE id=?1",
+            "SELECT provider_ref FROM issued_private_context_deliveries WHERE id=?1",
             [context.delivery_id()],
             |r| r.get::<_, String>(0)
         )
@@ -1258,7 +1702,7 @@ fn private_provider_lost_creation_worker_expires_as_uncertain_without_repeating_
             .connection()
             .unwrap()
             .query_row(
-                "SELECT creation_expires_at FROM private_provider_contexts WHERE delivery_id=?1",
+                "SELECT creation_expires_at FROM issued_private_provider_contexts WHERE delivery_id=?1",
                 [context.delivery_id()],
                 |r| r.get::<_, i64>(0)
             )
@@ -1287,7 +1731,8 @@ fn private_provider_lost_creation_worker_expires_as_uncertain_without_repeating_
 
 #[test]
 fn native_consultation_cannot_turn_an_existing_public_context_into_a_private_attempt() {
-    let (f, sources, _, origin) = consultation_reads::fixture();
+    let (f, sources, _, origin) =
+        consultation_reads::fixture_with_consultant(IdentityKind::Ai, false);
     let before = f.count("operation_effects");
     let read = f
         .store
@@ -1328,12 +1773,17 @@ fn private_provider_changed_session_revision_settles_stopped_preparation_without
                 .unwrap();
             drop(attempt);
         }
-        f.change_fixture()
-            .execute(
-                "UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",
-                [],
-            )
-            .unwrap();
+        // The Session moves past the revision this consultation was admitted at.
+        f.session_control(
+            0,
+            "unrelated-role",
+            origin.request().expected_revision,
+            Action::Role {
+                participant_id: f.pids[3].clone(),
+                role: "observer".into(),
+            },
+        )
+        .unwrap();
         let status = f
             .store
             .execute_operation_action(
@@ -1343,14 +1793,21 @@ fn private_provider_changed_session_revision_settles_stopped_preparation_without
                 },
             )
             .unwrap();
-        assert_eq!(
-            status.state,
-            if started {
-                connect_protocol::transitions::OperationState::Unknown
-            } else {
-                connect_protocol::transitions::OperationState::Failed
-            }
-        );
+        if started {
+            // The provider may be created. Its owner still has to report that.
+            assert_eq!(status.state, OperationState::Preparing);
+            assert!(!f
+                .store
+                .fail_native_consultation_initialization(&origin, "gave-up")
+                .unwrap());
+            assert!(f
+                .store
+                .abandon_native_consultation_initialization(&origin)
+                .unwrap());
+            assert_eq!(state(&f, &origin), OperationState::Unknown);
+        } else {
+            assert_eq!(status.state, OperationState::Failed);
+        }
         assert!(f.store.try_private_provider_read(&context).is_err());
         assert_eq!(f.count("native_consultation_attempts"), 0);
     }
@@ -1372,55 +1829,19 @@ fn ready_named(f: &Fixture, actor: usize, name: &str) -> Arc<NativeMediaOrigin> 
     } else {
         f.native_request_for(actor, 600, name)
     };
-    let proof = f.admit(&request);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    drop(proof);
-    let writer = f.controlled_conversation_writer(actor);
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let tx = c.transaction().unwrap();
-    tx.execute(
-        "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-        [lease.effect_id()],
-    )
-    .unwrap();
-    tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,readiness_json=?3 WHERE id=?1",params![lease.connection_id(),f.store.runtime_epoch(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-    tx.execute(
-        "UPDATE operations SET state='completed' WHERE record_id=?1",
-        [lease.record_id()],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch(),lease.generation()]).unwrap();
-    tx.commit().unwrap();
-    origin
+    f.observed_offer(actor, &request).1
 }
 #[test]
 fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_it_to_public_memory(
 ) {
-    let (f, sources, candidate, origin, _, endpoint, native_receipt) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&native_receipt)
-        .unwrap()
-        .unwrap();
+    unbusy(|| f.store.complete_native_consultation(&native_receipt));
     let transcript = f
         .store
         .record_private_provider_transcript(
@@ -1456,16 +1877,15 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
         .native_consultation_origin(&f.keys[0], command)
         .unwrap();
     let next_candidate =
-        consultation_audiences::candidate_named(&f, &next, true, "another-private-candidate");
+        consultation_audiences::candidate_named(&f, &next, "another-private-candidate");
     let outside = [
         sources[0].clone(),
         sources[1].clone(),
         sources[2].clone(),
         candidate.clone(),
     ];
-    let read = f
-        .store
-        .try_native_consultation_scene_read(
+    let scene = || {
+        f.store.try_native_consultation_scene_read(
             &next,
             &crate::ConsultationMediaOrigin::Native(remote.clone()),
             &[primary.clone(), next_candidate.clone()]
@@ -1475,7 +1895,8 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
             &outside,
             &[],
         )
-        .unwrap();
+    };
+    let read = unbusy(scene);
     assert!(read
         .media(candidate.connection_id(), Some(sources[0].connection_id()))
         .is_some());
@@ -1488,12 +1909,13 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
     assert!(read
         .media(sources[2].connection_id(), Some(sources[0].connection_id()))
         .is_none());
-    let next_context = f
-        .store
-        .prepare_private_provider_context(read, &f.keys[0], &endpoint)
-        .unwrap();
+    drop(read);
+    let next_context = unbusy(|| {
+        f.store
+            .prepare_private_provider_context(scene()?, &f.keys[0], &endpoint)
+    });
     let _creation = created(&f, &next_context, "another-actual-fresh-private-call");
-    let read = f.store.try_private_provider_read(&next_context).unwrap();
+    let read = unbusy(|| f.store.try_private_provider_read(&next_context));
     assert!(read
         .json()
         .unwrap()
@@ -1529,92 +1951,180 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
 
 #[test]
 fn private_provider_opaque_memory_and_new_transcripts_require_current_history_recipient_policy() {
-    let (f, sources, candidate, origin, _, endpoint, native_receipt) = fixture();
-    f.store
-        .execute(
-            &f.keys[1],
-            &Operation::Send {
-                request_id: "retained-history-before-private".into(),
-                conversation_id: f.cid.clone(),
-                message: connect_protocol::messages::MessageDraft::text_all(
-                    "history later outside the context grant",
-                ),
+    // A credential's recipients are fixed when it is issued. The two policies
+    // that can still change are its right to read context, and whether the
+    // human listener may see a source that the AI has already been given.
+    for change in ["context-permission", "history-share"] {
+        let (f, sources, candidate, origin, _, endpoint) = fixture();
+        use connect_protocol::membership::*;
+        use connect_protocol::messages::{MessageAudience, MessageDraft};
+        let share = |operation_id: &str, change: MembershipAction| {
+            f.store
+                .execute_membership(
+                    &f.keys[1],
+                    MembershipRequest {
+                        operation_id: operation_id.into(),
+                        conversation_id: f.cid.clone(),
+                        expected_revision: f
+                            .store
+                            .membership_snapshot(&f.keys[1], &f.cid)
+                            .unwrap()
+                            .revision,
+                        change,
+                    },
+                )
+                .unwrap()
+        };
+        let connect_protocol::Outcome::Accepted { message_id, .. } = f
+            .store
+            .execute(
+                &f.keys[1],
+                &Operation::Send {
+                    request_id: "retained-history-before-private".into(),
+                    conversation_id: f.cid.clone(),
+                    message: MessageDraft::text(
+                        MessageAudience::Participants(vec![f.pids[1].clone(), f.pids[2].clone()]),
+                        "history later outside the context grant",
+                    ),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("history source")
+        };
+        let MembershipOutcome::Sharing { sharing_id, .. } = share(
+            "share-history-with-listener",
+            MembershipAction::ShareHistory {
+                resources: vec![ContentRef {
+                    kind: ContentKind::Message,
+                    id: message_id,
+                }],
+                participants: vec![f.pids[0].clone()],
+                provenance: "explicit controlled private-listener grant".into(),
             },
+        ) else {
+            panic!("shared source")
+        };
+        let owner = f.store.revalidate(&f.keys[0]).unwrap();
+        let context_key = f
+            .store
+            .issue(&owner.identity_id, owner.scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        let context = f
+            .store
+            .prepare_private_provider_context(
+                read(&f, &sources, &candidate, &origin),
+                &context_key,
+                &endpoint,
+            )
+            .unwrap();
+        let receipt = delivered(&f, &context);
+        let native_receipt = established(&f, &sources, &candidate, &origin);
+        f.store
+            .record_native_consultation_decoded(&native_receipt)
+            .unwrap();
+        unbusy(|| f.store.complete_native_consultation(&native_receipt));
+        assert!(f
+            .store
+            .try_native_media_read(&candidate, Some(&sources[0]))
+            .is_ok());
+        let held = f
+            .store
+            .try_private_provider_media_read(&context, &receipt)
+            .unwrap();
+        assert!(held.current());
+        drop(held);
+        // Both physical private recipients remain permitted. Only the use of
+        // the history already exported to the AI is withdrawn.
+        if change == "history-share" {
+            share(
+                "revoke-listener-history",
+                MembershipAction::RevokeHistoryShare { sharing_id },
+            );
+        } else {
+            f.drop_operation(&context_key, "context_view");
+        }
+        assert!(
+            f.store.try_native_media_read(&sources[0], None).is_ok(),
+            "{change}"
+        );
+        assert!(
+            f.store.try_native_media_read(&candidate, None).is_err(),
+            "{change}"
+        );
+        assert!(
+            f.store
+                .try_native_media_read(&sources[0], Some(&candidate))
+                .is_err(),
+            "{change}"
+        );
+        assert!(
+            f.store
+                .try_private_provider_media_read(&context, &receipt)
+                .is_err(),
+            "{change}"
+        );
+        assert!(
+            f.store
+                .record_private_provider_transcript(
+                    &context,
+                    &receipt,
+                    "after-history-policy",
+                    "assistant",
+                    "final",
+                    "derived from stale private memory"
+                )
+                .is_err(),
+            "{change}"
+        );
+    }
+}
+
+// Exercise an imported credential before installing the runtime writer.
+// The same update must never be used to mutate a journal-only credential.
+#[test]
+fn standalone_credential_recipient_change_uses_foreign_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Store::initialize(&dir.path().join("state.sqlite3"), crate::Limits::default()).unwrap();
+    let identity = store.create_identity("history-owner").unwrap().id;
+    let sender = store.create_identity("history-author").unwrap().id;
+    let key = store
+        .issue(
+            &identity,
+            Scope::collaboration(vec!["*".into()]),
+            crate::now() + 600,
         )
-        .unwrap();
-    let owner = f.store.revalidate(&f.keys[0]).unwrap();
-    let context_key = f
-        .store
-        .issue(&owner.identity_id, owner.scope, crate::now() + 600)
         .unwrap()
         .id;
-    let context = f
-        .store
-        .prepare_private_provider_context(
-            read(&f, &sources, &candidate, &origin),
-            &context_key,
-            &endpoint,
-        )
-        .unwrap();
-    let receipt = delivered(&f, &context);
-    f.store
-        .record_native_consultation_decoded(&native_receipt)
-        .unwrap();
-    f.store
-        .complete_native_consultation(&native_receipt)
-        .unwrap();
-    assert!(f
-        .store
-        .try_native_media_read(&candidate, Some(&sources[0]))
-        .is_ok());
-    let held = f
-        .store
-        .try_private_provider_media_read(&context, &receipt)
-        .unwrap();
-    assert!(held.current());
-    drop(held);
-    let remote = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    let primary = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
-    let ai = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
-    assert_ne!(remote, primary);
-    assert_ne!(remote, ai);
-    // Controlled current-scope change: both physical private recipients remain
-    // permitted, while the owner of an already-exported history source does not.
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET recipients=?2 WHERE id=?1",
-            params![
-                context_key,
-                serde_json::to_string(&vec![primary, ai]).unwrap()
-            ],
-        )
-        .unwrap();
-    assert!(f.store.try_native_media_read(&sources[0], None).is_ok());
-    assert!(f.store.try_native_media_read(&candidate, None).is_err());
-    assert!(f
-        .store
-        .try_native_media_read(&sources[0], Some(&candidate))
-        .is_err());
-    assert!(f
-        .store
-        .try_private_provider_media_read(&context, &receipt)
-        .is_err());
-    assert!(f
-        .store
-        .record_private_provider_transcript(
-            &context,
-            &receipt,
-            "after-history-policy",
-            "assistant",
-            "final",
-            "derived from stale private memory"
-        )
-        .is_err());
+    assert!(store.revalidate(&key).unwrap().permits_recipient(&sender));
+    let other = Store::open_administration(store.path(), store.limits.clone()).unwrap();
+    {
+        let held = other
+            .try_acquire_authority(&[crate::AuthorityScope::identity(
+                &identity,
+                crate::AuthorityMode::Write,
+            )
+            .unwrap()])
+            .unwrap();
+        other
+            .connection_with_authority(&held)
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET recipients='[]' WHERE id=?1 AND identity_id=?2",
+                params![key, identity],
+            )
+            .changed();
+    }
+    let reader = store.revalidate(&key).unwrap();
+    assert!(reader.permits_recipient(&identity));
+    assert!(!reader.permits_recipient(&sender));
 }
 
 #[test]
 fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry() {
-    let (f, sources, candidate, origin, _, endpoint, native_receipt) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     f.store
         .execute(
             &f.keys[1],
@@ -1629,9 +2139,18 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
         .unwrap();
     let owner = f.store.revalidate(&f.keys[0]).unwrap();
     let ai = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
+    let clock = crate::test_clock::Clock::at(crate::now());
+    let expires = crate::now() + 4;
     let key = f
         .store
-        .issue(&owner.identity_id, owner.scope, crate::now() + 600)
+        .issue(&owner.identity_id, owner.scope.clone(), expires)
+        .unwrap()
+        .id;
+    let mut pair_scope = owner.scope.clone();
+    pair_scope.recipients = vec![owner.identity_id.clone(), ai.clone()];
+    let pair_key = f
+        .store
+        .issue(&owner.identity_id, pair_scope, crate::now() + 600)
         .unwrap()
         .id;
     let context = f
@@ -1639,25 +2158,33 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
         .prepare_private_provider_context(read(&f, &sources, &candidate, &origin), &key, &endpoint)
         .unwrap();
     let _receipt = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&native_receipt)
-        .unwrap();
+    unbusy(|| f.store.complete_native_consultation(&native_receipt));
     assert!(f.store.try_native_media_read(&candidate, None).is_ok());
     {
         thread_local! {
             static LOOKUPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         }
         fn trace(sql: &str) {
-            if sql.starts_with("SELECT p.connection_id,p.selection_json,p.audience_json,") {
+            if sql.contains("issued_private_provider_contexts")
+                || sql.contains("issued_private_context_deliveries")
+            {
                 LOOKUPS.set(LOOKUPS.get() + 1);
             }
         }
         let _clock = crate::test_clock::Clock::at(crate::now());
         let mut c = f.store.connection().unwrap();
-        let (selection,audience):(String,String)=c.query_row("SELECT selection_json,audience_json FROM native_private_lifetimes WHERE operation_record_id=?1",[origin.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let pair = crate::transitions::private_execution::links::applied_lifetime(
+            &c,
+            origin.record_id(),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        let (selection, audience) = (pair.selection, pair.audience);
         let mut different: Value = serde_json::from_str(&selection).unwrap();
         different["private"][0]["generation"] = json!(9999);
         let different = different.to_string();
@@ -1692,70 +2219,118 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
             tx.commit().unwrap();
         }
         c.trace(None);
-        assert_eq!(LOOKUPS.get(), 8);
+        assert_eq!(
+            LOOKUPS.get(),
+            0,
+            "journaled delivery must use the provider owner"
+        );
     }
-    // Raw SQLite cannot bypass the actual writer protocol, even from another
-    // connection. A separate administration Store performs the real change.
+    // A second credential for the same principal permits the entire private
+    // pair, but cannot authorize the remote author's already exported history.
+    {
+        let actor = f.store.revalidate(&key).unwrap();
+        let restricted = f.store.revalidate(&pair_key).unwrap();
+        let c = f.store.connection().unwrap();
+        let delivery = crate::transitions::private_execution::provider::delivered(
+            &c,
+            origin.record_id(),
+            f.store.runtime_epoch(),
+        )
+        .unwrap()
+        .unwrap();
+        let (receipt, cid) = delivery.receipt();
+        let delegate = crate::identity::actor_from_connection(&c, &receipt.delegate).unwrap();
+        let view: connect_protocol::ContextView = serde_json::from_str(&receipt.view).unwrap();
+        let sequences: Vec<_> = view.items.iter().map(|item| item.sequence).collect();
+        assert!(!sequences.is_empty());
+        let authorize = |reader| {
+            crate::context::authorize_private_export_events(
+                &c,
+                reader,
+                &ai,
+                Some(&delegate),
+                cid,
+                &sequences,
+                Some(origin.record_id()),
+            )
+        };
+        assert!(restricted.permits("context_view") && restricted.permits_recipient(&ai));
+        authorize(&actor).unwrap();
+        assert!(matches!(authorize(&restricted), Err(e) if e.code == "forbidden"));
+    }
+    // Neither a foreign SQL connection nor an ownerless administrative handle
+    // can change a mounted credential. The second authorized Store shares
+    // the installation's grant journal and publishes the scope change.
     let raw = rusqlite::Connection::open(&f.store.path).unwrap();
     assert!(raw
         .execute("UPDATE credentials SET recipients='[]' WHERE id=?1", [&key])
         .is_err());
     drop(raw);
-    let other = Store::open_administration(f.store.path(), crate::Limits::default()).unwrap();
-    let scope =
-        crate::AuthorityScope::identity(&owner.identity_id, crate::AuthorityMode::Write).unwrap();
+    let offline = Store::open_administration(f.store.path(), f.store.limits.clone()).unwrap();
+    assert!(offline.revalidate(&key).is_err());
+    let installation = f.store.require_runtime_owner().unwrap();
+    let other =
+        Store::open_with_ownership(f.store.path(), f.store.limits.clone(), &installation).unwrap();
+    let admin = other.revalidate(&f.admin).unwrap();
+    let mut withdrawn = owner.scope.operations.clone();
+    withdrawn.retain(|op| op != "context_view" && op != "*");
+    assert!(other
+        .set_credential_operations_for_test(&admin, &ai, &key, &withdrawn)
+        .is_err());
     let version_connection = f.store.connection().unwrap();
-    let version_before: i64 = version_connection
-        .query_row("PRAGMA data_version", [], |r| r.get(0))
-        .unwrap();
-    {
-        let held = other.try_acquire_authority(&[scope.clone()]).unwrap();
-        other
-            .connection_with_authority(&held)
-            .unwrap()
-            .execute(
-                "UPDATE credentials SET recipients=?2 WHERE id=?1",
+    let changes = || {
+        version_connection
+            .query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=?1
+          AND json_extract(CAST(body AS TEXT),'$.change.Scope.credential')=?2",
                 params![
-                    key,
-                    serde_json::to_string(&vec![owner.identity_id, ai]).unwrap()
+                    connect_durable::session_journal::SUBJECT_CREDENTIAL_GRANT,
+                    key
                 ],
+                |r| r.get::<_, i64>(0),
             )
-            .unwrap();
-    }
-    let version_after: i64 = version_connection
-        .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = changes();
+    other
+        .set_credential_operations_for_test(&admin, &owner.identity_id, &key, &withdrawn)
         .unwrap();
+    assert_eq!(changes(), before + 1);
     drop(version_connection);
-    assert_ne!(version_before, version_after);
+    assert!(!f.store.revalidate(&key).unwrap().permits("context_view"));
     assert!(f.store.try_native_media_read(&candidate, None).is_err());
     assert!(f.store.try_native_media_read(&sources[0], None).is_ok());
-    let expires = crate::now() + 2;
-    {
-        let held = other.try_acquire_authority(&[scope]).unwrap();
-        other
-            .connection_with_authority(&held)
-            .unwrap()
-            .execute(
-                "UPDATE credentials SET recipients=?3,expires_at=?2 WHERE id=?1",
-                params![key, expires, serde_json::to_string(&vec!["*"]).unwrap()],
-            )
-            .unwrap();
-    }
+    other
+        .set_credential_operations_for_test(
+            &admin,
+            &owner.identity_id,
+            &key,
+            &owner.scope.operations,
+        )
+        .unwrap();
+    assert!(f.store.revalidate(&key).unwrap().permits("context_view"));
     let current = f.store.try_native_media_read(&candidate, None).unwrap();
     assert!(current.current());
     assert!(current.expires_at() <= expires);
     drop(current);
-    while crate::now() < expires {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    clock.set(expires);
     assert!(f.store.try_native_media_read(&candidate, None).is_err());
     assert!(f.store.try_native_media_read(&sources[0], None).is_ok());
-    assert!(!f.store.connection().unwrap().query_row("SELECT closed_at IS NOT NULL FROM private_provider_contexts WHERE operation_record_id=?1",[origin.record_id()],|r|r.get::<_,bool>(0)).unwrap(),"Policy refusal is not provider termination evidence");
+    assert!(
+        crate::transitions::private_execution::provider::delivered(
+            &f.store.connection().unwrap(),
+            origin.record_id(),
+            f.store.runtime_epoch(),
+        )
+        .unwrap()
+        .is_some(),
+        "Policy refusal must preserve the delivered, unclosed provider receipt"
+    );
 }
 
 #[test]
 fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     use connect_protocol::messages::*;
     for (operation, to, body) in [
         (
@@ -1780,7 +2355,11 @@ fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
             )
             .unwrap();
     }
-    f.store
+    let Outcome::Accepted {
+        message_id: message,
+        ..
+    } = f
+        .store
         .execute(
             &f.keys[2],
             &Operation::Send {
@@ -1792,17 +2371,10 @@ fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
                 ),
             },
         )
-        .unwrap();
-    let message: String = f
-        .store
-        .connection()
         .unwrap()
-        .query_row(
-            "SELECT id FROM messages WHERE conversation_id=?1 AND body='REVOKABLE-SHARED-CONTEXT'",
-            [&f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
+    else {
+        panic!("private source")
+    };
     use connect_protocol::membership::*;
     let MembershipOutcome::Sharing { sharing_id, .. } = f
         .store
@@ -1843,7 +2415,7 @@ fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
         .connection()
         .unwrap()
         .query_row(
-            "SELECT selection_json FROM context_deliveries WHERE id=?1",
+            "SELECT selection_json FROM issued_private_context_deliveries WHERE id=?1",
             [context.delivery_id()],
             |r| r.get(0),
         )
@@ -1897,17 +2469,13 @@ fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
 #[test]
 fn private_context_receipt_keeps_original_native_generation_and_private_audience() {
     use connect_protocol::{ContextDeliveryPurpose, Operation, Outcome};
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let applied = delivered(&f, &context);
     f.store.record_private_provider_closed(&applied).unwrap();
     let original_generation = candidate.generation();
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET generation=generation+1,state='retired' WHERE id=?1",
-            [candidate.connection_id()],
-        )
-        .unwrap();
+    // The consultant's device really goes away and its generation advances.
+    f.retire_offer(&candidate);
     let page = |key: &str| {
         let Outcome::ContextDeliveries(page) = f
             .store
@@ -1925,6 +2493,7 @@ fn private_context_receipt_keeps_original_native_generation_and_private_audience
         };
         page
     };
+    assert_eq!(f.count("issued_private_context_deliveries"), 1);
     let own = page(&f.keys[0]);
     let receipt = own
         .deliveries
@@ -1960,8 +2529,9 @@ mod observation_sources;
 #[test]
 fn private_provider_metadata_wait_rechecks_current_authority_after_sql_contention() {
     for revoked in [false, true] {
-        let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+        let (f, sources, candidate, origin, _, endpoint) = fixture();
         let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+        let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
         let c = f.change_fixture();
         std::thread::scope(|threads| {
             let (started, waiting) = std::sync::mpsc::channel();
@@ -1980,8 +2550,14 @@ fn private_provider_metadata_wait_rechecks_current_authority_after_sql_contentio
                 "authority-busy"
             );
             if revoked {
-                c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
+                // Withdraw the grant before the waiting reader can get the
+                // connection. A real revocation would need that connection.
+                crate::operations::application::installed(&c)
+                    .unwrap()
+                    .credentials
+                    .withdraw(&f.keys[0], &owner)
                     .unwrap();
+                crate::identity::direct::Directory::refresh_subject(&c, &owner).unwrap();
             }
             drop(c);
             let result = pending.join().unwrap();
@@ -2002,7 +2578,7 @@ fn private_provider_metadata_wait_rechecks_current_authority_after_sql_contentio
 
 #[test]
 fn private_provider_metadata_cancelled_wait_cannot_start_or_export() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
     wait.cancel();
@@ -2016,7 +2592,7 @@ fn private_provider_metadata_cancelled_wait_cannot_start_or_export() {
     let c = f.store.connection().unwrap();
     let starts: (bool, bool) = c
         .query_row(
-            "SELECT started,export_started FROM private_provider_contexts WHERE delivery_id=?1",
+            "SELECT started,export_started FROM issued_private_provider_contexts WHERE delivery_id=?1",
             [context.delivery_id()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -2045,7 +2621,7 @@ fn private_provider_reservation_drains_real_reader_alias_and_releases_writer_bef
             .connection()
             .unwrap()
             .query_row(
-                "SELECT started FROM private_provider_contexts WHERE delivery_id=?1",
+                "SELECT started FROM issued_private_provider_contexts WHERE delivery_id=?1",
                 [context.delivery_id()],
                 |row| row.get::<_, bool>(0)
             )
@@ -2117,7 +2693,7 @@ fn private_provider_fresh_creation_refusal_keeps_same_attempt_uncertainty_withou
     assert_eq!(f.count("journal"), after);
     let c = f.store.connection().unwrap();
     let row: (bool, bool, i64, Option<String>, Option<i64>, bool) = c.query_row(
-        "SELECT started,uncertain,creation_expires_at,provider_ref,created_at,export_started FROM private_provider_contexts WHERE delivery_id=?1",
+        "SELECT started,uncertain,creation_expires_at,provider_ref,created_at,export_started FROM issued_private_provider_contexts WHERE delivery_id=?1",
         [context.delivery_id()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),
     ).unwrap();
     assert_eq!(row, (true, true, until, None, None, false));
@@ -2127,7 +2703,7 @@ fn private_provider_fresh_creation_refusal_keeps_same_attempt_uncertainty_withou
         .store
         .try_private_provider_creation_read(&attempt)
         .is_err());
-    assert_eq!(f.count("private_provider_contexts"), 1);
+    assert_eq!(f.count("issued_private_provider_contexts"), 1);
 }
 
 #[test]
@@ -2170,7 +2746,7 @@ fn private_provider_export_uses_same_body_reference_and_cutoff_then_drains_befor
             .connection()
             .unwrap()
             .query_row(
-                "SELECT provider_ref FROM context_deliveries WHERE id=?1",
+                "SELECT provider_ref FROM issued_private_context_deliveries WHERE id=?1",
                 [context.delivery_id()],
                 |row| row.get::<_, String>(0)
             )
@@ -2198,7 +2774,7 @@ fn private_provider_fresh_export_refusal_keeps_original_capture_for_uncertainty_
     f.store.private_provider_export_uncertain(&export).unwrap();
     assert_eq!(f.count("journal"), after);
     let row: (bool, bool, i64, String, Option<i64>) = f.store.connection().unwrap().query_row(
-        "SELECT export_started,export_uncertain,export_expires_at,provider_ref,delivered_at FROM private_provider_contexts WHERE delivery_id=?1",
+        "SELECT export_started,export_uncertain,export_expires_at,provider_ref,delivered_at FROM issued_private_provider_contexts WHERE delivery_id=?1",
         [context.delivery_id()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
     ).unwrap();
     assert_eq!(
@@ -2222,23 +2798,16 @@ fn private_provider_fresh_export_refusal_keeps_original_capture_for_uncertainty_
         .unwrap();
     assert_eq!(f.count("journal"), after_close);
     assert!(f.store.try_private_provider_export_read(&export).is_err());
-    assert_eq!(f.count("private_provider_contexts"), 1);
+    assert_eq!(f.count("issued_private_provider_contexts"), 1);
 }
 
 #[test]
 fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_effect_mutation() {
-    use connect_protocol::transitions::{EffectState, OperationAction, OperationState};
+    use connect_protocol::transitions::EffectState;
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
-    let _lease = f
-        .store
-        .prepare_native_consultation(
-            read(&f, &sources, &candidate, &origin),
-            media_plan(&origin, &sources, &candidate),
-        )
-        .unwrap()
-        .unwrap();
+    let _lease = prepared_media(&f, &sources, &candidate, &origin);
     let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let scopes = [
         crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Read).unwrap(),
@@ -2271,12 +2840,9 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
     assert_eq!(healthy.effects[0].state, EffectState::Prepared);
     drop(held);
     drop(packet);
-    f.change_fixture()
-        .execute(
-            "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
-            params![origin.record_id(), crate::now() - 1],
-        )
-        .unwrap();
+    // The worker's lease ends. Nobody renewed it.
+    let expired = lease_end(&f, &origin);
+    let _clock = crate::test_clock::Clock::at(expired);
     assert_eq!(
         f.store
             .try_native_media_read(&sources[0], Some(&sources[1]))
@@ -2304,6 +2870,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
         let store = &f.store;
         let credential = f.keys[0].clone();
         let worker = scope.spawn(move || {
+            let _clock = crate::test_clock::Clock::at(expired);
             tx.send(store.execute_operation_action(&credential, action))
                 .unwrap();
         });
@@ -2312,7 +2879,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ));
         let unchanged: String = f.store.connection().unwrap().query_row(
-            "SELECT state FROM operation_effects WHERE operation_record_id=?1 AND provider='native-consultation'",
+            "SELECT state FROM issued_consultation_effects WHERE operation_record_id=?1 AND provider='native-consultation'",
             [origin.record_id()], |row| row.get(0),
         ).unwrap();
         assert_eq!(unchanged, "prepared");
@@ -2321,10 +2888,10 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
         worker.join().unwrap();
         result.unwrap()
     });
-    assert_eq!(recovered.state, OperationState::Unknown);
+    assert_eq!(recovered.state, OperationState::Preparing);
     assert_eq!(recovered.effects[0].state, EffectState::Cancelled);
-    // No audience IO started. Unconfirmed provider termination still prevents
-    // a failed/no-effect result; its original closure receipt settles that fact.
+    // No audience IO started. The provider's owner still has to report its end,
+    // and only that closure receipt settles the original.
     let packet = f.store.try_native_media_read(&sources[2], None).unwrap();
     let again = f
         .store
@@ -2355,7 +2922,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
 fn private_provider_lifecycle_preserves_unrelated_identity_readers_and_exact_cid_exclusion() {
     for completed in [false, true] {
         let (f, sources, candidate, origin, endpoint) = if completed {
-            let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+            let (f, sources, candidate, origin, _, endpoint) = fixture();
             (f, sources, candidate, origin, endpoint)
         } else {
             fresh_fixture()
@@ -2387,7 +2954,7 @@ fn private_provider_lifecycle_preserves_unrelated_identity_readers_and_exact_cid
                 .connection()
                 .unwrap()
                 .query_row(
-                    "SELECT started FROM private_provider_contexts WHERE delivery_id=?1",
+                    "SELECT started FROM issued_private_provider_contexts WHERE delivery_id=?1",
                     [context.delivery_id()],
                     |row| row.get::<_, i64>(0)
                 )
@@ -2400,8 +2967,14 @@ fn private_provider_lifecycle_preserves_unrelated_identity_readers_and_exact_cid
         f.store.record_private_provider_closed(&receipt).unwrap();
         f.store.record_private_provider_closed(&receipt).unwrap();
         assert_eq!(f.store.connection().unwrap().query_row(
-            "SELECT started=1 AND export_started=1 AND delivered_at IS NOT NULL AND closed_at IS NOT NULL FROM private_provider_contexts WHERE delivery_id=?1",
+            "SELECT started=1 AND export_started=1 AND delivered_at IS NOT NULL AND closed_at IS NOT NULL FROM issued_private_provider_contexts WHERE delivery_id=?1",
             [context.delivery_id()], |row| row.get::<_, bool>(0)).unwrap(), true);
+        assert_eq!(
+            settled(|| f.store.try_private_provider_read(&context))
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
         assert!(
             f.store
                 .try_acquire_authority(&[crate::AuthorityScope::identity(
@@ -2514,7 +3087,7 @@ fn private_provider_hinted_begin_sql_refusal_releases_writer_and_keeps_original_
     assert_eq!(error.code, "authority-busy");
     assert!(!sql
         .query_row(
-            "SELECT started OR export_started FROM private_provider_contexts WHERE delivery_id=?1",
+            "SELECT started OR export_started FROM issued_private_provider_contexts WHERE delivery_id=?1",
             [context.delivery_id()],
             |row| row.get::<_, bool>(0)
         )
@@ -2547,7 +3120,7 @@ fn private_provider_hinted_begin_sql_refusal_releases_writer_and_keeps_original_
     assert_eq!(f.count("journal"), before + 1);
     let sql = f.store.connection().unwrap();
     assert!(sql.query_row(
-        "SELECT started=1 AND export_started=0 AND provider_ref IS NULL FROM private_provider_contexts WHERE delivery_id=?1",
+        "SELECT started=1 AND export_started=0 AND provider_ref IS NULL FROM issued_private_provider_contexts WHERE delivery_id=?1",
         [context.delivery_id()], |row| row.get::<_, bool>(0)).unwrap());
     // No external provider call or export is performed by this controlled test.
 }

@@ -70,6 +70,20 @@ async fn end_requires_the_confirmed_successor_and_retains_its_physical_reference
     let mut other = signed.clone();
     other.credentials[0] = s.original.target.as_ref().unwrap().controller.clone();
     assert!(grant(&s, &other).is_err());
+    #[cfg(feature = "test-support")]
+    {
+        let _held = s.f.store.connection().unwrap();
+        s.f.store
+            .with_conversation_readers_held_for_test(|| {
+                let proof = grant(&s, &signed).unwrap().unwrap();
+                let control = s.f.store.prepare_session_control(&proof).unwrap();
+                assert!(Arc::ptr_eq(control.origin(), &origin));
+                assert!(control.revision_matches());
+                drop(proof);
+                assert!(grant(&s, &other).is_err());
+            })
+            .unwrap();
+    }
     let proof = grant(&s, &signed).unwrap().unwrap();
     let control = s.f.store.prepare_session_control(&proof).unwrap();
     assert!(Arc::ptr_eq(control.origin(), &origin));
@@ -168,6 +182,56 @@ async fn subscriptions_use_the_moved_peer_epoch_and_connection_generation() {
     assert_eq!(origin.successor_stream_revision(), Some(6));
 }
 
+/// The server refreshes a listener's subscription by itself when a publisher
+/// changes. A device that joined by a move keeps that after its own subscribe.
+#[tokio::test]
+async fn automatic_refresh_continues_on_a_device_that_joined_by_a_move() {
+    let mut s = scene();
+    let draft = Move::accepted(&mut s).await;
+    let writer = draft.db.clone();
+    let origin = draft.origin.clone();
+    origin
+        .confirm_runtime_successor(draft.commit().await)
+        .unwrap();
+    let store = &s.f.store;
+    assert!(
+        store.try_native_reconciliation_read(&origin).is_err(),
+        "a refresh needs an explicit subscription to continue"
+    );
+    let proof = grant(&s, &request(&s, Command::Subscribe))
+        .unwrap()
+        .unwrap();
+    let control = store.prepare_session_control(&proof).unwrap();
+    let mut slot = control.reserve(store, &proof).unwrap();
+    let issued = Attempt::begin(&writer, &control).await;
+    issued.dispatch(&mut slot, &control).unwrap();
+    let observed = SelectionObservation {
+        command_type: Command::Subscribe,
+        connection_id: s.connection.connection_id.clone(),
+        connection_generation: 2,
+        expected_revision: 5,
+        stream_revision: 5,
+        resources_changed: false,
+        stream_bindings: None,
+    };
+    let (row, mut receipt) = issued.finish(&observed, false).await;
+    slot.publish(&control, &mut receipt, &row).unwrap();
+    drop((slot, proof));
+
+    let source = store.try_native_reconciliation_read(&origin).unwrap();
+    assert_eq!(source.stream_revision(), 5);
+    store
+        .prepare_session_reconciliation(
+            &origin,
+            &source,
+            "refresh-after-move",
+            json!({"streams":[],"sources":[],"resources_changed":true}),
+        )
+        .unwrap();
+    origin.retire_runtime_successor();
+    assert!(store.try_native_reconciliation_read(&origin).is_err());
+}
+
 #[tokio::test]
 async fn readmission_of_the_same_publisher_cannot_reuse_the_original_selection_ceiling() {
     use connect_protocol::membership::{MembershipAction, MembershipRequest};
@@ -198,6 +262,9 @@ async fn readmission_of_the_same_publisher_cannot_reuse_the_original_selection_c
             .unwrap()
             .contains(&(publisher.participant_id.clone(), publisher.membership_epoch)));
     }
+    // The Session owner drops the withdrawn appearance. It keeps the original
+    // epoch as history, and the later membership never rejoins by itself.
+    let mut roster = s.roster();
     for (operation_id, change) in [
         (
             "withdraw-before-selection",
@@ -230,6 +297,18 @@ async fn readmission_of_the_same_publisher_cannot_reuse_the_original_selection_c
     let fresh = subject();
     assert_eq!(fresh.membership_epoch, publisher.membership_epoch + 1);
     assert_eq!(fresh.identity_id, publisher.identity_id);
+    let gone = roster
+        .members
+        .iter_mut()
+        .find(|m| m.member.participant_id == publisher.participant_id)
+        .unwrap();
+    assert_eq!(gone.member.membership_epoch, publisher.membership_epoch);
+    gone.member.active = false;
+    gone.state = "removed".into();
+    roster.conversation_revision = before().revision;
+    roster.session.revision += 1;
+    roster.session.topology_revision += 1;
+    store.publish_runtime_roster(roster).unwrap();
     assert_eq!(origin.runtime_successor_current(), Some(true));
     assert!(matches!(grant(&s,&signed),Err(e) if e.code=="forbidden"));
     // The original receiver still owns its physical connection. An End

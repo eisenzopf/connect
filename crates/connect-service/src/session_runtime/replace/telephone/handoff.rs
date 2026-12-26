@@ -5,7 +5,7 @@ use connect_session_runtime::{Direction, MovePhase, ReadyOutcome};
 use tokio::sync::oneshot;
 
 pub(crate) struct Issued {
-    owner: Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     slot: SlotRef,
     registration: Registration,
     pub(super) plan: CutPlan,
@@ -22,6 +22,15 @@ impl Issued {
         }
         self.possible = true;
         true
+    }
+
+    pub(super) fn consumed(&self, stamp: &Registration) -> Option<&CutAttempt> {
+        (self.possible
+            && self.answered
+            && stamp == &self.registration
+            && stamp.slot == self.slot
+            && stamp.original == self.plan.attempt.original)
+            .then_some(&self.plan.attempt)
     }
 
     /// Core published but supplied no usable receipt. Consume just this
@@ -42,7 +51,21 @@ impl Issued {
         let now = owner.now();
         self.answered = owner
             .turn(self.slot, |session| {
-                if !session.owns_cut(&self.plan) || stamp.issued(session).is_none() {
+                // Only the exact attempted token may consume a late result.
+                // A detach advances its generation, and End retires every
+                // attachment before waiting for the physical answer.
+                // Start keeps the stricter Registration::issued gate.
+                use connect_session_runtime::AttachmentState;
+                if !session.owns_cut(&self.plan)
+                    || !session.attachment(&stamp.candidate).is_some_and(|a| {
+                        a.generation >= stamp.generation
+                            && match &a.state {
+                                AttachmentState::Candidate(id) => id == &stamp.original,
+                                AttachmentState::Retired => session.fenced_for_end(),
+                                _ => false,
+                            }
+                    })
+                {
                     return (false, vec![]);
                 }
                 let Ok(mut effects) =
@@ -183,7 +206,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         if let Some((sender, registration)) = delivery {
             // Drop on send failure returns the exact token outside both locks.
             let _ = sender.send(Issued {
-                owner: Arc::downgrade(&self.owner),
+                owner: Arc::downgrade(&self.owner).into(),
                 registration,
                 slot,
                 plan: plan.clone(),

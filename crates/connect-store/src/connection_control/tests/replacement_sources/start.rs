@@ -533,13 +533,12 @@ fn replacement_media_origin_busy_reread_preserves_started_capture_and_refuses_re
         assert_eq!(read.target().connection.generation, 2);
         read.target().clone()
     };
-    let target_credential: String = serde_json::from_str::<serde_json::Value>(
-        &f.held("start").pop().unwrap().expected,
-    )
-    .unwrap()["credential_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let target_credential: String =
+        serde_json::from_str::<serde_json::Value>(&f.held("start").pop().unwrap().expected)
+            .unwrap()["credential_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
     let counts = || {
         (
             f.count("operations"),

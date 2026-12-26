@@ -50,7 +50,7 @@ fn native_return_prebegin_reader_drain_retains_same_reservation_and_first_read_c
     assert!(cut.current() && cut.expires_at() <= first_until);
     let sql = f.store.connection().unwrap();
     let actual:(bool,u64,u64,String,u64)=sql.query_row(
-        "SELECT n.started,e.attempt,e.submission_generation,e.state,(SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=n.operation_record_id) FROM native_consultation_returns n JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
+        "SELECT n.started,e.attempt,e.submission_generation,e.state,(SELECT COUNT(*) FROM issued_consultation_effects WHERE operation_record_id=n.operation_record_id) FROM issued_native_returns n JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
         [origin.record_id()], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
     assert_eq!(actual, (true, 1, 1, "submitting".into(), 1));
     drop(sql);
@@ -59,12 +59,17 @@ fn native_return_prebegin_reader_drain_retains_same_reservation_and_first_read_c
         .store
         .native_consultation_return_attempt_read_before(&original, first_until)
         .unwrap();
+    let before_duplicate = Store::inspect_snapshot(f.store.path()).unwrap();
     let result =
         f.store
             .try_begin_native_consultation_return_before(original, repeated, first_until);
     assert_eq!(
         result.err().expect("cannot begin same effect twice").code,
         "reconciliation-required"
+    );
+    assert_eq!(
+        Store::inspect_snapshot(f.store.path()).unwrap(),
+        before_duplicate
     );
 }
 #[test]
@@ -181,6 +186,7 @@ fn return_control_read_releases_sql_for_file_wait_then_rechecks_current_original
         let cap = lease.expires_at().min(crate::now() + 3);
         let wait = crate::AuthorityWait::new(Duration::from_secs(2));
         let (at_file, file_wait) = mpsc::channel();
+        let (resume, revoked) = mpsc::channel();
         let (done, result) = mpsc::channel();
         let (observed, early, joined) = std::thread::scope(|scope| {
             let store = &f.store;
@@ -190,6 +196,9 @@ fn return_control_read_releases_sql_for_file_wait_then_rechecks_current_original
                 let read = crate::authority_fences::with_waited_lock_probe(
                     move || {
                         let _ = at_file.send(());
+                        if withdraw {
+                            revoked.recv_timeout(Duration::from_secs(1)).unwrap();
+                        }
                     },
                     || {
                         store.native_consultation_return_attempt_read_with_wait(
@@ -202,11 +211,11 @@ fn return_control_read_releases_sql_for_file_wait_then_rechecks_current_original
             });
             let observed = file_wait.recv_timeout(Duration::from_secs(1));
             if withdraw {
-                let sql = f.store.connection_with_authority(&writer).unwrap();
-                sql.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&key])
-                    .unwrap();
-                drop(sql);
+                // The real withdrawal takes its own writer. Keep the read at
+                // the first refused lock until the journal commit is visible.
                 drop(writer);
+                f.revoke_key(&key);
+                resume.send(()).unwrap();
                 (observed, None, worker.join().unwrap())
             } else {
                 // First SQL is gone while file admission waits. After file
@@ -230,7 +239,7 @@ fn return_control_read_releases_sql_for_file_wait_then_rechecks_current_original
         }
         let sql = f.store.connection().unwrap();
         let counts: (bool, u64) = sql.query_row(
-            "SELECT started,(SELECT attempt FROM operation_effects e WHERE e.id=r.effect_id) FROM native_consultation_returns r WHERE operation_record_id=?1",
+            "SELECT started,(SELECT attempt FROM issued_consultation_effects e WHERE e.id=r.effect_id) FROM issued_native_returns r WHERE operation_record_id=?1",
             [lease.record_id()], |r| Ok((r.get(0)?, r.get(1)?)),
         ).unwrap();
         assert_eq!(counts, (false, 0));
@@ -318,7 +327,13 @@ fn return_control_begin_waits_for_sql_without_any_authority_then_keeps_one_attem
     assert_eq!(attempt.plan().unwrap(), lease.plan().unwrap());
     assert!(control.current() && control.expires_at() <= cap);
     let sql = f.store.connection().unwrap();
-    let count: u64 = sql.query_row("SELECT count(*) FROM native_consultation_returns WHERE operation_record_id=?1 AND started=1", [lease.record_id()], |r|r.get(0)).unwrap();
+    let count: u64 = sql
+        .query_row(
+            "SELECT count(*) FROM issued_native_returns WHERE operation_record_id=?1 AND started=1",
+            [lease.record_id()],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(count, 1);
     drop(sql);
     drop(control);
@@ -366,7 +381,7 @@ fn return_control_begin_never_waits_for_writer_while_holding_sql() {
     assert!(early.is_ok() && sql_released);
     assert!(joined.unwrap().is_none());
     let sql = f.store.connection().unwrap();
-    let state: (bool,u64) = sql.query_row("SELECT started,(SELECT attempt FROM operation_effects e WHERE e.id=r.effect_id) FROM native_consultation_returns r WHERE operation_record_id=?1",[lease.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let state: (bool,u64) = sql.query_row("SELECT started,(SELECT attempt FROM issued_consultation_effects e WHERE e.id=r.effect_id) FROM issued_native_returns r WHERE operation_record_id=?1",[lease.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(state, (false, 0));
 }
 

@@ -288,6 +288,30 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        // Offer/stream outcomes are owned by the native runtime. Neither these
+        // commands nor their decisions accept external journal observations.
+        if native_command::get(&tx, &row.record.record_id)?.is_some()
+            || native_control::decision(&tx, &row.record.record_id)?.is_some()
+        {
+            return Err(Error::forbidden());
+        }
+        if native_control::admission(&tx, &row.record.record_id)?.is_some() {
+            let expires = actor
+                .expires_at
+                .min(actor_from_connection(&tx, credential)?.expires_at);
+            fault("evidence:before-commit", operation);
+            let id = native_control::observe_terminal(
+                self,
+                tx,
+                &row,
+                source.as_str(),
+                event,
+                outcome.state(),
+                expires,
+            )?;
+            fault("evidence:after-commit", operation);
+            return Ok(id);
+        }
         let value = serde_json::json!({"record_id":row.record.record_id,"source_kind":source.as_str(),"outcome":outcome,"completion":completion});
         let (hash, data) = digest(&value)?;
         let source_ = format!("reconciliation:{}", source.as_str());
@@ -300,6 +324,7 @@ impl Store {
             return Ok(id_);
         }
         workers::require_standalone_movement(&tx, &row.record.command_type)?;
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         if let Some(completion) = &completion {
             workers::completion_scope(&tx, &row, completion, false, self)?;
         }

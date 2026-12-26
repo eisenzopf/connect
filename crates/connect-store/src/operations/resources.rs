@@ -114,8 +114,18 @@ pub(crate) fn authorize(
             conversation_id,
             call_id,
             ..
+        }
+        | Operation::CallRelease {
+            conversation_id,
+            call_id,
+            ..
         } => Some((conversation_id, call_id, ContentKind::Call)),
         Operation::SipEnd {
+            conversation_id,
+            sip_leg_id,
+            ..
+        }
+        | Operation::SipRelease {
             conversation_id,
             sip_leg_id,
             ..
@@ -135,12 +145,15 @@ pub(crate) fn authorize(
             vec![actor.identity_id.clone(), peer_identity_id.clone()]
         }
         Operation::ContactPairingComplete { pairing_id, .. }
-        | Operation::ContactPairingRevoke { pairing_id, .. } => crate::contacts::authorize_pairing(
-            c,
-            actor,
-            pairing_id,
-            matches!(operation, Operation::ContactPairingComplete { .. }),
-        )?,
+        | Operation::ContactPairingRevoke { pairing_id, .. } => {
+            crate::contacts::authorize_pairing(
+                c,
+                actor,
+                pairing_id,
+                matches!(operation, Operation::ContactPairingComplete { .. }),
+            )?
+            .0
+        }
         Operation::Create { request, .. } => {
             crate::conversation_control::create_resources(c, actor, request, store)?
         }

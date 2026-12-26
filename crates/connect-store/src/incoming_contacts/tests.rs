@@ -15,7 +15,9 @@ struct F {
 impl F {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let s = Store::initialize(&tmp.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let s =
+            Store::initialize_owned_for_test(&tmp.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let owner = s.create_identity("root").unwrap().id;
         let peer = s.create_identity("peer").unwrap().id;
         let writer = crate::artifacts::bind_test_writer(&s, &[&owner, &peer]);
@@ -569,7 +571,7 @@ fn restored_custody_preserves_opaque_cursor_rejection_and_resource_replay() {
     let path = f._tmp.path().join("restored.sqlite3");
     std::fs::copy(&backup, &path).unwrap();
     Store::protected_sdp_snapshot(&backup, Some(f.writer.ids()), Some(&path)).unwrap();
-    let restored = Store::open(&path, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&restored, &[]);
     restored.load_runtime_memberships().unwrap();
     assert_ne!(restored.runtime_epoch(), f.s.runtime_epoch());

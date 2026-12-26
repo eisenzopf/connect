@@ -141,7 +141,43 @@ impl Policy {
             routes: Vec::new(),
             sip: Vec::new(),
         };
+        let mut phones = BTreeMap::new();
+        for (id, owner) in owners {
+            if let Some(phone) = owner.retained_telephone()? {
+                phones.insert(phone, id);
+            }
+        }
         for (session, target, source) in selected {
+            // The call of a moved phone is staged once, as a whole pair, by
+            // the Session owner that holds it. No other peer may borrow this.
+            let paired = |phone: &ConnectionId, native: &ConnectionId| {
+                phones.get(phone).is_some_and(|owner| *owner == native)
+            };
+            if match &source {
+                Some(source) => paired(&target, source) || paired(source, &target),
+                None => phones.contains_key(&target) && !owners.contains_key(&target),
+            } {
+                continue;
+            }
+            if self.staged_with_private_phone(&target, source.as_ref())? {
+                continue;
+            }
+            // Core also reports the remote publisher by itself when the
+            // rotating native peer receives its audio. The SIP publisher
+            // keeps its own signer. Its mixed edge is checked separately.
+            if source.is_none()
+                && !staged.owners.contains_key(&target)
+                && (self
+                    .initial_target(&target)
+                    .map_err(established_preparation_error)?
+                    .is_some_and(|leg| leg.uses_installed_rtp())
+                    || self
+                        .telephone_target(&target)
+                        .map_err(established_preparation_error)?
+                        .is_some_and(|leg| leg.uses_installed_rtp()))
+            {
+                continue;
+            }
             if let Some(source) = source.as_ref() {
                 let rotating = match (staged.owners.get(&target), staged.owners.get(source)) {
                     (Some(owner), None) => Some((owner, source)),
@@ -149,9 +185,14 @@ impl Policy {
                     _ => None,
                 };
                 if let Some((owner, peer)) = rotating {
-                    staged.sip.extend(self.stage_sip_credential_routes(
+                    if let Some(routes) = self.stage_sip_credential_routes(
                         core, plan, attempt, proof, owner, &session, peer, &target, source,
-                    )?);
+                    )? {
+                        // This selected edge belongs to the SIP adapter. Its
+                        // phone has no entry in the native connection registry.
+                        staged.sip.extend(routes);
+                        continue;
+                    }
                 }
             }
             let Some(targets) = self.credential_rtp_versions(&staged.owners, &target)? else {

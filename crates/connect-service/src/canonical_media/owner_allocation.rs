@@ -20,7 +20,7 @@ use connect_store::PeerSigningKey;
 use rvoip_core::orchestrator::peer_native::{PeerNativeAuthority, PeerNativeAuthorityLease};
 
 pub(super) struct Allocation {
-    pub(super) physical: Weak<Physical>,
+    pub(super) physical: crate::back_reference::BackRef<Physical>,
     pub(super) peer: Weak<rvoip_core::peer_admission::PeerAdmission>,
     pub(super) session: connect_store::RuntimeSessionWitness,
     pub(super) credentials: connect_store::RuntimeCredentialWitness,
@@ -70,7 +70,7 @@ impl Allocation {
         physical.validate(a, authority)?;
         if !self.credentials.current()
             || !self.session.current()
-            || !Weak::ptr_eq(&self.physical, &Arc::downgrade(physical))
+            || !self.physical.is(physical)
             || physical.lifetime.is_cancelled()
             || !self.signer.matches(authority)
             || a.invocation_cancellation().is_cancelled()
@@ -346,7 +346,7 @@ impl NativeMove {
         let saved = Allocation {
             session: session_proof,
             credentials,
-            physical: Arc::downgrade(physical),
+            physical: Arc::downgrade(physical).into(),
             peer: Arc::downgrade(a.peer_admission().ok_or_else(Error::forbidden)?),
             webrtc,
             video,

@@ -8,7 +8,7 @@ fn wait() -> AuthorityWait {
 
 #[test]
 fn the_next_signed_command_uses_the_installed_successor_and_current_session_without_legacy_rows() {
-    let mut scope = Scope::collaboration(vec!["*".into()]);
+    let mut scope = listener();
     scope.operations.push("connection.replace".into());
     let scene = Scene::with_scope(scope);
     let f = &scene.f;
@@ -82,6 +82,25 @@ fn the_next_signed_command_uses_the_installed_successor_and_current_session_with
         .unwrap());
     let admit =
         |pair: &RuntimeController| store.admit_runtime_controller_peer(&request, &wait(), pair);
+    #[cfg(feature = "test-support")]
+    {
+        // The command connection is held above. Occupy every snapshot
+        // reader too, including for an incorrect retained generation.
+        assert!(store.has_session_journal());
+        store
+            .with_conversation_readers_held_for_test(|| {
+                let signed = admit(&pair).unwrap();
+                assert!(signed.current());
+                let original = signed.replacement_pair().unwrap();
+                assert!(Arc::ptr_eq(&pair.source, &original.source));
+                assert!(Arc::ptr_eq(&pair.retained, &original.retained));
+                drop(signed);
+                let mut wrong = pair.clone();
+                wrong.retained = pair.source.clone();
+                assert!(admit(&wrong).is_err_and(|e| e.code == "forbidden"));
+            })
+            .unwrap();
+    }
     let signed = admit(&pair).unwrap();
     let pin = signed.runtime_controller_witness().unwrap();
     let session = store

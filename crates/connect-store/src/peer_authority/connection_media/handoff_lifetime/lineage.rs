@@ -34,17 +34,22 @@ const SETTLED_REPLACEMENTS: &str = "
 pub(super) fn predecessors(
     store: &Store,
     c: &Connection,
-    id: &str,
-    generation: u64,
+    origin: &NativeMediaOrigin,
 ) -> Result<Vec<String>> {
+    if let Some(slot) = held_slot(origin) {
+        return Ok(slot.to_vec());
+    }
+    if journal_connection(c, origin.connection_id())? {
+        return Ok(vec![origin.connection_id().into()]);
+    }
     // Only committed replacements are read, so the owner keeps each answer
     // until a row it read changes.
     let sql = format!(
         "SELECT /*completed replacements only*/ parent.id, parent_life.generation {SETTLED_REPLACEMENTS}
          AND child.id=?2 AND n.generation=?3"
     );
-    let mut connections = vec![id.to_owned()];
-    let mut generation = generation;
+    let mut connections = vec![origin.connection_id().to_owned()];
+    let mut generation = origin.generation();
     while generation > 1 {
         let previous = crate::authority_facts::row(
             c,
@@ -64,8 +69,28 @@ pub(super) fn predecessors(
 pub(super) fn latest_slot(
     store: &Store,
     c: &Connection,
+    session: &str,
     mut slot: serde_json::Value,
 ) -> Result<serde_json::Value> {
+    let id = slot["connection_id"].as_str().ok_or_else(Error::storage)?;
+    if let Some(now) = held_occupant(c, session, id)? {
+        let now = now.origin();
+        if now.connection_id() == id {
+            return Ok(slot);
+        }
+        if slot["participant_id"] != now.participant_id()
+            || slot["membership_epoch"] != now.membership_epoch()
+            || slot["generation"]
+                .as_u64()
+                .is_none_or(|before| before >= now.generation())
+        {
+            return Err(Error::forbidden());
+        }
+        return Ok(returns::describe(now));
+    }
+    if journal_connection(c, id)? {
+        return Ok(slot);
+    }
     let sql = format!(
         "SELECT /*completed replacements only*/ child.id, child_offer.runtime_connection_id, n.generation, n.credential_id,
                 n.key_id, k.algorithm, k.public_key, n.device_id, d.kind, d.platform,
@@ -139,4 +164,11 @@ pub(super) fn latest_slot(
             "physical_expires_at": next.11,
         });
     }
+}
+
+// Published replacements are resolved by the Session owner above. The sealed
+// SQL namespace cannot contain a parent or child born after the mount.
+pub(super) fn journal_connection(c: &Connection, id: &str) -> Result<bool> {
+    Ok(crate::operations::application::history::installed(c)?
+        .is_some_and(|names| !names.prior_connection(id)))
 }

@@ -12,9 +12,15 @@ pub(in crate::sdk) struct Route {
     /// Set before `active` clears when the whole connection ended, so a send
     /// that raced the retirement reports the same refusal as a fresh lookup.
     ended: std::sync::atomic::AtomicBool,
+    /// Cancelled after `active` clears. A send parked on transport capacity
+    /// wakes on it and reports the same refusal as a fresh delivery attempt.
+    retired: CancellationToken,
 }
 
 impl Route {
+    pub(super) fn retirement(&self) -> tokio_util::sync::WaitForCancellationFutureOwned {
+        self.retired.clone().cancelled_owned()
+    }
     /// The local transport enqueue is synchronous. A cut drains submissions
     /// that already entered this generation before declaring it retired.
     /// A send that loses the race with retirement is refused as
@@ -133,6 +139,7 @@ impl Routes {
                         generation,
                         active: parking_lot::RwLock::new(true),
                         ended: std::sync::atomic::AtomicBool::new(false),
+                        retired: CancellationToken::new(),
                     })
                 });
                 streams.insert(original.id.clone(), route);
@@ -150,6 +157,7 @@ impl Routes {
                             .store(true, std::sync::atomic::Ordering::Release);
                     }
                     *route.active.write() = false;
+                    route.retired.cancel();
                     if let Some(signal) = &route.data {
                         let continuous = streams
                             .get(stream)
@@ -195,6 +203,7 @@ mod tests {
             generation: None,
             active: parking_lot::RwLock::new(true),
             ended: std::sync::atomic::AtomicBool::new(false),
+            retired: CancellationToken::new(),
         }
     }
 

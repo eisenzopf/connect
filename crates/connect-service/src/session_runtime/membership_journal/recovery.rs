@@ -148,7 +148,7 @@ impl Writer {
             .map(|(slot, _)| slot)
     }
 
-    /// The watermark covers both interleaved subjects. A close reservation
+    /// The watermark covers all interleaved subjects. A close reservation
     /// must be matched to this verified history, never just a live slot.
     pub(super) async fn recover_once(
         &self,
@@ -193,6 +193,7 @@ impl Writer {
                         let mut after = 0;
                         let mut membership_through = 0;
                         let mut ends = end_attempt::Fold::default();
+                        let mut joining = Vec::new();
                         let mut observations = delivery::Replay::default();
                         loop {
                             let page = reader
@@ -206,6 +207,29 @@ impl Writer {
                                 .map_err(|_| Refusal::Unavailable)?;
                             let more = page.len() == 64;
                             for mut entry in page {
+                                // The subject reader omits the adjoining private fact.
+                                // Read it once after the pair, still inside the same
+                                // snapshot and before installing this scratch roster.
+                                connect_store::Store::observe_consultation(
+                                    &mut joining,
+                                    &entry,
+                                    &ids,
+                                    &installation,
+                                )
+                                .map_err(|_| Refusal::Conflict)?;
+                                if joining.len() == 2 {
+                                    let tail = reader
+                                        .session_recovery(entry.seq, 1)
+                                        .map_err(|_| Refusal::Unavailable)?;
+                                    let link = tail.first().ok_or(Refusal::Conflict)?;
+                                    connect_store::Store::observe_consultation(
+                                        &mut joining,
+                                        link,
+                                        &ids,
+                                        &installation,
+                                    )
+                                    .map_err(|_| Refusal::Conflict)?;
+                                }
                                 if ends
                                     .observe(&mut entry, &ids, &installation)
                                     .map_err(|_| Refusal::Conflict)?
@@ -331,12 +355,14 @@ impl Writer {
                                     pending: None,
                                 };
                                 let Stage::Append(_, stamp, mut regenerated, data, intent) = turn
-                                    .stage_bound(
+                                    .stage_after(
                                     scratch,
                                     admission.clone(),
                                     body.request,
                                     None,
                                     body.task_intent,
+                                    None,
+                                    body.consultation_parent,
                                 )?
                                 else {
                                     return Err(Refusal::Conflict);
@@ -349,7 +375,9 @@ impl Writer {
                                 if regenerated != fact {
                                     return Err(Refusal::Conflict);
                                 }
-                                let proposal = fold.stage(&admission, &data.request, &intent)?;
+                                let mut proposal =
+                                    fold.stage(&admission, &data.request, &intent)?;
+                                proposal.widen(fact.deliveries.len());
                                 check_policy(&proposal, &data.request, &intent)?;
                                 scratch.precommit_membership(&stamp, tick(turn.clock), true)?;
                                 let settled = scratch
@@ -390,6 +418,9 @@ impl Writer {
                             &fold,
                             &staged,
                         )?;
+                        if !joining.is_empty() {
+                            return Err(Refusal::Conflict);
+                        }
                         if after == 0 {
                             return Err(Refusal::Unavailable);
                         }

@@ -9,6 +9,7 @@ mod offers;
 pub use offers::Negotiation;
 mod appearance;
 mod authority;
+pub(crate) mod consultation;
 mod cut;
 #[cfg(test)]
 mod gate_tests;
@@ -31,7 +32,8 @@ use crate::receipts::{Admission, Receipt, ReceiptIndex, ReceiptState};
 use connect_orchestration::{
     typed::{
         connection_selection::{
-            ConnectionSelection as Selection, Event, GuardValues, SessionConsultation, State,
+            step as chart_step, ConnectionSelection as Selection, Event, GuardValues,
+            SessionConsultation, State,
         },
         Refusal, Step,
     },
@@ -170,6 +172,14 @@ pub enum Effect {
         route_generation: u64,
         participants: BTreeSet<ParticipantId>,
     },
+    /// Media first: what one row of a private consultation asks for. The
+    /// answer to a shut-off or a restore carries `request`.
+    Consultation {
+        original: OriginalId,
+        row: &'static str,
+        effects: &'static [Command],
+        request: Option<consultation::Request>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,12 +270,16 @@ pub struct Session {
     pub(crate) interrupted_end: bool,
     pub(crate) terminal_commit: Option<std::sync::Arc<()>>,
     pub(crate) membership_claimed: bool,
+    /// A roster handoff whose media cut is published holds revision base+1
+    /// until its own signed commit records it: (attempt, base).
+    pub(crate) handoff_reservation: Option<(CutAttempt, u64)>,
     pub(crate) roster: Option<Box<crate::membership::Owner>>,
     // Priority closures can race an in-flight journal result. Until the
     // ordered withdrawal turn runs, even a confirmed grant cannot reopen it.
-    pub(crate) closing_epochs: Option<Box<std::collections::BTreeMap<ParticipantId, u64>>>,
+    pub(crate) closing_epochs: Option<std::collections::BTreeMap<ParticipantId, u64>>,
     moves: HashMap<OriginalId, Move>,
     busy: HashMap<ConnectionId, OriginalId>,
+    consultations: consultation::Consultations,
     receipts: ReceiptIndex,
     work: SessionWork,
     scheduled: Vec<DeadlineChange>,
@@ -277,6 +291,9 @@ pub struct Session {
     /// Participants the membership owner currently permits. `attach`,
     /// `subscribe` and `set_programme` refuse or clip anything outside it.
     permits: HashMap<ParticipantId, Permit>,
+    /// How often each participant's role changed between speaking and
+    /// listening, or was granted again under another epoch.
+    role_generations: HashMap<ParticipantId, u64>,
     /// Directions a policy owner withdrew through [`Session::withdraw`]
     /// (send, receive). They stay withdrawn, whatever the permit says, until
     /// the membership owner publishes a permit under a new epoch.
@@ -327,16 +344,19 @@ impl Session {
             interrupted_end: false,
             terminal_commit: None,
             membership_claimed: false,
+            handoff_reservation: None,
             roster: None,
             closing_epochs: None,
             moves: HashMap::new(),
             busy: HashMap::new(),
+            consultations: consultation::Consultations::default(),
             receipts: ReceiptIndex::new(receipt_capacity),
             work: SessionWork::default(),
             scheduled: Vec::new(),
             pending_detach: BTreeSet::new(),
             view: crate::RouteView::for_session().into(),
             permits: HashMap::new(),
+            role_generations: HashMap::new(),
             withdrawn: HashMap::new(),
             floors: HashMap::new(),
             published: HashSet::new(),
@@ -439,8 +459,10 @@ impl Session {
         }
         let mut senders = self.senders();
         senders.remove(incumbent);
-        if self.may_send(successor) {
+        if m.issued_sender && self.may_send(successor) {
             senders.insert(successor.clone());
+        } else {
+            senders.remove(successor);
         }
         // As `publish` sets the incumbent's state: a drain or an observing
         // transfer keeps it receiving; otherwise it retires at the cut.
@@ -536,7 +558,7 @@ impl Session {
     fn apply_permit(&mut self, participant: &ParticipantId, permit: Option<Permit>) -> Vec<Effect> {
         let permit = permit.filter(|p| {
             self.closing_epochs
-                .as_deref()
+                .as_ref()
                 .and_then(|blocked| blocked.get(participant))
                 .is_none_or(|epoch| p.epoch > *epoch)
         });
@@ -547,6 +569,13 @@ impl Session {
         if permit.map(|p| p.epoch) != before.map(|p| p.epoch) {
             self.forget_appearance(participant);
             send_reopens = self.withdrawn.remove(participant).is_some_and(|w| w.0);
+        }
+        let role = |p: Permit| (p.epoch, p.may_send, p.may_receive);
+        if permit.map(role) != before.map(role) {
+            *self
+                .role_generations
+                .entry(participant.clone())
+                .or_default() += 1;
         }
         match permit {
             Some(p) => self.permits.insert(participant.clone(), p),
@@ -635,6 +664,36 @@ impl Session {
         permit: Option<Permit>,
     ) -> Vec<Effect> {
         self.permit(participant, permit)
+    }
+
+    /// The person behind `connection` has a role that listens and may not
+    /// speak. The number changes with every change of that role.
+    ///
+    /// This states the role alone. A person whose membership, credential or
+    /// permission ended, or who never had a published role, gives `None`, as
+    /// does a speaker, muted or not.
+    pub fn listens_only(
+        &self,
+        connection: &ConnectionId,
+        participant: &ParticipantId,
+        epoch: u64,
+    ) -> Option<u64> {
+        let attached = self.attachments.get(connection)?;
+        let permit = self.permits.get(participant)?;
+        (&attached.participant == participant
+            && attached.membership_epoch == epoch
+            && matches!(
+                attached.state,
+                AttachmentState::Active | AttachmentState::Candidate(_)
+            )
+            && self.published.contains(participant)
+            && !self.withdrawn.contains_key(participant)
+            && self.connection_authorized(connection)
+            && permit.epoch == epoch
+            && permit.may_receive
+            && !permit.may_send)
+            .then(|| self.role_generations.get(participant).copied())
+            .flatten()
     }
 
     pub fn permit_of(&self, participant: &ParticipantId) -> Option<Permit> {
@@ -852,6 +911,13 @@ impl Session {
 
     pub fn phase(&self, original: &OriginalId) -> Option<&MovePhase> {
         self.moves.get(original).map(|m| m.flow.phase())
+    }
+
+    /// Every attachment this incarnation holds, in any state.
+    pub fn attachment_ids(&self) -> Vec<ConnectionId> {
+        let mut ids: Vec<_> = self.attachments.keys().cloned().collect();
+        ids.sort_unstable();
+        ids
     }
 
     pub fn attachment(&self, connection: &ConnectionId) -> Option<&Attachment> {

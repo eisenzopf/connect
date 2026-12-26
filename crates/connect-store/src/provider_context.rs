@@ -2,7 +2,7 @@
 
 use crate::Store;
 use connect_protocol::{Error, Message, Result};
-use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -125,6 +125,7 @@ impl Store {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        crate::authority_facts::require_session_writer(&tx)?;
         let authority = session_authority(&tx, session_id)?;
         let sender = if role == "user" {
             authority.initiator_id.clone()
@@ -135,96 +136,63 @@ impl Store {
             format!("{session_id}\0{provider_ref}\0{kind}\0{source_type}").as_bytes(),
         ));
         let canonical_id = format!("voice:{session_id}:{}", &digest[..32]);
-        let (id, event_kind, stored_body) = match existing_message(&tx, &canonical_id)? {
-            None => (canonical_id, kind.to_owned(), body.to_owned()),
-            Some(existing) if existing.body == body => {
-                tx.commit().map_err(|_| Error::storage())?;
-                return Ok(existing);
-            }
-            Some(existing) => {
-                let correction_body = serde_json::to_string(&json!({
-                    "corrects_source_id": existing.id,
-                    "body": body,
-                }))
-                .map_err(|_| Error::storage())?;
-                if correction_body.len() > self.limits.message_bytes {
-                    return Err(invalid("Provider correction exceeds configured bounds"));
-                }
-                let correction_digest = hex::encode(Sha256::digest(
-                    format!("{}\0{correction_body}", existing.id).as_bytes(),
-                ));
-                let correction_id =
-                    format!("voice-correction:{session_id}:{}", &correction_digest[..32]);
-                if let Some(correction) = existing_message(&tx, &correction_id)? {
+        let (id, event_kind, stored_body) =
+            match existing_message(&tx, &authority.conversation_id, &canonical_id)? {
+                None => (canonical_id, kind.to_owned(), body.to_owned()),
+                Some(existing) if existing.body == body => {
                     tx.commit().map_err(|_| Error::storage())?;
-                    return Ok(correction);
+                    return Ok(existing);
                 }
-                (correction_id, format!("{kind}_correction"), correction_body)
-            }
-        };
-        let recipients = crate::audience::source_members(
+                Some(existing) => {
+                    let correction_body = serde_json::to_string(&json!({
+                        "corrects_source_id": existing.id,
+                        "body": body,
+                    }))
+                    .map_err(|_| Error::storage())?;
+                    if correction_body.len() > self.limits.message_bytes {
+                        return Err(invalid("Provider correction exceeds configured bounds"));
+                    }
+                    let correction_digest = hex::encode(Sha256::digest(
+                        format!("{}\0{correction_body}", existing.id).as_bytes(),
+                    ));
+                    let correction_id =
+                        format!("voice-correction:{session_id}:{}", &correction_digest[..32]);
+                    if let Some(correction) =
+                        existing_message(&tx, &authority.conversation_id, &correction_id)?
+                    {
+                        tx.commit().map_err(|_| Error::storage())?;
+                        return Ok(correction);
+                    }
+                    (correction_id, format!("{kind}_correction"), correction_body)
+                }
+            };
+        // Every recipient holds the appearance the Session first admitted. A
+        // member who left or rejoined since then is not part of this report.
+        let original = crate::audience::session_runtime(&tx)?
+            .memberships
+            .original_epochs(&authority.conversation_id, session_id)?;
+        let mut members = Vec::new();
+        for identity in crate::audience::source_members(
             &tx,
             &authority.conversation_id,
             connect_protocol::membership::ContentKind::Session,
             session_id,
-        )?;
-        if !recipients.iter().any(|identity| identity == &sender) {
-            return Err(Error::forbidden());
-        }
-        if !crate::conversations::capacity(
-            &tx,
-            recipients.len() as u64,
-            stored_body.len() as u64,
-            self,
         )? {
-            return Err(Error::new(
-                "capacity-exceeded",
-                "Durable provider observation capacity exceeded",
-            ));
+            let member = crate::audience::member(&tx, &identity, &authority.conversation_id, true)?;
+            if original.contains(&(member.participant_id.clone(), member.membership_epoch)) {
+                members.push(member);
+            }
         }
-        // source_members already verified the sender's current original
-        // Session audience. Fill immutable metadata before INSERT so the
-        // compatibility trigger performs only the existing permitted no-op.
-        let sender_member =
-            crate::audience::member(&tx, &sender, &authority.conversation_id, true)?;
-        let birth = self.authority_writer_boundary.new_message_birth(
-            &tx,
+        self.append_observation(
+            tx,
+            session_id,
+            &authority.conversation_id,
+            members,
+            &sender,
             &id,
-            &authority.conversation_id,
-        )?;
-        tx.execute(
-            "INSERT INTO messages(id,conversation_id,sender,body,audience_mode,content_type,label,sender_participant_id,accepted_at) VALUES(?1,?2,?3,?4,'explicit','application/json',?5,?6,?7)",
-            params![id, authority.conversation_id, sender, stored_body,event_kind,sender_member.participant_id,crate::now()],
-        )
-        .map_err(|_| Error::storage())?;
-        let epochs = crate::audience::session_runtime(&tx)?
-            .memberships
-            .original_epochs(&authority.conversation_id, session_id)?;
-        let encoded = serde_json::to_string(&epochs).map_err(|_| Error::storage())?;
-        tx.execute(
-            "INSERT INTO message_audiences
-            SELECT ?1,?2,json_extract(value,'$[0]'),json_extract(value,'$[1]'),
-                CASE WHEN json_extract(value,'$[0]')=?3 THEN 'sender' ELSE 'recipient' END
-            FROM json_each(?4)",
-            params![
-                id,
-                authority.conversation_id,
-                sender_member.participant_id,
-                encoded
-            ],
-        )
-        .map_err(|_| Error::storage())?;
-        crate::conversations::insert_events(
-            &tx,
-            recipients.iter().map(String::as_str),
-            &authority.conversation_id,
             &event_kind,
-            Some(&id),
-        )?;
-        let message = crate::messages::get(&tx, &authority.conversation_id, &id)?;
-        drop(birth);
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(message)
+            &stored_body,
+        )
     }
 }
 
@@ -249,17 +217,8 @@ fn session_authority(tx: &Transaction<'_>, session_id: &str) -> Result<SessionAu
     })
 }
 
-fn existing_message(tx: &Transaction<'_>, id: &str) -> Result<Option<Message>> {
-    let cid: Option<String> = tx
-        .query_row(
-            "SELECT conversation_id FROM messages WHERE id=?1",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
-    cid.map(|cid| crate::messages::get(tx, &cid, id))
-        .transpose()
+fn existing_message(tx: &Transaction<'_>, cid: &str, id: &str) -> Result<Option<Message>> {
+    Ok(crate::messages::journal::lookup(tx, cid, id)?.map(|(_, message)| message))
 }
 
 fn validate_provider_ref(provider_ref: &str) -> Result<()> {

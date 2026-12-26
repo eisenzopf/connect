@@ -9,6 +9,8 @@ mod data;
 mod events;
 #[path = "sdk_handles/invitations.rs"]
 mod invitations;
+#[path = "sdk_handles/journal.rs"]
+pub(crate) mod journal;
 #[path = "sdk_handles/media.rs"]
 mod media;
 #[path = "sdk_handles/media_checks.rs"]
@@ -172,8 +174,12 @@ async fn public_sdk_native_multistream_offers_share_peer_keep_status_recovery_an
             assert_eq!(&current.session_id, session.id());
             assert_eq!(&current.conversation_id, room.id());
             assert!(current.generation > 0);
-            assert_eq!(current.stream_revision, None); // The journal does not echo negotiated revision.
             assert_eq!(connection.receipt_stream_revision().unwrap().get(), 1);
+            // No control ran since the offer, so the live revision is the same.
+            assert_eq!(
+                current.stream_revision,
+                connection.receipt_stream_revision()
+            );
         }
         // Same-ID replay may return a durable result directly, without a second
         // negotiation. Its original intent must remain byte-for-byte unchanged.
@@ -381,9 +387,9 @@ async fn public_sdk_concurrent_mutations_and_status_keep_receipts_and_history_di
             let creating = creating.clone();
             work.spawn(async move { WorkResult::Query(creating.status(options()).await) });
         }
-        let capacity_refusal = |error: &sdk::Error| {
+        let capacity_refusal = |error: &sdk::Error, certainty: sdk::Certainty| {
             assert_eq!(error.kind, sdk::ErrorKind::Application);
-            assert_eq!(error.certainty, sdk::Certainty::Refused);
+            assert_eq!(error.certainty, certainty);
             assert_eq!(
                 error.problem.as_ref().unwrap().code,
                 429,
@@ -400,7 +406,8 @@ async fn public_sdk_concurrent_mutations_and_status_keep_receipts_and_history_di
                     assert_eq!(snapshot.state, sdk::OperationState::Completed)
                 }
                 WorkResult::Query(Err(error)) => {
-                    capacity_refusal(&error);
+                    capacity_refusal(&error, sdk::Certainty::ReadOnly);
+                    assert_eq!(error.operation.as_ref(), Some(creating.reference().key()));
                     refused_queries += 1;
                 }
             }
@@ -412,7 +419,7 @@ async fn public_sdk_concurrent_mutations_and_status_keep_receipts_and_history_di
             let sending = match result {
                 Ok(sending) => sending,
                 Err(error) => {
-                    capacity_refusal(&error);
+                    capacity_refusal(&error, sdk::Certainty::Refused);
                     assert_eq!(
                         error.operation.as_ref().unwrap().operation_id.as_str(),
                         operation_id
@@ -784,8 +791,10 @@ async fn public_sdk_participant_mutations_preserve_revision_epoch_and_receipt_sc
             .unwrap();
         // Current authority is checked by the read. A preserved historical receipt
         // cannot silently become a fresh admission into the new membership epoch.
-        let observed = restored.status(options()).await;
-        assert!(matches!(observed,Err(e) if e.certainty==sdk::Certainty::Refused));
+        let denied = restored.status(options()).await.unwrap_err();
+        assert_eq!(denied.kind, sdk::ErrorKind::Authentication);
+        assert_eq!(denied.certainty, sdk::Certainty::ReadOnly);
+        assert_eq!(denied.operation.as_ref(), Some(restored.reference().key()));
         let current = fresh
             .conversation_by_id(room.id().clone())
             .participant_by_id(member.id().clone())
@@ -1212,18 +1221,28 @@ async fn public_sdk_durable_decisions_keep_target_identity_and_require_real_evid
             )
             .await
             .unwrap();
-        ending.wait(options()).await.unwrap();
-        let scoped = ending
-            .cancel(mutation("decision-session-cancel"))
-            .await
-            .unwrap();
-        let scoped_saved = scoped.reference_json();
+        let ended = ending.wait(options()).await.unwrap().snapshot;
+        let scoped_saved = ending.reference_json();
         assert_eq!(scoped_saved["scope"]["session_id"], "decision-session");
         assert!(scoped_saved["scope"].get("connection_id").is_none());
-        assert_eq!(
-            scoped.wait(options()).await.unwrap().value.disposition,
-            "already_terminal"
-        );
+        // operation.cancel/R02. An already settled Session refuses further
+        // decisions. Preserve the original end receipt and refuse only the
+        // new decision ID, without creating a second durable operation.
+        let conflict = ending
+            .cancel(mutation("decision-session-cancel"))
+            .await
+            .err()
+            .expect("settled Session accepted a new decision");
+        assert_eq!(conflict.kind, sdk::ErrorKind::Conflict);
+        assert_eq!(conflict.certainty, sdk::Certainty::Refused);
+        let key = conflict.operation.unwrap();
+        assert_eq!(key.command, "operation.cancel");
+        assert_eq!(key.operation_id.as_str(), "decision-session-cancel");
+        assert_eq!(key.scope, ended.key.scope);
+        assert_eq!(ended.key.operation_id.as_str(), "decision-session-end");
+        assert_eq!(ended.state, sdk::OperationState::Completed);
+        assert!(ended.record_id.is_some());
+        journal::absent(&f, "decision-session-cancel", None);
 
         let own = room.refresh(options()).await.unwrap().participants[0]
             .id
@@ -1325,18 +1344,20 @@ async fn public_sdk_durable_decisions_keep_target_identity_and_require_real_evid
                 .as_str(),
             "decisions-create"
         );
+        let restored_end = fresh
+            .restore(scoped_saved, fresh.operation_kinds().session_end)
+            .unwrap()
+            .wait(options())
+            .await
+            .unwrap();
+        assert_eq!(restored_end.snapshot.key, ended.key);
+        assert_eq!(restored_end.snapshot.record_id, ended.record_id);
+        assert_eq!(restored_end.snapshot.state, ended.state);
         assert_eq!(
-            fresh
-                .restore(scoped_saved, fresh.operation_kinds().operation_cancel)
-                .unwrap()
-                .wait(options())
-                .await
-                .unwrap()
-                .value
-                .target
-                .as_str(),
-            "decision-session-end"
+            restored_end.value.receipt_snapshot().unwrap().state,
+            "ended"
         );
+        journal::absent(&f, "decision-session-cancel", None);
         let original = fresh
             .restore(saved, fresh.operation_kinds().operation_cancel)
             .unwrap();

@@ -16,18 +16,36 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, RwLock, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock, Weak,
+    },
     thread::ThreadId,
 };
+pub(crate) mod candidate;
+pub(super) mod consultation;
 mod control;
+#[cfg(test)]
+pub(crate) mod fixture;
+pub(crate) mod floor;
 pub(crate) mod links;
 pub(crate) mod provider;
 pub(crate) mod sip;
-pub(crate) use control::{bind_return, hydrate, physical, prepare_parent, Physical, Return};
+pub(crate) mod standing;
+#[cfg(test)]
+pub(crate) use control::LOSE_ANSWER;
+pub(crate) use control::{
+    awaits_provider, bind_return, hand_out, hydrate, initializing, issued_return, physical,
+    prepare_parent, provider_ending, IssuedReturn, Physical, Return,
+};
 mod readers;
+pub(crate) mod receipts;
 mod streams;
+mod unchanged;
 use crate::runtime_membership::topology::attempts::media;
 pub(crate) use readers::{install, register};
+pub(super) use unchanged::problem as not_applied;
+pub(crate) use unchanged::Proof as NotApplied;
 
 fn err<T>(_: T) -> Error {
     Error::storage()
@@ -50,6 +68,15 @@ pub(crate) struct Target {
     pub context: String,
     pub audience: String,
 }
+/// The call the server restored because the agent or the consultant was gone.
+/// It belongs to the consultation's own record and is nobody's operation.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct End {
+    pub plan: String,
+    pub selection: String,
+    pub observation: String,
+}
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Change {
@@ -67,9 +94,12 @@ pub(super) enum Change {
     Restore(Plan),
     Begin,
     Uncertain,
+    /// The media engine proved that the submitted switch changed nothing.
+    NotApplied,
     Applied(String),
     Decoded,
     Failure(String),
+    Ended(End),
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -120,17 +150,24 @@ impl Evidence {
             || o.room <= 0
             || o.id.is_empty()
             || o.hash.is_empty()
-            || !(1..=6).contains(&self.version)
+            || !(1..=7).contains(&self.version)
             || self.at <= 0
             || self.ordinary_anchor < 0
-            || (!self.media.is_empty() && !matches!(self.change, Change::Applied(_)))
+            || (!self.media.is_empty()
+                && !matches!(self.change, Change::Applied(_) | Change::Ended(_)))
         {
             return Err(Error::storage());
         }
         let (revision, deliveries) = match (&self.progress, &self.change) {
             (None, Change::Return { .. }) if self.ordinary_anchor == 0 => (1, Vec::new()),
+            // Nobody's operation changes, so nobody's operation list does.
+            (None, Change::Ended(_) | Change::Decoded | Change::Failure(_))
+                if self.ordinary_anchor == 0 && !o.restore =>
+            {
+                (self.version, Vec::new())
+            }
             (Some(p), change)
-                if !matches!(change, Change::Return { .. })
+                if !matches!(change, Change::Return { .. } | Change::Ended(_))
                     && p.record == o.id
                     && p.session == o.session
                     && p.original_digest == o.hash
@@ -299,10 +336,16 @@ struct Attempt {
     expires: i64,
     target: Option<Arc<Target>>,
     plan: Option<Arc<Plan>>,
+    remote: Option<Arc<str>>,
     started: bool,
+    unchanged: bool,
+    /// Set once a begin gave its caller the attempt, and never cleared. It
+    /// outlives the attempt and every token made from it.
+    handed_out: Arc<AtomicBool>,
     applied: Option<Arc<String>>,
     decoded: bool,
     failure: Option<String>,
+    ended: Option<Arc<End>>,
     events: Vec<(i64, String)>,
 }
 fn json(text: &str) -> Result<serde_json::Value> {
@@ -316,10 +359,17 @@ struct State {
     links: links::Directory,
     sip: sip::Directory,
     providers: HashMap<String, Arc<provider::Provider>>,
+    receipts: receipts::Receipts,
     records: HashMap<String, Arc<Attempt>>,
+    native_candidates: HashMap<String, candidate::Issued>,
+    /// Consultations whose private device was shut off in this process. No
+    /// later device of the same person is let in for them.
+    shut_off: HashSet<String>,
     attempts: HashSet<String>,
     effects: HashSet<String>,
     returning: HashMap<String, String>,
+    // Prepared consultations by the exact physical remote they hold.
+    remotes: HashMap<Arc<str>, Vec<String>>,
     staged: Option<(ThreadId, Arc<Attempt>)>,
 }
 impl State {
@@ -341,10 +391,14 @@ impl State {
             expires: 0,
             target: None,
             plan: None,
+            remote: None,
             started: false,
+            unchanged: false,
+            handed_out: Default::default(),
             applied: None,
             decoded: false,
             failure: None,
+            ended: None,
             events: Vec::new(),
         };
         let mut a = match (&e.change, old) {
@@ -381,6 +435,14 @@ impl State {
             }
             (_, Some(before)) => {
                 let mut a = (**before).clone();
+                // A return can't restore a call that is already restored.
+                if matches!(
+                    e.change,
+                    Change::Restore(_) | Change::Begin | Change::Applied(_)
+                ) && a.target.as_ref().is_some_and(|t| self.ended(&t.source))
+                {
+                    return Err(Error::storage());
+                }
                 match &e.change {
                     Change::Restore(p) if a.target.is_some() && a.plan.is_none() => {
                         a.plan = Some(Arc::new(p.clone()))
@@ -393,10 +455,13 @@ impl State {
                         }
                         a.started = true;
                     }
-                    Change::Uncertain if a.started && !a.uncertain && a.applied.is_none() => {
+                    Change::Uncertain if a.submitted() && !a.uncertain && a.applied.is_none() => {
                         a.uncertain = true
                     }
-                    Change::Applied(v) if a.started && a.applied.is_none() => {
+                    Change::NotApplied if a.submitted() && !a.uncertain && a.applied.is_none() => {
+                        a.unchanged = true
+                    }
+                    Change::Applied(v) if a.submitted() && a.applied.is_none() => {
                         json(v)?;
                         a.applied = Some(Arc::new(v.clone()));
                     }
@@ -420,6 +485,11 @@ impl State {
                     {
                         a.failure = Some(reason.clone())
                     }
+                    Change::Ended(end)
+                        if a.applied.is_some() && a.target.is_none() && !self.returned(id) =>
+                    {
+                        a.ended = Some(Arc::new(end.clone()))
+                    }
                     _ => return Err(Error::storage()),
                 }
                 a
@@ -439,7 +509,10 @@ impl State {
         }
         if let Change::Prepare { plan: p, .. } | Change::Restore(p) = &e.change {
             let v = json(&p.plan)?;
-            json(&p.selection)?;
+            let selection = json(&p.selection)?;
+            if !a.origin.restore {
+                a.remote = selection["remote"]["connection_id"].as_str().map(Arc::from);
+            }
             if !v.is_object()
                 || (!e.origin.restore && v["operation_id"].as_str() != Some(id.as_str()))
                 || p.worker.is_empty()
@@ -456,19 +529,42 @@ impl State {
         Ok(a)
     }
     fn publish(&mut self, a: Arc<Attempt>) {
+        if a.version == 1 {
+            if let Some(remote) = &a.remote {
+                self.remotes
+                    .entry(remote.clone())
+                    .or_default()
+                    .push(a.origin.id.clone());
+            }
+        }
         if let Some(p) = &a.plan {
             self.effects.insert(p.effect.clone());
             self.attempts.insert(p.attempt.clone());
         }
         if let Some(t) = &a.target {
-            if a.started {
+            if a.submitted() {
                 self.returning.insert(t.source.clone(), a.origin.id.clone());
+            } else if a.unchanged {
+                // The consultation is still private. Another return may begin.
+                self.returning.remove(&t.source);
             }
         }
         self.records.insert(a.origin.id.clone(), a);
     }
 }
 pub(crate) struct Index(RwLock<State>, Signer);
+#[cfg(test)]
+impl Index {
+    /// Takes the prepared media switch of `id` out of memory. The returned
+    /// call puts it back, as if it had been prepared at that moment.
+    pub(crate) fn hide_for_test(self: &Arc<Self>, id: &str) -> impl FnOnce() + 'static {
+        let (index, id) = (self.clone(), id.to_owned());
+        let attempt = index.0.write().unwrap().records.remove(&id).unwrap();
+        move || {
+            index.0.write().unwrap().records.insert(id, attempt);
+        }
+    }
+}
 
 fn origin(c: &Connection, id: &str) -> Result<Origin> {
     c.query_row("SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k,o.digest,
@@ -501,6 +597,16 @@ impl Replay {
     ) -> Result<crate::identity::directory::Person> {
         self.1.before(c, seq)?.identities.get(id).map_err(err)
     }
+    pub(crate) fn original_room(
+        &mut self,
+        c: &Connection,
+        seq: i64,
+        id: &str,
+        tenant: &str,
+        address: (i64, i64),
+    ) -> Result<bool> {
+        self.1.matches_room(c, seq, id, tenant, address)
+    }
     pub(crate) fn apply(
         &mut self,
         c: &Connection,
@@ -511,7 +617,7 @@ impl Replay {
     ) -> Result<()> {
         let s = &mut self.0;
         if links::matches(entry) {
-            return s.links.restore(entry, w, controls);
+            return s.links.restore(c, entry, w, controls);
         }
         if sip::handles(entry) {
             return s.restore_sip(c, entry, w, controls, media, &mut self.1);
@@ -573,8 +679,7 @@ impl Replay {
             }
         }
 
-        if let Change::Applied(observation) = &e.data.change {
-            let capture = streams::Observation::parse(&next, observation)?;
+        if let Some(capture) = streams::Observation::of(&next, &e.data.change)? {
             for stream in capture.fold(c, media, &e.data.media)? {
                 media.insert(stream.connection.clone(), stream);
             }
@@ -582,10 +687,13 @@ impl Replay {
         s.publish(Arc::new(next));
         Ok(())
     }
-    pub(crate) fn install(self, owner: &InstallationOwnership, signer: Signer) {
+    pub(crate) fn install(self, owner: &InstallationOwnership, signer: Signer) -> Result<()> {
+        // Every record is read. The chart now says what each lost call holds.
+        self.0.sip.check_restart(owner.runtime_epoch())?;
         owner
             .private_executions
             .get_or_init(|| Arc::new(Index(RwLock::new(self.0), signer)));
+        Ok(())
     }
 }
 
@@ -632,6 +740,18 @@ pub(super) fn observed(
         Change::Applied(observation.into()),
         Some(metadata),
     )
+}
+
+/// Record that the server restored the call. Nobody's rights are asked here:
+/// the audio is already back, and the record only says so.
+pub(super) fn ended(
+    store: &Store,
+    c: &Connection,
+    consultation: &str,
+    end: End,
+    metadata: &connect_protocol::native_audience::AudienceMetadata,
+) -> Result<Option<Pending>> {
+    stage_inner(store, c, consultation, Change::Ended(end), Some(metadata))
 }
 
 fn missing_attempt() -> Error {
@@ -712,11 +832,14 @@ fn stage_inner(
             ..
         } => {
             let valid = if let Some(p) = &parent {
-                p.progress.state == OperationState::Accepted && p.admission.expires >= *expires
+                p.progress.state == OperationState::Accepted
+                    && p.admission.expires >= *expires
                     && p.admission.runtime == store.runtime_epoch()
-                    && crate::identity::actor_from_connection(c,credential)?.identity_id == p.progress.issuer
-                    && !c.query_row("SELECT EXISTS(SELECT 1 FROM main.operation_effects WHERE id=?1 OR operation_record_id=?2)",
-                        params![plan.effect,id],|r|r.get::<_,bool>(0)).map_err(err)?
+                    && crate::identity::actor_from_connection(c, credential)?.identity_id
+                        == p.progress.issuer
+                    && bound
+                        .prior_operations
+                        .consultation_effect_available(id, &plan.effect)
             } else {
                 c.query_row("SELECT EXISTS(SELECT 1 FROM operations o
                 JOIN credentials k ON k.id=?2 AND k.identity_id=o.owner_id AND k.revoked=0
@@ -729,17 +852,33 @@ fn stage_inner(
             deadline = (*expires).min(plan.until);
         }
         Change::Begin => {
+            // The original lease has already crossed the issue boundary.
+            // This is an attempt to reconcile, never another dispatch event.
+            if previous
+                .as_ref()
+                .is_some_and(|a| !a.origin.restore && a.started)
+            {
+                return Err(Error::new(
+                    "reconciliation-required",
+                    "Native consultation already attempted",
+                ));
+            }
+            // A signed consultation could not have a return before the
+            // installed writer. State::next arbitrates its single Begin,
+            // including on replay. Imported roots still need the old proof.
             if let Some(t) = previous.as_ref().and_then(|a| a.target.as_ref()) {
-                let spent: bool = c
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM main.native_consultation_returns
+                if control::original(c, &t.source)?.is_none() {
+                    let spent: bool = c
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM main.native_consultation_returns
                     WHERE consultation_record_id=?1 AND started=1)",
-                        [&t.source],
-                        |r| r.get(0),
-                    )
-                    .map_err(err)?;
-                if spent {
-                    return Err(Error::forbidden());
+                            [&t.source],
+                            |r| r.get(0),
+                        )
+                        .map_err(err)?;
+                    if spent {
+                        return Err(Error::forbidden());
+                    }
                 }
             }
         }
@@ -749,8 +888,15 @@ fn stage_inner(
     // reservation and private lifetime trigger paths for historical rows.
     let reserve = matches!(change, Change::Return { .. } | Change::Prepare { .. });
     let route = match (&change, previous.as_deref()) {
-        (Change::Begin | Change::Failure(_), Some(a)) if !a.origin.restore => Some(id),
-        (Change::Applied(_), Some(a)) => a.target.as_ref().map(|t| t.source.as_str()),
+        (Change::Begin | Change::NotApplied, Some(a)) if !a.origin.restore => Some(id),
+        (Change::Failure(reason), Some(a)) if !a.origin.restore && links::ends_pair(reason) => {
+            Some(id)
+        }
+        // An unclear return may already have joined the agent to the customer.
+        (Change::Applied(_) | Change::Uncertain, Some(a)) => {
+            a.target.as_ref().map(|t| t.source.as_str())
+        }
+        (Change::Ended(_), Some(_)) => Some(id),
         _ => None,
     };
     if reserve || route.is_some() {
@@ -761,9 +907,19 @@ fn stage_inner(
             route,
         )?;
     }
+    if matches!(change, Change::Prepare { .. }) {
+        if let Some(primary) = floor::primary(c, id)? {
+            store
+                .authority_writer_boundary
+                .stage_private_context(&primary)?;
+        }
+    }
     // Use the same allocation prefix as the journal INSERT. The writer
     // holds this transaction through append, including gaps after pruning.
-    let (progress, ordinary_anchor) = if matches!(change, Change::Return { .. }) {
+    let (progress, ordinary_anchor) = if matches!(
+        change,
+        Change::Return { .. } | Change::Ended(_) | Change::Decoded | Change::Failure(_)
+    ) {
         (None, 0)
     } else if let Some(parent) = &parent {
         let p = control::basis(parent, previous.as_deref(), &change)?;
@@ -782,13 +938,13 @@ fn stage_inner(
         let anchor = i64::try_from(p.revision).map_err(err)?;
         (Some(p), anchor)
     } else {
-        let (operation,issuer,conversation,participant,epoch,previous,state,anchor):(String,String,String,String,u64,u64,String,i64)=
-            c.query_row("SELECT o.operation_id,o.owner_id,o.conversation_id,m.participant_id,m.membership_epoch,o.revision+COALESCE(connect_private_execution_v1(o.record_id,'steps'),0),o.state,
-                   COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0)
+        let anchor = crate::events::high_watermark(c)?;
+        let (operation,issuer,conversation,participant,epoch,previous,state):(String,String,String,String,u64,u64,String)=
+            c.query_row("SELECT o.operation_id,o.owner_id,o.conversation_id,m.participant_id,m.membership_epoch,o.revision+COALESCE(connect_private_execution_v1(o.record_id,'steps'),0),o.state
                 FROM private_execution_operations o JOIN operation_members m ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id
-                WHERE o.record_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).map_err(err)?;
+                WHERE o.record_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).map_err(err)?;
         let state =
-            if matches!(change, Change::Failure(_) | Change::Uncertain) || state == "unknown" {
+            if matches!(change, Change::Uncertain) || state == "unknown" {
                 OperationState::Unknown
             } else if state == "preparing"
                 || (state == "accepted"
@@ -838,9 +994,11 @@ fn stage_inner(
             anchor,
         )
     };
-    let (media, streams) = if let Change::Applied(observation) = &change {
-        let saved = previous.as_deref().ok_or_else(Error::storage)?;
-        let capture = streams::Observation::parse(saved, observation)?;
+    let capture = match previous.as_deref() {
+        Some(saved) => streams::Observation::of(saved, &change)?,
+        None => None,
+    };
+    let (media, streams) = if let Some(capture) = capture {
         let media = capture.capture(c, metadata.ok_or_else(Error::storage)?)?;
         let streams = {
             let prior = media::directory(&owner)?.read().map_err(err)?;
@@ -948,7 +1106,12 @@ pub(super) fn commit_if(
             streams.insert(stream.connection.clone(), stream.clone());
         }
     }
+    let session = a.origin.session.clone();
     index.publish(a);
+    drop(index);
+    for stream in &pending.streams {
+        stream.publish(&pending.owner, &session);
+    }
     Ok(())
 }
 
@@ -1214,5 +1377,130 @@ mod tests {
         assert!(state
             .next(&evidence(true, "first", 4, Change::Decoded))
             .is_err());
+    }
+
+    #[test]
+    fn a_consultation_holds_its_caller_until_the_return_is_applied() {
+        let mut state = State::default();
+        let prepare = Change::Prepare {
+            plan: plan("consult"),
+            credential: "cred".into(),
+            runtime: "rt".into(),
+            expires: 50,
+        };
+        assert_eq!(state.holding("consult"), None);
+        accept(&mut state, evidence(false, "consult", 1, prepare));
+        assert_eq!(state.holding("consult"), Some(false));
+        accept(&mut state, evidence(false, "consult", 2, Change::Begin));
+        accept(
+            &mut state,
+            evidence(false, "consult", 3, Change::Applied("{}".into())),
+        );
+        assert_eq!(state.holding("consult"), Some(true));
+        let back = [
+            Change::Return {
+                target: Target {
+                    source: "consult".into(),
+                    context: "{}".into(),
+                    audience: "[]".into(),
+                },
+                credential: "cred".into(),
+                runtime: "rt".into(),
+            },
+            Change::Restore(plan("return")),
+            Change::Begin,
+        ];
+        for (n, change) in (1..).zip(back) {
+            accept(&mut state, evidence(true, "return", n, change));
+            assert_eq!(state.holding("consult"), Some(true), "return step {n}");
+        }
+        accept(
+            &mut state,
+            evidence(true, "return", 4, Change::Applied("{}".into())),
+        );
+        assert_eq!(state.holding("consult"), None);
+    }
+
+    /// Whoever is first ends the consultation. An answer that comes after the
+    /// server's own end changes nothing any more, and neither does a second end.
+    #[test]
+    fn the_servers_end_and_a_return_exclude_each_other() {
+        let end = || {
+            Change::Ended(End {
+                plan: "{}".into(),
+                selection: "[]".into(),
+                observation: "{}".into(),
+            })
+        };
+        let private = || {
+            let mut state = State::default();
+            let prepare = Change::Prepare {
+                plan: plan("consult"),
+                credential: "cred".into(),
+                runtime: "rt".into(),
+                expires: 50,
+            };
+            for (n, change) in (1..).zip([prepare, Change::Begin]) {
+                accept(&mut state, evidence(false, "consult", n, change));
+                assert!(state
+                    .next(&evidence(false, "consult", n + 1, end()))
+                    .is_err());
+            }
+            let applied = Change::Applied("{}".into());
+            accept(&mut state, evidence(false, "consult", 3, applied));
+            state
+        };
+        let returning = |n: usize| {
+            [
+                Change::Return {
+                    target: Target {
+                        source: "consult".into(),
+                        context: "{}".into(),
+                        audience: "[]".into(),
+                    },
+                    credential: "cred".into(),
+                    runtime: "rt".into(),
+                },
+                Change::Restore(plan("return")),
+                Change::Begin,
+                Change::Applied("{}".into()),
+            ]
+            .into_iter()
+            .take(n)
+            .enumerate()
+        };
+        let mut state = private();
+        for (n, change) in returning(3) {
+            accept(&mut state, evidence(true, "return", n as i64 + 1, change));
+        }
+        accept(&mut state, evidence(false, "consult", 4, end()));
+        assert_eq!(state.holding("consult"), None);
+        assert!(state.next(&evidence(false, "consult", 5, end())).is_err());
+        assert!(state
+            .next(&evidence(true, "return", 4, Change::Applied("{}".into())))
+            .is_err());
+
+        let mut state = private();
+        for (n, change) in returning(4) {
+            accept(&mut state, evidence(true, "return", n as i64 + 1, change));
+        }
+        assert!(state.next(&evidence(false, "consult", 4, end())).is_err());
+    }
+
+    #[test]
+    fn only_a_decided_end_without_effect_releases_a_consultation() {
+        use OperationState::*;
+        for started in [false, true] {
+            for state in [Accepted, Ready, Committing, Completed] {
+                assert!(!floor::over(state, started), "{state:?} {started}");
+            }
+            for state in [Cancelled, Failed] {
+                assert!(floor::over(state, started), "{state:?} {started}");
+            }
+        }
+        for state in [Preparing, Unknown] {
+            assert!(floor::over(state, false), "{state:?}");
+            assert!(!floor::over(state, true), "{state:?}");
+        }
     }
 }

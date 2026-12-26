@@ -20,8 +20,8 @@ pub(crate) struct CallSetup {
     expires_at: i64,
 }
 impl CallSetup {
-    pub(crate) fn expired(&self, now: i64) -> bool {
-        self.listener.is_some() && self.expires_at <= now
+    pub(crate) fn expiry(&self) -> Option<i64> {
+        self.listener.as_ref().map(|_| self.expires_at)
     }
     pub(crate) async fn options(
         &self,

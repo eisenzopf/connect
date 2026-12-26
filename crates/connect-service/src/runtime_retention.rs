@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 const THREAD_LIMIT: usize = 128;
-const KIND_COUNT: usize = 10;
+const KIND_COUNT: usize = 9;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -22,7 +22,6 @@ pub(crate) enum Kind {
     NativeControlPoll,
     ControlStore,
     NativeRetirement,
-    WebRtcRetirement,
 }
 impl Kind {
     const ALL: [Self; KIND_COUNT] = [
@@ -35,7 +34,6 @@ impl Kind {
         Self::NativeControlPoll,
         Self::ControlStore,
         Self::NativeRetirement,
-        Self::WebRtcRetirement,
     ];
     fn callsite(self) -> &'static str {
         match self {
@@ -48,7 +46,6 @@ impl Kind {
             Self::NativeControlPoll => "native_control:original_future_poll",
             Self::ControlStore => "canonical_control:original_store_call",
             Self::NativeRetirement => "canonical_native:original_retirement_store_call",
-            Self::WebRtcRetirement => "canonical_webrtc:original_retirement_store_call",
         }
     }
 }
@@ -190,6 +187,24 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
+    // Blocking work started inside a tracked attempt keeps counting its own
+    // Store releases as that attempt's (see `MovementWait`).
+    let original = {
+        let scope = connect_store::ReleaseScope::current();
+        move || match scope {
+            Some(scope) => scope.enter(original),
+            None => original(),
+        }
+    };
+    // The same for a Core lock that refuses the blocking part of a recorded
+    // turn: the waiting caller is told of that lock's release.
+    let original = {
+        let recording = rvoip_core::staged_streams::metadata_release::current();
+        move || match recording {
+            Some(recording) => recording.enter(original),
+            None => original(),
+        }
+    };
     // Test-only SQL accounting; the call itself is unchanged.
     #[cfg(feature = "test-support")]
     let original =

@@ -12,6 +12,7 @@ impl Ledger {
         let op = OpKey(f.subject_k);
         let ids = self.ids.as_ref().ok_or(BAD)?;
         let mut prior = Prior {
+            publication: None,
             op,
             before: self.by_key.get(&op).cloned(),
             effect: None,
@@ -76,11 +77,14 @@ impl Ledger {
                     finished_at: None,
                     journal: f.conversation_k,
                     outcome: None,
+                    attempts: Vec::new(),
                 };
                 if self.names.contains_key(&name(&row)) {
                     return Err(BAD);
                 }
                 expected.push(seed.owner(ids, &row, &event)?);
+                prior.publication =
+                    Some(Publication::Acceptance(Admission::new(&row, seq, *event)?));
                 Original {
                     receipt: None,
                     row,
@@ -96,7 +100,7 @@ impl Ledger {
                 }
             }
             change => {
-                let mut original = prior.before.clone().ok_or(BAD)?;
+                let mut original = prior.before.as_deref().cloned().ok_or(BAD)?;
                 let state = original.device.as_mut().ok_or(BAD)?;
                 let row = &mut original.row;
                 let original_seq = original.seq;
@@ -132,6 +136,11 @@ impl Ledger {
                         row.updated_at = f.occurred_ms;
                         row.finished_at = None;
                         expected.push(state.seed.owner(ids, row, &event)?);
+                        prior.publication = Some(Publication::Acceptance(Admission::new(
+                            row,
+                            original_seq,
+                            *event,
+                        )?));
                     }
                     Change::Issue { effect } => {
                         let key = EffectKey(effect);
@@ -259,6 +268,7 @@ impl Ledger {
                         generation,
                         revision,
                         events,
+                        streams,
                     }) => {
                         let registered = state.generation.ok_or(BAD)?;
                         if revision == 2 && registered.checked_add(1) != Some(generation) {
@@ -282,12 +292,24 @@ impl Ledger {
                         } else {
                             Phase::Observation { original_seq }
                         };
-                        if f.phase != phase {
+                        if f.phase != phase
+                            || (!streams.is_empty() && (revision != 2 || !terminal))
+                        {
                             return Err(BAD);
                         }
+                        streams::validate(&streams)?;
                         expected = state
                             .seed
                             .lifetime(ids, row, generation, revision, &events)?;
+                        prior.publication =
+                            Some(Publication::Lifetime(lifetimes::Observation::new(
+                                row,
+                                seq,
+                                &state.seed,
+                                generation,
+                                revision,
+                                streams,
+                            )?));
                         state.public = Some((generation, revision));
                     }
                     _ => return Err(BAD),
@@ -314,14 +336,15 @@ impl Ledger {
         if prior.before.is_none() && row.command == Command::ConnectionOffer {
             self.devices.reserve(&seed.connection)?;
         }
-        if let Some((attempt, e)) = update {
-            prior.effect = Some((e.effect, self.attempts.insert(e.effect, (attempt, e))))
-        }
         if prior.before.is_none() {
             self.names.insert(name(row), op);
         }
+        if let Some((attempt, e)) = update {
+            next.row.observe_attempt(&e);
+            prior.effect = Some((e.effect, self.attempts.insert(e.effect, (attempt, e))))
+        }
         next.last = seq;
-        self.by_key.insert(op, next);
+        self.by_key.insert(op, std::sync::Arc::new(next));
         Ok(prior)
     }
 }

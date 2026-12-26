@@ -62,17 +62,25 @@ fn question(f: &Fixture, wait: bool) -> (String, String, String) {
             }),
         )
         .unwrap();
-    assert!(matches!(result, TaskOutcome::Tool(_)));
-    let effect: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT id FROM task_effects WHERE task_id=?1",
-            [&task.id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // The committed effect belongs to the owner's task journal.
+    let sent = match result {
+        TaskOutcome::Tool(TaskToolResult::Pending { effect_id, .. }) => Err(effect_id.unwrap()),
+        TaskOutcome::Tool(TaskToolResult::Completed { outcome, .. }) => {
+            let Outcome::Accepted { message_id, .. } = *outcome else {
+                panic!("message")
+            };
+            Ok(message_id)
+        }
+        _ => panic!("tool"),
+    };
+    let effect = match sent {
+        Err(effect) => effect,
+        Ok(message) => crate::tasks::effect_journal::installed(&f.store.connection().unwrap())
+            .unwrap()
+            .unique("message", &message)
+            .unwrap()
+            .unwrap(),
+    };
     let TaskOutcome::Effect(saved) = f
         .store
         .execute_task(
@@ -344,25 +352,7 @@ fn current_task_inspection_revocation_hides_labels_and_prevents_rebinding_after_
     assert_eq!(page(&f).observations.len(), 1);
     let mut scope = f.store.revalidate(&publisher).unwrap().scope;
     scope.operations.retain(|op| op != "task_effect_get");
-    {
-        let identity = f.store.revalidate(&publisher).unwrap().identity_id;
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &identity,
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE credentials SET operations=?2 WHERE id=?1",
-                rusqlite::params![publisher, serde_json::to_string(&scope.operations).unwrap()],
-            )
-            .unwrap();
-    }
+    f.set_operations(&publisher, &scope.operations);
     assert!(page(&f).observations.is_empty());
     assert_eq!(
         f.store

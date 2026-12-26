@@ -1,4 +1,5 @@
 use super::*;
+use connect_protocol::transitions::OperationState;
 fn verify(offer: &EnrollmentOffer, signature: &[u8]) -> Result<()> {
     use p256::ecdsa::signature::Verifier;
     let key =
@@ -70,6 +71,9 @@ impl Store {
             .transpose()?
             .flatten()
             .is_some();
+        if row.state == "pending" && !installed {
+            crate::authority_facts::refuse_retired_write(&tx)?;
+        }
         let mut proofs = vec![];
         if row.state == "pending" && row.request.challenge_expires_at <= crate::now() {
             if !installed {
@@ -82,7 +86,7 @@ impl Store {
             if let Some(proof) = journal::settlement(&tx, &row)? {
                 proofs.push(proof)
             } else {
-                tx.execute("UPDATE operations SET state='failed',revision=revision+1,updated_at=?4 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,row.request.completion_operation_id,crate::now()]).map_err(|_|Error::storage())?;
+                crate::operations::update_operation(&tx, crate::operations::Prior::state(OperationState::Accepted), "UPDATE operations SET state='failed',revision=revision+1,updated_at=?4 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,row.request.completion_operation_id,crate::now()])?;
             }
             journal::commit(self, tx, &actor, proofs, actor.expires_at)?;
             return Err(Error::new("gone", "Enrollment challenge expired"));
@@ -113,7 +117,7 @@ impl Store {
                     if let Some(proof) = journal::settlement(&tx, &row)? {
                         proofs.push(proof)
                     } else {
-                        tx.execute("UPDATE operations SET state='failed',revision=revision+1,updated_at=?4 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,row.request.completion_operation_id,crate::now()]).map_err(|_|Error::storage())?;
+                        crate::operations::update_operation(&tx, crate::operations::Prior::state(OperationState::Accepted), "UPDATE operations SET state='failed',revision=revision+1,updated_at=?4 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,row.request.completion_operation_id,crate::now()])?;
                     }
                 }
                 journal::commit(self, tx, &actor, proofs, actor.expires_at)?;
@@ -218,7 +222,7 @@ impl Store {
                 proofs.push(proof)
             } else {
                 let receipt = serde_json::json!({"enrollment_id":row.id,"endpoint_id":row.endpoint,"credential_id":credential_id,"device_id":row.request.device.id,"key_id":row.request.key_id,"issued_at":now,"expires_at":request.expires_at});
-                tx.execute("UPDATE operations SET state='completed',result_json=?4,revision=revision+1,updated_at=?5 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND state='accepted'",params![tenant,actor.identity_id,request.operation_id,receipt.to_string(),now]).map_err(|_|Error::storage())?;
+                crate::operations::update_operation(&tx, crate::operations::Prior::state(OperationState::Accepted), "UPDATE operations SET state='completed',result_json=?4,revision=revision+1,updated_at=?5 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND state='accepted'",params![tenant,actor.identity_id,request.operation_id,receipt.to_string(),now])?;
             }
             if row.request.challenge_expires_at <= crate::now() {
                 return Err(Error::new("gone", "Enrollment challenge expired"));
@@ -238,9 +242,11 @@ impl Store {
                 .is_some_and(|owner| owner.session_writer.get().is_some())
         {
             let child = &value.credential;
-            let keys=tx.query_row("SELECT durable_tenant_k,durable_principal_k FROM identities WHERE id=?1 AND tenant_id=?2 AND revoked=0",
-                params![child.identity_id,tenant], |r|Ok(r.get::<_,Option<i64>>(0)?.zip(r.get(1)?)))
-                .map_err(|_|Error::storage())?;
+            let keys = Some(crate::identity::directory::keys(
+                &tx,
+                &child.identity_id,
+                &tenant,
+            )?);
             Some(crate::CredentialMetadata {
                 actor: Actor {
                     identity_id: child.identity_id.clone(),

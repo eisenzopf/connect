@@ -18,6 +18,7 @@ fn conflict() -> Error {
 mod cancel;
 mod fold;
 mod read;
+mod repair;
 pub(crate) use fold::recover;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -75,6 +76,8 @@ pub(crate) struct Receipt {
 
 #[derive(Clone)]
 pub(crate) struct State {
+    // Projected from Start and Committed, never a second serialized state.
+    transport: connect_orchestration::typed::connection_selection::ConnectionTransport,
     pub binding: Binding,
     pub status: OperationState,
     pub attempt_seq: Option<i64>,
@@ -419,7 +422,8 @@ impl Receipt {
         if state.blocked || self.source.runtime != store.runtime_epoch() {
             return Err(Error::forbidden());
         }
-        let (mut next, phase) = state.advance(self, &change, crate::now())?;
+        let (mut next, phase) =
+            state.advance(self, &change, crate::now(), repair::Authority::Live(&guard))?;
         let result = self.address.append(
             store,
             vault,

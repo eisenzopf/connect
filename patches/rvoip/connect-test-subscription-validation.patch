@@ -1,0 +1,12 @@
+diff --git a/crates/foundation/rvoip-core/src/subscriptions/membership_tests.rs b/crates/foundation/rvoip-core/src/subscriptions/membership_tests.rs
+--- a/crates/foundation/rvoip-core/src/subscriptions/membership_tests.rs
++++ b/crates/foundation/rvoip-core/src/subscriptions/membership_tests.rs
+@@ -123,7 +123,7 @@
+             }
+         }
+     }
+-    assert_eq!(rows, expected.keys().cloned().collect());
++    assert_eq!(rows, expected.keys().cloned().collect::<HashSet<Key>>());
+     for ((sid, publisher, _, listener), direct) in expected {
+         for actor in [publisher, listener] {
+             memberships

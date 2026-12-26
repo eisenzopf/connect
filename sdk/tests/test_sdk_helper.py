@@ -143,19 +143,32 @@ class OwnedSdkHelper(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((observed.exception.kind,observed.exception.certainty),('protocol','uncertain'))
 
     async def test_structured_error_retains_recorded_observation_without_diagnostics_or_helper_loss(self):
-        for kind,certainty,observation in [
-                ('receipt-unavailable','recorded',{'state':'completed','private':['private-raw-body']}),
+        # Rust retains a snapshot only for a wait that ended failed or cancelled.
+        reference={'schema':'connect-operation-reference/1','operation_id':'original','command':'message.send','scope':{'conversation_id':'room'}}
+        wait={'type':'operation','reference':reference,'kind':'message_send','action':{'type':'wait'}}
+        for kind,certainty,state in [
+                ('application','recorded','failed'),
+                ('cancelled','recorded','cancelled'),
+                ('receipt-unavailable','recorded',None),
                 ('backpressure','not-submitted',None)]:
             with self.subTest(kind=kind):
-                helper=await self.helper({'mode':'refuse','kind':kind,'certainty':certainty,'observation':observation})
+                retained=[]
+                if state:
+                    helper=await self.helper({'mode':'wait-error','error':{'kind':kind},
+                        'snapshot':{'state':state,'problem':{'code':'private-raw-body'}}})
+                    request=helper.request(wait,OPTIONS,lambda v:v,KEY,observe_error=retained.append)
+                else:
+                    helper=await self.helper({'mode':'refuse','kind':kind,'certainty':certainty})
+                    request=helper.request(intent(),OPTIONS,lambda v:v,KEY,True)
                 with self.assertRaises(SdkError) as observed:
-                    await helper.request(intent(),OPTIONS,lambda v:v,KEY,True)
+                    await request
                 error=observed.exception
                 self.assertEqual((error.kind,error.certainty),(kind,certainty))
                 self.assertEqual(error.operation,KEY)
                 self.assertNotIn('private-raw-body',str(error)+repr(error)+repr(error.problem))
-                if certainty=='recorded':
-                    self.assertEqual(error.observation['state'],'completed')
+                self.assertEqual([v['state'] for v in retained],[state] if state else [])
+                if state:
+                    self.assertEqual(error.observation['state'],state)
                     with self.assertRaises(TypeError):error.observation['state']='foreign'
                 else:
                     self.assertIsNone(error.observation)

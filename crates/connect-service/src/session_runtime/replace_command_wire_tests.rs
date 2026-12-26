@@ -23,10 +23,16 @@ use connect_store::Scope;
 use rvoip_auth_core::BearerValidator;
 use rvoip_uctp::v2::Envelope;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_dispatchers_replay_after_reopening_the_journal_with_no_live_source() {
     wire_replay(false, Probe::Replace).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacement_from_a_different_topology_refuses_startup() {
+    wire_replay(false, Probe::CrossedRevision).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -46,8 +52,19 @@ async fn expired_replacement_cannot_start_a_new_cancellation_on_either_transport
 
 enum Probe {
     Replace,
+    CrossedRevision,
     Status,
     Cancel,
+}
+
+async fn restart(world: TestStore, service: Arc<Service>) -> (TestStore, Arc<Service>) {
+    service.drain_canonical_runtime().await.unwrap();
+    drop(service);
+    let world = world.reopen();
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    service.activate_session_journal().await.unwrap();
+    (world, service)
 }
 
 async fn wire_replay(expire: bool, probe: Probe) {
@@ -87,7 +104,7 @@ async fn wire_replay(expire: bool, probe: Probe) {
         .runtime_session_command(world.key.clone(), session.clone(), None, None, || true)
         .await
         .unwrap();
-    service
+    let (_, joined) = service
         .runtime_session_command(
             guest.id,
             Request {
@@ -104,10 +121,17 @@ async fn wire_replay(expire: bool, probe: Probe) {
         )
         .await
         .unwrap();
+    let base = joined.session.topology_revision;
+    assert_eq!(base, 1);
+    let expected = if matches!(probe, Probe::CrossedRevision) {
+        base + 2
+    } else {
+        base
+    };
     let request = json!({
         "v":2,"type":"connection.replace","id":"lost-reply","ts":chrono::Utc::now(),
         "cid":world.conversation,"sid":session.session_id,"connid":authority.source_connection_id,
-        "operation_id":"replay","expected_revision":3,
+        "operation_id":"replay","expected_revision":expected,
         "payload":{"retained_connid":authority.retained_connection_id,"endpoint_id":"old-endpoint"}
     });
     let command =
@@ -135,7 +159,7 @@ async fn wire_replay(expire: bool, probe: Probe) {
         conversation_k: world.conversation_k,
         session: session.session_id,
         connection: command.connection_id,
-        expected_revision: Some(3),
+        expected_revision: Some(expected),
         authority: Some(authority),
         terminal_reserve: 2,
         expires_at: None,
@@ -165,7 +189,24 @@ async fn wire_replay(expire: bool, probe: Probe) {
             },
         )
         .unwrap();
-        let result = json!({"generation":2,"connection_id":"successor"}).to_string();
+        // The restart reader validates the completed movement against the
+        // original appearance and both legs before applying its topology.
+        // In the crossed case the receipt is internally consistent, so the
+        // failure must be the mismatch with the Session at this journal cut.
+        let scope = intent.authority.as_ref().unwrap();
+        let result = json!({
+            "activation_state": "ready",
+            "session_revision": expected + 1,
+            "generation": 2,
+            "connection_id": "successor",
+            "participant_id": scope.actor_participant_id,
+            "membership_epoch": scope.actor_epoch,
+            "replaces": scope.source_connection_id,
+            "admitted_connection_ids": ["successor"],
+            "retired_connection_ids": [scope.source_connection_id],
+            "retained_connection_ids": [scope.retained_connection_id]
+        })
+        .to_string();
         let note = JournalNote {
             recipient: intent.key.owner.clone(),
             kind: "operation_updated",
@@ -185,14 +226,35 @@ async fn wire_replay(expire: bool, probe: Probe) {
     })
     .await
     .unwrap();
-    if expire {
-        let owner = service
-            .canonical_runtime
-            .get()
+    if matches!(probe, Probe::CrossedRevision) {
+        assert!(matches!(
+            crate::session_runtime::membership_journal::Catalog::load(&durable).await,
+            Err(connect_durable::Error::Invalid(
+                "crossed replacement topology"
+            ))
+        ));
+        drop(durable);
+        service.drain_canonical_runtime().await.unwrap();
+        return;
+    }
+    // Direct sink completion bypasses live publication. Recover the committed
+    // movement before a close can reserve the Session's next revision.
+    drop(durable);
+    let (world, service) = restart(world, service).await;
+    let runtime = service.canonical_runtime.get().unwrap();
+    assert_eq!(
+        runtime
+            .membership_writer()
             .unwrap()
-            .replacer
-            .get()
-            .unwrap();
+            .views
+            .session("move-session")
+            .unwrap()
+            .topology_revision,
+        base + 1
+    );
+    let (world, service) = if expire {
+        let durable = &runtime.durable;
+        let owner = runtime.replacer.get().unwrap();
         let held = tokio::task::spawn_blocking({
             let owner = owner.clone();
             let operation = operation.clone();
@@ -255,14 +317,10 @@ async fn wire_replay(expire: bool, probe: Probe) {
             "forbidden"
         );
         assert_eq!(durable.counters().live_operations, 0);
-    }
-    drop(durable);
-    service.drain_canonical_runtime().await.unwrap();
-    drop(service);
-    let world = world.reopen();
-    let service = Service::new(world.store.clone());
-    service.install_canonical_runtime().unwrap();
-    service.activate_session_journal().await.unwrap();
+        restart(world, service).await
+    } else {
+        (world, service)
+    };
     let runtime = service.canonical_runtime.get().unwrap();
     assert!(runtime
         .session_owner
@@ -310,6 +368,13 @@ async fn wire_replay(expire: bool, probe: Probe) {
         assert_eq!(payload["record_id"], id);
         assert_eq!(payload["state"], "completed");
         assert_eq!(payload["result"]["generation"], 2);
+        assert_eq!(payload["result"]["session_revision"], base + 1);
+        assert_eq!(payload["result"]["replaces"], "old-connection");
+        assert_eq!(
+            payload["result"]["retained_connection_ids"],
+            json!(["conn-retained"])
+        );
+        assert_eq!(payload["result"]["activation_state"], "ready");
     }
     let via_peer = signed(&service, &world, credential, &checked).await;
     assert_eq!(&via_peer["payload"], payload);

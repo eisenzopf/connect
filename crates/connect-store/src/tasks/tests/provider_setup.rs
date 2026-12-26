@@ -16,12 +16,7 @@ fn definition(f: &Fixture, kind: InvocationKind) -> GrantDefinition {
 }
 fn counts(f: &Fixture) -> (u64, u64) {
     let c = f.store.connection().unwrap();
-    c.query_row(
-        "SELECT (SELECT COUNT(*) FROM task_bindings),(SELECT COUNT(*) FROM task_grants)",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .unwrap()
+    crate::tasks::grants::counts_for_test(&c)
 }
 
 #[test]
@@ -63,7 +58,7 @@ fn failed_insert_rolls_back_binding_then_definite_retry_recovers_one_grant() {
     let f = Fixture::new();
     let def = definition(&f, InvocationKind::ProviderCall);
     f.store.connection().unwrap().execute_batch(
-        "CREATE TRIGGER fail_provider_grant BEFORE INSERT ON task_grants BEGIN SELECT RAISE(FAIL,'test'); END;",
+        "CREATE TRIGGER fail_provider_grant BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=37 BEGIN SELECT RAISE(FAIL,'test'); END;",
     ).unwrap();
     assert_eq!(
         f.store

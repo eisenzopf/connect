@@ -11,11 +11,15 @@ struct Fixture {
     third: String,
     conversation: String,
     session: String,
+    _host: std::sync::Arc<Store>,
 }
 fn fixture() -> Fixture {
     let directory = tempfile::tempdir().unwrap();
-    let store =
-        Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(
+        &directory.path().join("state.sqlite3"),
+        Limits::default(),
+    )
+    .unwrap();
     let human = store.create_identity("provider-metadata-human").unwrap().id;
     let agent = store.create_identity("provider-metadata-agent").unwrap().id;
     let third = store.create_identity("provider-metadata-third").unwrap().id;
@@ -46,6 +50,8 @@ fn fixture() -> Fixture {
     else {
         panic!()
     };
+    store.load_runtime_memberships().unwrap();
+    let host = store.task_media_host_for_test();
     let Outcome::Session(session) = store
         .execute(
             &key.id,
@@ -78,20 +84,30 @@ fn fixture() -> Fixture {
         third,
         conversation: room.id,
         session: session.id,
+        _host: host,
     }
+}
+fn old_rows(c: &rusqlite::Connection) -> i64 {
+    c.query_row(
+        "SELECT (SELECT COUNT(*) FROM messages)+(SELECT COUNT(*) FROM message_audiences)",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
 }
 fn metadata(f: &Fixture, id: &str, sender: &str) {
     let c = f.store.connection().unwrap();
     let expected = crate::audience::member(&c, sender, &f.conversation, true).unwrap();
-    let (member, accepted): (String, i64) = c
-        .query_row(
-            "SELECT sender_participant_id,accepted_at FROM messages WHERE id=?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+    // The journal owns this fact; the retired tables hold nothing.
+    let (_, message) = crate::messages::journal::lookup(&c, &f.conversation, id)
+        .unwrap()
         .unwrap();
-    assert_eq!(member, expected.participant_id);
-    assert!(accepted > 0);
+    assert_eq!(
+        message.sender_participant_id.as_ref(),
+        Some(&expected.participant_id)
+    );
+    assert!(message.accepted_at.is_some());
+    assert_eq!(old_rows(&c), 0);
 }
 #[test]
 fn direct_transcript_fills_immutable_metadata_without_a_conversation_writer() {
@@ -168,6 +184,8 @@ fn provider_report_corrections_and_gaps_keep_source_metadata_and_original_identi
         .store
         .record_session_context_gap(&f.session, "metadata-gap", "end_report")
         .unwrap();
+    let stored = original.body.len() + correction.body.len() + gap.body.len();
+    assert_eq!(f.store.audit_message_bytes(), (0, stored as u64));
     for id in [&original.id, &correction.id, &gap.id] {
         metadata(&f, id, &f.agent);
     }
@@ -178,14 +196,7 @@ fn provider_report_corrections_and_gaps_keep_source_metadata_and_original_identi
             .body,
         original.body
     );
-    let count: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM messages WHERE conversation_id=?1",
-            [&f.conversation],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 3);
+    assert_eq!(old_rows(&c), 0);
 }
 #[test]
 fn provider_observation_keeps_exact_session_audience_despite_third_current_member() {
@@ -204,20 +215,30 @@ fn provider_observation_keeps_exact_session_audience_despite_third_current_membe
     metadata(&f, &message.id, &f.agent);
     let c = f.store.connection().unwrap();
     let third = crate::audience::member(&c, &f.third, &f.conversation, true).unwrap();
-    let n: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM message_audiences WHERE message_id=?1",
-            [&message.id],
-            |r| r.get(0),
-        )
+    assert_eq!(message.audience.len(), 2);
+    assert!(message
+        .audience
+        .iter()
+        .all(|m| m.participant_id != third.participant_id));
+}
+
+#[test]
+fn a_restart_replays_the_same_report_and_never_widens_it() {
+    let f = fixture();
+    let first = f
+        .store
+        .record_session_transcript(&f.session, "leg", "user", "final", "spoken once")
+        .unwrap()
         .unwrap();
-    assert_eq!(n, 2);
-    let outside: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM message_audiences WHERE message_id=?1 AND participant_id=?2",
-            params![message.id, third.participant_id],
-            |r| r.get(0),
-        )
+    let path = f.store.path().to_owned();
+    let (directory, conversation) = (f._directory, f.conversation);
+    drop((f._host, f.store));
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let c = store.connection().unwrap();
+    let (_, replayed) = crate::messages::journal::lookup(&c, &conversation, &first.id)
+        .unwrap()
         .unwrap();
-    assert_eq!(outside, 0);
+    assert_eq!(replayed, first);
+    assert_eq!(old_rows(&c), 0);
+    drop(directory);
 }

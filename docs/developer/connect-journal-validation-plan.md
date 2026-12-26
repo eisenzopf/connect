@@ -1,14 +1,87 @@
 # Connect • Top-down validation plan
 
-[Runtime and journal edit plan](connect-runtime-edit-plan.html) · **December 16, 2026 · Approved design and implementation checkpoints.** [Master validation index](connect-top-down-validation.html) · [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [53 tracked findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
+[Runtime and journal edit plan](connect-runtime-edit-plan.html) · **December 21, 2026 · Approved design and implementation checkpoints.** [Master validation index](connect-top-down-validation.html) · [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [53 tracked findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
 
-The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are unchanged. The approved [production runtime](connect-voip3-uctp-design.html#VC-D05) owns live state in Rust. The ephemeral test profile has no restart guarantee. The [operations contract](../../contracts/connect-operations.md#L172), [YAML v3](../../orchestration/connect.yaml) and [SDK revision 7](../../contracts/sdk-gate-6-api.json#L69) now carry the decisions below.
+The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are unchanged. The approved [production runtime](connect-voip3-uctp-design.html#VC-D05) owns live state in Rust. The ephemeral test profile has no restart guarantee. The [operations contract](../../contracts/connect-operations.md#L291), [YAML v3](../../orchestration/connect.yaml) and [SDK revision 7](../../contracts/sdk-gate-6-api.json#L69) now carry the decisions below.
 
-**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 249 chart rows include 230 current selectors and 19 historical rules. 53 of 53 findings have source corrections. 0 remain open, including 0 P1s. Read the [current results](connect-runtime-edit-plan.html#sqlite-cutover) and [earlier service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
+**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 265 chart rows include 246 current selectors and 19 historical rules. 53 of 53 findings have source corrections. 0 await source changes. 28 batch items await sign-off, including 5 P1s. Read the [current results](connect-runtime-edit-plan.html#active-batch) and [earlier service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
 
 **Storage target.** Rust owns live state, grants, capacity, indexes, receipts and in-flight work. SQLite persists one immutable fact batch and, only for addressed events, one batch of recipient rows. No additional writes to domain, operation, outcome, effect, quota or lookup tables. Recovery and history may read the journal. Protected bytes and secrets have their own custody and IO costs. A direct reply alone does not require a delivery row.
 
 **Review order.** Work from the public promise to the contract, YAML v3, server and SDK. Each finding below appears at its earliest review point. Resolve that decision before accepting changes downstream. A reference is evidence of scope. Qualification requires the selected rule, actual handler, durable facts, reconstructed state and observed client behavior on the same case.
+
+## Pairing and handoff · December 21
+
+[Contact pairing](../../contracts/contact-pairing-v1.md) is linked to [TX-026](connect-runtime-contract-audit.html#admin) for commands and [TX-020](connect-runtime-contract-audit.html#read) for state. On the Mac, a start, completion and revocation each used one private journal INSERT, two transaction controls and no triggers. A retry and completed replay wrote no data. Both paired and revoked lookups ran entirely in Rust. Logs contain statement counts and elapsed time, with the challenge excluded from saved receipts.
+
+A conversation-scope handoff commits both role defaults in the same movement append. The new roster must match the Session, both epochs and the expected revision. A committed observer can resume only on successful settlement of the writer that suspended it. The [RT-7 workstream](connect-runtime-workstreams.html#RT-7) separates the Store evidence from signed end-to-end verification.
+
+### Confirmed device handoff
+
+The [replacement contract](../../contracts/connectors/profile-v2.md) and [device rules](../../contracts/device-replacement.md) require continuous authorized incumbent service until the replacement proves duplex media and the original cut is published. In [YAML v3](../../orchestration/connect.yaml), `ORCH-REPLACE/request-publish` emits the compare operation. The [Rust owner](../../crates/connect-session-runtime/src/session/cut.rs) keeps the old route current while the result is pending. The [route test](../../crates/connect-session-runtime/tests/routes.rs) observes the candidate only in the pending table. A refused or cancelled attempt leaves the authorized old path in service. Loss of its own authority stops that path immediately.
+
+[TX-009](validation/storage.html#TX-009) and [TX-011](validation/storage.html#TX-011) have distinct checks. [RTEST-096](validation/proof.html#RTEST-096) measures a device switch using [decoded frames](../../crates/connect-server/tests/behaviour/replace_audio_probe/track.rs). On the Mac, run 118 produced the following elapsed times from the same media clock. Each trial required a maximum gap of 100 ms and fresh successor audio after the terminal result.
+
+| Signer | Readiness acknowledgement | Last old receive | First public successor receive | Transition gap | Successor frames after completion |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EdDSA | 333.091 ms | 341.191 ms | 381.287 ms | 40.096 ms | 60 |
+| ES256 | 302.418 ms | 320.470 ms | 361.356 ms | 40.887 ms | 60 |
+
+[RTEST-097](validation/proof.html#RTEST-097), [RTEST-098](validation/proof.html#RTEST-098) and [RTEST-301](validation/proof.html#RTEST-301) passed preparation and revocation checks in the same native run. These figures describe local trials. They do not establish a carrier percentile or qualify Firefox and SIP.
+
+The signed [CO-R038 journey](../../crates/connect-installation-conformance/tests/orchestration_qualification/conversation_journey.rs) moves a newly promoted speaker after the observer leaves. It requires more than ten distinct decoded old-route frames each way during 500 ms of private preparation. Both participants keep sending through the signed readiness reply and SDK selection. It verifies the retired, retained and new connection IDs, ends the Session and follows the recipient’s history cursor in order. The [four normal-build checks](connect-runtime-workstreams.html#supplemental) passed. A deliberate missing first Message reached the final comparison with only `journey-m2` and failed there. Its separate local log digest is `975345090f0ccf34ac579b7b7a2396d32afbe0a4d599d80dec510fa9be38b60f`.
+
+## Installed movement and recovery · December 21
+
+The [contract master](connect-contract-master.html) and [active batch](connect-runtime-edit-plan.html#active-batch) link the current implementation to each finding. Use [JRN-066](validation/storage.html#JRN-066) for a signed device switch and [JRN-067](validation/storage.html#JRN-067) for a telephone transfer. Both preserve the previous route until the new route confirms duplex media. A subsequent drain, hangup or retirement has its own boundary.
+
+| One successful path | Appends | Fact INSERTs | Delivery INSERTs | Recovery obligation |
+| --- | ---: | ---: | ---: | --- |
+| Native or WebRTC device through movement settlement | 9 | 9 | 1 | Recover each issued effect, the selected target, the exact retired predecessor and the advanced Session revision. |
+| Telephone transfer through movement settlement | 4 | 4 | 1 | Preserve the SIP dial and device cut as separate attempts. Settle both in one addressed batch. |
+
+The [movement fold](../../crates/connect-durable/src/movement_ledger/fold.rs) replays facts in order. The [telephone reducer](../../crates/connect-durable/src/movement_ledger/telephone.rs) binds the SIP dialog and the device attempt. The [Session projection](../../crates/connect-service/src/session_runtime/membership_journal/replacement.rs) restores the committed change before reconnect workers start. A deferred lifecycle observation resumes at its required topology revision. A pending or uncertain effect cannot establish a successful switch. The counts above describe the path design. [Whole-command observations](connect-runtime-edit-plan.html#current-server-sql) include separate work after movement settlement.
+
+### HTTP error alignment · ALIGN-037
+
+[ALIGN-037](connect-runtime-batch-reviews.html#ALIGN-037) passed its original named tests while the generated application HTTP error schema still omitted three status codes. The [Rust codec](../../crates/connect-protocol/src/canonical_http.rs) is the source for these responses. The [application reference](../../contracts/openapi-application-http.json) now uses the same problem schema as the [canonical reference](../../contracts/openapi-canonical-http.json).
+
+| Status | Category | Example reason |
+| --- | --- | --- |
+| [500](validation/contracts.html#C124-2970) | [internal](validation/contracts.html#C124-2988) | internal_error |
+| [502](validation/contracts.html#C124-2983) | [provider](validation/contracts.html#C124-2987) | upstream_failed |
+| [504](validation/contracts.html#C124-2985) | [timeout](validation/contracts.html#C124-2986) | deadline_exceeded |
+
+The master checker now compares the two schemas, checks the generation inputs against source files and reconstructs the endpoint inventory. Its negative controls remove a status, a category and each set of input digests. The source inventory found references for all 29 explicit HTTP methods at 28 declarations. The schema runner passed 586 checks across 69 dispatch cases and 237 schemas. Neither check qualifies external endpoints.
+
+### What the current checks cover
+
+The [master validation index](connect-top-down-validation.html) connects the [28 findings](connect-runtime-edit-plan.html#active-batch) to 1,053 distinct regression references. The 2,581 finding-to-test links include shared checks. The counts below are named references in that batch. Full component invocations exercise additional cases.
+
+| Area | Distinct references |
+| --- | ---: |
+| Store | 489 |
+| Service | 257 |
+| Server | 141 |
+| Rust client | 45 |
+| Durable | 31 |
+| Session runtime | 18 |
+| Installation conformance | 7 |
+| Orchestration | 2 |
+| Node and browser | 56 |
+| Python | 7 |
+
+- The [admission test](../../crates/connect-durable/tests/movement_ledger.rs) rejects a source-less mounted replacement both with and without a Session key. A valid request can reuse the original afterward.
+- The [lifecycle tests](../../crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs) compare an earlier committed Ready receipt folded after a cut with the journal order. Only the matching predecessor and membership epoch retire. This test controls callback order directly.
+- The [telephone restart](../../crates/connect-server/tests/behaviour/telephone.rs) restored the advanced topology revision and a completed result in 12 consecutive repeats. All six inspected files contained Admit, Dial, Issue, DialAnswer and Finish in order. The last two facts share one terminal append. The old operation, outcome and external-effect tables had zero rows.
+- The [recovery fixture](../../crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs) forced the final batch to fail, confirmed rollback and retried 129 close-outs. The retry took two data statements, two transaction controls and 15,778 SQLite VM steps. The [malformed-result](../../crates/connect-service/src/session_runtime/durable_result_tests.rs) and [unscoped-operation](../../crates/connect-service/src/session_runtime/durable_journal_payload_tests.rs) fixtures close the raw writer and install a history reader. They retain the Store identity directory and require a valid, complete cursor page.
+- The [public](../../crates/connect-server/tests/behaviour/replacement_stop.rs) and [private](../../crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs) revocation checks wait for publication only when a read reports transient authority unavailability. They retain the original deadline, cursor and generation assertions.
+
+For repeatable local checks, run `python3 scripts/check-runtime-edit-plan.py --batch CHANGE-52 CHANGE-56` to generate the grouped selections for those two changes. The [change manifest](connect-runtime-change-review.json) retains the reviewed sources, test identities and result digests. The [review register](connect-runtime-batch-reviews.html) records independent judgments for each finding.
+
+Four of five optional measurements now have results. The Mac ran the 100,000 background Session comparison and the release-mode [writer and page probes](../../crates/connect-durable/tests/pages.rs). At 1, 2, 16 and 256 recipients the journal used two data statements per fact, respectively 69, 92, 330 and 4,410 VM steps, and 3.216, 3.274, 4.005 and 7.660 pages written per fact. Fan-out still affects the second INSERT. In the [10,000-pair measurement](../../crates/connect-durable/tests/wall_time.rs), sequential submission took 6,458 ms and grouped submission took 323 ms. The grouped acknowledgement p99 reached 85,686 µs during concurrent compilation. Treat those timings as a loaded-host sample. The ten-million-row cold operation lookup remains outstanding. See the [checked log fingerprints](connect-runtime-supplemental.json).
+
+The strict master reports 27 transaction groups and 12 wire claims with open evidence. All 126 orchestration selectors resolve. The 12 historical causal pairs still lack independent acceptance. The [migration tracker](session-runtime-migration-status.html#workstreams) retains the separate rollout requirements.
 
 ## Previous implementation evidence through 05d46ee87
 
@@ -22,7 +95,7 @@ The [active batch](connect-runtime-edit-plan.html#active-batch) lists all 28 cha
 
 The complete Store unit-test target compiles with the migrated fixtures. The Mac selection passed 281 Store unit checks with 2,208 others filtered out and all 11 selected integration checks. For [one controlled WebRTC connection](connect-runtime-edit-plan.html#native-phase-cost) in one Session, five successful phases executed 128 reads, 10 transaction controls and 10 journal inserts. The same calls recorded 25,664 SQLite progress callbacks at a one-instruction interval, zero trigger calls and 89.163 ms in total. The sum excludes a rollback, replay and revocation probe. Rust client passed 452 checks, protocol 92 and the Rust SDK contract two. Node and browser fixtures passed 417 checks and Python passed 94. The durable suite passed 237 with four ignored and Session runtime passed 372 with one ignored. The generated HTTP reference matches 69 dispatch routes and 237 schemas across 586 checks. These local selections carry no provider or matrix qualification.
 
-The transaction checker compiles the parent bindings from the Store bootstrap at schema 162. All 18 retired Session tables are absent. The checked journal tables have no triggers. Both addressed readers and four provisioning queries compile. The two INSERT templates bound data writes per append. Use the [command traces](connect-runtime-edit-plan.html#combined-review) to assess reads, additional checkpoints, SQLite VM work and time for a whole operation.
+The transaction checker compiles the parent bindings from the Store bootstrap at schema 163. All 18 retired Session tables are absent. The checked journal tables have no triggers. Both addressed readers and four provisioning queries compile. The two INSERT templates bound data writes per append. Use the [command traces](connect-runtime-edit-plan.html#combined-review) to assess reads, additional checkpoints, SQLite VM work and time for a whole operation.
 
 Earlier combined runs found a missing catalog seed, stale SIP and signing-key fixtures, an assistant device lookup that bypassed the installed directory, and a race between invitation acceptance and cancellation. A competing decision now waits for publication or rollback under the original deadline and cannot pass a failed publication. A snapshot page uses Session-scoped indexes and the original connection generation and membership epoch. Tenant checks in read transactions reject a mismatched or withdrawn credential.
 
@@ -149,7 +222,7 @@ The server and service builds used the same production code on D2. The service a
 
 Two reviewers checked the corrections against the master index. Both confirmed that [ALIGN-002](connect-runtime-edit-plan.html#ALIGN-002) now has an [aggregate operation](../../crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs#L123), [recovered child outcomes](../../crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs#L203) and [authorized status and cancellation](../../crates/connect-service/src/canonical_sessions.rs#L214). [CHANGE-16](connect-runtime-edit-plan.html#CHANGE-16) links the SDKs and regression tests. The combined server selection passed all three codec cases. Verification still requires a signed SDK case that combines withdrawal, mixed physical outcomes, cancellation and restart under one reference.
 
-[JRN-005](validation/storage.html#JRN-005) covers a policy change without live reconciliation. [JRN-006](validation/storage.html#JRN-006) includes the addressed policy decision and private aggregate admission in one batch, then one private Final. The branches are alternatives. Charge each changed device admission, attempt and outcome to the [control path](validation/storage.html#JRN-014). An unissued target has no attempt. A lost response records a private observation in place of Final and leaves the result unknown. This follows the [live codec contract](../../contracts/native-codec-profile.md#L65) and [append rule](../../contracts/connect-operations.md#L186). A status reply adds no delivery.
+[JRN-005](validation/storage.html#JRN-005) covers a policy change without live reconciliation. [JRN-006](validation/storage.html#JRN-006) includes the addressed policy decision and private aggregate admission in one batch, then one private Final. The branches are alternatives. Charge each changed device admission, attempt and outcome to the [control path](validation/storage.html#JRN-014). An unissued target has no attempt. A lost response records a private observation in place of Final and leaves the result unknown. This follows the [live codec contract](../../contracts/native-codec-profile.md#L65) and [append rule](../../contracts/connect-operations.md#L305). A status reply adds no delivery.
 
 Both reviewers also supported [ALIGN-016](connect-runtime-edit-plan.html#ALIGN-016) for SDK operation and event waits, [ALIGN-017](connect-runtime-edit-plan.html#ALIGN-017) for the idle scheduler and [ALIGN-046](connect-runtime-edit-plan.html#ALIGN-046) for explicit purge. These corrections do not retire the older idle close writer, remove all snapshot waits or enable background maintenance. [ALIGN-004](connect-runtime-edit-plan.html#ALIGN-004) remains open because missing release evidence can leave a conversation closing after restart. Assistant cleanup still needs a joined outcome. [ALIGN-050](connect-runtime-edit-plan.html#ALIGN-050) remains open because a shared permit miss still reads SQL capacity counters.
 
@@ -160,7 +233,7 @@ The Session reservation and settlement queues now wait for a command, a committe
 
 | Current path | Required event and failure case |
 | --- | --- |
-| [Initial telephone monitor](../../crates/connect-service/src/initial_telephone.rs#L879) wakes every 25 ms. | Subscribe to retirement of this exact dialog and to controller and input availability before inspecting state. Cover remote BYE, a lost mapping and a closed DTMF source with no further Store events. An event for a replacement call cannot retire the initial leg. |
+| [Initial telephone monitor](../../crates/connect-service/src/initial_telephone.rs#L928) wakes every 25 ms. | Subscribe to retirement of this exact dialog and to controller and input availability before inspecting state. Cover remote BYE, a lost mapping and a closed DTMF source with no further Store events. An event for a replacement call cannot retire the initial leg. |
 | [SIP INFO dispatch](../../patches/rvoip/gate6-dtmf-info-route.patch#L113) and [DTMF routing](../../patches/rvoip/gate6-dtmf-routing.patch#L483) probe at 1 and 5 ms. | Signal route readiness or retirement, keep the original deadline, check the exact generation on wake and permit at most one send. Preserve the upstream patch and source-lock digests together. |
 | [Rust snapshot](../../crates/connect-client/src/sdk/snapshot.rs#L77) retries a signed temporary metadata refusal after 125 ms. | Expose an authenticated readiness event or return the refusal. Keep the same page and budget. A denial, cancellation or uncertain IO must never cause a retry. |
 
@@ -172,7 +245,7 @@ The last full Store library build stopped at compilation. The isolated Store res
 
 | Original fixture area | Where to exercise the contract now |
 | --- | --- |
-| Codec queue and settlement | Keep current target eligibility and credential tests in Store. Exercise scheduled attempts, refusal, unknown and restart in the [aggregate](../../crates/connect-service/src/canonical_session_codecs/aggregate.rs) and [membership journal](../../crates/connect-service/src/session_runtime/membership_journal/tests.rs#L903). |
+| Codec queue and settlement | Keep current target eligibility and credential tests in Store. Exercise scheduled attempts, refusal, unknown and restart in the [aggregate](../../crates/connect-service/src/canonical_session_codecs/aggregate.rs) and [membership journal](../../crates/connect-service/src/session_runtime/membership_journal/tests.rs#L949). |
 | Invitation creation, recipients and peer replies | Verify the current credential at Store admission. Exercise original identity, recipient slots, resolution, withdrawal and relay with the [Session writer](../../crates/connect-service/src/session_runtime/membership_journal.rs) and [invitation entry points](../../crates/connect-service/src/canonical_invitations.rs). |
 | Startup and end | Bind fixtures to the runtime journal. Recover joined outcomes from committed evidence, exercise metadata loss and assert that a cold installation has no live sockets. The [operation namespace tests](../../crates/connect-store/src/transitions/tests/operation_namespace.rs) demonstrate registration. |
 
@@ -207,8 +280,8 @@ History and read reporting extend the existing Message actions. Reinvitation is 
 
 | Findings | Change or preserve |
 | --- | --- |
-| ALIGN-011, ALIGN-012, ALIGN-051 | Enforce the [two-table boundary](connect-durable-schema.md) and [operation replay requirements](../../contracts/connect-operations.md#L172). The [device](../../contracts/device-replacement.md#L185) and [ICE](../../contracts/webrtc-ice-restart.md#L109) profiles now require immutable evidence and protected references. Prove recovery of the exact request, baseline and answer under current authority. |
-| ALIGN-003, ALIGN-016, ALIGN-046 | Use the [installation cursor](../../contracts/connect-events.md#L7), retention floors, resync and original digest tombstones. Bind [loss-safe waits](../../contracts/connect-operations.md#L163), reconnect recovery and actual deadlines. Prove progress after a dropped hint. |
+| ALIGN-011, ALIGN-012, ALIGN-051 | Enforce the [two-table boundary](connect-durable-schema.md) and [operation replay requirements](../../contracts/connect-operations.md#L291). The [device](../../contracts/device-replacement.md#L185) and [ICE](../../contracts/webrtc-ice-restart.md#L109) profiles now require immutable evidence and protected references. Prove recovery of the exact request, baseline and answer under current authority. |
+| ALIGN-003, ALIGN-016, ALIGN-046 | Use the [installation cursor](../../contracts/connect-events.md#L7), retention floors, resync and original digest tombstones. Bind [loss-safe waits](../../contracts/connect-operations.md#L226), reconnect recovery and actual deadlines. Prove progress after a dropped hint. |
 | ALIGN-002, ALIGN-008, ALIGN-010, ALIGN-015 | Specify the aggregate codec operation and child evidence, immediate revocation during a joined end, protected signal correlation, and transient repair versus an explicit ICE restart. A lost result cannot authorize resubmission. |
 | ALIGN-014, ALIGN-042, ALIGN-044, ALIGN-049 | Preserve [HTTP request and reply scopes](../../contracts/openapi-canonical-http.json) and all five departure causes. Verify initial invitations, reinvitations, peer replies and authorized settled-decision refusal without disclosing existence to denied callers. |
 | ALIGN-039, ALIGN-040, ALIGN-045 | Prove the [revision 7 declaration](../../contracts/sdk-gate-6-api.json) in each binding. Verify required continuation fields, independent command-kind validation, language naming, optional capabilities, scoped decisions and raw access. Preserve the target ID and state at decision. |
@@ -227,7 +300,7 @@ For example, a signed offer ready for dispatch can persist its issue and address
 
 | Findings | Expected selection and counter-test |
 | --- | --- |
-| ALIGN-018, ALIGN-030 | The [empty initial invitation](../../contracts/openapi-canonical-http.json#L638) selects [ORCH-INVITE/solo](../../orchestration/connect.yaml#L9327) in the Rust owner. The issuer is present with accepted intent. No target receives an invitation. Require public readiness before activation. The legacy open-solo selector is excluded. Verify normal server dispatch and race cancellation with acceptance. |
+| ALIGN-018, ALIGN-030 | The [empty initial invitation](../../contracts/openapi-canonical-http.json#L638) selects [ORCH-INVITE/solo](../../orchestration/connect.yaml#L9656) in the Rust owner. The issuer is present with accepted intent. No target receives an invitation. Require public readiness before activation. The legacy open-solo selector is excluded. Verify normal server dispatch and race cancellation with acceptance. |
 | ALIGN-007, ALIGN-019 | Require the correlated applied witness before successful control or movement settlement. Trace all consultation, return, role transfer and preparation variants. Inject refusal, a stale generation, withdrawal and unknown outcomes. Check the retained leg and absence of a second cut. |
 
 Keep [YAML v3](../../orchestration/connect.yaml) as the sole executable transition authority. The review manifest records expected outcomes, representative rule IDs and counterexamples. It cannot select transitions. Test the rule actually selected at each real entry point. A composite action, a read or physical packet flow can have no separate mutation row.
@@ -467,7 +540,7 @@ passed. No result here qualifies the Gate 6 matrix.
 
 ### Live server costs
 
-One HTTP move changed devices in a single established Session with a signed native target and a retained speaker. Private decoding preceded public audio. The last old packet and first public replacement packet were 28.95 ms apart. That result covers this device pair. A transport switch, a failed preparation and revocation require separate evidence. [Handoff requirement](../../contracts/device-replacement.md#L419) · [device test](../../crates/connect-server/tests/runtime_replace_cost.rs) · [offer test](../../crates/connect-server/tests/runtime_offer_cost.rs)
+One HTTP move changed devices in a single established Session with a signed native target and a retained speaker. Private decoding preceded public audio. The last old packet and first public replacement packet were 28.95 ms apart. That result covers this device pair. A transport switch, a failed preparation and revocation require separate evidence. [Handoff requirement](../../contracts/device-replacement.md#L425) · [device test](../../crates/connect-server/tests/runtime_replace_cost.rs) · [offer test](../../crates/connect-server/tests/runtime_offer_cost.rs)
 
 | Single-Session measurement | SQL executed | Legacy append scopes × writes | Other durable DML | Elapsed |
 | --- | ---: | ---: | ---: | ---: |
@@ -519,7 +592,7 @@ Reviewers checked the master links in both directions. The entries below record 
 | --- | --- | --- |
 | [11 · event order](connect-runtime-edit-plan.html#CHANGE-11) | Reviewers checked reversed clocks, gaps, rollback, restart and a one-item page. The added ceiling test distinguishes a stale lease from a different credential. | Signed reconnect after pruning. |
 | [12 · commit guard](connect-runtime-edit-plan.html#CHANGE-12) | Reviewers traced the blocked shard and last-job withdrawal to the guard held through publication. | Signed call with a lost commit acknowledgement. |
-| [13 · scoped identity](connect-runtime-edit-plan.html#CHANGE-13) | Review exposed the 257-key range and opposite Store admission order. Reopen rejects duplicate names and unissued owners. | Review found two retirement races. The RAM check now covers observations held across a purge, and a lost commit acknowledgement blocks disclosure until verified recovery. Verify the new RAM check and [HTTP 410 response](../../contracts/connect-uctp.md#L179) on both sides of restart. The maintenance budget remains open. |
+| [13 · scoped identity](connect-runtime-edit-plan.html#CHANGE-13) | Review exposed the 257-key range and opposite Store admission order. Reopen rejects duplicate names and unissued owners. | Review found two retirement races. The RAM check now covers observations held across a purge, and a lost commit acknowledgement blocks disclosure until verified recovery. Verify the new RAM check and [HTTP 410 response](../../contracts/connect-uctp.md#L203) on both sides of restart. The maintenance budget remains open. |
 | [14 · cancellation](connect-runtime-edit-plan.html#CHANGE-14) | Reviewers challenged current target access, concurrent registration, and generation reuse before signaling. | Recovery under changed permission and a lost acknowledgement for each route. |
 | [15 · signal](connect-runtime-edit-plan.html#CHANGE-15) | Review found three missing typed signal guards. The signed submit and SIP receive paths now check the frozen chart selectors. A second review identified timed retries. | Verify no idle probes, private evidence only, absent audience and physical restart. |
 | [16 · codec policy](connect-runtime-edit-plan.html#CHANGE-16) | The reviewers identified lost child correlation, silent target lookup errors, success without issue and malformed Rust references. All three languages now reject null and positional policy references. Paired transport tests require both signed wake observations. | Recheck mixed terminal states, child evidence, authority loss and restart. |
@@ -568,7 +641,7 @@ Reviewers checked the master links in both directions. The entries below record 
 
 Reproduce the full-target blocker with `cargo test --locked --offline -p connect-store --lib -- --test-threads=1 authority_writer_boundary::store_changes::tests:: peer_authority::tests::operation_delivery::`. The compiler builds unrelated library tests before applying the filters.
 
-**December 14 · Runtime edit plan.** The [ordered edits](connect-runtime-edit-plan.html#order) cover 27 transactions, 65 checkpoint paths and twelve concrete replacements for periodic waits. Check the [event contract](../../contracts/connect-operations.md#L163) before changing a timer. The 81 proposed tests are additions to the design review. They do not bind a CO-R case.
+**December 14 · Runtime edit plan.** The [ordered edits](connect-runtime-edit-plan.html#order) cover 27 transactions, 65 checkpoint paths and twelve concrete replacements for periodic waits. Check the [event contract](../../contracts/connect-operations.md#L226) before changing a timer. The 81 proposed tests are additions to the design review. They do not bind a CO-R case.
 
 **Focused results on the Mac with D2 build storage.** Fresh schema 156 startup passed. Both [decision journal tests](../../crates/connect-store/tests/decision_journal.rs) passed for active and terminal cancellation. A target link is written at insertion and the installed immutability trigger rejects relinking in an isolated copy. A direct unauthorized update is also denied on the original database. Operation and effect tables still receive writes. The two-write limit per append still needs verification across the full request. Five Rust client conversation tests, 751 Node and browser checks and 82 Python checks passed in their respective runs. This earlier run preceded the signed and HTTP offer check above.
 
@@ -592,9 +665,9 @@ cargo test --locked --offline -p connect-server --features test-support --test b
 
 | What ran | Result and evidence |
 | --- | --- |
-| Replacement receipt and admission | 12 passed. The [receipt check](../../crates/connect-service/src/session_runtime/replace_submit_tests.rs#L186) verifies target ID, observed state, disposition, scope and refusal when cancellation was never registered. Independent durable replay after the target changes remains open. |
-| Offer and control | 11 failed during [snapshot setup](../../crates/connect-service/src/session_runtime/durable_open.rs#L332). The [fixture](../../crates/connect-service/src/session_runtime/offer_journal/tests.rs#L41) asks for a snapshot before loading [current membership](../../crates/connect-store/src/audience.rs#L50). Start the real host with its shared writer and repeat the original signed and HTTP assertions. |
-| Offline identity provisioning | 1 failed at [key provisioning](../../crates/connect-service/src/session_runtime/replace_submit_tests.rs#L523). A separate [direct open check](../../crates/connect-service/src/session_runtime/durable_keys.rs#L71) reproduced the storage failure before key assignment. Neither changing the fixture disk nor serial execution eliminated the failures. |
+| Replacement receipt and admission | 12 passed. The [receipt check](../../crates/connect-service/src/session_runtime/replace_submit_tests.rs#L187) verifies target ID, observed state, disposition, scope and refusal when cancellation was never registered. Independent durable replay after the target changes remains open. |
+| Offer and control | 11 failed during [snapshot setup](../../crates/connect-service/src/session_runtime/durable_open.rs#L349). The [fixture](../../crates/connect-service/src/session_runtime/offer_journal/tests.rs#L41) asks for a snapshot before loading [current membership](../../crates/connect-store/src/audience.rs#L50). Start the real host with its shared writer and repeat the original signed and HTTP assertions. |
+| Offline identity provisioning | 1 failed at [key provisioning](../../crates/connect-service/src/session_runtime/replace_submit_tests.rs#L525). A separate [direct open check](../../crates/connect-service/src/session_runtime/durable_keys.rs#L71) reproduced the storage failure before key assignment. Neither changing the fixture disk nor serial execution eliminated the failures. |
 
 **Original fresh database control.** The writer opened an empty file. Opening a fresh Store at schema 155 failed with and without the transition callback. Bundled SQLite 3.46.0 reparses `visible_journal` during the [migration 012 rename](../../crates/connect-durable/migrations/012_media_reservation.sql#L4). [Durable open](../../crates/connect-durable/src/worker_open.rs#L127) runs migrations before callback registration. An isolated DDL replay failed first on `connect_session_source_v1` and then on `connect_session_original_v1`. Registering both names with their [actual arities](../../crates/connect-store/src/runtime_membership/journal_audience.rs#L14) let the DDL parse without invoking either function. That control only checked parsing. The real writer must preserve current audience checks.
 

@@ -65,7 +65,12 @@ fn error(e: connect_protocol::Error) -> StreamControlError {
 }
 impl media::Policy {
     pub(crate) fn installed_routes(&self) -> ControlResult<&PacketRoutes> {
-        Ok(&self.established.get().ok_or(StreamControlError::NotReady)?.snapshots.installed)
+        Ok(&self
+            .established
+            .get()
+            .ok_or(StreamControlError::NotReady)?
+            .snapshots
+            .installed)
     }
 
     pub(crate) fn uses_installed_rtp(&self) -> bool {

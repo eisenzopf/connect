@@ -11,7 +11,9 @@ fn insert_opaque(f: &Fixture, intent: &AcceptRecord, outcome: durable::Outcome<'
                 session_id: request.session,
                 connection_id: request.connection,
                 expected_revision: request.expected_revision,
-                authority: request.authority.map(durable::OperationAuthority::Replacement),
+                authority: request
+                    .authority
+                    .map(durable::OperationAuthority::Replacement),
             };
             let intent = durable::AcceptIntent {
                 owner: owner_key(&request.key),
@@ -34,7 +36,12 @@ fn insert_opaque(f: &Fixture, intent: &AcceptRecord, outcome: durable::Outcome<'
 #[test]
 fn malformed_results_never_project_a_success_or_a_different_failure() {
     use durable::Outcome::{Cancelled, Failed, Succeeded};
-    let f = fixture();
+    // The mounted movement writer refuses an unaddressed terminal.
+    // Exercise the lower-level opaque writer in isolation so malformed
+    // bytes actually reach both the binding reader and duplicate admission.
+    let mut config = crate::session_runtime::durable_open::test_config(1);
+    config.transition_journal = None;
+    let f = fixture_with_config(config);
     for (index, malformed) in [
         Succeeded(None),
         Succeeded(Some(&[0xff])),
@@ -72,14 +79,29 @@ fn malformed_results_never_project_a_success_or_a_different_failure() {
             "replay {index}"
         );
     }
-    assert!(f.entries().is_empty());
+    // A raw writer cannot serve signed history. Close it before mounting
+    // the reader so that two writers never own the same installation.
+    drop(f.sink);
+    Arc::try_unwrap(f.durable).ok().unwrap().close();
+    let reader = Arc::new(
+        durable::Durable::open(
+            f.world.store.path(),
+            crate::session_runtime::durable_open::test_config(2),
+        )
+        .unwrap(),
+    );
+    f.world.install_history(&reader, &f._runtime);
+    assert!(f.world.operation_events(&f.start).is_empty());
 }
 
 #[test]
 fn a_malformed_live_finish_leaves_the_original_open_for_a_valid_retry() {
     let f = fixture();
     let intent = record("op-payload", DIGEST);
-    let accepted = accept(&f.sink, &intent.key.operation);
+    let accepted = prepared_native(&f, &intent.key.operation);
+    f.sink
+        .begin_external(&accepted, &takeover(&intent.key.operation))
+        .unwrap();
     let notes = [note(&owner())];
     for result_json in ["{", "null"] {
         let malformed = Finish::Completed {
@@ -90,7 +112,7 @@ fn a_malformed_live_finish_leaves_the_original_open_for_a_valid_retry() {
             Err(DurableError::Refused)
         );
         let pending = f.sink.stored(&intent.key).unwrap().unwrap();
-        assert_eq!(pending.state, DurableState::Accepted);
+        assert_eq!(pending.state, DurableState::Committing);
         assert_eq!(pending.accepted, accepted);
         assert!(f.entries().is_empty());
     }
@@ -112,19 +134,22 @@ fn a_record_for_another_command_owner_or_operation_cannot_be_projected_as_a_repl
     let f = fixture();
     let accepted = accept(&f.sink, "op-origin");
     let record = stored(&f, "op-origin");
-    let project =
-        |row: &durable::OperationRecord| record_of(row, &accepted.key, &accepted.record_id);
+    let project = |row: &durable::OperationRecord| {
+        record_of(row, &accepted.key, &accepted.record_id, f.durable.ids())
+    };
     let mut wrong = record.clone();
     wrong.command = durable::Command::ConnectionOffer;
     assert!(project(&wrong).is_err());
     let mut wrong = record.clone();
     let source = std::sync::Arc::make_mut(wrong.source.as_mut().unwrap());
     let actual = source.replacement().unwrap();
-    source.authority = Some(durable::OperationAuthority::Offer(durable::OfferAuthority {
-        actor_participant_id: actual.actor_participant_id.clone(),
-        actor_epoch: actual.actor_epoch,
-        initiator_identity: actual.initiator_identity.clone(),
-    }));
+    source.authority = Some(durable::OperationAuthority::Offer(
+        durable::OfferAuthority {
+            actor_participant_id: actual.actor_participant_id.clone(),
+            actor_epoch: actual.actor_epoch,
+            initiator_identity: actual.initiator_identity.clone(),
+        },
+    ));
     assert!(project(&wrong).is_err());
     let mut missing = record.clone();
     std::sync::Arc::make_mut(missing.source.as_mut().unwrap()).authority = None;
@@ -151,7 +176,11 @@ fn an_uncertain_acknowledgement_replays_the_actual_terminal_transition() {
     .enumerate()
     {
         let operation = format!("uncertain-{index}");
-        let accepted = accept(&f.sink, &operation);
+        let accepted = if sent {
+            prepared_native(&f, &operation)
+        } else {
+            accept(&f.sink, &operation)
+        };
         if sent {
             f.sink
                 .begin_external(&accepted, &takeover(&operation))

@@ -38,6 +38,7 @@ use tokio::sync::{mpsc, Mutex, Notify};
 
 struct LocalCustody {
     current: AtomicBool,
+    ended: tokio_util::sync::CancellationToken,
     until: Instant,
 }
 impl Authority for LocalCustody {
@@ -46,6 +47,9 @@ impl Authority for LocalCustody {
     }
     fn deadline(&self) -> Instant {
         self.until
+    }
+    fn ended(&self) -> tokio_util::sync::CancellationToken {
+        self.ended.clone()
     }
 }
 #[derive(Clone, Copy)]
@@ -111,6 +115,7 @@ impl PcmuDevice for Device {
     }
     fn cancel(&self) {
         self.custody.current.store(false, Ordering::SeqCst);
+        self.custody.ended.cancel();
         self.adapter.cancel();
         self.cancelled.notify_one();
     }
@@ -460,6 +465,7 @@ async fn device(
     // Local synthetic-device custody does not grant any Conversation rights.
     let custody = Arc::new(LocalCustody {
         current: AtomicBool::new(true),
+        ended: Default::default(),
         until: Instant::now() + Duration::from_secs(10),
     });
     let permit = DispatchPermit::from_host(custody.clone());
@@ -707,6 +713,65 @@ async fn hear_fixture(root: &mut PublicNativeAudio) {
     })
     .await
     .unwrap();
+}
+
+/// Two people talk at once through the SDK's own voice sender. Its timer is as
+/// uneven as any application's, and the call loses next to nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ten_seconds_of_sdk_voice_arrive_in_both_directions() {
+    const FRAMES: usize = 500;
+    let (f, server, root, host) = scene().await;
+    let mut root = audio(root, &f.cid, "talking-root").await;
+    let mut host = audio(host, &f.cid, "talking-host").await;
+    select(&mut root, &f.ai_pid, "root-hears-host").await;
+    select(&mut host, &f.root_pid, "host-hears-root").await;
+    settle(&mut root, &mut host).await;
+    // Two levels, both far from silence.
+    let (from_root, from_host) = (0x1f, 0x3f);
+    let heard = tokio::join!(
+        talk(&mut root, from_root, from_host, FRAMES),
+        talk(&mut host, from_host, from_root, FRAMES)
+    );
+    eprintln!("SDK_VOICE of {FRAMES} frames each way, arrived: {heard:?}");
+    for arrived in [heard.0, heard.1] {
+        assert!(arrived >= FRAMES - 10, "lost {}", FRAMES - arrived);
+    }
+    for audio in [root, host] {
+        audio.close();
+        audio.shutdown().await.unwrap();
+    }
+    server.shutdown().await.unwrap();
+}
+/// Send `frames` frames and count the other side's frames that arrive.
+async fn talk(audio: &mut PublicNativeAudio, own: u8, other: u8, frames: usize) -> usize {
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    let (mut sent, mut arrived) = (0, 0);
+    let mut end = None;
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                // Silence afterwards lets the last frames through.
+                let byte = if sent < frames { own } else { 0xff };
+                audio.send_pcmu(&[byte; 160]).unwrap();
+                sent += 1;
+                if sent == frames + 50 {
+                    end = Some(arrived);
+                }
+            }
+            heard = audio.receive_pcmu() => {
+                let heard = heard.unwrap();
+                let level = decode(heard[80]);
+                arrived += usize::from((level - decode(other)).abs() < decode(other).abs() / 8);
+            }
+        }
+        if let Some(arrived) = end {
+            return arrived;
+        }
+    }
+}
+/// Both sides send silence until their routes run.
+async fn settle(root: &mut PublicNativeAudio, host: &mut PublicNativeAudio) {
+    tokio::join!(talk(root, 0xff, 0x1f, 25), talk(host, 0xff, 0x1f, 25));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

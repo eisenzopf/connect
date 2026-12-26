@@ -42,7 +42,7 @@ for (const path of ['webtransport','wss-webrtc']) {
     }));
     test(`browser ${path} keepalive preserves a current authorization refusal without retry`,()=>scenario(path,async({client,f,resolutions})=>{
         f.setCredential('revoked');
-        await assert.rejects(()=>client.keepAlive({timeoutMs:300}),{kind:'authentication',certainty:'refused'});
+        await assert.rejects(()=>client.keepAlive({timeoutMs:300}),{kind:'authentication',certainty:'read-only'});
         assert.equal(f.sent.filter(frame=>frame.type==='auth.keepalive').length,1);
         assert.equal(resolutions(),1);assert.equal(f.sent.filter(frame=>frame.type==='auth.response').length,1);
     }));

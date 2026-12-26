@@ -259,8 +259,8 @@ fn setup_and_physical_dispatch_recover_after_the_runtime_owner_is_gone() {
     let _dir = m.f._dir;
     drop(m.f.store);
     drop(m._host);
-    let reopened = Store::open(&path, Limits::default()).unwrap();
-    let _writer = reopened.telephone_fixture().unwrap();
+    let reopened = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let _writer = reopened.test_writer().unwrap();
     assert!(reopened.vapi_session_requires_task_setup(&s.id).unwrap());
     let c = reopened.connection().unwrap();
     let index = crate::tasks::grants::journal::index(&c).unwrap();

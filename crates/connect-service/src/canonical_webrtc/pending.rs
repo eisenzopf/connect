@@ -11,7 +11,7 @@ pub(crate) fn current(origin: &NativeMediaOrigin, deadline: Instant) -> bool {
 pub(crate) async fn withdrawn(origin: &NativeMediaOrigin) {
     loop {
         let Some((_, changed)) = origin.session_offer_lifetime() else {
-            // Private preparations retain their own writer and timer.
+            // Only a journaled native preparation has no Session signal.
             return std::future::pending().await;
         };
         if origin.session_offer_live() == Some(false) {

@@ -1,5 +1,7 @@
 //! Current-authority administrative provisioning, serialized with durable receipts.
 mod claims;
+#[cfg(test)]
+pub(crate) mod endpoint_fixture;
 pub(crate) mod journal;
 pub(crate) mod resources;
 use crate::{identity::actor_from_connection, now, Actor, Store};
@@ -262,6 +264,7 @@ impl Store {
             let value = serde_json::from_str(&result).map_err(|_| Error::storage())?;
             return authorize_outcome(&tx, &actor, &tenant, value);
         }
+        crate::authority_facts::require_session_writer(&tx)?;
         if !crate::tasks::budget::receipts(&tx, self.limits.operation_receipts, 1)? {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -304,19 +307,27 @@ impl Store {
             _ => return Err(Error::storage()),
         };
         if installed.is_some() {
+            use crate::identity::direct::Directory;
+            let verifying = match (&command, &outcome) {
+                (
+                    ProvisioningCommand::VerifyEndpoint { endpoint_id, .. },
+                    ProvisioningOutcome::Endpoint { identity_id, .. },
+                ) => Directory::verifying_endpoint(&tx, identity_id, endpoint_id)?,
+                (ProvisioningCommand::VerifyEndpoint { .. }, _) => return Err(Error::storage()),
+                _ => Default::default(),
+            };
             journal::commit(
                 self, tx, &actor, &tenant, &command, &digest, &outcome, resource, person,
             )?;
             match &command {
-                ProvisioningCommand::VerifyEndpoint { .. } => {
-                    let ProvisioningOutcome::Endpoint { identity_id, .. } = &outcome else {
-                        return Err(Error::storage());
-                    };
-                    crate::identity::direct::Directory::refresh_subject(&connection, identity_id)?
+                ProvisioningCommand::VerifyEndpoint { endpoint_id, .. } => {
+                    Directory::verified_endpoint(&connection, endpoint_id, verifying)?
                 }
-                ProvisioningCommand::SigningKey { identity_id, .. } => {
-                    crate::identity::direct::Directory::refresh_subject(&connection, identity_id)?
-                }
+                ProvisioningCommand::SigningKey {
+                    identity_id,
+                    credential_id,
+                    ..
+                } => Directory::bound_signing_key(&connection, identity_id, credential_id)?,
                 ProvisioningCommand::RevokeCredential { credential_id, .. } => {
                     crate::identity::direct::Directory::retire(&connection, credential_id)?
                 }
@@ -453,25 +464,11 @@ fn apply(
                 ));
             }
             let id = format!("part_{}", uuid::Uuid::new_v4());
-            if crate::membership::journal::index(c).is_some() {
-                let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM participants WHERE conversation_id=?1 AND identity_id=?2)",
-                    params![conversation_id,identity_id],|r|r.get(0)).map_err(storage)?;
-                if exists {
-                    return Err(conflict());
-                }
-                return Ok(ProvisioningOutcome::Participant {
-                    participant_id: id,
-                    conversation_id: conversation_id.clone(),
-                    identity_id: identity_id.clone(),
-                    membership_epoch: 1,
-                });
+            let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM participants WHERE conversation_id=?1 AND identity_id=?2)",
+                params![conversation_id,identity_id],|r|r.get(0)).map_err(storage)?;
+            if exists {
+                return Err(conflict());
             }
-            c.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,tenant_id,kind,role) SELECT ?1,id,?2,tenant_id,kind,?3 FROM identities WHERE id=?4",params![conversation_id,id,role,identity_id]).map_err(storage)?;
-            c.execute(
-                "UPDATE conversations SET revision=revision+1 WHERE id=?1",
-                [conversation_id],
-            )
-            .map_err(storage)?;
             Ok(ProvisioningOutcome::Participant {
                 participant_id: id,
                 conversation_id: conversation_id.clone(),
@@ -542,55 +539,7 @@ fn apply(
                     revoked: true,
                 });
             }
-            let members = {
-                let mut st = c.prepare("SELECT conversation_id FROM participants WHERE identity_id=?1 AND active=1").map_err(storage)?;
-                let rows = st
-                    .query_map([identity_id], |r| r.get::<_, String>(0))
-                    .map_err(storage)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(storage)?;
-                rows
-            };
-            for cid in members {
-                let member = crate::audience::member(c, identity_id, &cid, true)?;
-                c.execute(
-                    "UPDATE participants SET active=0,removed_at=?2 WHERE participant_id=?1",
-                    params![member.participant_id, now()],
-                )
-                .map_err(storage)?;
-                crate::membership::mutations::stop_presence(c, &member)?;
-                // The membership invalidation wakes every dependent owner and
-                // fences the revoked epoch before a later device can attach.
-                c.execute(
-                    "UPDATE conversations SET revision=revision+1 WHERE id=?1",
-                    [&cid],
-                )
-                .map_err(storage)?;
-            }
-            if c.execute(
-                "UPDATE identities SET revoked=1,revision=revision+1 WHERE id=?1 AND revision=?2",
-                params![identity_id, expected_revision],
-            )
-            .map_err(storage)?
-                != 1
-            {
-                return Err(conflict());
-            }
-            c.execute(
-                "UPDATE credentials SET revoked=1 WHERE identity_id=?1",
-                [identity_id],
-            )
-            .map_err(storage)?;
-            c.execute(
-                "UPDATE devices SET revoked=1,revision=revision+1 WHERE identity_id=?1 AND revoked=0",
-                [identity_id],
-            )
-            .map_err(storage)?;
-            c.execute("UPDATE endpoints SET verification_state='revoked',secret_ref=NULL,revision=revision+1 WHERE identity_id=?1 AND verification_state!='revoked'",[identity_id]).map_err(storage)?;
-            if crate::membership::journal::index(c).is_none() {
-                c.execute("UPDATE membership_invitations SET state='cancelled' WHERE state='pending' AND (identity_id=?1 OR inviter_id=?1)",[identity_id]).map_err(storage)?;
-            }
-            identity(c, identity_id)
+            Err(Error::storage())
         }
     }
 }
@@ -622,4 +571,75 @@ pub(crate) fn ledger_result(
     actor.require("admin")?;
     let value = serde_json::from_value(value).map_err(|_| Error::storage())?;
     serde_json::to_value(authorize_outcome(c, actor, tenant, value)?).map_err(|_| Error::storage())
+}
+
+/// Import parents produced by an earlier installation. This test setup
+/// cannot run after mounting, or create live work for an unbound command.
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    #[doc(hidden)]
+    pub fn import_provisioning_for_test(
+        &self,
+        credential_id: &str,
+        mut command: ProvisioningCommand,
+    ) -> Result<ProvisioningOutcome> {
+        assert!(!self.has_session_journal());
+        command.normalize()?;
+        let held = self.provisioning_authority(credential_id, &command, None)?;
+        let mut connection = self.connection()?;
+        connection.bind_available_mutation_authority(self, &held)?;
+        crate::identity::directory::require_unmounted(&connection)?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let actor = actor_from_connection(&tx, credential_id)?;
+        actor.require("admin")?;
+        let tenant = identity_tenant(&tx, &actor.identity_id, true)?;
+        let mut intent = serde_json::to_value(&command).map_err(|_| Error::storage())?;
+        intent
+            .as_object_mut()
+            .ok_or_else(Error::storage)?
+            .remove("operation_id");
+        let intent = canonical_json(&intent)?;
+        let digest = hex::encode(Sha256::digest(intent.as_bytes()));
+        let outcome = match &command {
+            ProvisioningCommand::Endpoint { .. }
+            | ProvisioningCommand::SigningKey { .. }
+            | ProvisioningCommand::Identity { .. }
+            | ProvisioningCommand::RevokeCredential { .. }
+            | ProvisioningCommand::RevokeEndpoint { .. } => {
+                apply(&tx, &actor, &tenant, &command, self)?
+            }
+            ProvisioningCommand::RevokeIdentity {
+                identity_id,
+                expected_revision,
+                ..
+            } if identity_id == &actor.identity_id => {
+                let changed = tx.execute("UPDATE main.identities SET revoked=1,revision=revision+1 WHERE id=?1 AND revision=?2 AND revoked=0",
+                    params![identity_id, expected_revision]).map_err(storage)?;
+                assert_eq!(changed, 1);
+                identity(&tx, identity_id)?
+            }
+            _ => panic!("unexpected historical fixture"),
+        };
+        crate::operations::namespace::insert!(
+            tx,
+            "digest,command_type,intent_json,state,result_json,created_at,updated_at",
+            "?5,?6,?7,'completed',?8,?9,?9",
+            params![
+                format!("opr_{}", uuid::Uuid::new_v4()),
+                tenant,
+                actor.identity_id,
+                command.operation_id(),
+                digest,
+                command.command_type(),
+                intent,
+                serde_json::to_string(&outcome).map_err(|_| Error::storage())?,
+                now()
+            ],
+            storage,
+        )?;
+        tx.commit().map_err(|_| Error::storage())?;
+        Ok(outcome)
+    }
 }

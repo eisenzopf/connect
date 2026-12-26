@@ -79,20 +79,9 @@ impl NativeMediaOrigin {
         let active = self.session_active().ok_or_else(Error::forbidden)?;
         meta.actor.require("connection.offer")?;
         meta.actor.require(wire.command.required_scope())?;
-        // Adopted RTC owns only the signed End path. SDP, ICE and
-        // subscriptions keep their transport-specific authority.
-        let supported = match active.view.endpoint_transport {
-            EndpointTransport::Quic | EndpointTransport::Webtransport => true,
-            EndpointTransport::Webrtc => {
-                wire.command == Command::End
-                    && self.runtime_successor_current() == Some(true)
-                    && self.session_offer_live() == Some(true)
-            }
-            _ => false,
-        };
         if !active.current()
             || active.phase.load(Ordering::Acquire) != READY
-            || !supported
+            || !session_owned(&active.view.endpoint_transport)
             || !active.control_audience()?.matches_principal(meta)
             || !self.credential_matches()
             || self.rtp_credential_projection.is_some()
@@ -142,13 +131,28 @@ impl NativeMediaOrigin {
             },
             intent(request)?.command == Command::End,
         )?;
+        Ok((
+            self.control_scopes()?,
+            active.credentials.deadline(),
+            Some(generation),
+        ))
+    }
+
+    /// Resource names only. The live origin and caller are checked under
+    /// these readers before a selection can resume.
+    pub(in crate::peer_authority) fn control_scopes(&self) -> Result<Vec<AuthorityScope>> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
         let mut scopes = active.scopes.to_vec();
+        scopes.push(AuthorityScope::identity(
+            &active.actor.identity_id,
+            AuthorityMode::Read,
+        )?);
         scopes.push(AuthorityScope::connection(
             self.connection_id(),
             AuthorityMode::Read,
         )?);
         scopes.push(AuthorityScope::record(&active.record, AuthorityMode::Read)?);
-        Ok((scopes, active.credentials.deadline(), Some(generation)))
+        Ok(scopes)
     }
 }
 

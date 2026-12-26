@@ -61,15 +61,19 @@ pub(super) fn incoming(f: &Fixture, human: &IssuedCredential, id: &str) -> Strin
         Outcome::Accepted { message_id, .. } => message_id,
         _ => panic!("message"),
     };
-    f.store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT id FROM journal WHERE message_id=?1 AND recipient=?2",
-            rusqlite::params![message, f.owner],
-            |r| r.get(0),
-        )
-        .unwrap()
+    let members = f.store.membership_snapshot(&f.key.id, &f.cid).unwrap();
+    let owner = members
+        .participants
+        .iter()
+        .find(|p| p.identity_id == f.owner)
+        .unwrap();
+    crate::messages::journal::event_name(
+        &f.cid,
+        &message,
+        &owner.participant_id,
+        owner.membership_epoch,
+    )
+    .unwrap()
 }
 pub(super) fn assign(task: &TaskRecord, event: &str, id: &str) -> TaskRequest {
     TaskRequest::new(TaskCommand::AssignReply {
@@ -166,7 +170,9 @@ fn matching_replay_after_restart_and_consumption_never_advances_twice() {
         expected_revision: task.revision,
     });
     let consumed = f.run(&consume).unwrap();
-    let restored = Store::open(&f._dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let restored =
+        Store::open_owned_for_test(&f._dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     assert_eq!(
         restored.execute_task(&f.key.id, &consume).unwrap(),
         consumed
@@ -236,30 +242,30 @@ fn assignment_and_consumption_roll_back_if_receipt_commit_fails() {
     let (f, key, human) = setup();
     let task = task(&f, &human, "task");
     let event = incoming(&f, &key, "reply");
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_receipt BEFORE INSERT ON task_requests BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_receipt BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=36 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     let request = assign(&task, &event, "assign");
     assert_eq!(f.run(&request).unwrap_err().code, "storage-unavailable");
     let c = f.store.connection().unwrap();
-    let count: i64 = c
-        .query_row("SELECT COUNT(*) FROM task_replies", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(count, 0);
+    assert!(crate::messages::journal::reply_lookup(&c, &event)
+        .unwrap()
+        .is_none());
     c.execute_batch("DROP TRIGGER fail_receipt;").unwrap();
     drop(c);
     let task = Fixture::record(f.run(&request).unwrap());
     let consume = TaskRequest::new(TaskCommand::ConsumeReply {
         request_id: "consume".into(),
         task_id: task.id.clone(),
-        event_id: event,
+        event_id: event.clone(),
         expected_revision: task.revision,
     });
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_receipt BEFORE INSERT ON task_requests BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_receipt BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=36 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     assert!(f.run(&consume).is_err());
     let c = f.store.connection().unwrap();
-    let consumed: bool = c
-        .query_row("SELECT consumed FROM task_replies", [], |r| r.get(0))
+    let kept = crate::messages::journal::reply_lookup(&c, &event)
+        .unwrap()
         .unwrap();
-    assert!(!consumed);
+    assert!(!kept.consumed);
+    assert_eq!(kept.task_id.as_ref(), Some(&task.id));
     c.execute_batch("DROP TRIGGER fail_receipt;").unwrap();
     drop(c);
     assert!(f.run(&consume).is_ok());

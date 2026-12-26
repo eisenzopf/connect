@@ -18,8 +18,8 @@ for (const path of ['webtransport','wss-webrtc']) {
                 const key={operationId:'original-upgrade',command:'session.update',scope:{conversationId:'room',sessionId:'session'}};
                 await assert.rejects(()=>client.conversations.byId('room').sessions.byId('session').update(
                     {action:'medium-upgrade',media:{first:'screen',rest:[]}},1,{timeoutMs:300,operationId:key.operationId}),error=>{
-                    assert.equal(error.kind,problem.reason==='unsupported_feature'?'unsupported':'application');
-                    assert.equal(error.certainty,problem.reason==='unsupported_feature'?'refused':'uncertain');
+                    assert.equal(error.kind,problem.code===501?'unsupported':'application');
+                    assert.equal(error.certainty,problem.code===501?'refused':'uncertain');
                     assert.deepEqual(error.problem,problem);assert.deepEqual(error.operation,key);return true;
                 });
                 assert.equal(f.sent.filter(frame=>frame.type==='session.update').length,1);

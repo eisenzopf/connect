@@ -4,11 +4,12 @@ use connect_protocol::native_network::NativeNetworkProfile;
 use connect_service::{InitialTelephoneRoute, Service, TelephoneReplacementRoute};
 use connect_store::{InitialTelephonePolicy, Store, TelephoneReplacementPolicy};
 use rvoip_sip::{
-    api::unified::Config as SipConfig, SipAdapter, SipOriginateContext, UnifiedCoordinator,
+    api::unified::Config as SipConfig, DialogPeerPolicy, PeerNetwork, SipAdapter,
+    SipOriginateContext, UnifiedCoordinator,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, SocketAddr},
     sync::{Arc, Weak},
     time::Duration,
@@ -35,6 +36,16 @@ pub struct CanonicalTelephoneConfig {
     pub routes: Vec<CanonicalTelephoneRoute>,
     #[serde(default)]
     pub initial: Vec<InitialTelephonePolicy>,
+    /// The check of a trunk before `release_unanswered` is switched on for it.
+    /// Each entry is the `route_reference` of entries in `initial`. This server
+    /// neither records nor acknowledges the answer of a call it dials there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unanswered_check: Vec<String>,
+    /// The networks of each route's carrier, by route reference. A call may
+    /// use an address in them beside the one that it dialled. A route that
+    /// isn't listed here may use only the dialled address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub carrier_networks: BTreeMap<String, Vec<PeerNetwork>>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +122,20 @@ impl CanonicalTelephoneConfig {
                 "Duplicate initial telephone Endpoint"
             );
         }
+        let mut checked = BTreeSet::new();
+        for trunk in &self.unanswered_check {
+            let mut entries = self.initial.iter().filter(|p| &p.route_reference == trunk);
+            anyhow::ensure!(
+                checked.insert(trunk) && entries.clone().next().is_some(),
+                "A telephone check names no initial trunk, or one twice"
+            );
+            // The check comes first. A trunk under it can't be answered, and
+            // its dials would record that their unanswered calls may be freed.
+            anyhow::ensure!(
+                entries.all(|p| !p.release_unanswered),
+                "A trunk under the telephone check cannot release unanswered calls"
+            );
+        }
         let mut references = BTreeSet::new();
         for route in &self.routes {
             rvoip_uctp::v2::Identifier::try_from(route.credential_id.clone())
@@ -124,10 +149,27 @@ impl CanonicalTelephoneConfig {
                 "Duplicate canonical telephone route reference"
             );
         }
+        for reference in self.carrier_networks.keys() {
+            anyhow::ensure!(
+                references.contains(reference)
+                    || self
+                        .initial
+                        .iter()
+                        .any(|policy| policy.route_reference == *reference),
+                "Carrier networks name an unknown telephone route"
+            );
+        }
         if let Some(outbound) = &self.outbound {
             outbound.validate()?;
         }
         Ok(())
+    }
+
+    /// What a call on this route may use beside the address that it dialled.
+    fn originate(&self, route_reference: &str) -> SipOriginateContext {
+        let networks = self.carrier_networks.get(route_reference);
+        SipOriginateContext::default()
+            .with_dialog_peers(DialogPeerPolicy::new(networks.cloned().unwrap_or_default()))
     }
 
     fn listener(&self) -> SipConfig {
@@ -147,6 +189,7 @@ impl CanonicalTelephoneConfig {
         );
         listener.media_port_start = self.media_port_start;
         listener.media_port_end = self.media_port_end;
+        listener.dialog_peers = Some(DialogPeerPolicy::default());
         if let Some(ip) = self.media_public_ip {
             let public = NativeNetworkProfile::canonical_address(SocketAddr::new(ip, 0));
             listener = listener.with_media_public_addr(public);
@@ -210,7 +253,10 @@ impl TelephoneTransport {
             registration: None,
         };
         if let Some(outbound) = &config.outbound {
-            if let Some(handle) = crate::sip_registration::register(&coordinator, outbound).await? {
+            if let Some(handle) =
+                crate::sip_registration::register(&coordinator, outbound, store, &service.readiness)
+                    .await?
+            {
                 transport.registration = Some(crate::registration_monitor::Monitor::start(
                     coordinator.clone(),
                     handle,
@@ -238,12 +284,28 @@ impl TelephoneTransport {
                         .iter()
                         .map(|route| TelephoneReplacementRoute {
                             credential_id: route.credential_id.clone(),
+                            originate: config.originate(&route.policy.route_reference),
                             policy: route.policy.clone(),
-                            originate: SipOriginateContext::default(),
                         })
                         .collect(),
                 )
                 .context("Cannot install canonical telephone routes")?;
+        }
+        if !config.unanswered_check.is_empty() {
+            tracing::warn!(
+                trunks = config.unanswered_check.len(),
+                "Telephone check: no call dialled on these trunks can be answered"
+            );
+            // Shown to whoever reads the status, one entry for each trunk
+            // under check. The other trunks work, so the server stays ready.
+            for trunk in &config.unanswered_check {
+                service.readiness.set_instance(
+                    "telephone-trunk-check",
+                    trunk,
+                    connect_protocol::ReadinessState::Ready,
+                    "check-on-dialled-calls-unanswerable",
+                );
+            }
         }
         if !config.initial.is_empty() {
             service
@@ -253,8 +315,9 @@ impl TelephoneTransport {
                         .initial
                         .iter()
                         .map(|policy| InitialTelephoneRoute {
+                            originate: config.originate(&policy.route_reference),
                             policy: policy.clone(),
-                            originate: SipOriginateContext::default(),
+                            withhold_ack: config.unanswered_check.contains(&policy.route_reference),
                         })
                         .collect(),
                 )
@@ -314,6 +377,8 @@ mod tests {
             media_port_end: 20063,
             outbound: None,
             initial: Vec::new(),
+            unanswered_check: Vec::new(),
+            carrier_networks: BTreeMap::new(),
             routes: vec![CanonicalTelephoneRoute {
                 credential_id: "credential_fixture".into(),
                 policy: TelephoneReplacementPolicy {
@@ -354,6 +419,32 @@ mod tests {
         loaded.validate(NativeNetworkProfile::Remote, 4).unwrap();
     }
     #[test]
+    fn carrier_networks_belong_to_a_configured_route_and_stay_narrow() {
+        let load = |networks: &str| {
+            let text = toml::to_string(&config()).unwrap() + networks;
+            toml::from_str::<CanonicalTelephoneConfig>(&text)
+                .map_err(anyhow::Error::from)
+                .and_then(|config| {
+                    config.validate(NativeNetworkProfile::Local, 4)?;
+                    Ok(config)
+                })
+        };
+        let loaded =
+            load("[carrier_networks]\nroute_fixture = [\"203.0.113.0/24\", \"10.0.0.7\"]\n")
+                .unwrap();
+        let context = loaded.originate("route_fixture");
+        let peers = context.dialog_peers().unwrap();
+        assert!(peers.allows(None, "203.0.113.9".parse().unwrap()));
+        assert!(peers.allows(None, "10.0.0.7".parse().unwrap()));
+        assert!(!peers.allows(None, "10.0.0.8".parse().unwrap()));
+        assert_eq!(
+            config().originate("route_fixture").dialog_peers(),
+            Some(&DialogPeerPolicy::default())
+        );
+        assert!(load("[carrier_networks]\nother = [\"203.0.113.0/24\"]\n").is_err());
+        assert!(load("[carrier_networks]\nroute_fixture = [\"0.0.0.0/0\"]\n").is_err());
+    }
+    #[test]
     fn local_defaults_remain_concrete_loopback_without_public_contacts() {
         let config = config();
         config.validate(NativeNetworkProfile::Local, 4).unwrap();
@@ -364,6 +455,45 @@ mod tests {
         assert_eq!(listener.local_uri, "sip:connect@127.0.0.1:5060");
         assert!(listener.sip_advertised_addr.is_none());
         assert!(listener.media_public_addr.is_none());
+    }
+    #[test]
+    fn a_telephone_check_names_trunks_that_do_not_release() {
+        let trunk = |endpoint: &str, route: &str, release| connect_store::InitialTelephonePolicy {
+            endpoint_id: endpoint.into(),
+            endpoint_credential_id: "credential_phone".into(),
+            route_credential_id: "credential_route".into(),
+            route_reference: route.into(),
+            sip_authority: "127.0.0.1:5099".into(),
+            timeout_seconds: 30,
+            release_unanswered: release,
+        };
+        let valid = |initial: Vec<_>, checked: &[&str]| {
+            let mut config = config();
+            config.initial = initial;
+            config.unanswered_check = checked.iter().map(|t| t.to_string()).collect();
+            config.validate(NativeNetworkProfile::Remote, 8).is_ok()
+        };
+        let both = || {
+            vec![
+                trunk("endpoint_a", "trunk_a", false),
+                trunk("endpoint_b", "trunk_a", false),
+                trunk("endpoint_c", "trunk_b", true),
+            ]
+        };
+        assert!(valid(both(), &[]));
+        // Only the named trunk is checked, with all of its entries.
+        assert!(valid(both(), &["trunk_a"]));
+        assert!(!valid(both(), &["trunk_a", "trunk_a"]));
+        assert!(!valid(both(), &["trunk_c"]));
+        // A trunk that releases was checked before. Its dials say so.
+        assert!(!valid(both(), &["trunk_b"]));
+        assert!(!valid(
+            vec![
+                trunk("endpoint_a", "trunk_a", false),
+                trunk("endpoint_b", "trunk_a", true),
+            ],
+            &["trunk_a"]
+        ));
     }
     #[test]
     fn media_range_requires_a_complete_adjacent_rtp_rtcp_pair() {

@@ -1,11 +1,15 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::{Limits, Operation, Outcome};
 use serde_json::json;
 mod incoming_custody;
 mod incoming_resolution;
+mod restored_copy;
 struct Fixture {
+    // The runtime test Session host of an outbound fixture.
+    _session_host: Option<crate::connection_control::TaskSessionHost>,
     _dir: tempfile::TempDir,
     store: Arc<Store>,
     _mounted: Option<Arc<connect_durable::Durable>>,
@@ -31,7 +35,8 @@ impl Fixture {
     }
     fn setup(limits: Limits, incoming: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize(&dir.path().join("initial.sqlite3"), limits).unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("initial.sqlite3"), limits).unwrap();
         let root = store.create_identity("fixture-root").unwrap().id;
         let root_key = store
             .issue(&root, Scope::operator(), crate::now() + 3600)
@@ -112,6 +117,8 @@ impl Fixture {
                 capabilities: json!({"audio":["g.711-mu"]}),
             },
         };
+        // Outbound Session commands run in the runtime test host.
+        let session_host = (!incoming).then(|| store.session_host_for_test());
         if !incoming {
             store
                 .execute(
@@ -121,33 +128,6 @@ impl Fixture {
                     },
                 )
                 .unwrap();
-        }
-        if !incoming {
-            // Ordinary fixture facts only. Derive the real complete parent
-            // Conversation/Identity Write set, release SQL before admission,
-            // then pin that same-Manager proof to this setup SQL unit.
-            let scopes = {
-                let c = store.connection().unwrap();
-                crate::authority_admission::conversation_scopes(
-                    &c,
-                    &room.id,
-                    crate::AuthorityMode::Write,
-                )
-                .unwrap()
-            };
-            let writer = store
-                .acquire_authority(
-                    &scopes,
-                    &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-                )
-                .unwrap();
-            let c = store.connection_with_authority(&writer).unwrap();
-            c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('initial-phone-device',?1,'tnt_default','phone','pstn')",[&ids[1]]).unwrap();
-            c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('initial-phone',?1,'tnt_default','initial-phone-device','telephone','+15555550111','[\"audio\"]','verified','fixture',?2,'initial-trunk',?3)",params![ids[1],crate::now(),ids[0]]).unwrap();
-            // Same ordinary setup and same derived writer: both the phone
-            // and assistant identities are active members of this parent.
-            c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('provider-assistant-device',?1,'tnt_default','ai-provider','vapi')",[&ids[0]]).unwrap();
-            c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('provider-assistant',?1,'tnt_default','provider-assistant-device','vapi-voice','12345678-1234-1234-1234-123456789012','[\"audio\"]','verified','fixture',?2,'initial-trunk',?1)",params![ids[0],crate::now()]).unwrap();
         }
         let mut policy = ProviderSessionVoicePolicy {
             endpoint_id: "initial-phone".into(),
@@ -165,27 +145,28 @@ impl Fixture {
         let mounted = incoming.then(|| {
             crate::artifacts::bind_test_writer(&store, &[&root, &ids[0], &ids[1], &ids[2]])
         });
-        let invitations = incoming.then(|| {
+        if incoming {
             store.load_runtime_memberships().unwrap();
-            policy.endpoint_id = incoming_custody::issue_endpoint(
-                &store,
-                &keys[0],
-                &ids[1],
-                1,
-                "initial-phone",
-                "+15555550111",
-            );
-            policy.assistant_endpoint_id = incoming_custody::issue_endpoint(
-                &store,
-                &keys[0],
-                &ids[0],
-                0,
-                "provider-assistant",
-                &policy.assistant_id,
-            );
-            incoming_resolution::installed::host::install(&store)
-        });
+        }
+        policy.endpoint_id = incoming_custody::issue_endpoint(
+            &store,
+            &keys[0],
+            &ids[1],
+            1,
+            "initial-phone",
+            "+15555550111",
+        );
+        policy.assistant_endpoint_id = incoming_custody::issue_endpoint(
+            &store,
+            &keys[0],
+            &ids[0],
+            0,
+            "provider-assistant",
+            &policy.assistant_id,
+        );
+        let invitations = incoming.then(|| incoming_resolution::installed::host::install(&store));
         Self {
+            _session_host: session_host,
             _mounted: mounted,
             invitations,
             _dir: dir,
@@ -261,6 +242,17 @@ impl Fixture {
             .unwrap();
     }
     fn count(&self, table: &str) -> u64 {
+        if table == "provider_session_voice" {
+            // The owner keeps every call in its journal.
+            return journal::counts(&self.store.connection().unwrap())
+                .unwrap()
+                .0 as u64;
+        }
+        let table = match table {
+            "initial_telephone_operations" => "issued_initial_telephone_operations",
+            "connections" => "current_native_connections",
+            table => table,
+        };
         self.store
             .connection()
             .unwrap()
@@ -314,30 +306,10 @@ fn receipt(
     }
 }
 fn call_revision(f: &Fixture, o: &ProviderSessionVoiceOrigin) -> u64 {
-    if f._mounted.is_some() {
-        return f
-            .store
-            .provider_session_voice_view(&f.keys[0], o.id())
-            .unwrap()
-            .revision;
-    }
-    f.store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT revision FROM provider_session_voice WHERE id=?1",
-            [o.id()],
-            |r| r.get(0),
-        )
-        .unwrap()
+    journal::test_revision(&f.store.connection().unwrap(), o.id()).unwrap()
 }
 fn effect_states(f: &Fixture) -> Vec<(String, Option<String>)> {
-    let c = f.store.connection().unwrap();
-    let mut q=c.prepare("SELECT state,compensates_effect_id FROM external_operation_effects ORDER BY compensates_effect_id IS NOT NULL").unwrap();
-    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap()
+    journal::test_effects(&f.store.connection().unwrap(), None).unwrap()
 }
 #[test]
 fn canonical_invitation_replay_has_one_provider_effect_and_no_legacy_call_or_media() {
@@ -432,24 +404,7 @@ fn own_endpoint_route_revision_and_policy_are_bound_to_original_invitation() {
             .code,
         "conflict"
     );
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &f._ids[1],
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE endpoints SET revision=revision+1 WHERE id='initial-phone'",
-                [],
-            )
-            .unwrap();
-    }
+    crate::provisioning::endpoint_fixture::withdraw(&f.store, &f.keys[0], &f.policy.endpoint_id);
     assert!(f
         .store
         .begin_provider_session_voice(&w, &o, ProviderSessionVoiceAction::Start, &manifest())
@@ -726,13 +681,7 @@ fn mismatched_provider_receipt_cannot_bind_an_external_id_or_cleanup_capability(
         ProviderCallState::Unknown
     );
     let c = f.store.connection().unwrap();
-    let binding: (Option<String>, Option<String>) = c
-        .query_row(
-            "SELECT provider_id,control_url FROM provider_session_voice",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
+    let binding = journal::test_binding(&c, o.id()).unwrap();
     assert_eq!(binding, (None, None));
 }
 #[test]
@@ -839,6 +788,7 @@ fn a_session_target_cannot_be_dialed_by_both_initial_sip_and_provider_control_ho
         route_reference: f.policy.route_reference.clone(),
         sip_authority: "127.0.0.1:5099".into(),
         timeout_seconds: 30,
+        release_unanswered: false,
     };
     assert!(f
         .store
@@ -875,7 +825,7 @@ fn role_change_preserves_historical_visibility_without_reusing_old_dispatch_auth
                 "UPDATE participants SET role='observer' WHERE participant_id=?1",
                 [&f.parts[1]],
             )
-            .unwrap();
+            .changed();
     }
     assert!(f
         .store
@@ -937,16 +887,11 @@ fn resource_collision_case(remote_state: &str) {
     );
     assert_eq!(call_revision(&f, &second), before);
     let c = f.store.connection().unwrap();
-    let (resource,control,history):(Option<String>,Option<String>,String)=c.query_row("SELECT provider_id,control_url,quarantine_json FROM provider_session_voice WHERE id=?1",[second.id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let (resource, control) = journal::test_binding(&c, second.id()).unwrap();
+    let history = journal::test_quarantine(&c, second.id()).unwrap();
     assert!(resource.is_none() && control.is_none());
     assert!(history.contains("12345678-1234-1234-1234-123456789015"));
     assert!(history.contains("control"));
-    assert!(c
-        .execute(
-            "UPDATE provider_session_voice SET quarantine_json='{}' WHERE id=?1",
-            [second.id()]
-        )
-        .is_err());
     drop(c);
     assert!(f
         .store
@@ -961,7 +906,7 @@ fn resource_collision_case(remote_state: &str) {
         .begin_provider_session_voice(&w, &second, ProviderSessionVoiceAction::Start, &manifest())
         .unwrap()
         .is_none());
-    assert_eq!(f.count("external_effects"), 2);
+    assert_eq!(effect_states(&f).len(), 2);
     let pending = f.store.pending_provider_session_voice(&w).unwrap();
     assert!(pending.iter().any(|o| o.id() == second.id()));
     assert_eq!(
@@ -970,6 +915,13 @@ fn resource_collision_case(remote_state: &str) {
             .unwrap()
             .state,
         ProviderCallState::Active
+    );
+    // Every refusal leaves the retained answer as it was first recorded.
+    let c = f.store.connection().unwrap();
+    assert_eq!(journal::test_quarantine(&c, second.id()).unwrap(), history);
+    assert_eq!(
+        journal::test_binding(&c, second.id()).unwrap(),
+        (None, None)
     );
 }
 #[test]
@@ -1013,43 +965,39 @@ fn original_control_receipt_stays_immutable_while_provider_revision_and_journal_
     let f = Fixture::new();
     let o = f.origin();
     let w = f.worker();
-    let c = f.store.connection().unwrap();
-    let before: (String, String, u64, i64) = c
-        .query_row(
-            "SELECT state,result_json,revision,updated_at FROM operations WHERE record_id=?1",
-            [o.invitation_record_id()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .unwrap();
-    drop(c);
+    let replay = || {
+        f.store
+            .execute(
+                &f.keys[0],
+                &Operation::SessionControl {
+                    request: f.request.clone(),
+                },
+            )
+            .unwrap()
+    };
+    let facts = || {
+        let c = f.store.connection().unwrap();
+        let mut q = c
+            .prepare("SELECT seq,body FROM durable_journal_facts ORDER BY seq")
+            .unwrap();
+        let rows = q
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))
+            .unwrap();
+        rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    };
+    let (before, prior) = (replay(), facts());
+    let start = call_revision(&f, &o);
     let captured = f
         .begin(&w, &o, ProviderSessionVoiceAction::Start)
         .capture(Ok(receipt(&o, "in-progress", "started", false)));
     let view = f.store.record_provider_session_voice(&captured).unwrap();
     assert!(view.revision > 1);
-    let c = f.store.connection().unwrap();
-    let after: (String, String, u64, i64) = c
-        .query_row(
-            "SELECT state,result_json,revision,updated_at FROM operations WHERE record_id=?1",
-            [o.invitation_record_id()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .unwrap();
-    assert_eq!(before, after);
-    assert!(c
-        .execute(
-            "UPDATE operations SET revision=revision+1 WHERE record_id=?1",
-            [o.invitation_record_id()]
-        )
-        .is_err());
-    let events: u64 = c
-        .query_row(
-            "SELECT count(*) FROM journal WHERE kind='provider_voice' AND operation_record_id=?1",
-            [o.invitation_record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(events, 4);
+    assert!(view.revision > start);
+    assert_eq!(replay(), before);
+    let advanced = facts();
+    assert_eq!(advanced[..prior.len()], prior[..]);
+    // One attempt and one observation; neither rewrites the invitation.
+    assert_eq!(advanced.len(), prior.len() + 2);
 }
 #[test]
 fn a_reordered_nonterminal_end_response_keeps_cleanup_unknown_until_terminal_status() {
@@ -1120,7 +1068,7 @@ fn natural_provider_terminal_observation_confirms_separate_cleanup_without_end_d
     assert_eq!(ended.state, ProviderCallState::Ended);
     assert!(ended.closed_at.is_some());
     let c = f.store.connection().unwrap();
-    let states:Vec<(String,Option<String>)>=c.prepare("SELECT state,compensates_effect_id FROM external_operation_effects WHERE operation_record_id=?1 ORDER BY compensates_effect_id IS NOT NULL").unwrap().query_map([o.invitation_record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    let states = journal::test_effects(&c, Some(o.invitation_record_id())).unwrap();
     assert_eq!(states.len(), 2);
     assert_eq!(states[0], ("confirmed".into(), None));
     assert_eq!(states[1].0, "confirmed");
@@ -1156,24 +1104,11 @@ fn established_provider_uses_own_credentials_and_current_assistant_endpoint() {
     f.revoke(0);
     assert!(f.store.provider_session_voice_current(&o, false).is_err());
     assert!(f.store.provider_session_voice_current(&o, true).unwrap());
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &f._ids[0],
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE endpoints SET revision=revision+1 WHERE id='provider-assistant'",
-                [],
-            )
-            .unwrap();
-    }
+    crate::provisioning::endpoint_fixture::withdraw(
+        &f.store,
+        &f.keys[0],
+        &f.policy.assistant_endpoint_id,
+    );
     assert!(f.store.provider_session_voice_current(&o, true).is_err());
     let captured = f
         .begin(&worker, &o, ProviderSessionVoiceAction::End)
@@ -1348,8 +1283,8 @@ fn incoming_import(
 #[test]
 fn incoming_discovery_uses_generic_invitation_and_observation_without_acceptance_or_create() {
     let f = Fixture::incoming();
-    let w = f.worker();
-    f.store.recover_provider_session_voice(&w).unwrap();
+    let w = f.worker(); // recovery is mandatory and runs exactly once
+    assert!(f.store.recover_provider_session_voice(&w).is_err());
     let p = incoming_policy(&f, &w, "incoming");
     let batch = incoming_import(
         &f,
@@ -1378,7 +1313,20 @@ fn incoming_discovery_uses_generic_invitation_and_observation_without_acceptance
             .state,
         "invited"
     );
-    assert_eq!(f.count("provider_session_voice"), 0);
+    assert_eq!(f.count("provider_session_voice"), 1);
+    assert_eq!(
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM main.provider_session_voice",
+                [],
+                |r| r.get::<_, u64>(0)
+            )
+            .unwrap(),
+        0
+    );
+
     let call = journal::get(&f.store.connection().unwrap(), o.id())
         .unwrap()
         .unwrap();
@@ -1553,7 +1501,6 @@ fn incoming_recovery_keeps_original_resource_and_cursor_without_creation_permiss
     w.retire();
     drop(w);
     let next = f.worker();
-    f.store.recover_provider_session_voice(&next).unwrap();
     f.store
         .configure_provider_voice_ingress(&next, p.clone())
         .unwrap();
@@ -2432,6 +2379,7 @@ fn typed_telephone_parent_and_provider_hosts_exclude_the_same_invitation_target_
             route_reference: f.policy.route_reference.clone(),
             sip_authority: "127.0.0.1:5060".into(),
             timeout_seconds: 30,
+            release_unanswered: false,
         }
     }
     let provider_first = Fixture::new();
@@ -2625,16 +2573,9 @@ fn fresh_provider_dispatch_caps_original_attempt_by_shortened_current_credential
     let original_until = dispatch.expires_at();
     dispatch.admission = DispatchAdmission::OriginalResource;
     let shorter = original_until - 1;
-    let identity = AuthorityScope::identity(&f._ids[0], crate::AuthorityMode::Write).unwrap();
-    let writer = f.store.try_acquire_authority(&[identity]).unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    c.execute(
-        "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-        params![f.keys[0], shorter],
-    )
-    .unwrap();
-    drop(c);
-    drop(writer);
+    f.store
+        .observe_credential_expiry_for_test(&f._ids[0], &f.keys[0], shorter, || ())
+        .unwrap();
     let dispatch = f.store.provider_start_dispatch_admission(
         dispatch,
         &AuthorityWait::new(std::time::Duration::from_secs(1)),
@@ -2665,4 +2606,67 @@ fn fresh_provider_dispatch_caps_original_attempt_by_shortened_current_credential
         ProviderCallState::Failed
     );
     assert_eq!(effect_states(&f), vec![("failed".into(), None)]);
+}
+
+#[test]
+fn provider_lifetime_latches_relevant_authority_and_projection_before_first_poll() {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+    for loss in ["endpoint", "credential", "projection"] {
+        let f = Fixture::incoming();
+        let o = f.origin();
+        let (until, changed) = f.store.provider_session_voice_lifetime(&o, false).unwrap();
+        assert!(until > crate::now() && until <= o.expires_at());
+        let (_, late) = f.store.provider_session_voice_lifetime(&o, false).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut changed = pin!(changed);
+        assert!(changed.as_mut().poll(&mut cx).is_pending());
+        f.revoke(2);
+        assert!(changed.as_mut().poll(&mut cx).is_pending());
+        match loss {
+            "endpoint" => crate::provisioning::endpoint_fixture::withdraw(
+                &f.store,
+                &f.keys[0],
+                &f.policy.assistant_endpoint_id,
+            ),
+            "credential" => f.revoke(1),
+            _ => f.store.withdraw_runtime_roster(o.session_id()).unwrap(),
+        }
+        assert!(changed.as_mut().poll(&mut cx).is_ready(), "{loss}");
+        assert!(pin!(late).poll(&mut cx).is_ready(), "{loss}");
+        assert!(f.store.provider_session_voice_current(&o, false).is_err());
+    }
+}
+
+#[test]
+fn mounted_provider_snapshot_retains_one_original_and_counts_one_live_reservation() {
+    let f = Fixture::incoming();
+    let original = f.origin();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let index = &owner.session_writer.get().unwrap().voice;
+    let row = index.admission_snapshot(&original.id).unwrap();
+    assert_eq!((row.total, row.active), (1, 1));
+    assert!(row.historical.is_none());
+    let exact = row.saved.unwrap();
+    exact.exact(&original).unwrap();
+    let mut changed = original.clone();
+    changed.policy.timeout_seconds += 1;
+    assert!(exact.exact(&changed).is_err());
+    let absent = index.admission_snapshot("not-a-call").unwrap();
+    assert!(absent.saved.is_none() && absent.historical.is_none());
+    assert_eq!((absent.total, absent.active), (1, 1));
+    let replay = f
+        .store
+        .prepare_provider_session_voice(
+            &f.keys[0],
+            f.request.clone(),
+            &f.parts[1],
+            f.policy.clone(),
+        )
+        .unwrap();
+    exact.exact(&replay).unwrap();
+    assert_eq!(index.admission_snapshot(&original.id).unwrap().total, 1);
 }

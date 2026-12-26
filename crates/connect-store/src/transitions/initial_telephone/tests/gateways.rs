@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 fn request(f: &Fixture, name: &str, targets: Vec<String>) -> session_control::Request {
     let mut r = f.request.clone();
     r.operation_id = format!("gateway-{name}");
@@ -10,6 +11,12 @@ fn request(f: &Fixture, name: &str, targets: Vec<String>) -> session_control::Re
     r
 }
 fn apply(f: &Fixture, r: &session_control::Request) -> Result<Outcome> {
+    // The controlled Session host admits on a joined Store handle.
+    *f._session_host
+        .reader
+        .initial_telephone_gateways
+        .lock()
+        .unwrap() = f.store.initial_telephone_gateways.lock().unwrap().clone();
     f.store.execute(
         &f.keys[0],
         &Operation::SessionControl { request: r.clone() },
@@ -22,25 +29,21 @@ fn endpoint_for(
     transport: &str,
     address: &str,
 ) -> InitialTelephonePolicy {
-    let device = format!("device-{id}");
-    // Match every current trigger collision victim, including the deliberately
-    // conservative revoked address claim, before acquiring any SQL guard.
-    let writer = f.store.stable_authority(
-        &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-        || {
-            let c = f.store.connection()?;
-            let mut statement = c.prepare("SELECT identity_id FROM endpoints WHERE id=?1 OR (tenant_id='tnt_default' AND transport=?2 AND lower(address)=lower(?3)) UNION SELECT identity_id FROM devices WHERE id=?4").map_err(|_| Error::storage())?;
-            let rows = statement.query_map(params![id,transport,address,device], |row| row.get::<_,String>(0)).map_err(|_| Error::storage())?;
-            let mut scopes = vec![crate::AuthorityScope::identity(&f.ids[identity], crate::AuthorityMode::Write)?];
-            for row in rows { scopes.push(crate::AuthorityScope::identity(&row.map_err(|_| Error::storage())?, crate::AuthorityMode::Write)?); }
-            crate::AuthorityScope::merged(&scopes)
-        },
-    ).unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES(?1,?2,'tnt_default','phone','isolated')",params![device,f.ids[identity]]).unwrap();
-    c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES(?1,?2,'tnt_default',?3,?4,?5,'[\"audio\"]','verified','fixture',?6,'initial-trunk',?7)",params![id,f.ids[identity],device,transport,address,crate::now(),f.ids[0]]).unwrap();
+    use connect_protocol::provisioning::EndpointTransport;
     let mut policy = f.policy.clone();
-    policy.endpoint_id = id.into();
+    policy.endpoint_id = crate::provisioning::endpoint_fixture::verified(
+        &f.store,
+        &f.keys[0],
+        &f.ids[identity],
+        id,
+        "phone",
+        match transport {
+            "sip" => EndpointTransport::Sip,
+            "telephone" => EndpointTransport::Telephone,
+            _ => panic!("unexpected transport"),
+        },
+        address,
+    );
     policy.endpoint_credential_id = f.keys[identity].clone();
     policy
 }
@@ -84,7 +87,7 @@ fn configured_gateway_tel_and_identity_selectors_keep_original_member_and_once_o
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT count(*) FROM session_invitation_gateway_targets",
+            "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=7 AND json_extract(CAST(body AS TEXT),'$.gateway_digest') IS NOT NULL",
             [],
             |r| r.get::<_, u64>(0)
         )
@@ -93,7 +96,7 @@ fn configured_gateway_tel_and_identity_selectors_keep_original_member_and_once_o
     );
     assert_eq!(
         c.query_row(
-            "SELECT count(*) FROM initial_telephone_operations",
+            "SELECT count(*) FROM issued_initial_telephone_operations",
             [],
             |r| r.get::<_, u64>(0)
         )
@@ -171,78 +174,44 @@ fn gateway_selectors_refuse_current_credential_device_endpoint_host_and_recipien
         } else {
             Some(gateway)
         };
-        {
-            let mut scopes = vec![crate::AuthorityScope::identity(
-                if matches!(case, "route-key" | "ceiling") {
-                    &f.ids[0]
-                } else {
-                    &f.ids[1]
-                },
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()];
-            if case == "member" {
-                scopes.push(
-                    crate::AuthorityScope::conversation(
-                        &f.request.conversation_id,
-                        crate::AuthorityMode::Write,
+        match case {
+            "device" => f.revoke_phone(),
+            "endpoint" | "endpoint-revision" => crate::provisioning::endpoint_fixture::withdraw(
+                &f.store,
+                &f.keys[0],
+                &f.policy.endpoint_id,
+            ),
+            "endpoint-key" | "route-key" => f
+                .store
+                .revoke(
+                    &f.store.revalidate(&f.keys[2]).unwrap(),
+                    if case == "endpoint-key" {
+                        &f.policy.endpoint_credential_id
+                    } else {
+                        &f.policy.route_credential_id
+                    },
+                )
+                .unwrap(),
+            "ceiling" => {
+                f.keys[0] = f
+                    .store
+                    .issue(
+                        &f.ids[0],
+                        crate::Scope::collaboration(vec![]),
+                        crate::now() + 300,
                     )
-                    .unwrap(),
-                );
+                    .unwrap()
+                    .id
             }
-            let writer = f.store.try_acquire_authority(&scopes).unwrap();
-            let c = f.store.connection_with_authority(&writer).unwrap();
-            match case {
-                "device" => {
-                    c.execute(
-                        "UPDATE devices SET revoked=1 WHERE id='initial-phone-device'",
-                        [],
-                    )
-                    .unwrap();
-                }
-                "endpoint" => {
-                    c.execute("UPDATE endpoints SET verification_state='revoked',secret_ref=NULL WHERE id='initial-phone'",[]).unwrap();
-                }
-                "endpoint-revision" => {
-                    c.execute("UPDATE endpoints SET revision=revision+1,verification_state='revoked',secret_ref=NULL WHERE id='initial-phone'",[]).unwrap();
-                }
-                "endpoint-key" => {
-                    c.execute(
-                        "UPDATE credentials SET revoked=1 WHERE id=?1",
-                        [&f.policy.endpoint_credential_id],
-                    )
-                    .unwrap();
-                }
-                "route-key" => {
-                    c.execute(
-                        "UPDATE credentials SET revoked=1 WHERE id=?1",
-                        [&f.policy.route_credential_id],
-                    )
-                    .unwrap();
-                }
-                "ceiling" => {
-                    c.execute(
-                        "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                        [&f.keys[0]],
-                    )
-                    .unwrap();
-                }
-                "member" => {
-                    c.execute(
-                        "UPDATE participants SET active=0 WHERE participant_id=?1",
-                        [&f.parts[1]],
-                    )
-                    .unwrap();
-                }
-                _ => (),
-            }
+            "member" => f.remove_phone(),
+            _ => (),
         }
         let r = request(&f, case, vec!["tel:+15555550111".into()]);
         assert!(apply(&f, &r).is_err(), "withdrawal case {case}");
         let c = f.store.connection().unwrap();
         assert_eq!(
             c.query_row(
-                "SELECT count(*) FROM session_invitation_gateway_targets",
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=7 AND json_extract(CAST(body AS TEXT),'$.gateway_digest') IS NOT NULL",
                 [],
                 |r| r.get::<_, u64>(0)
             )
@@ -251,7 +220,7 @@ fn gateway_selectors_refuse_current_credential_device_endpoint_host_and_recipien
         );
         assert_eq!(
             c.query_row(
-                "SELECT count(*) FROM initial_telephone_operations",
+                "SELECT count(*) FROM issued_initial_telephone_operations",
                 [],
                 |r| r.get::<_, u64>(0)
             )
@@ -279,22 +248,17 @@ fn uri_aliases_cannot_invite_one_participant_twice_or_resolve_an_outside_identit
         .issue(&id, crate::Scope::operator(), crate::now() + 3600)
         .unwrap()
         .id;
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &id,
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('outside-device',?1,'tnt_default','phone','isolated')",[&id]).unwrap();
-        c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('outside-endpoint',?1,'tnt_default','outside-device','telephone','+15555550222','[\"audio\"]','verified','fixture',?2,'initial-trunk',?3)",params![id,crate::now(),f.ids[0]]).unwrap();
-    }
     _gateway.close();
     let mut policy = f.policy.clone();
-    policy.endpoint_id = "outside-endpoint".into();
+    policy.endpoint_id = crate::provisioning::endpoint_fixture::verified(
+        &f.store,
+        &f.keys[0],
+        &id,
+        "outside-endpoint",
+        "phone",
+        connect_protocol::provisioning::EndpointTransport::Telephone,
+        "+15555550222",
+    );
     policy.endpoint_credential_id = key;
     let _outside = f
         .store
@@ -306,6 +270,76 @@ fn uri_aliases_cannot_invite_one_participant_twice_or_resolve_an_outside_identit
             .code,
         "forbidden"
     );
+}
+/// OPS-006. A caller who may not reach a person gets one answer for every
+/// telephone address, whether it is that person's, somebody else's or nobody's.
+#[test]
+fn an_unauthorized_invitation_never_tells_whose_telephone_address_it_named() {
+    let f = Fixture::new();
+    let _gateway = f
+        .store
+        .install_initial_telephone_gateways(vec![f.policy.clone()])
+        .unwrap();
+    let issue = |id: &str, scope| f.store.issue(id, scope, crate::now() + 300).unwrap().id;
+    let outside = f.store.create_identity("no-member").unwrap().id;
+    let revoked = issue(&f.ids[0], crate::Scope::operator());
+    f.store
+        .revoke(&f.store.revalidate(&f.keys[2]).unwrap(), &revoked)
+        .unwrap();
+    let answer = |key: &str, name: &str, targets: &[&str]| {
+        // Only a request in its normal form reaches the target checks.
+        let mut targets = targets.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        targets.sort();
+        f.store
+            .admit_runtime_session(key, &request(&f, name, targets), None)
+            .map(drop)
+            .unwrap_err()
+    };
+    let (theirs, nobodys) = ("tel:+15555550111", "tel:+15555550999");
+    let callers = [
+        ("invented", "no-such-credential".into(), "unauthorized"),
+        ("revoked", revoked, "unauthorized"),
+        (
+            "outside",
+            issue(&outside, crate::Scope::operator()),
+            "forbidden",
+        ),
+        (
+            "no-invite-right",
+            issue(&f.ids[0], crate::Scope::messaging(vec!["*".into()])),
+            "forbidden",
+        ),
+        (
+            "no-recipients",
+            issue(&f.ids[0], crate::Scope::collaboration(vec![])),
+            "forbidden",
+        ),
+        (
+            "other-recipients",
+            issue(
+                &f.ids[0],
+                crate::Scope::collaboration(vec![f.ids[2].clone()]),
+            ),
+            "forbidden",
+        ),
+    ];
+    for (name, key, code) in &callers {
+        let expected = answer(key, name, &[nobodys]);
+        assert_eq!(expected.code, *code, "{name}");
+        for targets in [
+            vec![theirs],
+            vec![theirs, &f.parts[1]],
+            vec![theirs, &f.ids[1]],
+            vec![theirs, &f.parts[2]],
+            vec![nobodys, &f.parts[1]],
+            vec![nobodys, &f.parts[2]],
+        ] {
+            assert_eq!(answer(key, name, &targets), expected, "{name} {targets:?}");
+        }
+    }
+    // An issuer who may reach that person is told what is wrong.
+    let error = answer(&f.keys[0], "allowed", &[theirs, &f.parts[1]]);
+    assert_eq!(error.code, "invalid-request");
 }
 #[test]
 fn original_uri_receipt_cannot_retarget_after_endpoint_revocation_and_address_reassignment() {
@@ -328,15 +362,11 @@ fn original_uri_receipt_cannot_retarget_after_endpoint_revocation_and_address_re
             .execute("DELETE FROM session_invitation_gateway_targets", [])
             .is_err());
         drop(c);
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &f.ids[1],
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store.connection_with_authority(&writer).unwrap().execute("UPDATE endpoints SET verification_state='revoked',secret_ref=NULL,revision=revision+1 WHERE id='initial-phone'",[]).unwrap();
+        crate::provisioning::endpoint_fixture::withdraw(
+            &f.store,
+            &f.keys[0],
+            &f.policy.endpoint_id,
+        );
     }
     old.close();
     let replacement = endpoint_for(&f, "reassigned-phone", 2, "telephone", "+15555550111");
@@ -377,13 +407,13 @@ fn gateway_resolution_and_invitation_rows_roll_back_together_then_same_intent_re
         .install_initial_telephone_gateways(vec![f.policy.clone()])
         .unwrap();
     let r = request(&f, "storage", vec!["tel:+15555550111".into()]);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_gateway_capture BEFORE INSERT ON session_invitation_gateway_targets BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_gateway_capture BEFORE INSERT ON durable_journal_deliveries WHEN EXISTS(SELECT 1 FROM durable_journal_facts f WHERE f.seq=NEW.seq AND f.subject_kind=7 AND f.mutation_id='gateway-storage') BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     assert_eq!(apply(&f, &r).unwrap_err().code, "storage-unavailable");
     {
         let c = f.store.connection().unwrap();
         assert_eq!(
             c.query_row(
-                "SELECT count(*) FROM sessions WHERE id=?1",
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=7 AND json_extract(CAST(body AS TEXT),'$.request.session_id')=?1",
                 [&r.session_id],
                 |r| r.get::<_, u64>(0)
             )
@@ -392,7 +422,7 @@ fn gateway_resolution_and_invitation_rows_roll_back_together_then_same_intent_re
         );
         assert_eq!(
             c.query_row(
-                "SELECT count(*) FROM session_invitation_gateway_targets",
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=7 AND json_extract(CAST(body AS TEXT),'$.gateway_digest') IS NOT NULL",
                 [],
                 |r| r.get::<_, u64>(0)
             )
@@ -409,7 +439,7 @@ fn gateway_resolution_and_invitation_rows_roll_back_together_then_same_intent_re
             .connection()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM session_invitation_gateway_targets",
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=7 AND json_extract(CAST(body AS TEXT),'$.gateway_digest') IS NOT NULL",
                 [],
                 |r| r.get::<_, u64>(0)
             )
@@ -427,24 +457,17 @@ fn frozen_uri_revision_cannot_adopt_a_later_verified_endpoint_revision() {
         .unwrap();
     let original = request(&f, "old-revision", vec!["tel:+15555550111".into()]);
     let first = apply(&f, &original).unwrap();
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &f.ids[1],
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE endpoints SET revision=revision+1 WHERE id='initial-phone'",
-                [],
-            )
-            .unwrap();
-    }
+    f.store
+        .execute_provisioning(
+            &f.keys[0],
+            connect_protocol::provisioning::ProvisioningCommand::VerifyEndpoint {
+                operation_id: "later-verification".into(),
+                endpoint_id: f.policy.endpoint_id.clone(),
+                expected_revision: 1,
+                evidence_ref: "later-confirmed-endpoint".into(),
+            },
+        )
+        .unwrap();
     // Receipt replay is history; it cannot renew a pending physical target.
     assert_eq!(apply(&f, &original).unwrap(), first);
     assert_eq!(
@@ -459,7 +482,7 @@ fn frozen_uri_revision_cannot_adopt_a_later_verified_endpoint_revision() {
             .connection()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM initial_telephone_operations",
+                "SELECT count(*) FROM issued_initial_telephone_operations",
                 [],
                 |r| r.get::<_, u64>(0),
             )
@@ -472,5 +495,5 @@ fn frozen_uri_revision_cannot_adopt_a_later_verified_endpoint_revision() {
         .store
         .prepare_initial_telephone(&f.keys[0], fresh, &f.parts[1], f.policy.clone())
         .unwrap();
-    assert_eq!(origin.source().endpoint_revision, 1);
+    assert_eq!(origin.source().endpoint_revision, 2);
 }

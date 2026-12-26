@@ -14,10 +14,7 @@ use rvoip_uctp::v2::{
         NativeLifecycleScope,
     },
 };
-use std::{
-    sync::{Arc, Weak},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 struct Policy {
@@ -43,30 +40,50 @@ fn media_error(error: rvoip_core::staged_streams::StreamControlError) -> Dispatc
 struct FlowObservation(NativeConnectionReadyObservation);
 impl connect_store::NativeConnectionFlowObservation for FlowObservation {
     fn observe(&self) -> connect_protocol::Result<connect_store::NativeConnectionFlowFact> {
-        let streams = self.0.streams();
-        let generation = streams
-            .first()
-            .ok_or_else(connect_protocol::Error::forbidden)?
-            .connection_generation;
-        if streams
-            .iter()
-            .any(|s| s.connection_generation != generation)
-        {
-            return Err(connect_protocol::Error::forbidden());
-        }
-        Ok(connect_store::NativeConnectionFlowFact {
-            runtime_connection_id: self.0.connection().as_str().into(),
-            generation,
-            stream_revision: self.0.revision(),
-            credential_revision: self.0.credential_revision(),
-            observed_at_millis: self.0.observed_at().timestamp_millis(),
-            streams: streams
-                .iter()
-                .map(|s| s.negotiated.requested.logical_id.as_str().into())
-                .collect(),
-            negotiated_capabilities: selected_capabilities(streams)?,
-        })
+        flow_fact(
+            self.0.connection(),
+            self.0.revision(),
+            self.0.credential_revision(),
+            self.0.observed_at().timestamp_millis(),
+            self.0.streams(),
+        )
     }
+}
+/// A private consultation or an unpublished handoff target keeps its evidence
+/// to itself: it neither starts the Session nor appears in it.
+pub(crate) fn flow_is_public(view: &connect_store::PeerConnectionProjection) -> bool {
+    view.private_consultation.is_none() && !view.handoff_preparation && !view.publication_suspended
+}
+/// One shape for the first real flow of any signed connection.
+pub(crate) fn flow_fact(
+    connection: &ConnectionId,
+    stream_revision: u64,
+    credential_revision: u64,
+    observed_at_millis: i64,
+    streams: &[rvoip_core::stream_lifecycle::ReadyMediaBinding],
+) -> connect_protocol::Result<connect_store::NativeConnectionFlowFact> {
+    let generation = streams
+        .first()
+        .ok_or_else(connect_protocol::Error::forbidden)?
+        .connection_generation;
+    if streams
+        .iter()
+        .any(|s| s.connection_generation != generation)
+    {
+        return Err(connect_protocol::Error::forbidden());
+    }
+    Ok(connect_store::NativeConnectionFlowFact {
+        runtime_connection_id: connection.as_str().into(),
+        generation,
+        stream_revision,
+        credential_revision,
+        observed_at_millis,
+        streams: streams
+            .iter()
+            .map(|s| s.negotiated.requested.logical_id.as_str().into())
+            .collect(),
+        negotiated_capabilities: selected_capabilities(streams)?,
+    })
 }
 fn selected_capabilities(
     streams: &[rvoip_core::stream_lifecycle::ReadyMediaBinding],
@@ -171,11 +188,19 @@ impl Policy {
             // No reader is held while waiting for current authority. The engine
             // bounds the entire admission and actual reliable write to one second.
             let read = loop {
-                match runtime
+                let notice = runtime.media.store.release_notice();
+                let attempt = runtime
                     .media
                     .store
-                    .try_native_media_read(&self.entry.origin, None)
-                {
+                    .try_native_media_read(&self.entry.origin, None);
+                let released = match &attempt {
+                    Err(e) if e.code == "authority-busy" => Some(notice.busy()),
+                    _ => {
+                        drop(notice);
+                        None
+                    }
+                };
+                match attempt {
                     Ok(read) => break Arc::new(read),
                     Err(e) if e.code == "authority-busy" => {
                         // Quality is advisory. Do not consume its entire write
@@ -185,10 +210,13 @@ impl Policy {
                         if matches!(event, NativeLifecycleEvent::ConnectionQuality { .. }) {
                             return Err(DispatchError::StorageUnavailable);
                         }
+                        // The engine's one-second write bound still owns
+                        // the deadline; wake only on another holder's release.
+                        let released = released.ok_or(DispatchError::StorageUnavailable)?;
                         tokio::select! {
                             _=runtime.stop.cancelled()=>return Err(DispatchError::Closed),
                             _=self.physical.cancelled()=>return Err(DispatchError::Closed),
-                            _=tokio::time::sleep(Duration::from_millis(5))=>{}
+                            _=released=>{}
                         }
                     }
                     Err(e) if e.code == "storage-unavailable" => {
@@ -273,10 +301,7 @@ impl Policy {
                     "storage-unavailable" | "authority-busy" => DispatchError::StorageUnavailable,
                     _ => DispatchError::Authority,
                 }})?;
-            if view.private_consultation.is_none()
-                && !view.handoff_preparation
-                && !view.publication_suspended
-            {
+            if flow_is_public(view) {
                 runtime
                     .media
                     .project_public_flow(&self.entry, read.expires_at(), fact);

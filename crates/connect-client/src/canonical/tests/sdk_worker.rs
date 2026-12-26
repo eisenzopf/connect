@@ -3,12 +3,14 @@ use super::*;
 mod advisory;
 mod conversation;
 pub(super) mod operation_wait;
+pub(super) mod retirement;
 use crate::sdk::{self, Client, MutationOptions, NonEmpty, RequestOptions};
 #[derive(Clone, Copy)]
 pub(in crate::canonical) enum Traffic {
     Notices(advisory::Sequence),
     Conversation(conversation::Case),
     Wait(operation_wait::Case),
+    Retired(retirement::Case),
     Query,
     Mutation,
 }
@@ -50,6 +52,9 @@ pub(super) async fn emit(
     }
     if let Traffic::Wait(case) = traffic {
         return operation_wait::emit(case, first, writer, reader, signer).await;
+    }
+    if let Traffic::Retired(case) = traffic {
+        return retirement::emit(case, first, writer, reader, signer, ready).await;
     }
     assert_eq!(
         first.kind(),

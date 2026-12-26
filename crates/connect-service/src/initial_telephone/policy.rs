@@ -106,7 +106,7 @@ fn member(
 }
 pub(crate) struct Leg {
     pub _packet_observers: connect_store::PacketObserverScope,
-    pub self_ref: Weak<Leg>,
+    pub self_ref: crate::back_reference::BackRef<Leg>,
     pub registry: OnceLock<crate::canonical_media::TelephoneRegistration>,
     pub runtime: crate::back_reference::BackRef<Runtime>,
     pub signal: Arc<InitialTelephoneSignaling>,
@@ -155,6 +155,16 @@ impl Leg {
             return Err(StreamControlError::Authority);
         }
         self.owner(read)?;
+        self.observe_commit(commit, previous)
+    }
+
+    /// A fact of the finished switch. It asks for no permission, which may
+    /// have changed since, and grants none.
+    pub(crate) fn observe_commit(
+        &self,
+        commit: &rvoip_core::staged_streams::audience::AudioAudienceCommit,
+        previous: u64,
+    ) -> ControlResult<()> {
         let controller = self
             .controller
             .get()
@@ -176,6 +186,20 @@ impl Leg {
             .get()
             .and_then(Weak::upgrade)
             .is_some_and(|context| context.admitted_route_is_live())
+    }
+
+    /// Resolve once that dialog is over, also when it already was.
+    pub(crate) fn admitted_dialog_ended(
+        &self,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let context = self.context.get().and_then(Weak::upgrade);
+        async move {
+            if let Some(context) = context {
+                let ended = context.admitted_route_ended();
+                drop(context);
+                ended.await;
+            }
+        }
     }
 
     pub fn connection(&self) -> ConnectionId {
@@ -465,7 +489,7 @@ impl ParticipantControlLease for MediaInvocation {
     }
 }
 struct Lease {
-    leg: Weak<Leg>,
+    leg: crate::back_reference::BackRef<Leg>,
     owner: MediaOwner,
     read: Arc<InitialTelephoneMediaRead>,
 }
@@ -560,6 +584,12 @@ impl MediaPolicy for Leg {
             }
             return i.initial_control(self, scope, intent);
         }
+        if let Some(i) = held.downcast_ref::<crate::canonical_media::handoff::HandoffInvocation>() {
+            if !std::ptr::eq(self.runtime()?.media.as_ref(), i.policy.as_ref()) {
+                return Err(StreamControlError::Authority);
+            }
+            return i.audience().initial_control(self, scope, intent);
+        }
         let i = held
             .downcast_ref::<MediaInvocation>()
             .filter(|i| std::ptr::eq(self, Arc::as_ptr(&i.leg)))
@@ -597,7 +627,7 @@ impl MediaPolicy for Leg {
         let owner = self.owner(&i.read)?;
         MediaControl::new(
             Box::new(Lease {
-                leg: Arc::downgrade(&i.leg),
+                leg: Arc::downgrade(&i.leg).into(),
                 owner,
                 read: i.read.clone(),
             }),

@@ -92,3 +92,24 @@ pub(crate) fn discovered() {
 pub(crate) fn with_discovery<T>(probe: impl FnOnce() + 'static, body: impl FnOnce() -> T) -> T {
     run_with(&DISCOVERED, probe, body)
 }
+
+// Mounted snapshot sources are indexed in Rust. SQL tracing alone cannot
+// distinguish avoiding the read from accidentally repeating it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SourceReads {
+    pub(crate) rosters: usize,
+    pub(crate) owners: usize,
+    pub(crate) operations: usize,
+    pub(crate) receipts: usize,
+}
+thread_local! {
+    static SOURCES: std::cell::Cell<SourceReads> = std::cell::Cell::new(SourceReads::default());
+}
+pub(crate) fn source_read(record: impl FnOnce(&mut SourceReads)) {
+    let mut reads = SOURCES.get();
+    record(&mut reads);
+    SOURCES.set(reads);
+}
+pub(crate) fn take_reads() -> SourceReads {
+    SOURCES.take()
+}

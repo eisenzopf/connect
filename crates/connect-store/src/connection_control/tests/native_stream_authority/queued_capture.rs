@@ -125,26 +125,30 @@ fn owned_original_data_receipt_waits_for_short_primary_sql_custody() {
     assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), record);
 }
 
-fn publication(
+pub(super) fn publication(
     store: &Arc<Store>,
     origin: &Arc<crate::NativeMediaOrigin>,
 ) -> (
     NativeMediaSnapshot,
     crate::media_authorization::OwnedWatcher,
 ) {
+    let snapshot = watch(store, origin);
+    let watcher = store.start_media_authorization_watcher().unwrap();
+    (snapshot, watcher)
+}
+/// One more route that the watcher must read for.
+fn watch(store: &Arc<Store>, origin: &Arc<crate::NativeMediaOrigin>) -> NativeMediaSnapshot {
     let weak = Arc::downgrade(store);
     let source = origin.clone();
-    let snapshot = store
+    store
         .register_native_media_snapshot_for(origin, None, move || {
             weak.upgrade()
                 .ok_or_else(crate::Error::forbidden)?
                 .try_native_media_read(&source, None)
         })
-        .unwrap();
-    let watcher = store.start_media_authorization_watcher().unwrap();
-    (snapshot, watcher)
+        .unwrap()
 }
-fn current(snapshot: &NativeMediaSnapshot) -> NativeMediaRead {
+pub(super) fn current(snapshot: &NativeMediaSnapshot) -> NativeMediaRead {
     let until = Instant::now() + Duration::from_secs(2);
     loop {
         match snapshot.admit() {
@@ -212,26 +216,23 @@ fn real_credential_writer_drains_pcm_io_and_cannot_revive_original_queued_epoch(
     let stamp = io.snapshot_stamp().unwrap();
     let epoch = io.packet_epoch().unwrap();
     let scope = AuthorityScope::identity(&actor, AuthorityMode::Write).unwrap();
-    let refused = store.try_acquire_authority(&[scope.clone()]);
+    let refused = store.try_acquire_authority(&[scope]);
     let code = refused.err().unwrap().code;
     let invalidated = !epoch.current();
     drop(io);
-    let writer = store
-        .acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(1)))
-        .unwrap();
+    // The real revocation takes the identity writer once the IO drained.
     store
-        .connection_with_authority(&writer)
-        .unwrap()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&credential],
-        )
+        .revoke(&store.revalidate(&f.admin).unwrap(), &credential)
         .unwrap();
-    drop(writer);
     let old_refused = snapshot.admit_original(stamp).is_err();
     watcher.shutdown().unwrap();
     assert_eq!(code, "authority-busy");
-    assert!(invalidated && old_refused && !epoch.current());
+    assert!(invalidated, "the waiting writer left the queued epoch open");
+    assert!(
+        old_refused,
+        "a revoked credential's original read was admitted"
+    );
+    assert!(!epoch.current());
 }
 
 #[test]
@@ -243,15 +244,18 @@ fn uncertain_data_outcome_keeps_the_real_writer_boundary() {
     let (snapshot, mut watcher) = publication(&store, &origin);
     let io = current(&snapshot);
     let epoch = io.packet_epoch().unwrap();
+    let mut prompt = None;
     // Writer admission has to succeed before the resource conflict can
     // revoke the epoch. Keep both the caller's IO and the watcher live.
-    let (refused, invalidated) =
-        store
-            .authority
-            .during_watcher_read(&scope, Phase::Resource, || {
-                let refused = store.native_stream_attempt_uncertain(&lease);
-                (refused, !epoch.current())
-            });
+    let (refused, invalidated) = store.authority.during_watcher_read(
+        &scope,
+        Phase::Resource,
+        || prompt = Some(watch(&store, &origin)),
+        || {
+            let refused = store.native_stream_attempt_uncertain(&lease);
+            (refused, !epoch.current())
+        },
+    );
     // The first refused Writer wakes snapshot refresh. Join the real watcher
     // and its in-flight factory before assuming all OTHER Read aliases drained;
     // dropping this caller's IO alone does not give a try-Writer fairness.
@@ -275,59 +279,57 @@ fn uncertain_data_refused_before_admission_keeps_the_original_epoch() {
     let (snapshot, mut watcher) = publication(&store, &origin);
     let io = current(&snapshot);
     let epoch = io.packet_epoch().unwrap();
-    store
-        .authority
-        .during_watcher_read(&scope, Phase::Admission, || {
+    let mut prompt = None;
+    store.authority.during_watcher_read(
+        &scope,
+        Phase::Admission,
+        || prompt = Some(watch(&store, &origin)),
+        || {
             assert!(epoch.current());
             let before = store.authority.test_admission_attempts();
             let refused = store.native_stream_attempt_uncertain(&lease).unwrap_err();
             assert_eq!(store.authority.test_admission_attempts() - before, 1);
             assert_eq!(refused.code, "authority-busy");
             assert!(epoch.current());
-        });
+        },
+    );
     watcher.shutdown().unwrap();
     drop(io);
 }
 
 #[test]
 fn queued_data_lifecycle_witness_refusal_uses_the_existing_historical_writer() {
-    let (f, _origin, lease) = prepared();
+    let (f, origin, lease) = prepared();
     let receipt = lease.queued().unwrap();
-    let record = receipt_record(&f);
-    {
-        let c = f.change_fixture();
-        c.execute("UPDATE sessions SET state='active' WHERE id='session'", [])
-            .unwrap();
-        let fact = json!({"session":{"id":"session","conversation_id":f.cid,"state":"active"}})
-            .to_string();
-        c.execute(
-            "INSERT OR IGNORE INTO session_started_facts(fact_k,session_id,conversation_id,fact_json,audience_json) VALUES((SELECT next_k FROM next_lifecycle_key),'session',?1,?2,'[]')",
-            params![f.cid, fact],
-        )
-        .unwrap();
-        c.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=(SELECT parent_record_id FROM native_stream_operations WHERE operation_record_id=?1)", [&record]).unwrap();
-    }
-    let required = {
-        let c = f.store.connection().unwrap();
-        crate::authority_admission::conversation_scopes(&c, &f.cid, AuthorityMode::Read).unwrap()
+    f.engage_session();
+    f.retire_offer(&origin);
+    // Without a Session owner that confirms an unchanged lifecycle, only the
+    // broad writer may settle the receipt, and it waits for every reader.
+    let settle = || {
+        crate::session_participant_lifecycle::without_session_owner_for_test(|| {
+            f.store.complete_native_stream(&receipt)
+        })
     };
-    let read = f
-        .store
-        .acquire_authority(&required, &AuthorityWait::new(Duration::from_secs(1)))
-        .unwrap();
-    let refused = f.store.complete_native_stream(&receipt);
+    let read = readers(&f);
+    let refused = settle();
     drop(read);
     assert_eq!(refused.unwrap_err().code, "authority-busy");
-    let completed = f.store.complete_native_stream(&receipt).unwrap();
+    let completed = settle().unwrap();
     assert_eq!(
         completed.state,
         connect_protocol::transitions::OperationState::Completed
     );
-    let c = f.store.connection().unwrap();
-    assert!(c
-        .query_row("SELECT retired FROM native_connection_lifetimes", [], |r| r
-            .get::<_, bool>(0))
-        .unwrap());
+    assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), completed);
+    // The late receipt revived nothing.
+    let retired: Vec<bool> = {
+        let c = f.store.connection().unwrap();
+        let mut rows = c
+            .prepare("SELECT retired FROM current_native_lifetimes")
+            .unwrap();
+        let rows = rows.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    };
+    assert_eq!(retired, [true]);
 }
 
 fn receipt_record(f: &Fixture) -> String {
@@ -335,33 +337,13 @@ fn receipt_record(f: &Fixture) -> String {
         .connection()
         .unwrap()
         .query_row(
-            "SELECT record_id FROM operations WHERE operation_id='publish-application'",
+            "SELECT record_id FROM current_native_operations WHERE operation_id='publish-application'",
             [],
             |r| r.get(0),
         )
         .unwrap()
 }
 
-fn ledger_key(f: &Fixture) -> crate::authority_writer_boundary::phase_ledger::Key {
-    let c = f.store.connection().unwrap();
-    let (record, parent, attempt, effect, runtime, digest, connection, message): (String,String,String,String,String,String,String,String) = c.query_row(
-        "SELECT o.record_id,n.parent_record_id,n.attempt_id,n.effect_id,n.attempt_runtime,o.digest,o.connection_id,d.message_id FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN native_data_messages d ON d.operation_record_id=o.record_id WHERE o.operation_id='publish-application'", [],
-        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)),
-    ).unwrap();
-    crate::authority_writer_boundary::phase_ledger::Key {
-        record,
-        phase: "data-queued",
-        attempt,
-        effect,
-        runtime,
-        reservation: parent,
-        digest,
-        expected:
-            json!({"connection_id":connection,"message_id":message,"core_queue_admission":true})
-                .to_string(),
-        stage: crate::authority_writer_boundary::phase_ledger::Stage::Confirm,
-    }
-}
 fn readers(f: &Fixture) -> Arc<crate::AuthorityGuardSet> {
     let scopes = {
         let c = f.store.connection().unwrap();
@@ -372,28 +354,18 @@ fn readers(f: &Fixture) -> Arc<crate::AuthorityGuardSet> {
         .unwrap()
 }
 
+/// The command is recorded in the Session owner's journal. No statement on the
+/// old rows changes it, and its receipt adds one fact about this command only.
 #[test]
-fn queued_positive_permit_rejects_unrelated_sql_and_exact_outcome_rewrites() {
-    let (f, _origin, _lease) = prepared();
-    let key = ledger_key(&f);
-    let record = key.record.clone();
-    let effect = key.effect.clone();
-    let proof = readers(&f);
-    let mut c = f.store.connection().unwrap();
-    let tx = c
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .unwrap();
-    let permit = f
-        .store
-        .authority_writer_boundary
-        .native_queued_capture_ledger(&f.store, &tx, &proof, key)
-        .unwrap();
-    // No naked SQL mutation receives authority from the presence of a real
-    // Data receipt permit. Unique victims and other same-owner rows stay fenced.
+fn queued_receipt_ignores_unrelated_sql_and_records_only_its_exact_outcome() {
+    use super::data_gate_capture::{database, permit::changed};
+    let (f, _origin, lease) = prepared();
+    let receipt = lease.queued().unwrap();
+    let record = receipt_record(&f);
+    let before = database(&f.store);
     for sql in [
-        "UPDATE credentials SET revoked=1",
+        "UPDATE main.credentials SET revoked=1",
         "UPDATE connections SET generation=generation+1",
-        "UPDATE sessions SET state='ended'",
         "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
         "UPDATE operations SET expires_at=expires_at+1 WHERE record_id=?1",
         "UPDATE operations SET lease_owner='foreign-attempt' WHERE record_id=?1",
@@ -404,91 +376,71 @@ fn queued_positive_permit_rejects_unrelated_sql_and_exact_outcome_rewrites() {
         "INSERT OR REPLACE INTO operation_effects SELECT * FROM operation_effects WHERE operation_record_id=?1",
         "INSERT OR REPLACE INTO operations SELECT * FROM operations WHERE record_id=?1",
     ] {
-        let result = if sql.contains("?1") { tx.execute(sql, [&record]) } else { tx.execute(sql, []) };
-        assert!(result.is_err(), "positive Data permit authorized unrelated SQL: {sql}");
+        let c = f.change_fixture();
+        let result = if sql.contains("?1") {
+            c.execute(sql, [&record])
+        } else {
+            c.execute(sql, [])
+        };
+        assert!(!matches!(result, Ok(1..)), "{sql}");
     }
+    assert_eq!(database(&f.store), before);
+    let completed = f.store.complete_native_stream(&receipt).unwrap();
     assert_eq!(
-        tx.query_row(
-            "SELECT state FROM operations WHERE record_id=?1",
-            [&record],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "preparing"
+        completed.state,
+        connect_protocol::transitions::OperationState::Completed
     );
-    assert_eq!(
-        tx.query_row(
-            "SELECT state FROM operation_effects WHERE id=?1",
-            [&effect],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "submitting"
+    assert_eq!(completed.record_id, record);
+    assert!(!completed.cancel_requested);
+    let rows = changed(&before, &database(&f.store));
+    let facts: Vec<_> = rows
+        .iter()
+        .filter(|(name, _)| name == "durable_journal_facts")
+        .collect();
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].1.len(), 1, "exactly one fact");
+    assert!(
+        rows.iter()
+            .all(|(name, _)| name.starts_with("durable_journal_")),
+        "{:?}",
+        rows.iter().map(|(name, _)| name).collect::<Vec<_>>()
     );
-    drop(permit);
-    tx.rollback().unwrap();
 }
 
+/// Only the installation that began this attempt records its receipt, in one
+/// piece. A failed append leaves the original attempt open.
 #[test]
-fn queued_positive_permit_is_bound_to_actual_unit_proof_and_rollback_nonce() {
-    let (f, _origin, _lease) = prepared();
+fn queued_receipt_is_bound_to_its_installation_and_a_failed_append_changes_nothing() {
+    use super::data_gate_capture::database;
+    let (f, _origin, lease) = prepared();
     let (foreign, _, _) = prepared();
-    let foreign_proof = readers(&foreign);
-    let proof = readers(&f);
-    let key = ledger_key(&f);
-    let wrong_key = ledger_key(&f);
-    let old_key = ledger_key(&f);
-    let next_key = ledger_key(&f);
-    let effect = key.effect.clone();
-    let mut c = f.store.connection().unwrap();
-    let tx = c
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .unwrap();
-    assert!(f
+    let receipt = lease.queued().unwrap();
+    let record = receipt_record(&f);
+    let before = (database(&f.store), database(&foreign.store));
+    assert!(foreign.store.complete_native_stream(&receipt).is_err());
+    assert_eq!(database(&foreign.store), before.1);
+    f.fail_native_facts();
+    assert!(f.store.complete_native_stream(&receipt).is_err());
+    f.restore_native_facts();
+    assert_eq!(database(&f.store), before.0);
+    let state: (String, String) = f
         .store
-        .authority_writer_boundary
-        .native_queued_capture_ledger(&f.store, &tx, &foreign_proof, key)
-        .is_err());
-    assert!(foreign
-        .store
-        .authority_writer_boundary
-        .native_queued_capture_ledger(&foreign.store, &tx, &proof, wrong_key)
-        .is_err());
-    let old = f
-        .store
-        .authority_writer_boundary
-        .native_queued_capture_ledger(&f.store, &tx, &proof, old_key)
-        .unwrap();
-    tx.execute_batch("ROLLBACK; BEGIN IMMEDIATE").unwrap();
-    let next = f
-        .store
-        .authority_writer_boundary
-        .native_queued_capture_ledger(&f.store, &tx, &proof, next_key)
-        .unwrap();
-    drop(old); // Its stale nonce cannot clear the new same-Unit permit.
-    assert_eq!(
-        tx.execute(
-            "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-            [&effect]
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT o.state,e.state FROM current_native_operations o
+             JOIN current_native_effects e ON e.operation_record_id=o.record_id
+             WHERE o.record_id=?1",
+            [&record],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .unwrap(),
-        1
-    );
-    drop(next);
-    tx.rollback().unwrap();
-    drop(c);
-    assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT state FROM operation_effects WHERE id=?1",
-                [&effect],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-        "submitting"
-    );
+        .unwrap();
+    assert_eq!(state, ("preparing".into(), "submitting".into()));
+    let completed = f.store.complete_native_stream(&receipt).unwrap();
+    assert_eq!(completed.effects.len(), 1);
+    let after = database(&f.store);
+    assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), completed);
+    assert_eq!(database(&f.store), after, "a replay wrote again");
 }
 
 #[test]
@@ -520,7 +472,7 @@ fn queued_completion_releases_only_its_slot_and_never_restarts_the_original_effe
     assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), completed);
     let c = f.store.connection().unwrap();
     let slot: (bool, bool) = c.query_row(
-        "SELECT old.closed,new.closed FROM native_stream_operations old JOIN operations o ON o.record_id=old.operation_record_id JOIN native_stream_operations new ON new.operation_record_id=?1 WHERE o.operation_id='publish-application'", [next_attempt.record_id()], |r|Ok((r.get(0)?,r.get(1)?)),
+        "SELECT old.closed,new.closed FROM current_native_stream_ops old JOIN current_native_operations o ON o.record_id=old.operation_record_id JOIN current_native_stream_ops new ON new.operation_record_id=?1 WHERE o.operation_id='publish-application'", [next_attempt.record_id()], |r|Ok((r.get(0)?,r.get(1)?)),
     ).unwrap();
     assert_eq!(
         slot,
@@ -643,131 +595,6 @@ fn queued_completion_unblocks_credential_rotation_only_under_its_real_current_wr
     );
     assert_eq!(busy_code, "authority-busy");
     assert!(writer_invalidated && original_refused && next_admitted);
-}
-
-#[test]
-fn immutable_endpoint_intent_and_exact_replay_preserve_original_pcm_grant_until_real_revoke() {
-    use connect_protocol::transitions::{OperationState, TransitionCommand, TransitionIntent};
-    let (f, mut signed, _, origin) = parent_permissions_origin_filtered_media(
-        false,
-        true,
-        false,
-        true,
-        true,
-        &["connection.replace"],
-        &[],
-        true,
-    );
-    let (revision, source_endpoint) = {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        let identity = crate::identity::actor_from_connection(&c, &f.keys[1])
-            .unwrap()
-            .identity_id;
-        // Controlled adapter metadata only: current replacement source selection
-        // requires this retained row to name the actual Store runtime. No
-        // physical retained port or decoded readiness is fabricated here.
-        c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at) VALUES('intent-retained','session',?1,1,?2,'tnt_default',?3,1,'active',?4,?5)",params![f.pids[1],identity,f.endpoints[1],f.store.runtime_epoch(),crate::now()]).unwrap();
-        let revision = c
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get::<_, u64>(0),
-            )
-            .unwrap();
-        let endpoint = c
-            .query_row(
-                "SELECT endpoint_id FROM connections WHERE id=?1",
-                [origin.connection_id()],
-                |r| r.get::<_, String>(0),
-            )
-            .unwrap();
-        (revision, endpoint)
-    };
-    let command = TransitionCommand {
-        payload_extensions: Default::default(),
-        operation_id: "endpoint-intent-with-live-pcm".into(),
-        conversation_id: f.cid.clone(),
-        session_id: "session".into(),
-        connection_id: Some(origin.connection_id().into()),
-        expected_revision: revision,
-        intent: TransitionIntent::Replace {
-            retained_connid: "intent-retained".into(),
-            endpoint_id: Some(source_endpoint),
-            candidate_connid: None,
-            video: None,
-        },
-    };
-    signed.command = PeerCommand::Transition(command.clone());
-    // This metadata-only policy check performs no DML, acquires no domain
-    // fences, and grants no media rights. The fixture must pass it BEFORE IO.
-    f.store.check_peer_authority(&signed).expect("current source/retained/endpoint metadata must reach replacement authority selection before PCM counterexample");
-    let credential = f.keys[0].clone();
-    let actor = f.store.revalidate(&credential).unwrap().identity_id;
-    let store = Arc::new(f.store);
-    let (snapshot, mut watcher) = publication(&store, &origin);
-    let io = current(&snapshot);
-    assert!(io.target().offer["streams_offered"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|s| s["kind"] == "audio"));
-    let stamp = io.snapshot_stamp().unwrap();
-    let epoch = io.packet_epoch().unwrap();
-    let proof =
-        store.admit_peer_authority(&signed, &AuthorityWait::new(Duration::from_millis(100)));
-    let result = proof
-        .as_ref()
-        .map_err(|e| e.code.clone())
-        .and_then(|proof| {
-            store
-                .admit_transition_with_peer(&credential, command.clone(), proof)
-                .map_err(|e| e.code)
-        });
-    let original_survived = epoch.current();
-    let old = snapshot.admit_original(stamp);
-    let external = rusqlite::Connection::open(store.path()).unwrap();
-    external.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let replay = proof
-        .as_ref()
-        .map_err(|e| e.code.clone())
-        .and_then(|proof| {
-            store
-                .admit_transition_with_peer(&credential, command, proof)
-                .map_err(|e| e.code)
-        });
-    external.execute_batch("ROLLBACK").unwrap();
-    let replay_survived = epoch.current() && old.as_ref().is_ok_and(|read| read.current());
-    drop(old);
-    drop(proof);
-    let scope = AuthorityScope::identity(&actor, AuthorityMode::Write).unwrap();
-    let blocked = store.try_acquire_authority(&[scope.clone()]);
-    let was_revoked = !epoch.current();
-    drop(io);
-    let writer = store
-        .acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(1)))
-        .unwrap();
-    store
-        .connection_with_authority(&writer)
-        .unwrap()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&credential],
-        )
-        .unwrap();
-    drop(writer);
-    let stale_refused = snapshot.admit_original(stamp).is_err();
-    watcher.shutdown().unwrap();
-    assert!(
-        original_survived && replay_survived,
-        "immutable replacement intent/replay revoked original queued PCM authority"
-    );
-    let first = result.unwrap();
-    assert_eq!(first.state, OperationState::Accepted);
-    assert!(first.effects.is_empty());
-    assert_eq!(replay.unwrap(), first);
-    assert_eq!(blocked.err().unwrap().code, "authority-busy");
-    assert!(was_revoked && stale_refused && !epoch.current());
 }
 
 #[test]

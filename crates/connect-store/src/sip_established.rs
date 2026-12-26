@@ -5,7 +5,8 @@ use crate::{
         established::{Key, Route},
         Epoch,
     },
-    peer_authority::EstablishedSipPeer,
+    peer_authority::{EstablishedSipPeer, SessionLifetime},
+    runtime_membership::RoleGrant,
     Actor, AuthorityGuardSet, AuthorityScope, EstablishedRtpFormat, InitialTelephoneMediaOrigin,
     InitialTelephoneMediaRead, InstallationOwnership, NativeMediaOrigin, NativeMediaRead,
     NativeReplacementActivation, Store, TelephoneMediaOrigin, TelephoneMediaRead,
@@ -15,17 +16,48 @@ use rusqlite::Connection;
 use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 mod credential_refresh;
+mod handoff_audio;
 mod private_audio;
+pub use handoff_audio::SipHandoffRequest;
+pub(crate) use private_audio::PreparedSipPair;
 pub use private_audio::SipPrivateRequest;
 
 pub struct SipEstablishedMedia<T> {
     route: Arc<Route>,
+    roles: Roles,
     payload: T,
     expires_at: i64,
 }
 
 #[derive(Clone)]
-pub struct SipEstablishedPacketEpoch(Epoch);
+pub struct SipEstablishedPacketEpoch(Epoch, Roles);
+
+/// The live Session roles of the phone and its signed peer. They are the
+/// same grants a public native route carries.
+#[derive(Clone)]
+struct Roles {
+    phone: RoleGrant,
+    peer: SessionLifetime,
+}
+
+impl Roles {
+    fn capture(checked: &Checked) -> Self {
+        Self {
+            phone: checked.phone.grant.clone(),
+            peer: checked
+                .peer
+                .as_ref()
+                .map(|peer| peer.view.session_lifetime.clone())
+                .unwrap_or_default(),
+        }
+    }
+    fn current(&self) -> bool {
+        self.phone.current() && self.peer.current()
+    }
+    fn terminal(&self) -> bool {
+        self.phone.terminal() || self.peer.terminal()
+    }
+}
 
 #[derive(Clone)]
 pub enum SipCutPeer {
@@ -53,6 +85,14 @@ impl SipCutPeer {
             Self::Initial(_) => 1,
             Self::Established(origin) => origin.snapshot().generation,
         }
+    }
+
+    fn audio(&self) -> Result<EstablishedRtpFormat> {
+        let codec = match self {
+            Self::Initial(origin) => origin.codec(),
+            Self::Established(origin) => &origin.snapshot().media.codec,
+        };
+        EstablishedRtpFormat::new("audio", codec)
     }
 
     fn same_origin(&self, other: &Self) -> bool {
@@ -116,6 +156,7 @@ impl SipCutPermit {
     pub fn into_binding<T>(self, payload: T) -> SipEstablishedMedia<T> {
         SipEstablishedMedia {
             route: self.binding.route,
+            roles: self.binding.roles,
             payload,
             expires_at: self.binding.expires_at,
         }
@@ -238,24 +279,24 @@ impl SipCutSeal {
 
 impl SipEstablishedPacketEpoch {
     pub fn current(&self) -> bool {
-        self.0.current()
+        self.0.current() && self.1.current()
     }
 }
 
 impl<T> SipEstablishedMedia<T> {
     pub fn admit(&self) -> Result<&T> {
-        if self.route.epoch.current() {
+        if self.route.epoch.current() && self.roles.current() {
             return Ok(&self.payload);
         }
         Err(Error::forbidden())
     }
 
     pub fn is_terminal(&self) -> bool {
-        self.route.epoch.is_terminal()
+        self.route.epoch.is_terminal() || self.roles.terminal()
     }
 
     pub fn packet_epoch(&self) -> SipEstablishedPacketEpoch {
-        SipEstablishedPacketEpoch(self.route.epoch.clone())
+        SipEstablishedPacketEpoch(self.route.epoch.clone(), self.roles.clone())
     }
 
     pub fn expires_at(&self) -> i64 {
@@ -269,6 +310,7 @@ impl<T> SipEstablishedMedia<T> {
 
 pub(crate) struct PhoneFacts {
     pub(crate) role: String,
+    pub(crate) grant: RoleGrant,
     pub(crate) member: connect_protocol::membership::MemberView,
     pub(crate) expires_at: i64,
     pub(crate) may_receive: bool,
@@ -350,6 +392,7 @@ impl Checked {
 
     fn covers(&self, next: &Self) -> bool {
         self.phone.role == next.phone.role
+            && self.phone.grant.same(&next.phone.grant)
             && self.phone.member == next.phone.member
             && (!self.phone.may_receive || next.phone.may_receive)
             && self.phone.expires_at <= next.phone.expires_at
@@ -569,6 +612,7 @@ impl Store {
         let registry = self.media_authorization_registry();
         let epoch = registry.established_epoch(until, owner.media_retirement_flag())?;
         let keys = captured.keys();
+        let roles = Roles::capture(&captured);
         let route = Route::new(epoch, move |store, c, owner| {
             if captured.covers(&capture(store, c, owner)?) {
                 return Ok(());
@@ -578,6 +622,7 @@ impl Store {
         registry.established.insert(keys, &route)?;
         Ok(SipEstablishedMedia {
             route,
+            roles,
             payload,
             expires_at,
         })

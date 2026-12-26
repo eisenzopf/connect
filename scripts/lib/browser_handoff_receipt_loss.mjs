@@ -6,6 +6,8 @@ export async function dropFirstHandoffReceipt({Socket, url, operationId, enrollm
     const receiverTrust = {...enrollment.server, ...enrollment.signing, key: verifyKey};
     const notices = new Map();
     const receipts = [];
+    let markRetry;
+    const retry = new Promise(resolve => { markRetry = resolve; });
     let offeredProfiles, selectedProfiles, signedReady, signedAnswer;
     const check = (ok, message) => { if (!ok) throw Error(message); };
     const requireProof = async () => {
@@ -75,9 +77,12 @@ export async function dropFirstHandoffReceipt({Socket, url, operationId, enrollm
                     if (!releaseRetries) {
                         // Hold retries only until the server observes that the first
                         // receipt was lost. All retry bytes then enter the real WSS.
-                        firstDropProof.then(() => super.send(data)).catch(error => { sendError = error; });
+                        firstDropProof.then(() => { super.send(data); markRetry(); }).catch(error => { sendError = error; markRetry(); });
                         return;
                     }
+                    const sent = super.send(data);
+                    markRetry();
+                    return sent;
                 }
             }
             return super.send(data);
@@ -104,7 +109,7 @@ export async function dropFirstHandoffReceipt({Socket, url, operationId, enrollm
             'typed receipt does not name the actual negotiated receiver, writer and installed cut');
         return {offered_profiles:offeredProfiles, selected_profiles:selectedProfiles, track:descriptor, track_set_sha256:digest};
     }
-    return {Socket: LossSocket, ready: () => receipts.length >= 2, proof: requireProof, verifyOriginalReceiver,
+    return {Socket: LossSocket, retry, ready: () => receipts.length >= 2, proof: requireProof, verifyOriginalReceiver,
         observed: () => ({publication_count: notices.size, receipt_count: receipts.length,
             offered_profiles:offeredProfiles, selected_profiles:selectedProfiles, saw_ready:!!signedReady, saw_answer:!!signedAnswer})};
 }
@@ -118,6 +123,8 @@ export async function delayOriginalReceiptWrites({Socket, url, operationId, enro
     const trust = {...enrollment.server, ...enrollment.signing, key};
     const notices = new Map();
     const queued = [];
+    let markQueued;
+    const queuedSignal = new Promise(resolve => { markQueued = resolve; });
     let originalSocket;
     let firstProof;
     let released = false;
@@ -159,11 +166,13 @@ export async function delayOriginalReceiptWrites({Socket, url, operationId, enro
                     return {notice:notice.frame.id, acknowledgment:frame.id, binding, remaining_ms};
                 })();
                 firstProof.catch(() => {}); // awaited at the in-flight checkpoint
+                markQueued();
             }
         }
     }
     return {
         Socket: QueuedSocket,
+        queued: queuedSignal,
         ready: () => !!firstProof,
         first: () => firstProof,
         resume: async () => {

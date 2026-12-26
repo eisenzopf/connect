@@ -6,8 +6,12 @@ use super::*;
 use crate::session_journal::SUBJECT_DEVICE;
 
 mod apply;
+mod lifetimes;
 mod recovery;
+mod streams;
+pub use lifetimes::{RetiredOffer, RetiredPage};
 pub use recovery::PriorLifetime;
+pub use streams::EndedStream;
 
 /// The exact public disposition recorded for owner delivery.
 pub fn failure(code: FailureCode) -> &'static str {
@@ -149,6 +153,10 @@ pub(super) enum Event {
         generation: u64,
         revision: u64,
         events: Vec<(i64, Projection)>,
+        /// Only a confirmed release of a successful offer names them. A
+        /// release recorded without them says that they were not observed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        streams: Vec<EndedStream>,
     },
 }
 
@@ -177,7 +185,7 @@ pub fn projection(body: &[u8], recipient_k: i64) -> Result<Option<Projection>> {
 pub(super) struct Staging {
     admissions: std::collections::BTreeMap<OpKey, (Fact, Option<Box<Seed>>, u64, i64)>,
     registrations: HashMap<OpKey, u64>,
-    retiring: Option<(OpKey, u64, u64)>,
+    retiring: Option<(OpKey, u64, u64, Vec<EndedStream>)>,
     owner: HashMap<OpKey, Projection>,
     events: HashMap<OpKey, Vec<Projection>>,
 }
@@ -232,20 +240,101 @@ pub fn is_admission(entry: &Entry) -> Result<bool> {
     }
 }
 
-/// Shared with the transitional writer only for negative admission. The
-/// writer publishes a claim before COMMIT while the installation still
-/// owns the Connection scope. A proven rollback removes that claim.
+/// A reserved name is an admission veto only. Its value stays empty until
+/// a committed release of the original successful offer. A proven rollback
+/// removes a new claim and never publishes a pending retirement.
 #[derive(Default)]
-pub(crate) struct Names(std::sync::RwLock<std::collections::HashSet<String>>);
+pub(crate) struct Names(
+    std::sync::RwLock<HashMap<String, Option<OpKey>>>,
+    std::sync::RwLock<HashMap<String, Admission>>,
+    lifetimes::Index,
+);
+
+/// A validated fact is staged on its own undo step. Only recovery and the
+/// successful outer COMMIT publish it to off-worker readers.
+pub(super) enum Publication {
+    Acceptance(Admission),
+    Lifetime(lifetimes::Observation),
+}
+
+/// One immutable acceptance per original and admitted revision. Reaccepting
+/// after a proven interruption never changes an older event's audience.
+pub(super) struct Admission {
+    owner: PrincipalKey,
+    conversation: i64,
+    original: i64,
+    event: Arc<Projection>,
+}
+impl Admission {
+    fn new(row: &OperationRecord, original: i64, event: Projection) -> Result<Self> {
+        Ok(Self {
+            owner: row.owner,
+            conversation: row.journal.ok_or(BAD)?,
+            original,
+            event: Arc::new(event),
+        })
+    }
+}
+impl Names {
+    pub(super) fn publish(&self, value: Publication) {
+        match value {
+            Publication::Acceptance(value) => {
+                self.1
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(value.event.event_id.clone(), value);
+            }
+            Publication::Lifetime(value) => {
+                if let Some((name, op)) = value.release() {
+                    let mut names = self.0.write().unwrap_or_else(|e| e.into_inner());
+                    if let Some(slot) = names.get_mut(name) {
+                        *slot = Some(op);
+                    }
+                }
+                self.2.publish(value);
+            }
+        }
+    }
+    pub(crate) fn committed(&self, undo: &mut [crate::worker::Undo]) {
+        for step in undo {
+            if let crate::worker::Undo::Move(prior) = step {
+                if let Some(value) = prior.publication.take() {
+                    self.publish(value);
+                }
+            }
+        }
+    }
+    pub(crate) fn accepted(
+        &self,
+        owner: PrincipalKey,
+        conversation: i64,
+        id: &str,
+        original: Option<i64>,
+    ) -> Result<Option<Arc<Projection>>> {
+        let admissions = self.1.read().map_err(|_| Error::Storage)?;
+        Ok(admissions
+            .get(id)
+            .filter(|entry| {
+                entry.owner == owner
+                    && entry.conversation == conversation
+                    && original.is_none_or(|seq| seq == entry.original)
+            })
+            .map(|entry| entry.event.clone()))
+    }
+}
 impl Names {
     pub(crate) fn contains(&self, id: &str) -> Result<bool> {
-        Ok(self.0.read().map_err(|_| Error::Storage)?.contains(id))
+        Ok(self.0.read().map_err(|_| Error::Storage)?.contains_key(id))
+    }
+    pub(crate) fn released(&self, id: &str, op: OpKey) -> Result<bool> {
+        Ok(self.0.read().map_err(|_| Error::Storage)?.get(id) == Some(&Some(op)))
     }
     fn reserve(&self, id: &str) -> Result<()> {
         let mut names = self.0.write().map_err(|_| Error::Storage)?;
-        if !names.insert(id.to_owned()) {
+        let std::collections::hash_map::Entry::Vacant(slot) = names.entry(id.to_owned()) else {
             return Err(Error::Conflict("public connection name already in use"));
-        }
+        };
+        slot.insert(None);
         Ok(())
     }
     pub(super) fn undo(&self, id: &str) {

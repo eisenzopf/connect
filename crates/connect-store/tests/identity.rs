@@ -6,7 +6,7 @@ use connect_store::{Scope, Store};
 fn identities_scopes_and_revocation_survive_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize(&path, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
     let installation = store.installation_id().unwrap();
     let app = store.create_identity("app").unwrap();
     let agent = store.create_identity("agent").unwrap();
@@ -49,9 +49,9 @@ fn identities_scopes_and_revocation_survive_reopen() {
         store.revoke(&actor, &operator_key.id).unwrap_err().code,
         "forbidden"
     );
-    assert!(Store::initialize(&path, Limits::default()).is_err());
+    assert!(Store::initialize_owned_for_test(&path, Limits::default()).is_err());
     drop(store);
-    let store = Store::open(&path, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert_eq!(store.installation_id().unwrap(), installation);
     assert_eq!(store.identity(&app.id).unwrap(), app);
     let operator = store.authenticate(&operator_key.token).unwrap();
@@ -71,11 +71,11 @@ fn identities_scopes_and_revocation_survive_reopen() {
 fn refuses_unknown_schema_without_altering_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     let c = rusqlite::Connection::open(&path).unwrap();
     c.pragma_update(None, "user_version", 999).unwrap();
     drop(c);
-    assert!(Store::open(&path, Limits::default()).is_err());
+    assert!(Store::open_owned_for_test(&path, Limits::default()).is_err());
     let c = rusqlite::Connection::open(path).unwrap();
     assert_eq!(
         c.pragma_query_value::<u32, _>(None, "user_version", |r| r.get(0))
@@ -87,8 +87,11 @@ fn refuses_unknown_schema_without_altering_it() {
 #[test]
 fn explicit_credential_permissions_remain_bounded_without_admin_escalation() {
     let directory = tempfile::tempdir().unwrap();
-    let store =
-        Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(
+        &directory.path().join("state.sqlite3"),
+        Limits::default(),
+    )
+    .unwrap();
     let identity = store.create_identity("task-owner").unwrap();
     let permissions = (0..64)
         .map(|n| format!("permission_{n}"))

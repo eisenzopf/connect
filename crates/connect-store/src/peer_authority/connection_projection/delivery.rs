@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 pub(super) struct Delivery {
     pub(super) memberships: Arc<[(String, u64)]>,
+    once_public: Arc<[(String, u64)]>,
     generation: crate::runtime_membership::Generation,
     credentials: crate::RuntimeCredentialWitness,
+    controller: Option<crate::RuntimeCredentialWitness>,
     verified: std::sync::Weak<crate::VerifiedEndpoint>,
     reconnect_deadline: Option<i64>,
     endpoint: String,
@@ -31,8 +33,10 @@ impl Delivery {
         }
         Ok(Some(Self {
             memberships: plan.memberships.clone(),
+            once_public: plan.once_public.clone(),
             generation: plan.generation.clone(),
             credentials: plan.credentials.clone(),
+            controller: plan.controller.clone(),
             verified: Arc::downgrade(&plan.endpoint),
             reconnect_deadline: plan.reconnect_deadline,
             endpoint: offer.view.connection.endpoint_id.clone(),
@@ -52,6 +56,10 @@ impl OfferAudience {
         if let Some(admission) = &self.delivery {
             return admission.generation.current()
                 && admission.credentials.current()
+                && admission
+                    .controller
+                    .as_ref()
+                    .is_none_or(crate::RuntimeCredentialWitness::current)
                 && admission.verified.upgrade().is_some_and(|e| !e.withdrawn())
                 && !admission
                     .reconnect_deadline
@@ -126,6 +134,22 @@ impl OfferAudience {
                 .is_some_and(|(id, epoch)| {
                     id == &member.participant_id && *epoch == member.membership_epoch
                 })
+    }
+
+    /// The same rule once a handoff made this private leg public: only those
+    /// whom an ordinary offer would have addressed when this one was made.
+    /// Whoever joined later sees neither.
+    pub(crate) fn addressed_once_public(
+        &self,
+        member: &connect_protocol::membership::MemberView,
+    ) -> bool {
+        member.active
+            && self.conversation == member.conversation_id
+            && self.delivery.as_ref().is_some_and(|delivery| {
+                delivery.once_public.iter().any(|(id, epoch)| {
+                    id == &member.participant_id && *epoch == member.membership_epoch
+                })
+            })
     }
 
     fn check<'a>(&'a self, record: &OperationRecord) -> Result<&'a Delivery> {

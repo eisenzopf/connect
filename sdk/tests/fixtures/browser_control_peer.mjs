@@ -68,7 +68,7 @@ export async function fixture(run,{algorithm='EdDSA',lostCreateAck=false,tamper=
         transports.push(this);
       }
       async emit(type,payload,in_reply_to,scope,extensions){const frame=await signed(type,payload,in_reply_to,scope,extensions);if(!this.didClose)this.controller.enqueue(encodeEnvelope(frame));return frame;}
-      async createBidirectionalStream(){const decoder=new EnvelopeReader();return{readable:this.output,writable:new WritableStream({write:async chunk=>{for(const frame of decoder.push(chunk))await accept(this,frame);}})};}
+      async createBidirectionalStream(){const decoder=new EnvelopeReader();return{readable:this.output,writable:new WritableStream({start:c=>{this.input=c;},write:async chunk=>{for(const frame of decoder.push(chunk))await accept(this,frame);}})};}
       close(){if(this.didClose)return;this.didClose=true;this.finish();try{this.controller.close();}catch{}}
     }
     Object.defineProperty(globalThis,'WebTransport',{configurable:true,value:Transport});

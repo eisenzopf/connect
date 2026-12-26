@@ -8,12 +8,7 @@ impl Scene {
         for key in [&self.f.keys[0], &self.policy.endpoint_credential_id] {
             let mut operations = self.f.store.revalidate(key).unwrap().scope.operations;
             operations.extend(["dtmf.send".into(), "dtmf.receive".into()]);
-            self.change_fixture()
-                .execute(
-                    "UPDATE credentials SET operations=?2 WHERE id=?1",
-                    params![key, serde_json::to_string(&operations).unwrap()],
-                )
-                .unwrap();
+            self.f.set_operations(key, &operations);
         }
     }
     pub(super) fn signal(
@@ -32,10 +27,7 @@ fn sealed() -> Scene {
     let s = Scene::with_controller(Some("private-sip-signal"));
     s.grant_signal_permissions();
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     s
 }
 fn without(s: &Scene, key: &str, removed: &[&str]) -> Vec<String> {
@@ -43,13 +35,9 @@ fn without(s: &Scene, key: &str, removed: &[&str]) -> Vec<String> {
     let operations: Vec<_> = original
         .iter()
         .filter(|p| !removed.contains(&p.as_str()))
+        .cloned()
         .collect();
-    s.change_fixture()
-        .execute(
-            "UPDATE credentials SET operations=?2 WHERE id=?1",
-            params![key, serde_json::to_string(&operations).unwrap()],
-        )
-        .unwrap();
+    s.f.set_operations(key, &operations);
     original
 }
 
@@ -75,17 +63,9 @@ fn private_sip_signal_requires_applied_pair_then_sealed_current_physical_lifetim
             assert!(s.signal(other, direction).is_err());
         }
     }
-    s.change_fixture()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&s.root.credential],
-        )
-        .unwrap();
+    s.f.revoke_key(&s.root.credential);
     assert!(s.signal(0, FromTelephone).is_err());
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     for direction in [FromTelephone, ToTelephone] {
         let read = s.signal(0, direction).unwrap();
         assert!(read.current());
@@ -127,12 +107,7 @@ fn private_sip_signal_independent_named_directions_withdraw_and_recover() {
         let original = without(&s, key, &[permission]);
         assert!(s.signal(0, denied).is_err());
         assert!(s.signal(0, allowed).unwrap().current());
-        s.change_fixture()
-            .execute(
-                "UPDATE credentials SET operations=?2 WHERE id=?1",
-                params![key, serde_json::to_string(&original).unwrap()],
-            )
-            .unwrap();
+        s.f.set_operations(key, &original);
         for direction in [FromTelephone, ToTelephone] {
             assert!(s.signal(0, direction).unwrap().current());
         }
@@ -145,15 +120,8 @@ fn private_sip_signal_survives_media_right_and_codec_preference_withdrawal_witho
     for key in [&s.f.keys[0], &s.policy.endpoint_credential_id] {
         without(&s, key, &["connection.offer", "stream.subscribe"]);
     }
-    let c = s.change_fixture();
-    for pid in [&s.f.pids[0], &s.f.pids[2]] {
-        c.execute(
-            "UPDATE session_presence_capabilities SET capabilities_json=?2 WHERE participant_id=?1",
-            params![pid, json!({"audio":["g.711-a"]}).to_string()],
-        )
-        .unwrap();
-    }
-    drop(c);
+    s.narrow_codecs(0);
+    s.narrow_codecs(2);
     for direction in [FromTelephone, ToTelephone] {
         assert!(s.signal(0, direction).unwrap().current());
         assert!(s
@@ -175,51 +143,18 @@ fn private_sip_signal_survives_media_right_and_codec_preference_withdrawal_witho
 fn private_sip_signal_rechecks_current_original_physical_principals_and_ceilings() {
     for fault in 0..10 {
         let s = sealed();
-        let c = s.change_fixture();
-        let (sql, id) = match fault {
-            0 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-            1 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-            2 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.policy.endpoint_credential_id.as_str(),
-            ),
-            3 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.f.keys[0].as_str(),
-            ),
-            4 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.f.keys[0].as_str(),
-            ),
-            5 => (
-                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                s.policy.endpoint_id.as_str(),
-            ),
-            6 => (
-                "UPDATE devices SET revoked=1 WHERE id=?1",
-                "private-sip-device",
-            ),
-            7 => (
-                "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                s.phone.connection_id(),
-            ),
-            8 => (
-                "UPDATE participants SET active=0 WHERE participant_id=?1",
-                s.f.pids[2].as_str(),
-            ),
-            _ => (
-                "UPDATE connections SET observed_runtime_id='foreign' WHERE id=?1",
-                s.phone.connection_id(),
-            ),
-        };
-        c.execute(sql, [id]).unwrap();
-        drop(c);
+        match fault {
+            0 => s.f.revoke_key(&s.policy.route_credential_id),
+            1 => s.restrict(&s.policy.route_credential_id, false),
+            2 => s.restrict(&s.policy.endpoint_credential_id, false),
+            3 => s.f.revoke_key(&s.f.keys[0]),
+            4 => s.restrict(&s.f.keys[0], false),
+            5 => faults::endpoint(&s.f, &s.policy),
+            6 => s.revoke_device(),
+            7 => s.invalidate_phone("generation"),
+            8 => faults::remove(&s.f, 2),
+            _ => s.invalidate_phone("runtime"),
+        }
         for direction in [FromTelephone, ToTelephone] {
             assert!(s.signal(0, direction).is_err(), "fault {fault}");
             assert!(
@@ -342,16 +277,10 @@ fn private_sip_received_info_and_rfc_freeze_only_original_native_partner_and_rec
             .store
             .try_received_dtmf_read(&batch.targets()[0])
             .is_err());
-        assert!(!s
-            .f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT attempted FROM received_dtmf_recipients WHERE operation_record_id=?1",
-                [batch.record_id()],
-                |r| r.get::<_, bool>(0)
-            )
-            .unwrap());
+        native_stream_authority::received_dtmf::assert_unattempted(
+            &s.f.store,
+            &batch,
+            &s.native[0],
+        );
     }
 }

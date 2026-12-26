@@ -38,6 +38,38 @@ pub(crate) const MESSAGE_BIRTH_FUNCTION: &str = "connect_store_message_birth_v1"
 
 pub(crate) const PARENT_BIRTH_FUNCTION: &str = "connect_store_parent_birth_v1";
 
+/// Give a private, unpublished copy of the database its own name. Nothing else
+/// can hold its file yet, so the whole installation is exclusively ours.
+pub(crate) fn rename_offline_copy(copy: &Connection, schema: u32) -> Result<()> {
+    own_offline(copy)?;
+    // The new copy takes no incoming calls until an operator says so.
+    let sql = if schema >= 165 {
+        "UPDATE installation SET copy_id=lower(hex(randomblob(16))),
+         provider_account_copy='',provider_account_at=0"
+    } else {
+        "UPDATE installation SET copy_id=lower(hex(randomblob(16)))"
+    };
+    let named = copy.execute(sql, []).map_err(|_| Error::storage())?;
+    if named != 1 {
+        return Err(Error::storage());
+    }
+    Ok(())
+}
+/// The caller holds the whole stopped installation. Let this connection write
+/// the installation row and no other guarded one.
+pub(crate) fn own_offline(copy: &Connection) -> Result<()> {
+    copy.create_scalar_function(
+        FUNCTION,
+        2,
+        FunctionFlags::SQLITE_UTF8,
+        |context| match context.get::<String>(0)?.as_str() {
+            "bookkeeping" | "exclusive-installation" => Ok(1_i64),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        },
+    )
+    .map_err(|_| Error::storage())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BirthKind {
     Message,
@@ -85,7 +117,54 @@ struct Slot {
     established_suspended: Vec<Arc<established::Route>>,
     owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
     owner_tokens: std::collections::BTreeMap<established::Key, i64>,
-    journal_owner_changes: BTreeSet<established::Key>,
+    journal_owner_changes: JournalOwnerChanges,
+}
+
+/// One SQL unit can own several transactions. Keep a later transaction's
+/// rollback from undoing a withdrawal that already became visible.
+#[derive(Default)]
+struct JournalOwnerChanges {
+    staged: BTreeSet<established::Key>,
+    proposed: BTreeSet<established::Key>,
+    confirmed: BTreeSet<established::Key>,
+    appended: bool,
+}
+
+impl JournalOwnerChanges {
+    // Reaching another transaction means SQLite accepted the last proposal.
+    // A veto would have run rollback_hook before returning to the caller.
+    fn next_transaction(&mut self) {
+        self.confirmed.append(&mut self.proposed);
+    }
+
+    fn propose(&mut self) {
+        // A later *empty* rollback has no intervening write to signal a new
+        // transaction. A real MovementTransaction fences the installation on
+        // any COMMIT failure, so never reopen an append-backed withdrawal in
+        // that ambiguous case. Other proposals can still be vetoed cleanly.
+        if std::mem::take(&mut self.appended) {
+            self.confirmed.append(&mut self.staged);
+        } else {
+            self.proposed = std::mem::take(&mut self.staged);
+        }
+    }
+
+    fn rollback(&mut self) {
+        self.staged.clear();
+        self.proposed.clear();
+        self.appended = false;
+    }
+
+    fn finish(&mut self) -> BTreeSet<established::Key> {
+        self.next_transaction();
+        std::mem::take(self).confirmed
+    }
+}
+
+impl Slot {
+    fn journal_order(&self) -> Option<&connect_durable::JournalOrder> {
+        Some(&self.owner.as_ref()?.session_writer.get()?.journal_order)
+    }
 }
 
 /// One state for the sole primary SQL connection, never packet observers.
@@ -100,6 +179,18 @@ impl State {
             slot: Mutex::new(Slot::default()),
             registry: Arc::downgrade(registry),
         })
+    }
+
+    /// Only the current writer can identify its own precommit suspension.
+    pub(crate) fn movement_ticket(
+        &self,
+        session: &str,
+    ) -> Result<Arc<crate::runtime_membership::Ticket>> {
+        let slot = self.slot.lock().map_err(|_| Error::storage())?;
+        slot.membership_changes
+            .get(session)
+            .cloned()
+            .ok_or_else(Error::storage)
     }
 
     pub(crate) fn require_healthy(&self) -> Result<()> {
@@ -215,10 +306,13 @@ impl State {
                 slot.birth = None;
                 slot.history = None;
                 slot.established_changes.clear();
-                slot.journal_owner_changes.clear();
+                slot.journal_owner_changes.rollback();
                 slot.established_insert_changes.clear();
                 let slot = &mut *slot;
                 slot.rollback_debit();
+                if let Some(order) = slot.journal_order() {
+                    order.rollback(slot.connection);
+                }
                 slot.pending_changes.rollback(&mut slot.committed_changes);
                 slot.phase_ledger.take()
             } else {
@@ -534,6 +628,13 @@ impl Unit {
     pub(crate) fn finish(&self, store: &Store, connection: &Connection) {
         let clean = connection.is_autocommit()
             || (connection.execute_batch("ROLLBACK").is_ok() && connection.is_autocommit());
+        #[cfg(test)]
+        if clean {
+            let owner = self.state.slot.lock().ok().and_then(|s| s.owner.clone());
+            if let Some(owner) = owner {
+                owner.facts().session_budget().audit(connection);
+            }
+        }
         if !clean {
             if let Some(registry) = self.state.registry.upgrade() {
                 registry.invalidate_all();
@@ -561,9 +662,13 @@ impl Unit {
             slot.history = None;
             let phase = slot.phase_ledger.take();
             if !clean {
+                slot.invalidate_disputed_physical();
                 if let Some(owner) = &slot.owner {
                     owner.facts().session_budget().invalidate_occupancy();
                 }
+            }
+            if let Some(order) = slot.journal_order() {
+                order.finish(connection, clean);
             }
             let owner = slot.owner.take();
             slot.established_changes.clear();
@@ -580,7 +685,7 @@ impl Unit {
                 std::mem::take(&mut slot.membership_changes),
                 std::mem::take(&mut slot.owner_suspended),
                 std::mem::take(&mut slot.owner_tokens),
-                std::mem::take(&mut slot.journal_owner_changes),
+                slot.journal_owner_changes.finish(),
                 std::mem::take(&mut slot.committed_changes),
                 slot.pending_changes.finish(),
                 slot.state_change.take(),

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::Scope;
+use crate::{identity::direct::SIGNED_BINDING_READS, Scope};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use connect_protocol::membership::{MembershipAction, MembershipRequest};
 use connect_protocol::{messages::*, provisioning::*, Limits, Operation, Outcome};
@@ -13,6 +13,7 @@ struct Fixture {
     admin: String,
     user: String,
     identity: String,
+    endpoint: String,
     cid: String,
     request: PeerAuthorityRequest,
 }
@@ -25,7 +26,8 @@ impl Fixture {
     fn with_scope(key_seconds: i64, scope: Scope) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap(),
         );
         let identity = store.create_identity("owner").unwrap().id;
         let admin = store
@@ -36,7 +38,10 @@ impl Fixture {
             .issue(&identity, scope, crate::now() + 600)
             .unwrap()
             .id;
-        store
+        let ProvisioningOutcome::Endpoint {
+            endpoint_id: endpoint,
+            ..
+        } = store
             .execute_provisioning(
                 &admin,
                 ProvisioningCommand::Endpoint {
@@ -53,7 +58,10 @@ impl Fixture {
                     secret_ref: None,
                 },
             )
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected the current endpoint")
+        };
         let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
         let pair = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
         store
@@ -105,6 +113,7 @@ impl Fixture {
             admin,
             user,
             identity,
+            endpoint,
             cid: conversation.id,
             request,
         }
@@ -113,15 +122,12 @@ impl Fixture {
         self.store
             .admit_peer_authority(request, &AuthorityWait::new(Duration::from_secs(1)))
     }
-    fn identity_fixture_writer(
-        &self,
-        identity: &str,
-    ) -> crate::installation_ownership::ConnectionGuard<'_> {
-        let scope = AuthorityScope::identity(identity, AuthorityMode::Write).unwrap();
-        let writer = self.store.try_acquire_authority(&[scope]).unwrap();
-        self.store.connection_with_authority(&writer).unwrap()
+    /// The room's revision as its owner holds it.
+    fn revision(&self) -> u64 {
+        crate::membership::journal::room(&self.store.connection().unwrap(), &self.cid)
+            .unwrap()
+            .revision
     }
-
     fn send(&self, proof: &PeerAuthorityGuard, id: &str) -> Result<Outcome> {
         self.store.send_message_as_with_peer(
             &self.user,
@@ -151,10 +157,21 @@ fn installed_key_uses_one_signed_binding_and_invalidates_the_exact_principal() {
         expires_at: crate::now() + 200,
         expected_revision: None,
     };
+    thread_local! {
+        static BOOTSTRAP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    BOOTSTRAP_READS.set(0);
+    f.store.connection().unwrap().trace(Some(|sql| {
+        if sql.contains("FROM credentials c JOIN identities i") {
+            BOOTSTRAP_READS.set(BOOTSTRAP_READS.get() + 1);
+        }
+    }));
     f.store
         .execute_provisioning(&f.admin, assign.clone())
         .unwrap();
     f.store.execute_provisioning(&f.admin, assign).unwrap();
+    f.store.connection().unwrap().trace(None);
+    assert_eq!(BOOTSTRAP_READS.get(), 0);
     let tenant = f.store.credential_metadata(&f.user).unwrap().tenant_id;
     let resolve = |key: &str| {
         f.store
@@ -215,8 +232,9 @@ fn signed_binding_reads_one_current_row_per_credential_and_honors_revocation() {
     let mut connection = f.store.connection().unwrap();
     connection.trace(Some(count));
     READS.set(0);
+    SIGNED_BINDING_READS.set(0);
     let (metadata, key, _, expires_at) = checked(&f.store, &connection, &request).unwrap();
-    assert_eq!(READS.get(), 1);
+    assert_eq!((SIGNED_BINDING_READS.get(), READS.get()), (1, 0));
     assert_eq!(metadata.actor.credential_id, f.user);
     assert_eq!(key.identity_id, f.identity);
     assert_eq!(key.device_id, request.device.id);
@@ -227,11 +245,12 @@ fn signed_binding_reads_one_current_row_per_credential_and_honors_revocation() {
     let mut second = request.clone();
     second.credentials.push(f.admin.clone());
     READS.set(0);
+    SIGNED_BINDING_READS.set(0);
     assert_eq!(
         checked(&f.store, &connection, &second).err().unwrap().code,
         "forbidden"
     );
-    assert_eq!(READS.get(), 2);
+    assert_eq!((SIGNED_BINDING_READS.get(), READS.get()), (2, 0));
     connection.trace(None);
     drop(connection);
 
@@ -295,6 +314,41 @@ fn peer_admission_requires_exact_current_device_key_credential_algorithm_and_res
     );
 }
 #[test]
+fn signed_history_reuses_its_room_guard_and_one_fresh_binding_without_sql() {
+    thread_local! {
+        static STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    fn count(_: &str) {
+        STATEMENTS.set(STATEMENTS.get() + 1);
+    }
+    let f = Fixture::with_scope(300, Scope::operator());
+    let _host = f.store.session_host_for_test();
+    let mut request = f.request.clone();
+    request.command = PeerCommand::Data {
+        conversation_id: f.cid.clone(),
+        command: PeerDataCommand::MessageHistory,
+    };
+    let mut history = f.admit(&request).unwrap();
+    // Public metadata is not the admitted credential.
+    history.metadata.actor.identity_id = "wrong-recipient".into();
+    f.store.connection().unwrap().trace(Some(count));
+    STATEMENTS.set(0);
+    SIGNED_BINDING_READS.set(0);
+    let read = |proof: &PeerAuthorityGuard| {
+        f.store
+            .message_history_with_peer(&f.user, &f.cid, &HistoryQuery::default(), Some(proof))
+    };
+    assert!(
+        matches!(read(&history).unwrap(), Outcome::History { messages, .. } if messages.is_empty())
+    );
+    assert_eq!((SIGNED_BINDING_READS.get(), STATEMENTS.get()), (1, 0));
+    assert!(history.limit_expiry(crate::now()).is_err());
+    assert_eq!(read(&history).unwrap_err().code, "forbidden");
+    assert_eq!(STATEMENTS.get(), 0);
+    f.store.connection().unwrap().trace(None);
+}
+
+#[test]
 fn peer_sql_rejects_foreign_root_wrong_credential_command_and_conversation_without_mutation() {
     let f = Fixture::new(300);
     let other = Fixture::new(300);
@@ -353,7 +407,8 @@ fn peer_sql_rejects_foreign_root_wrong_credential_command_and_conversation_witho
 fn peer_held_sql_completes_while_actual_key_retirement_waits_without_read_reentry() {
     let f = Fixture::new(300);
     let proof = f.admit(&f.request).unwrap();
-    let peer = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let peer = Store::open_with_ownership(f.store.path(), Limits::default(), &owner).unwrap();
     let admin = f.admin.clone();
     let writer = std::thread::spawn(move || {
         peer.execute_provisioning(
@@ -385,6 +440,17 @@ fn peer_held_sql_completes_while_actual_key_retirement_waits_without_read_reentr
     };
     assert_eq!(messages.len(), 1);
 }
+/// Everything any path could have saved: the signed facts, the
+/// event log and the older message and operation rows.
+fn recorded(c: &Connection) -> [u64; 4] {
+    ["durable_journal_facts", "journal", "messages", "operations"].map(|table| {
+        c.query_row(&format!("SELECT COUNT(*) FROM main.{table}"), [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    })
+}
+
 #[test]
 fn peer_sql_wait_rechecks_real_key_expiry_before_any_durable_write() {
     let f = Fixture::new(10);
@@ -410,19 +476,10 @@ fn peer_sql_wait_rechecks_real_key_expiry_before_any_durable_write() {
     while crate::now() < expiry {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let before: i64 = connection
-        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
-        .unwrap();
+    let before = recorded(&connection);
     drop(connection);
     assert_eq!(pending.join().unwrap().unwrap_err().code, "forbidden");
-    assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        before
-    );
+    assert_eq!(recorded(&f.store.connection().unwrap()), before);
 }
 
 #[test]
@@ -458,31 +515,37 @@ fn peer_key_lookup_distinguishes_unknown_key_from_storage_failure_without_admiss
     let mut unknown = f.request.clone();
     unknown.key_id = "missing".into();
     assert_eq!(f.admit(&unknown).unwrap_err().code, "forbidden");
-    let c = f.store.connection().unwrap();
-    let before: i64 = c
-        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
-        .unwrap();
-    c.execute_batch("ALTER TABLE credential_signing_keys RENAME TO deliberately_unavailable_links")
-        .unwrap();
-    drop(c);
+    drop(f.admit(&f.request).unwrap());
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    // The Session owner keeps the live keys. A broken owner directory must not
+    // read as a key that does not exist, nor admit a key it cannot check.
+    f.store
+        .require_runtime_owner()
+        .unwrap()
+        .session_writer
+        .get()
+        .unwrap()
+        .direct
+        .break_for_test();
     assert_eq!(f.admit(&f.request).unwrap_err().code, "storage-unavailable");
-    assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        before
-    );
+    assert_eq!(f.admit(&unknown).unwrap_err().code, "storage-unavailable");
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
 }
 
 #[test]
 fn conversation_peer_proof_binds_exact_create_close_and_list_without_reentry() {
     use connect_protocol::conversations::*;
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
+    // The room closes when idle, so the closed list below has a real member.
+    let mut room = CreateRequest::persistent(vec![]);
+    room.policy = ConversationPolicy::Ephemeral;
+    room.idle_close_secs = Some(1);
+    let started = crate::now();
+    let clock = crate::test_clock::Clock::at(started);
     let operation = Operation::Create {
         request_id: "canonical-create".into(),
-        request: CreateRequest::persistent(vec![]),
+        request: room,
     };
     let mut req = f.request.clone();
     req.command = PeerCommand::Conversation(PeerConversationCommand {
@@ -527,7 +590,7 @@ fn conversation_peer_proof_binds_exact_create_close_and_list_without_reentry() {
     drop(proof);
     let close = Operation::Close {
         request_id: "canonical-close".into(),
-        conversation_id: created.id,
+        conversation_id: created.id.clone(),
         options: CloseOptions {
             expected_revision: Some(created.revision),
             reason: Some("complete".into()),
@@ -539,10 +602,41 @@ fn conversation_peer_proof_binds_exact_create_close_and_list_without_reentry() {
         candidate_cid: None,
     });
     let proof = f.admit(&req).unwrap();
-    assert!(
-        matches!(f.store.execute_conversation_with_peer(&f.user,&close,&proof).unwrap(),Outcome::Conversation(v) if v.closed&&v.reason_code==Some(9))
-    );
+    // The Conversation owner closes. The Store admits exactly the signed
+    // command to it, once, and performs no close of its own.
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    f.store.held_peer_enrollment(&proof, &f.user).unwrap();
+    let mut other_reason = close.clone();
+    if let Operation::Close { options, .. } = &mut other_reason {
+        options.reason_code = Some(10);
+    }
+    for changed in [&other_reason, &changed] {
+        assert_eq!(
+            f.store
+                .admit_conversation_close(&f.user, changed, Some(&proof))
+                .err()
+                .unwrap()
+                .code,
+            "forbidden"
+        );
+    }
+    {
+        let (admission, view, _cut) = f
+            .store
+            .admit_conversation_close(&f.user, &close, Some(&proof))
+            .unwrap();
+        assert!(admission.current());
+        assert_eq!(view.id, created.id);
+        assert!(!view.closed);
+    }
+    assert!(f
+        .store
+        .admit_conversation_close(&f.user, &close, Some(&proof))
+        .is_err());
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     drop(proof);
+    clock.set(started + 2);
+    assert_eq!(f.store.expire_idle_conversations(1).unwrap(), 1);
     let list = Operation::Conversations {
         query: ListQuery {
             filter: ListFilter {
@@ -592,6 +686,7 @@ fn conversation_create_source_expiring_behind_sql_wait_rolls_back_without_receip
     proof.limit_expiry(crate::now() + 1).unwrap();
     let c = Connection::open(f.store.path()).unwrap();
     c.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let before = recorded(&c);
     let store = f.store.clone();
     let user = f.user.clone();
     let job =
@@ -599,24 +694,7 @@ fn conversation_create_source_expiring_behind_sql_wait_rolls_back_without_receip
     std::thread::sleep(Duration::from_millis(1200));
     c.execute_batch("ROLLBACK").unwrap();
     assert_eq!(job.join().unwrap().unwrap_err().code, "forbidden");
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='expired-create'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM conversations WHERE id='server_expiring_candidate'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
+    assert_eq!(recorded(&c), before);
 }
 
 #[test]
@@ -808,6 +886,7 @@ fn subscription(f: &Fixture, seconds: u32) -> PeerSubscriptionCommand {
 #[test]
 fn subscription_peer_proof_binds_query_live_mode_and_snapshot_page_without_mutation() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let command = subscription(&f, 10);
     let mut request = f.request.clone();
     request.command = PeerCommand::Subscription(command.clone());
@@ -873,6 +952,7 @@ fn subscription_peer_proof_binds_query_live_mode_and_snapshot_page_without_mutat
 fn subscription_wait_holds_no_read_lock_but_prepared_page_holds_current_key_until_delivery_drop() {
     use connect_protocol::membership::*;
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let command = subscription(&f, 10);
     let mut request = f.request.clone();
     request.command = PeerCommand::Subscription(command.clone());
@@ -935,6 +1015,7 @@ fn subscription_wait_holds_no_read_lock_but_prepared_page_holds_current_key_unti
 fn subscription_source_is_installation_and_original_epoch_bound_and_expiry_produces_resync() {
     use connect_protocol::membership::*;
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let other = Fixture::new(300);
     let command = subscription(&f, 5);
     let mut request = f.request.clone();
@@ -988,15 +1069,8 @@ fn subscription_source_is_installation_and_original_epoch_bound_and_expiry_produ
             },
         )
         .unwrap();
-    let c = f.store.connection().unwrap();
-    let revision: u64 = c
-        .query_row(
-            "SELECT revision FROM conversations WHERE id=?1",
-            [&f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
-    drop(c);
+    // The leaver was the only member, so nobody can read the revision.
+    let revision = f.revision();
     f.store
         .execute_membership(
             &f.admin,
@@ -1025,6 +1099,7 @@ fn subscription_source_is_installation_and_original_epoch_bound_and_expiry_produ
 fn subscription_prepared_message_keeps_departed_source_owner_fenced_without_reader_reentry() {
     use connect_protocol::membership::*;
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let bob = f.store.create_identity("departed-source").unwrap().id;
     let bob_key = f
         .store
@@ -1221,6 +1296,7 @@ fn send_reply(f: &Fixture) {
 #[test]
 fn subscription_source_growth_retries_same_cursor_without_upgrading_old_guard() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let bob = departed_reply_source(&f);
     let mut command = subscription(&f, 30);
     let mut request = f.request.clone();
@@ -1286,12 +1362,7 @@ fn subscription_source_growth_retries_same_cursor_without_upgrading_old_guard() 
 
 fn delegated_subscription(f: &Fixture) -> (PeerAuthorityRequest, PeerSubscriptionCommand) {
     f.store.load_runtime_memberships().unwrap();
-    f.identity_fixture_writer(&f.identity)
-        .execute(
-            "INSERT INTO credential_signing_keys(credential_id,key_id) VALUES(?1,'key')",
-            [&f.admin],
-        )
-        .unwrap();
+    f.bind_admin();
     let mut command = subscription(f, 30);
     let first = f
         .store
@@ -1313,6 +1384,7 @@ fn delegated_subscription_keeps_the_earlier_credentials_departed_source_fenced()
     let mut narrow_scope = Scope::collaboration(vec!["*".into()]);
     narrow_scope.operations.retain(|op| op != "operation.get");
     let f = Fixture::with_scope(300, narrow_scope);
+    let _host = f.store.session_host_for_test();
     let bob = departed_reply_source(&f);
     let (request, command) = delegated_subscription(&f);
     let old = f.admit(&request).unwrap();
@@ -1360,11 +1432,15 @@ fn delegated_page_checks_each_binding_once_and_projects_only_the_other_credentia
         let (bindings, pages) = COUNTS.get();
         COUNTS.set((
             bindings + usize::from(sql.contains("LEFT JOIN issued_signing_bindings b")),
-            pages + usize::from(sql.contains("FROM visible_journal WHERE recipient=")),
+            pages
+                + usize::from(
+                    sql.contains("FROM durable_journal_deliveries d INDEXED BY journal_inbox"),
+                ),
         ));
     }
     // Distinct signed credentials with equal ceilings can both read this prefix.
     let f = Fixture::with_scope(300, Scope::operator());
+    let _host = f.store.session_host_for_test();
     let (request, command) = delegated_subscription(&f);
     f.store
         .execute(
@@ -1381,18 +1457,20 @@ fn delegated_page_checks_each_binding_once_and_projects_only_the_other_credentia
     c.trace(Some(trace));
     let tx = c.transaction().unwrap();
     COUNTS.set((0, 0));
+    SIGNED_BINDING_READS.set(0);
     let actor = f
         .store
         .subscription_page_actor(&tx, &proof, &f.user, &command)
         .unwrap();
     assert_eq!(actor.credential_id, f.user);
-    assert_eq!(COUNTS.get(), (2, 1));
+    assert_eq!((SIGNED_BINDING_READS.get(), COUNTS.get()), (2, (0, 1)));
     // Outside the page executor both projections are required.
     COUNTS.set((0, 0));
+    SIGNED_BINDING_READS.set(0);
     f.store
         .require_peer_subscription(&tx, &proof, &f.user, &command)
         .unwrap();
-    assert_eq!(COUNTS.get(), (2, 2));
+    assert_eq!((SIGNED_BINDING_READS.get(), COUNTS.get()), (2, (0, 2)));
     drop(tx);
     c.trace(None);
     drop(c);
@@ -1419,6 +1497,7 @@ fn signed_snapshot_uses_the_two_current_signed_bindings_for_one_capture() {
         }
     }
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let query = connect_protocol::events::SnapshotQuery {
         page: None,
         limit: Some(1),
@@ -1437,6 +1516,7 @@ fn signed_snapshot_uses_the_two_current_signed_bindings_for_one_capture() {
         .unwrap()
         .trace(Some(trace));
     COUNTS.set((0, 0));
+    SIGNED_BINDING_READS.set(0);
     let before = crate::events::snapshot_capture_count();
     let page = f
         .store
@@ -1444,7 +1524,7 @@ fn signed_snapshot_uses_the_two_current_signed_bindings_for_one_capture() {
         .unwrap();
     let reads = COUNTS.get();
     f.store.snapshot_reader.take(None).unwrap().trace(None);
-    assert_eq!(reads, (2, 0));
+    assert_eq!((SIGNED_BINDING_READS.get(), reads), (2, (0, 0)));
     assert_eq!(crate::events::snapshot_capture_count() - before, 1);
     assert!(page.has_more && page.next.is_some());
 }
@@ -1452,6 +1532,7 @@ fn signed_snapshot_uses_the_two_current_signed_bindings_for_one_capture() {
 #[test]
 fn signed_subscription_refuses_a_changed_resync_without_advancing_its_cursor() {
     let (f, original) = runtime_replacement::setup();
+    let _host = f.store.session_host_for_test();
     let mut command = subscription(&f, 30);
     command.conversation_id = original.conversation.clone();
     let mut request = f.request.clone();
@@ -1520,6 +1601,7 @@ fn signed_subscription_refuses_a_changed_resync_without_advancing_its_cursor() {
 #[test]
 fn signed_session_update_lease_does_not_revive_after_a_same_epoch_rejoin() {
     let (f, original) = runtime_replacement::setup();
+    let _host = f.store.session_host_for_test();
     let mut command = subscription(&f, 30);
     command.conversation_id = original.conversation.clone();
     let mut request = f.request.clone();
@@ -1579,6 +1661,7 @@ mod session_decisions;
 #[test]
 fn single_credential_snapshot_checks_current_projection_without_duplicate_source_captures() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let query = connect_protocol::events::SnapshotQuery {
         page: None,
         limit: Some(100),
@@ -1605,12 +1688,8 @@ fn single_credential_snapshot_checks_current_projection_without_duplicate_source
 #[test]
 fn multi_credential_snapshot_keeps_each_credentials_projection_revalidation() {
     let f = Fixture::new(300);
-    f.identity_fixture_writer(&f.identity)
-        .execute(
-            "INSERT INTO credential_signing_keys(credential_id,key_id) VALUES(?1,'key')",
-            [&f.admin],
-        )
-        .unwrap();
+    let _host = f.store.session_host_for_test();
+    f.bind_admin();
     let query = connect_protocol::events::SnapshotQuery {
         page: None,
         limit: Some(100),
@@ -1635,29 +1714,16 @@ fn multi_credential_snapshot_keeps_each_credentials_projection_revalidation() {
     // the full topology. The race cases below verify both credentials separately.
     assert_eq!(captures(), 1);
 }
-// These controlled row changes obey the same coordinated Writer protocol as
-// production. A live Snapshot Reader is never bypassed or replaced with a
-// fabricated proof. Its exclusion is tested first; mutation follows its drop.
+// A live Snapshot Reader is never bypassed or replaced with a fabricated
+// proof. Its exclusion is tested first; the mutation follows its drop.
 fn assert_snapshot_fixture_writer_is_fenced(f: &Fixture, scope: AuthorityScope) {
     assert!(matches!(f.store.try_acquire_authority(&[scope]),
         Err(error) if error.code == "authority-busy"));
 }
-fn snapshot_fixture_write(f: &Fixture, action: impl FnOnce(&rusqlite::Connection)) {
-    let writer = f
-        .store
-        .stable_authority(&AuthorityWait::new(Duration::from_secs(1)), || {
-            let c = f.store.connection()?;
-            crate::authority_admission::conversation_scopes(&c, &f.cid, AuthorityMode::Write)
-        })
-        .unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    action(&c);
-    // The real SQL Unit drops before its complete Writer; no Writer crosses a read.
-}
-
 #[test]
 fn snapshot_source_shortcut_cannot_replace_projection_coverage_or_current_key_checks() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let query = connect_protocol::events::SnapshotQuery {
         page: None,
         limit: Some(100),
@@ -1712,6 +1778,7 @@ fn snapshot_planning_rechecks_each_credential_after_admission() {
     for credential_index in 0..2 {
         for change in ["revoke", "expire", "narrow"] {
             let f = Fixture::new(300);
+            let _host = f.store.session_host_for_test();
             let query = connect_protocol::events::SnapshotQuery {
                 page: None,
                 limit: Some(100),
@@ -1722,13 +1789,14 @@ fn snapshot_planning_rechecks_each_credential_after_admission() {
                 query: query.clone(),
             };
             request.credentials = vec![f.admin.clone(), f.user.clone()];
-            snapshot_fixture_write(&f, |c| {
-                c.execute(
-                    "INSERT INTO credential_signing_keys(credential_id,key_id) VALUES(?1,'key')",
-                    [&f.admin],
-                )
-                .unwrap();
-            });
+            f.bind_admin();
+            // Not one of the two under test, so it survives every change.
+            let operator = f
+                .store
+                .issue(&f.identity, Scope::operator(), crate::now() + 600)
+                .unwrap()
+                .id;
+            let operator = f.store.revalidate(&operator).unwrap();
             let proof = f.admit(&request).unwrap();
             assert_snapshot_fixture_writer_is_fenced(
                 &f,
@@ -1737,23 +1805,30 @@ fn snapshot_planning_rechecks_each_credential_after_admission() {
             assert!(proof.current());
             drop(proof);
             // No credential write is possible while that original Reader is
-            // held. The real complete Writer below changes committed state,
-            // and BOTH selected credentials are checked on fresh admission.
-            let sql = match change {
-                "revoke" => "UPDATE credentials SET revoked=1 WHERE id=?1",
-                "expire" => "UPDATE credentials SET expires_at=0 WHERE id=?1",
-                _ => "UPDATE credentials SET operations='[]' WHERE id=?1",
-            };
-            snapshot_fixture_write(&f, |c| {
-                c.execute(sql, [&request.credentials[credential_index]])
-                    .unwrap();
-            });
+            // held. The real command below changes the committed grant, and
+            // BOTH selected credentials are checked on fresh admission.
+            let credential = &request.credentials[credential_index];
+            match change {
+                "revoke" => f.store.revoke(&operator, credential).unwrap(),
+                // No command moves an expiry; only the fixture can.
+                "expire" => f
+                    .store
+                    .with_credential_expiry_for_test(&f.identity, credential, || ())
+                    .unwrap(),
+                _ => f
+                    .store
+                    .set_credential_operations_for_test(&operator, &f.identity, credential, &[])
+                    .unwrap(),
+            }
             let error = f.admit(&request).err().unwrap();
             assert!(
                 matches!(error.code.as_str(), "forbidden" | "unauthorized"),
                 "credential {credential_index} {change}: {}",
                 error.code
             );
+            // Only the changed grant refuses; the other one alone still reads.
+            request.credentials.remove(credential_index);
+            f.admit(&request).unwrap();
         }
     }
 }
@@ -1761,6 +1836,7 @@ fn snapshot_planning_rechecks_each_credential_after_admission() {
 #[test]
 fn snapshot_new_source_after_admission_requires_its_current_fence() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let new_identity = f.store.create_identity("new-snapshot-source").unwrap().id;
     let query = connect_protocol::events::SnapshotQuery {
         page: None,
@@ -1815,6 +1891,7 @@ fn snapshot_new_source_after_admission_requires_its_current_fence() {
 #[test]
 fn snapshot_retired_source_after_admission_is_not_returned() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let retired_identity = f
         .store
         .create_identity("retired-snapshot-source")
@@ -1889,6 +1966,7 @@ fn snapshot_retired_source_after_admission_is_not_returned() {
 #[test]
 fn snapshot_page_planning_reuses_only_the_exact_frozen_page() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let first = f
         .store
         .conversation_snapshot(
@@ -1926,6 +2004,7 @@ fn snapshot_page_planning_reuses_only_the_exact_frozen_page() {
 #[test]
 fn authorized_snapshot_completes_while_primary_sql_unit_is_owned_elsewhere() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let query = connect_protocol::events::SnapshotQuery::default();
     let mut request = f.request.clone();
     request.command = PeerCommand::Snapshot {
@@ -1970,6 +2049,7 @@ fn authorized_snapshot_completes_while_primary_sql_unit_is_owned_elsewhere() {
 #[test]
 fn four_current_snapshot_transactions_are_independent_and_saturation_preserves_original_wait() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let query = connect_protocol::events::SnapshotQuery::default();
     let mut request = f.request.clone();
     request.command = PeerCommand::Snapshot {
@@ -2116,6 +2196,7 @@ fn four_current_snapshot_transactions_are_independent_and_saturation_preserves_o
 #[test]
 fn borrowed_runtime_snapshot_cannot_complete_or_page_after_actual_owner_retires() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let owner = f.store.require_runtime_owner().unwrap();
     let borrowed = Store::open_with_ownership(f.store.path(), Limits::default(), &owner).unwrap();
     let query = connect_protocol::events::SnapshotQuery {
@@ -2200,6 +2281,7 @@ fn signed_page_admission_refuses_new_sources_until_the_same_request_is_resubmitt
 
     for resume in [false, true] {
         let f = Fixture::new(300);
+        let _host = f.store.session_host_for_test();
         let mut request = f.request.clone();
         request.command = if resume {
             let mut command = subscription(&f, 30);
@@ -2244,6 +2326,7 @@ fn signed_page_admission_refuses_new_sources_until_the_same_request_is_resubmitt
         let before = crate::events::snapshot_capture_count();
         f.store.connection().unwrap().trace(Some(trace));
         READS.set(0);
+        SIGNED_BINDING_READS.set(0);
         let refused = crate::authority_fences::with_waited_lock_probe(
             move || {
                 store
@@ -2254,7 +2337,11 @@ fn signed_page_admission_refuses_new_sources_until_the_same_request_is_resubmitt
         );
         f.store.connection().unwrap().trace(None);
         assert_eq!(refused.unwrap_err(), crate::events::admission::changed());
-        assert_eq!(READS.get(), 2, "discovery and one signed recheck");
+        assert_eq!(
+            (SIGNED_BINDING_READS.get(), READS.get()),
+            (2, 0),
+            "discovery and one signed recheck"
+        );
         assert_eq!(crate::events::snapshot_capture_count(), before);
 
         let fresh = f.admit(&request).unwrap();
@@ -2287,6 +2374,7 @@ fn signed_page_admission_refuses_new_sources_until_the_same_request_is_resubmitt
 #[test]
 fn delegated_live_resumes_only_with_the_delivering_credentials_lease() {
     let f = Fixture::with_scope(300, Scope::operator());
+    let _host = f.store.session_host_for_test();
     let (request, command) = delegated_subscription(&f);
     let other = f
         .store
@@ -2330,4 +2418,99 @@ fn delegated_live_resumes_only_with_the_delivering_credentials_lease() {
         .read_peer_subscription(&continuation, &AuthorityWait::new(Duration::from_secs(1)))
         .unwrap();
     assert!(!empty.terminal && empty.page.events.is_empty());
+}
+
+impl Fixture {
+    /// Binding the second credential must publish the same key through the
+    /// live provisioning writer. A historical row cannot grant authority.
+    fn bind_admin(&self) {
+        let tenant = self
+            .store
+            .credential_metadata(&self.user)
+            .unwrap()
+            .tenant_id;
+        let key = self
+            .store
+            .resolve_peer_signing_key(&self.user, &tenant, "key", "EdDSA")
+            .unwrap();
+        let grant = ProvisioningCommand::SigningKey {
+            operation_id: "bind-administrator".into(),
+            identity_id: key.identity_id,
+            credential_id: self.admin.clone(),
+            device_id: key.device_id,
+            key_id: "key".into(),
+            algorithm: key.algorithm,
+            public_key: URL_SAFE_NO_PAD.encode(key.public_key),
+            not_before: key.not_before,
+            expires_at: key.expires_at,
+            expected_revision: Some(0),
+        };
+        let result = self.store.execute_provisioning(&self.admin, grant).unwrap();
+        assert!(matches!(
+            result,
+            ProvisioningOutcome::SigningKey {
+                revision: 1,
+                revoked: false,
+                ..
+            }
+        ));
+        assert!(self
+            .store
+            .resolve_peer_signing_key(&self.admin, &tenant, "key", "EdDSA")
+            .is_ok());
+    }
+}
+
+#[test]
+fn installed_peer_device_inspection_refuses_unknown_and_revoked_claims_without_sql() {
+    thread_local! {
+        static STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let f = Fixture::new(300);
+    let inspect = |credential: &str, device: &PeerDeviceClaim| {
+        f.store
+            .connection()
+            .unwrap()
+            .trace(Some(|_| STATEMENTS.set(STATEMENTS.get() + 1)));
+        STATEMENTS.set(0);
+        let result = f.store.inspect_peer_device(credential, device);
+        f.store.connection().unwrap().trace(None);
+        assert_eq!(STATEMENTS.get(), 0);
+        result
+    };
+    let device = &f.request.device;
+    let valid = inspect(&f.user, device).unwrap();
+    assert_eq!(valid.actor.identity_id, f.identity);
+    assert_eq!(valid.actor.credential_id, f.user);
+    for field in 0..3 {
+        let mut wrong = device.clone();
+        match field {
+            0 => wrong.id = "missing-device".into(),
+            1 => wrong.kind = "other".into(),
+            _ => wrong.platform = "other".into(),
+        }
+        assert!(inspect(&f.user, &wrong).is_err_and(|e| e.code == "forbidden"));
+    }
+    let foreign = f.store.create_identity("another").unwrap().id;
+    let sibling = f
+        .store
+        .issue(&foreign, Scope::operator(), crate::now() + 300)
+        .unwrap();
+    assert!(inspect(&sibling.id, device).is_err_and(|e| e.code == "forbidden"));
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::RevokeDevice {
+                operation_id: "withdraw-device".into(),
+                device_id: device.id.clone(),
+                expected_revision: 0,
+            },
+        )
+        .unwrap();
+    assert!(inspect(&f.user, device).is_err());
+    assert!(f.admit(&f.request).is_err());
+    f.store
+        .revoke(&f.store.revalidate(&f.admin).unwrap(), &sibling.id)
+        .unwrap();
+    assert!(inspect(&sibling.id, device).is_err_and(|e| e.code == "unauthorized"));
 }

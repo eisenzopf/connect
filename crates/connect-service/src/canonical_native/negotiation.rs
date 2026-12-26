@@ -1,5 +1,6 @@
 //! Ordinary native transport negotiation, activation and readiness.
 use super::*;
+use crate::canonical_webrtc::recovery;
 
 impl Runtime {
     pub(super) async fn native_start(
@@ -228,21 +229,17 @@ impl Runtime {
         // No signed/Store reader survived the network exchange. This fresh Write
         // proof spans the one current activation and its original durable commit.
         *stage = "authorize-activation";
-        let store = self.media.store.clone();
-        let origin = entry.origin.clone();
-        let original_attempt = lease.clone();
-        let credential_for_read = credential.to_owned();
         let until = deadline.min(Instant::now() + Duration::from_secs(2));
         let cancel = a.invocation_cancellation();
-        let wait =
-            connect_store::AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-        let (activation_proof, current) = self
-            .owned_store_call(move || {
-                if Instant::now() >= until || cancel.is_cancelled() {
-                    return Err(Error::forbidden());
-                }
-                original_attempt.resume(&store, &credential_for_read, &origin, &wait)
-            })
+        let (activation_proof, current) = lease
+            .resume(
+                self,
+                credential,
+                &entry.origin,
+                until,
+                &cancel,
+                &physical.lifetime,
+            )
             .await?;
         if Instant::now() >= deadline
             || physical.lifetime.is_cancelled()
@@ -266,7 +263,14 @@ impl Runtime {
         let private = current.target().private_consultation.clone();
         let handoff_preparation = current.target().handoff_preparation;
         let isolated = private.is_some() || handoff_preparation;
-        let admission_operation = lease.admission_id();
+        // For an isolated leg Core and the participant policy bind admission
+        // and muted preparation to this exact issued record. Both public and
+        // isolated offers can now be owned by the same Session lease.
+        let admission_operation = if isolated {
+            entry.origin.offer_record_id()
+        } else {
+            lease.operation_id()
+        };
         if let Attempt::Session(operation) = lease {
             operation.committing()?;
         }
@@ -347,7 +351,10 @@ impl Runtime {
             match result {
                 Ok(receipt)=>{observed=Some(receipt);break},
                 Err(rvoip_core::orchestrator::participant_control::ParticipantControlError::Transition(rvoip_core::participant_transitions::ParticipantTransitionError::Conflict))=>continue,
-                Err(error)=>return Err(denied(error)),
+                Err(error)=>{
+                    tracing::debug!(?error,isolated,"Native participant admission refused");
+                    return Err(denied(error));
+                },
             }
         }
         let admitted = observed
@@ -404,24 +411,24 @@ impl Runtime {
                     .ready(self, &evidence.expected, &evidence.bindings)
                     .await?
             }
-            Attempt::Private(lease) => loop {
-                match self.media.store.complete_native_offer_with_peer(
-                    credential,
-                    lease,
-                    activation_proof.as_deref().ok_or_else(Error::forbidden)?,
-                    &evidence,
-                ) {
-                    Ok(record) => break record,
-                    Err(error)
-                        if error.code == "authority-busy"
-                            && Instant::now() < deadline
-                            && !a.invocation_cancellation().is_cancelled() =>
-                    {
-                        tokio::time::sleep(Duration::from_millis(5)).await
-                    }
-                    Err(error) => return Err(error),
-                }
-            },
+            Attempt::Private(lease) => {
+                let proof = activation_proof.as_deref().ok_or_else(Error::forbidden)?;
+                // Repeats only the same sealed observation, and only after
+                // the release of the lock that refused it.
+                recovery::retry(
+                    &[&self.stop, &cancel, &evidence.physical.lifetime],
+                    deadline,
+                    Error::new("authority-busy", "Native offer completion did not settle"),
+                    || {
+                        let mut wake = connect_store::NativeRecoveryWait::default();
+                        let result = self.media.store.complete_native_offer_with_peer_recovering(
+                            credential, lease, proof, &evidence, &mut wake,
+                        );
+                        std::future::ready((result, wake))
+                    },
+                )
+                .await?
+            }
         };
         drop(invocation);
         drop(current);

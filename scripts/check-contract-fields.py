@@ -627,8 +627,90 @@ def schema_fields(data):
     return all_rows
 
 
+PROBLEMS = 'contracts/fixtures/problem-status-kinds.json'
+
+
+def problem_fields(data, vectors=None):
+    """Bind each public status, category and reason to both SDK certainty cases."""
+    import ast
+    protocol = 'crates/connect-protocol/src/canonical_http.rs'
+    source = (ROOT / protocol).read_text()
+    table = re.search(r'pub const PROBLEMS: [^=]*= &(\[.*?\n\]);', source, re.S)
+    require(table, 'Missing canonical public problem table')
+    entries = ast.literal_eval(re.sub(r'//[^\n]*', '', table[1]))
+    require(len(entries) == len({name for name, *_ in entries}), 'Duplicate server problem name')
+    public = defaultdict(list)
+    for name, code, category, reason in entries:
+        public[code, category, reason].append(name)
+    schema = read('contracts/openapi-canonical-http.json')['components']['schemas']['Problem']
+    require(set(schema['required']) == set(schema['properties']) == {'code', 'category', 'reason'}
+            and schema['additionalProperties'] is False, 'Changed public problem shape')
+    for n, field in enumerate(('code', 'category')):
+        values = schema['properties'][field]['enum']
+        require(set(values) == {key[n] for key in public} and len(values) == len(set(values)),
+                'OpenAPI disagrees with public problem ' + field)
+    methods = {m['canonical_type']:m['id'] for m in read(SPEC)['methods']}
+    flows = sorted({w['flow'] for w in data['wire'] if w['verb'] in methods})
+    refs = [unique(path, needle) for path, needle in (
+        ('contracts/connect-uctp.md', 'fixtures/problem-status-kinds.json'),
+        (protocol, 'pub const PROBLEMS:'),
+        (protocol, 'pub fn from_error('),
+        (protocol, 'pub fn server_code('),
+        ('crates/connect-client/src/sdk.rs', 'fn problem_error('),
+        (SDK+'administration.rs', 'fn application_error('),
+        (TS+'canonical_validation.ts', 'export function problemKind('),
+        (TS+'canonical_validation.ts', 'export function problemUncertain('),
+        (TS+'canonical_validation.ts', 'export function refused('),
+        (TS+'browser_sdk.ts', 'problemKind(error.problem)'),
+        (PY+'_sdk_http_protocol.py', 'def _refused('),
+        ('crates/connect-client/src/sdk.rs', 'fn problem_statuses_map_to_the_shared_kind_and_certainty_table('),
+        ('sdk/tests/canonical_http.test.mjs', 'problem-status-kinds.json'),
+        ('sdk/tests/browser_sdk_raw.test.mjs', 'problem-status-kinds.json'),
+        ('sdk/tests/test_python_http.py', 'problem-status-kinds.json'),
+    )]
+    result = {}
+    expected_kind = {400:'validation', 413:'validation', 401:'authentication', 403:'authentication',
+                     409:'conflict', 488:'unsupported', 501:'unsupported', 504:'deadline'}
+    special = {'resync_required':'resync-required', 'operation_gone':'receipt-unavailable'}
+    for index, v in enumerate(read(PROBLEMS)['rows'] if vectors is None else vectors):
+        require(set(v) == {'code','category','reason','kind','keyed','unkeyed'}
+                and type(v['code']) is int, 'Malformed SDK problem vector')
+        code, category, reason = key = (v['code'], v['category'], v['reason'])
+        require(key in public, 'Undeclared public problem ' + str(key))
+        kind = special.get(reason, expected_kind.get(code, 'application'))
+        uncertain = (code >= 500 and code != 501) or reason == 'reconciliation_required'
+        certainty = 'uncertain' if uncertain else 'refused'
+        require((v['kind'],v['keyed'],v['unkeyed']) == (kind,certainty,'read-only'),
+                'Crossed public problem kind or certainty ' + reason)
+        name = f'Field/SDK/problem/{code}/{category}/{reason}'
+        require(name not in result, 'Duplicate public problem ' + name)
+        result[name] = row(name, f'{code} {category}/{reason}', f'{PROBLEMS}#/rows/{index}',
+                           refs, methods.values(), flows,
+                           f'SDK kind {kind}. Keyed mutations are {certainty}. Unkeyed reads are read-only. '
+                           'Server codes include ' + ', '.join(public[key]) + '.')
+    require(len(result) == len(public), 'Incomplete public problem fixtures')
+    return result
+
+
+def problem_counterchecks(data):
+    rows = read(PROBLEMS)['rows']
+    problem_fields(data, rows)
+    rejected = 0
+    for altered in (rows[:-1], rows + rows[:1],
+                    [dict(rows[0], kind='application'), *rows[1:]],
+                    [dict(rows[0], unkeyed='uncertain'), *rows[1:]],
+                    [dict(v, keyed='refused') if v['reason']=='reconciliation_required' else v for v in rows]):
+        try:
+            problem_fields(data, altered)
+        except ValueError:
+            rejected += 1
+            continue
+        raise ValueError('Accepted an incomplete or crossed SDK problem vector')
+    return dict(public_tuples=len(rows), rejected_mutations=rejected)
+
+
 def fields(data):
-    return {**sdk_fields(data),**schema_fields(data)}
+    return {**sdk_fields(data),**schema_fields(data),**problem_fields(data)}
 
 
 @lru_cache(None)
@@ -742,6 +824,7 @@ def counterchecks():
     from jsonschema import Draft202012Validator
     matrix = json.loads(re.search(r'<script type="application/json" id="map">(.*?)</script>',
                          (ROOT/'docs/developer/session-runtime-transactions.html').read_text(), re.S)[1])
+    problems = problem_counterchecks(matrix)
     inventory = schema_fields(matrix)
     results = defaultdict(Counter)
     for file in sorted((ROOT/'contracts').glob('openapi-*.json')) + sorted((ROOT/'contracts/schemas').glob('*.json')):
@@ -809,7 +892,7 @@ def counterchecks():
             continue
         raise ValueError('Undetected field removal ' + schema + path)
     print(json.dumps(dict(scope='Structural schema probes only, without transport or codec execution',
-                          dispatch_samples=len(cases), rejected_mutations=7, results=results), indent=2))
+                          dispatch_samples=len(cases), rejected_mutations=7, sdk_problems=problems, results=results), indent=2))
 
 
 if __name__ == '__main__':

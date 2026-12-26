@@ -1,0 +1,956 @@
+{
+  "Mounted Store": {
+    "log": "dec21-storeall122.log",
+    "sha256": "b45d9a515b19f0c2a8482dad4549190a6a9ae639101590c99b1cb5db652bd2c9",
+    "sources": {
+      "crates/connect-store/src/authority_admission.rs": "e26a542d501e19f4f5dc1eab8b5a9252b621546bbb7b8cf67a949022f93feb4d",
+      "crates/connect-store/src/conversation_queries.rs": "0fdde779eaffeffbd6fa5a48b59e63c2ddef3c562cca627510195a75556cb527",
+      "crates/connect-store/src/conversations.rs": "cc8f4425fd4516a74ada400fb31ec9bb163d27ad83c7767e7c145c39283fb137",
+      "crates/connect-store/src/messages.rs": "dfe68be93dffd43a62db0d2e5aadbb3d23a01ef9cc0dfccc2f317fd8f3f8c9d1",
+      "crates/connect-store/src/messages/journal/read.rs": "a6734090bf546fd0d52d8c1223f26e01b61265e114c72471658a5578cb1de100",
+      "crates/connect-store/src/operations/mod.rs": "b7635538eab94439e38151728cefaeb7e3bf14d15062916396fb9cb1b6a5b178",
+      "crates/connect-store/tests/common/roster.rs": "61485633c125077fa71dde6f7301942b6edad0df439be606d0a0eb659938dab1",
+      "crates/connect-store/tests/discovery.rs": "fa1b01d6b5ab92ab43bff916ddbbcb0d4ff463d5b6e4ee2789281db3251300e1",
+      "crates/connect-store/tests/gate6_messages.rs": "f2d4514c7661d7258e72e1b571a4db9377349e9b7c9fc684c4eaa4fd3759c38a",
+      "crates/connect-store/tests/identity.rs": "741b31dfc2cad0021a852ff236f4c092d138328c0c0770bcfb7f23a2783e9356"
+    },
+    "checks": [
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/tests/discovery.rs",
+        "symbol": "discovery_and_delivery_pages_are_authorized_and_survive_restart",
+        "binary": "discovery",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "binary_metadata_and_order_independent_recipient_sets_round_trip",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "attachment_references_require_ready_matching_metadata_and_each_recipient_access",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "explicit_parent_share_allows_a_new_reply_and_foreign_participant_ids_are_denied",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "failure_of_one_journal_recipient_rolls_back_every_message_write_and_retry_is_safe",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "in_flight_legacy_reply_cannot_borrow_readmission_or_a_read_share_for_old_authority",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "independent_inbound_policy_is_explicit_and_new_all_messages_resolve_current_members",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "leave_and_rejoin_do_not_restore_original_message_receipts_or_queue_authority",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "narrowed_sender_can_address_one_peer_and_changed_intent_cannot_reuse_receipt",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "one_many_all_are_frozen_and_offline_replay_never_refans_out",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "ordinary_message_recovery_uses_one_shared_receipt_and_same_id_never_refans_out",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "ordinary_receipt_rotation_requires_current_original_permission_and_immutable_origin",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "ordinary_rejection_and_receipt_storage_failure_have_distinct_atomic_recovery",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "private_reply_cannot_widen_and_revoked_parent_reference_is_hidden",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "selected_provider_only_receives_private_send_and_answer_goes_only_to_question_owner",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "simultaneous_matching_sends_create_one_message_and_one_fanout",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "unsupported_binary_delivery_is_explicit_without_dispatch_or_blocking_later_text",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/gate6_messages.rs",
+        "symbol": "unsupported_typed_task_effect_is_terminal_without_external_dispatch",
+        "binary": "gate6_messages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/tests/identity.rs",
+        "symbol": "explicit_credential_permissions_remain_bounded_without_admin_escalation",
+        "binary": "identity",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/tests/identity.rs",
+        "symbol": "identities_scopes_and_revocation_survive_reopen",
+        "binary": "identity",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/tests/identity.rs",
+        "symbol": "refuses_unknown_schema_without_altering_it",
+        "binary": "identity",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Signed history": {
+    "log": "dec21-read82.log",
+    "sha256": "059aea3d8c1f2f36bb75609cca378684145287535f9e7731abbfda7a61ad6eb5",
+    "sources": {
+      "crates/connect-store/src/messages.rs": "dfe68be93dffd43a62db0d2e5aadbb3d23a01ef9cc0dfccc2f317fd8f3f8c9d1",
+      "crates/connect-store/src/peer_authority/binding.rs": "f4186e5f0de655a647d5b7a1b595902d998e0fd19693c8c2001fe238cca46361",
+      "crates/connect-store/src/peer_authority/tests.rs": "35e33c30df6e522e251a32cfe43ee6fcc89757e7780874187f4b6785eb5b6c6a"
+    },
+    "checks": [
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/peer_authority/tests.rs",
+        "symbol": "peer_authority::tests::signed_history_reuses_its_room_guard_and_one_fresh_binding_without_sql",
+        "binary": "connect_store",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Video retirement": {
+    "log": "dec21-durable126.log",
+    "sha256": "97d3d79c6cd859d8cdc9c3cb613f422f6b0325487c7011c950302473c0f693ac",
+    "sources": {
+      "crates/connect-session-runtime/src/session/admission.rs": "f0b30a6e58d641ab014c1ede9b77f898ed08c96fd12e95613b0fa75e241cb03a",
+      "crates/connect-session-runtime/src/session/cut.rs": "4567c7f2d2463f2fb347cf039d3f0c41228bb3684581e83ed6b9c90b2de21ad6",
+      "crates/connect-session-runtime/src/session/publication.rs": "35fc5c4be7dc18bd215e8b672843c182926cc928d97fdb3917d82bc20ba9c0e6",
+      "crates/connect-session-runtime/src/session/retirement.rs": "a13eb08ec8895af81469475aff7f6d28a1f1850988018d5f68e4b70afba597d7",
+      "crates/connect-session-runtime/tests/runtime/publication.rs": "962ed94868f6b2eedceab968937c844e563b3abd7dcf9f5c6ac12a9979f01943"
+    },
+    "checks": [
+      {
+        "stream": "RT-9",
+        "path": "crates/connect-session-runtime/tests/runtime/publication.rs",
+        "symbol": "publication::negotiated_video_delayed_projection_does_not_renew_or_revive_a_drain",
+        "binary": "runtime",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-9",
+        "path": "crates/connect-session-runtime/tests/runtime/publication.rs",
+        "symbol": "publication::negotiated_video_overlap_requires_exact_publication_and_signed_presentation",
+        "binary": "runtime",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Resident Sessions": {
+    "log": "dec21-resident80.log",
+    "sha256": "b4972e94a3700efc3ed619c4161f63f98bfcea64e6ca8386b15fa0102c5aa3a7",
+    "sources": {
+      "crates/connect-session-runtime/src/moves.rs": "38d9e2f2e487398af055c1580cad6f055ea514d33e000cf16b393b69baea9eeb",
+      "crates/connect-session-runtime/tests/runtime/residency.rs": "bf506084a70d3ff2a7d5bd0e08a438a2a438e507eb4801391cf40241c36b2a73"
+    },
+    "checks": [
+      {
+        "stream": "RT-13",
+        "path": "crates/connect-session-runtime/tests/runtime/residency.rs",
+        "symbol": "residency::doubling_resident_sessions_preserves_work",
+        "binary": "runtime",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Journal release measurements": {
+    "log": "dec21-pages125.log",
+    "sha256": "c76e1183bce42b1822d9339b0602884065d3b5daea2ae15013fdc6c7b1b12ce9",
+    "sources": {
+      "crates/connect-durable/src/session_journal.rs": "981f4aea9482f14f5d528262930b6e8e6c678eafc1136de01d7638e4d863db27",
+      "crates/connect-durable/tests/pages.rs": "3ce078eae3a8295d9241efbb1b28822b396710c3404d2b3946316d99cefd142b",
+      "crates/connect-durable/tests/wall_time.rs": "3c85ccffbd2c43f40041e5170024375ede1d3d5405a3de30112b8a0cd4790912"
+    },
+    "checks": [
+      {
+        "stream": "RT-0",
+        "path": "crates/connect-durable/tests/pages.rs",
+        "symbol": "pages_per_fact_through_the_v3_writer",
+        "binary": "pages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-0",
+        "path": "crates/connect-durable/tests/pages.rs",
+        "symbol": "pages_per_fact_v2_recipient_clustered_against_v3_seq_clustered",
+        "binary": "pages",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-0",
+        "path": "crates/connect-durable/tests/wall_time.rs",
+        "symbol": "ten_thousand_accept_finish_pairs",
+        "binary": "wall_time",
+        "result": "Passed"
+      }
+    ]
+  },
+  "In-flight file verification": {
+    "log": "dec21-wire85.log",
+    "sha256": "2b4f9379793c9ed6a43ae56e7e22f3b6d346cd258535d7f8e8c5e8dedad08553",
+    "sources": {
+      "crates/connect-server/tests/support/sdk_handles/bulk_progress.rs": "f5a05ba4e5c9aa2b04543f2bf48b00b45866ddc54dbf89e6d71e50dd5a5456ff"
+    },
+    "checks": [
+      {
+        "stream": "RT-13",
+        "path": "crates/connect-server/tests/support/sdk_handles/bulk_progress.rs",
+        "symbol": "sdk_handles::video_feedback::bulk_progress::co_r022_decoded_av_and_keyframe_repair_during_file_verification",
+        "binary": "gate6_video_feedback",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Resident events and observations": {
+    "log": "dec21-storeall122.log",
+    "sha256": "b45d9a515b19f0c2a8482dad4549190a6a9ae639101590c99b1cb5db652bd2c9",
+    "sources": {
+      "crates/connect-store/src/connection_control/tests/assistant_context/observation_sources.rs": "6cbaba2521bbe3798b79e714806522b9eeadea3f710b952f5a5a5b95e736e642",
+      "crates/connect-store/src/connection_control/tests/observation_routes.rs": "9a99ef9cc4eefaaad0ae22131d66a5cd78e0ca21c7b40c4eadba6ab77091a9bc",
+      "crates/connect-store/src/connection_control/tests/private_provider/observation_sources.rs": "01dd9b502ac0013ec0920638ea303c48d29e9083868f8e493e2027f5304ec001",
+      "crates/connect-store/src/conversation_queries.rs": "0fdde779eaffeffbd6fa5a48b59e63c2ddef3c562cca627510195a75556cb527",
+      "crates/connect-store/src/conversations.rs": "cc8f4425fd4516a74ada400fb31ec9bb163d27ad83c7767e7c145c39283fb137",
+      "crates/connect-store/src/events/observations.rs": "f8f249819ad52bc2c7b5843c77bd88f4e22a644f075ca176f3c8dc4301d4ccda",
+      "crates/connect-store/src/events/observations/memory.rs": "eb3d916979a8d11bc6c8be937fa33feb18b35b1accd90a1c76337b7ff8bd2bfa",
+      "crates/connect-store/src/events/tests.rs": "2e081cca3cfff47a57211ebe325e97739afd101c19fe957a66c61baf60d4c4b4",
+      "crates/connect-store/src/events/tests/mixed_order.rs": "3b433dd8ceee133c3b88bc18b340af30d4d95b176af839f180d6122a6d87faf9",
+      "crates/connect-store/src/transitions/native_command/tests.rs": "8c79cac1b0a3d74d4aceb98f1bac5b3c58116341b16998ad04e7215a824df82b"
+    },
+    "checks": [
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/assistant_context/observation_sources.rs",
+        "symbol": "connection_control::tests::assistant_context::observation_sources::original_memory_interval_publishes_without_reentering_behind_a_waiting_writer",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/connection_control/tests/observation_routes.rs",
+        "symbol": "connection_control::tests::observation_routes::owner_issued_observation_route_refuses_a_revoked_credential",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/connection_control/tests/observation_routes.rs",
+        "symbol": "connection_control::tests::observation_routes::owner_issued_observation_route_refuses_a_withdrawn_endpoint",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/connection_control/tests/observation_routes.rs",
+        "symbol": "connection_control::tests::observation_routes::owner_issued_observation_route_refuses_a_stale_membership_epoch",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/connection_control/tests/observation_routes.rs",
+        "symbol": "connection_control::tests::observation_routes::owner_observation_publish_and_pages_use_no_sql_and_honor_revocation",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/connection_control/tests/observation_routes.rs",
+        "symbol": "connection_control::tests::observation_routes::owner_issued_observation_route_refuses_another_tenant",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/connection_control/tests/observation_routes.rs",
+        "symbol": "connection_control::tests::observation_routes::owner_observations_use_the_installed_generation_and_audience_without_projection_joins",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/private_provider/observation_sources.rs",
+        "symbol": "connection_control::tests::private_provider::observation_sources::captured_private_source_keeps_exact_pair_and_closes_without_retiring_native_metadata",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests.rs",
+        "symbol": "events::tests::agent_capabilities_and_reported_results_do_not_execute_or_confirm_effects",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests.rs",
+        "symbol": "events::tests::agent_wire_preserves_large_partial_role_and_repeated_provider_ids_without_operations",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests.rs",
+        "symbol": "events::tests::encoded_event_pages_resume_every_escaped_message_without_exceeding_the_byte_budget",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests/mixed_order.rs",
+        "symbol": "events::tests::mixed_order::event_page_skips_only_ordinary_rows_beyond_visible_lookahead",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests/mixed_order.rs",
+        "symbol": "events::tests::mixed_order::mounted_event_page_binds_the_prepared_member_and_rechecks_on_release",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests/mixed_order.rs",
+        "symbol": "events::tests::mixed_order::mounted_inbox_skips_later_ordinary_allocations_without_losing_the_boundary",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests/mixed_order.rs",
+        "symbol": "events::tests::mixed_order::mounted_mixed_order_keeps_conflict_slots_rollback_floor_and_recovery",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests/mixed_order.rs",
+        "symbol": "events::tests::mixed_order::sdk_003_snapshot_and_sdk_025_events_do_not_query_rank_on_mounted_owner",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests.rs",
+        "symbol": "events::tests::queued_observations_and_old_publishers_fail_after_connection_generation_or_credential_changes",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests.rs",
+        "symbol": "events::tests::slow_observation_consumers_resync_with_bounded_memory_without_private_gap_counts",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-8",
+        "path": "crates/connect-store/src/events/tests.rs",
+        "symbol": "events::tests::transient_sources_bind_scope_provenance_private_audience_and_declared_capabilities",
+        "binary": "connect_store",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Consultation authority": {
+    "log": "dec21-storeall122.log",
+    "sha256": "b45d9a515b19f0c2a8482dad4549190a6a9ae639101590c99b1cb5db652bd2c9",
+    "sources": {
+      "crates/connect-store/src/authority_writer_boundary/route_changes.rs": "7857520600fde8d560e8b9c10d98399726b552293087e48804c057c64a154467",
+      "crates/connect-store/src/connection_control/tests/consultation_audiences.rs": "4846a5e71889424bd628ad826bae884a5ff4eb69304e5c77004f09daf9ba6e5f",
+      "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs": "860b70596930e5ad17ea87e80c8868cb9150ffc9e6692ef1a495a718ca45aaab",
+      "crates/connect-store/src/connection_control/tests/consultation_returns.rs": "3e95c37c39b3b6be072613d54395de78e15c5d861bf8732730e87d84989ceca9",
+      "crates/connect-store/src/transitions/native_returns/custody.rs": "527ec339966637dfd326f0569e8f9d36ac61308f755353ea39945555d080c20b"
+    },
+    "checks": [
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences.rs",
+        "symbol": "connection_control::tests::consultation_audiences::rust_session_owner_changed_after_writer_release_never_activates_stale_capture",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences.rs",
+        "symbol": "connection_control::tests::consultation_audiences::rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_entry",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences.rs",
+        "symbol": "connection_control::tests::consultation_audiences::rust_session_owner_restores_publication_after_a_vetoed_commit_and_savepoint_rollback",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences.rs",
+        "symbol": "connection_control::tests::consultation_audiences::rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cut",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::rust_session_owner_journal_enrolled_candidate_loses_handoff_but_keeps_dtmf_receive",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::rust_session_owner_journal_history_loss_keeps_the_candidate_until_subscription_loss",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::rust_session_owner_journal_later_rollback_does_not_reopen_a_committed_revocation",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::rust_session_owner_journal_savepoint_discards_only_the_nested_withdrawal",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::rust_session_owner_journal_operation_loss_preserves_only_the_physical_exemption",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::rust_session_owner_journal_withdrawal_fences_only_the_committed_candidate",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::rust_session_owner_only_selected_rtp_ceiling_withdrawals_stop_publication",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns.rs",
+        "symbol": "connection_control::tests::consultation_returns::native_return_capture_drains_current_reader_without_holding_sql_or_reissuing",
+        "binary": "connect_store",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Captured WebRTC selection": {
+    "log": "dec21-storeall122.log",
+    "sha256": "b45d9a515b19f0c2a8482dad4549190a6a9ae639101590c99b1cb5db652bd2c9",
+    "sources": {
+      "crates/connect-store/src/connection_control/tests/native_stream_authority/subscription_bookkeeping.rs": "b13e42ec7f1c5770d469138055d8966861640dd6895d33f4baa900de67804a62",
+      "crates/connect-store/src/transitions/native_streams/outcomes.rs": "20f6326ebf937541e2c66ede1b0e1595d7458ce8ccfcca9d9e81c52a73d578c8"
+    },
+    "checks": [
+      {
+        "stream": "RT-11",
+        "path": "crates/connect-store/src/connection_control/tests/native_stream_authority/subscription_bookkeeping.rs",
+        "symbol": "connection_control::tests::native_stream_authority::subscription_bookkeeping::captured_av_selection_reserves_writer_without_sql_then_confirms_original_once",
+        "binary": "connect_store",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Contact pairing and snapshot": {
+    "log": "dec21-storeall122.log",
+    "sha256": "b45d9a515b19f0c2a8482dad4549190a6a9ae639101590c99b1cb5db652bd2c9",
+    "sources": {
+      "contracts/contact-pairing-v1.md": "0c1e9c675ba1d69052328ca7fef920f52799be035441a6a0f1f640ab351b3089",
+      "crates/connect-store/src/artifacts/command.rs": "ec14ffbe41da50bd03fa3b22dcb68381caed264c42557f9e2ce2b5115ee78d6d",
+      "crates/connect-store/src/contacts.rs": "ce3b30720b2c2b9027b5372fa70ec30e561619f3ebf6c2e5993b5e2dd2364704",
+      "crates/connect-store/src/operations/mod.rs": "b7635538eab94439e38151728cefaeb7e3bf14d15062916396fb9cb1b6a5b178",
+      "crates/connect-store/src/participant_routes/bindings.rs": "3f95ad6d3ae2d21dc03b17e0d2eee712098f09cafb5c44deaeb5bb9874755250",
+      "crates/connect-store/src/participant_routes/bindings/journal.rs": "72a4624533f64fe024f7dec55d2351454fb1e590a889b9444c82c73f1ea0751c",
+      "crates/connect-store/tests/contact_pairing.rs": "76ef01b3ce9d749195b3778cd84771960a0d7cef4e611f02a9aece0dfcd36fe9",
+      "crates/connect-store/tests/mixed_runtime.rs": "aa78aabdcd1e400156cdcf11467c8a37fc1c772059ca738b3262184811d940a0",
+      "crates/connect-store/tests/setup_snapshot.rs": "5ab1a12af48b6f95974cd9a8032f449370a7f5abe5ac7add5782b279ee42150e",
+      "orchestration/connect.yaml": "c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de",
+      "orchestration/native-handoff-recovery.json": "ad4a8b48a23db62fe058a4b0046ab1d6d7d962d6ebc5ca1a16d19612f25c3f9d"
+    },
+    "checks": [
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/contact_pairing.rs",
+        "symbol": "failed_pairing_append_cannot_spend_an_attempt_or_publish_a_receipt",
+        "binary": "contact_pairing",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/contact_pairing.rs",
+        "symbol": "native_pairing_is_one_use_durable_revocable_and_never_sms_enrollment",
+        "binary": "contact_pairing",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/contact_pairing.rs",
+        "symbol": "pending_ceiling_and_latest_pairing_survive_out_of_order_completion",
+        "binary": "contact_pairing",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/contact_pairing.rs",
+        "symbol": "pairing_retry_survives_restart_without_raw_challenge_or_legacy_writes",
+        "binary": "contact_pairing",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/contact_pairing.rs",
+        "symbol": "replacement_peer_credential_requires_new_pairing_before_proving_ownership",
+        "binary": "contact_pairing",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/contact_pairing.rs",
+        "symbol": "replay_after_four_misses_keeps_exactly_one_presentation_and_no_reset",
+        "binary": "contact_pairing",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/contact_pairing.rs",
+        "symbol": "unknown_expired_and_exhausted_challenges_do_not_verify",
+        "binary": "contact_pairing",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-0",
+        "path": "crates/connect-store/tests/mixed_runtime.rs",
+        "symbol": "adopted_and_journal_rooms_keep_addressed_pages_and_replay_across_three_writer_epochs",
+        "binary": "mixed_runtime",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-12",
+        "path": "crates/connect-store/tests/setup_snapshot.rs",
+        "symbol": "snapshot_detects_contact_and_manifest_drift_and_restores_current_revocation",
+        "binary": "setup_snapshot",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Committed roles and retained signers": {
+    "log": "dec21-storeall122.log",
+    "sha256": "b45d9a515b19f0c2a8482dad4549190a6a9ae639101590c99b1cb5db652bd2c9",
+    "sources": {
+      "crates/connect-store/src/authority_writer_boundary.rs": "1ca943f0bee0670c60a6cb40f61a3a655501c088a05a669ebec917ba5af50d32",
+      "crates/connect-store/src/authority_writer_boundary/route_changes.rs": "7857520600fde8d560e8b9c10d98399726b552293087e48804c057c64a154467",
+      "crates/connect-store/src/peer_authority/connection_media/credential_refresh/session.rs": "9f68b3316c57c3f67fc3ff6a9b776baf8f3d89154f9287a6b822b36c4ea64715",
+      "crates/connect-store/src/peer_authority/connection_media/returns.rs": "25804c841e1242a10695f4c4b223aff86269c4293fab69ef8eed02ae492010ff",
+      "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs": "5f1e51d26e8d5534bc88138c961575dbace8ae35d57adb47c03c59069aefcd78",
+      "crates/connect-store/src/runtime_membership.rs": "e7c65913f32acd9e53a8bd39a7b1dbf0cc63c6c1f144db4aac504ae5326ce199",
+      "crates/connect-store/src/runtime_membership/load.rs": "0bb00f1542021fc6783c844e1a0c89e240bcb4a9bd36462fd41133f5bf280732",
+      "crates/connect-store/src/runtime_membership/presence.rs": "ead8453663a924eea1e58f582691bd5bdab76ffe28d3b10140b02db78796bf6a",
+      "crates/connect-store/src/runtime_membership/topology.rs": "c77e3f6aebf4a936ac539aa5cef411a9289bdcb2687e82a59dcd95cd4af10cf9",
+      "crates/connect-store/src/runtime_membership/writer.rs": "bca8cb32ad7affb97d51b636ff0b19ba6b6f91d5cdf465efa079050eb29e5429"
+    },
+    "checks": [
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/peer_authority/connection_media/credential_refresh/session.rs",
+        "symbol": "peer_authority::connection_media::credential_refresh::session::tests::retained_rtp_permit_fails_after_either_credential_rollback",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/peer_authority/connection_media/returns.rs",
+        "symbol": "peer_authority::connection_media::returns::return_rotation_requires_an_observed_signer_on_the_identical_physical_leg",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+        "symbol": "peer_authority::tests::runtime_replacement::membership::confirmed_leave_does_not_reopen_the_outgoing_observer",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+        "symbol": "peer_authority::tests::runtime_replacement::membership::published_observer_survives_its_own_role_writer_but_not_a_withdrawal",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+        "symbol": "peer_authority::tests::runtime_replacement::membership::unconfirmed_or_unclean_movement_cannot_resume_a_physical_role",
+        "binary": "connect_store",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Handoff recovery, rollback and return admission": {
+    "log": "dec21-storeall122.log",
+    "sha256": "b45d9a515b19f0c2a8482dad4549190a6a9ae639101590c99b1cb5db652bd2c9",
+    "sources": {
+      "crates/connect-store/src/authority_writer_boundary.rs": "1ca943f0bee0670c60a6cb40f61a3a655501c088a05a669ebec917ba5af50d32",
+      "crates/connect-store/src/authority_writer_boundary/route_changes.rs": "7857520600fde8d560e8b9c10d98399726b552293087e48804c057c64a154467",
+      "crates/connect-store/src/authority_writer_boundary/store_changes.rs": "eaf683bf2fad1780ad54366e850825aa32cad6ba07f19500f3fdcb6b8c6c55c9",
+      "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs": "860b70596930e5ad17ea87e80c8868cb9150ffc9e6692ef1a495a718ca45aaab",
+      "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/successive.rs": "b2a62ba9f49da358a98b5e38936b737e89ad757392893c2e0c7282a6efcbe235",
+      "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission.rs": "34f17f7eebb416bfee55fdf7c3bed5f09600ddd78da8cc517098fa214339ce31",
+      "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission/initial_control.rs": "e9918baf767b1b4a06be1240f8bc3d714367bff557e12c8f1305fe5c2e4ea112",
+      "crates/connect-store/src/transitions/handoff_control.rs": "4175ac1d1b9f82c0822211699947378ba2e8e6b37f92f388acb391b56560436c",
+      "crates/connect-store/src/transitions/native_returns/custody.rs": "527ec339966637dfd326f0569e8f9d36ac61308f755353ea39945555d080c20b"
+    },
+    "checks": [
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/authority_writer_boundary/store_changes.rs",
+        "symbol": "authority_writer_boundary::store_changes::tests::journal_owner_keys_survive_an_empty_later_rollback_after_append",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/authority_writer_boundary/store_changes.rs",
+        "symbol": "authority_writer_boundary::store_changes::tests::veto_and_savepoint_restore_only_committed_operation_notices",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::rust_session_owner_disjoint_session_writes_preserve_the_other_live_owner",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::rust_session_owner_successive_consultations_fence_the_preceding_handoff_incarnation",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/successive.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::successive::rust_session_owner_reserved_stale_candidate_preserves_a_cancelled_original",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/successive.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::successive::rust_session_owner_reserved_stale_candidate_preserves_a_confirmed_original",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/successive.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::successive::rust_session_owner_reserved_stale_candidate_preserves_a_started_effect",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/successive.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::successive::rust_session_owner_reserved_stale_candidate_settles_only_the_exact_unstarted_effect",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/successive.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::successive::rust_session_owner_successor_keeps_live_pair_and_private_content_floors",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/successive.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::successive::rust_session_owner_successor_revocation_of_detached_initiator_fences_admission_and_recovery",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/successive.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::successive::rust_session_owner_unpinned_original_is_read_only_across_boot_status_and_replay",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/successive.rs",
+        "symbol": "connection_control::tests::consultation_audiences::session_owner::successive::rust_session_owner_unreserved_second_handoff_fails_after_its_runtime_dies",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission/initial_control.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::initial_control::captured_return_record_and_completion_do_not_park_writer_on_primary_sql",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission/initial_control.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::initial_control::initial_return_planning_cancelled_sql_wait_joins_without_read_or_reservation",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission/initial_control.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::initial_control::initial_return_control_waits_for_final_sql_and_rechecks_actual_credential_with_first_cap",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission/initial_control.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::initial_control::initial_return_prepare_cancel_expiry_and_post_dml_capacity_are_never_deferred",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission/initial_control.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::initial_control::initial_return_prepare_reader_refusal_is_typed_pre_dml_and_does_not_occupy_sql",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission/initial_control.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::initial_control::initial_return_prepare_waits_sql_without_authority_and_reserves_same_plan_once",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission/initial_control.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::initial_control::return_control_drain_cancellation_and_sql_race_never_begin_or_park_a_writer",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission/initial_control.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::initial_control::return_control_drains_live_readers_before_reservation_and_begin_once",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::native_return_prebegin_primary_sql_busy_releases_writer_without_losing_original",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::native_return_prebegin_expiry_withdrawal_and_postmutation_error_never_become_deferral",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::native_return_prebegin_reader_drain_retains_same_reservation_and_first_read_cutoff",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::return_control_begin_never_waits_for_writer_while_holding_sql",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::return_control_begin_waits_for_sql_without_any_authority_then_keeps_one_attempt",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::return_control_read_cancelled_sql_wait_returns_without_reservation_or_reader",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-store/src/connection_control/tests/consultation_returns/return_begin_admission.rs",
+        "symbol": "connection_control::tests::consultation_returns::return_begin_admission::return_control_read_releases_sql_for_file_wait_then_rechecks_current_original",
+        "binary": "connect_store",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Pairing authority": {
+    "log": "dec21-storeall122.log",
+    "sha256": "b45d9a515b19f0c2a8482dad4549190a6a9ae639101590c99b1cb5db652bd2c9",
+    "sources": {
+      "crates/connect-store/src/authority_admission/operations.rs": "0c2fa5d0926dfccd67f51126bb761782623c06eea5669674a4ca2d88ff4e8e0d",
+      "crates/connect-store/src/contacts.rs": "ce3b30720b2c2b9027b5372fa70ec30e561619f3ebf6c2e5993b5e2dd2364704",
+      "crates/connect-store/src/conversations.rs": "cc8f4425fd4516a74ada400fb31ec9bb163d27ad83c7767e7c145c39283fb137",
+      "crates/connect-store/src/operations/mod.rs": "b7635538eab94439e38151728cefaeb7e3bf14d15062916396fb9cb1b6a5b178",
+      "crates/connect-store/src/operations/reads.rs": "9cfeb6e96fef374145671fe60724c78bebb83feca4fdd84b7568403ec591f02c",
+      "crates/connect-store/src/operations/resources.rs": "75b93a742bb9254bd245573e23ccb439129bf5aa0c9ef64b977160f34baa0789",
+      "crates/connect-store/src/participant_routes/bindings/journal.rs": "72a4624533f64fe024f7dec55d2351454fb1e590a889b9444c82c73f1ea0751c"
+    },
+    "checks": [
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/contacts.rs",
+        "symbol": "contacts::disclosure_checks_both_the_pairing_and_credential_deadlines",
+        "binary": "connect_store",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-5",
+        "path": "crates/connect-store/src/contacts.rs",
+        "symbol": "contacts::unavailable_contact_authority_cannot_imply_revocation",
+        "binary": "connect_store",
+        "result": "Passed"
+      }
+    ]
+  },
+  "Signed speaker and device handoff": {
+    "log": "dec21-journey124.log",
+    "sha256": "f3c9e7e507a1ff33c0149716efac31d1a51c2fdb70d24991d030eba0a5fcf0e5",
+    "sources": {
+      "contracts/device-replacement.md": "aa4f9f1d75d2491f4f11087081fa92cf20edee4b9e4f90d987d5cdd188175a1a",
+      "crates/connect-installation-conformance/tests/orchestration_qualification.rs": "1d9e8accaa7178e127168a137e611706fcb2d5568e33fda183d3677f1ce42dec",
+      "crates/connect-installation-conformance/tests/orchestration_qualification/audio.rs": "600442df01cfe316c8f88bc36df30d4c0393b97ff779233378f3b8297ac0231f",
+      "crates/connect-installation-conformance/tests/orchestration_qualification/conversation_journey.rs": "ec9a93a2d295244a304a288a642bbdd2b5b002df63a016b84f4684b58e942a98",
+      "crates/connect-service/src/canonical_media/established_native/private_rtp/movement.rs": "324d7445f088f5abec33e7c44669b6f0019a3cc591f01b4197a45e19e142ed39",
+      "crates/connect-service/src/canonical_media/owner_cut.rs": "4860471d39782fe465d23c4ca3bb2db3d3b31f221c1dec6f894b53ef1ff49bf2",
+      "crates/connect-session-runtime/src/session/cut.rs": "4567c7f2d2463f2fb347cf039d3f0c41228bb3684581e83ed6b9c90b2de21ad6",
+      "patches/rvoip/connect-replacement-after-handoff.patch": "ec0e2d2d3c7eddd54e26b81ebdfe7042068024ca95a4d167915c345ab385bcb9"
+    },
+    "checks": [
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-installation-conformance/tests/orchestration_qualification.rs",
+        "symbol": "co_r025_native_session_owner_handoff",
+        "binary": "orchestration_qualification",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-installation-conformance/tests/orchestration_qualification.rs",
+        "symbol": "co_r026_candidate_revocation_at_public_completion_refuses_publication",
+        "binary": "orchestration_qualification",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-installation-conformance/tests/orchestration_qualification.rs",
+        "symbol": "co_r026_candidate_revocation_refuses_publication",
+        "binary": "orchestration_qualification",
+        "result": "Passed"
+      },
+      {
+        "stream": "RT-7",
+        "path": "crates/connect-installation-conformance/tests/orchestration_qualification/conversation_journey.rs",
+        "symbol": "conversation_journey::co_r038_original_and_follow_up_survive_private_handoff_move_and_end",
+        "binary": "orchestration_qualification",
+        "result": "Passed"
+      }
+    ]
+  }
+}

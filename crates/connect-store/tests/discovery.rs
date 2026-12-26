@@ -1,12 +1,14 @@
 #![allow(clippy::unwrap_used)]
 use connect_protocol::{Limits, Operation, Outcome};
 use connect_store::{Scope, Store};
+#[path = "common/roster.rs"]
+mod roster;
 
 #[test]
 fn discovery_and_delivery_pages_are_authorized_and_survive_restart() {
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("state.sqlite3");
-    let store = Store::initialize(&database, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&database, Limits::default()).unwrap();
     let a = store.create_identity("reviewer").unwrap();
     let b = store.create_identity("assistant").unwrap();
     let expires = chrono::Utc::now().timestamp() + 3600;
@@ -40,30 +42,13 @@ fn discovery_and_delivery_pages_are_authorized_and_survive_restart() {
             },
         )
         .unwrap();
-    let Outcome::Session(s) = store
-        .execute(
-            &ak.id,
-            &Operation::SessionInvite {
-                request_id: "invite".into(),
-                conversation_id: c.id.clone(),
-                participant_id: b.id.clone(),
-                media: vec!["audio".into()],
-            },
-        )
-        .unwrap()
-    else {
-        panic!("session")
-    };
-    store
-        .execute(
-            &bk.id,
-            &Operation::SessionAccept {
-                request_id: "accept".into(),
-                conversation_id: c.id.clone(),
-                session_id: s.id.clone(),
-            },
-        )
-        .unwrap();
+    // The public Session host drives invitations. This Store-level case
+    // uses its accepted projection, with current Conversation appearances.
+    store.load_runtime_memberships().unwrap();
+    let supervisor = store.issue(&a.id, Scope::operator(), expires).unwrap();
+    let current = roster::roster(&store, &supervisor.id, &c.id, &a.id);
+    let s = current.session.clone();
+    store.publish_runtime_roster(current).unwrap();
     let runtime = connect_store::DiscoveryRuntime {
         native_audio: true,
         ..Default::default()
@@ -160,18 +145,18 @@ fn discovery_and_delivery_pages_are_authorized_and_survive_restart() {
             .finish_context_delivery(
                 &newest,
                 if i == 100 { "failed" } else { "delivered" },
-                Some("local-fixture"),
-            )
-            .unwrap();
-        // Deterministic ordering in this disposable fixture, without sleeping.
-        rusqlite::Connection::open(&database)
-            .unwrap()
-            .execute(
-                "UPDATE context_deliveries SET created_at=?1 WHERE id=?2",
-                rusqlite::params![i, newest],
+                Some(&format!("local-fixture-{i}")),
             )
             .unwrap();
     }
+    // The immutable journal sequence defines order even at equal timestamps.
+    let count: u64 = rusqlite::Connection::open(&database)
+        .unwrap()
+        .query_row("SELECT count(*) FROM context_deliveries", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
     let Outcome::ContextView(view) = store
         .execute(
             &ak.id,
@@ -212,7 +197,7 @@ fn discovery_and_delivery_pages_are_authorized_and_survive_restart() {
         .unwrap()
         .execute_batch("VACUUM;")
         .unwrap();
-    let store = Store::open(&database, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&database, Limits::default()).unwrap();
     let Outcome::ContextDeliveries(rest) = store
         .execute(
             &ak.id,

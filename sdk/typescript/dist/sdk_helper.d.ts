@@ -27,7 +27,7 @@ export declare class SdkHelper {
         readonly executable?: string;
     }, backend?: "participant" | "administrative");
     get isClosed(): boolean;
-    request<T>(action: JsonObject, options: CanonicalRequestOptions, decode: (value: Json) => T, key?: OperationKey, mutation?: boolean): Promise<T>;
+    request<T>(action: JsonObject, options: CanonicalRequestOptions, decode: (value: Json) => T, key?: OperationKey, mutation?: boolean, observeError?: (value: JsonObject) => Json): Promise<T>;
     private error;
     private release;
     private cancel;

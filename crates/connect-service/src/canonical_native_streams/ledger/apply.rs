@@ -24,7 +24,6 @@ impl Runtime {
         let store = &self.media.store;
         let seconds = (lease.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
         let deadline = Instant::now() + Duration::from_secs(seconds);
-        let mut capability = None;
         let mut response_error = None;
         let changed_routes = (!matches!(kind, Control::End | Control::Quality)).then(|| id.clone());
         let captured = 'captured: {
@@ -63,22 +62,10 @@ impl Runtime {
                     } else {
                         None
                     };
-                    let advertisement = if kind == Control::Advertise {
-                        preparation_stage = "capability-invocation";
-                        Some(crate::canonical_native_capabilities::Received::prepare(
-                            &self,
-                            a.clone(),
-                            crate::canonical_native_streams::metadata::Source::Ledger(&lease),
-                            &physical,
-                            deadline,
-                        )?)
-                    } else {
-                        None
-                    };
-                    Ok((invocation, quality_invocation, advertisement))
+                    Ok((invocation, quality_invocation))
                 })
                 .await;
-            let (invocation, quality_invocation, advertisement) = match ready {
+            let (invocation, quality_invocation) = match ready {
                 Ok(v) => v,
                 Err(e) => {
                     tracing::debug!(target: "connect_service::native_stream_preparation", stage = preparation_stage,
@@ -97,7 +84,6 @@ impl Runtime {
                         );
                     };
                     drop(quality_invocation);
-                    drop(advertisement);
                     self.clone()
                         .subscription_resource_worker(
                             a,
@@ -115,52 +101,8 @@ impl Runtime {
                     return;
                 }
             }
-            // Media and quality receipts capture actual returned outcomes. A
-            // capability receipt instead captures the verified declaration above;
-            // replacement is metadata, committed atomically with its operation.
-            // Possible media IO stays uncertain; definite local refusal does not.
-            let receipt = if let Some(received) = &advertisement {
-                if !received.current() {
-                    break 'captured CapturedStreamOutcome::NoEffect(
-                        lease.without_effect(Error::forbidden()),
-                    );
-                }
-                match native.declare_native_capabilities(&self.core, &id, &a, received) {
-                    Ok(observed) => {
-                        capability = Some((
-                            Arc::new(observed),
-                            received.entry(),
-                            lease.record_id().to_owned(),
-                        ));
-                    }
-                    Err(error) => {
-                        // This synchronous local metadata setter returns errors only
-                        // before commit. Interrupted calls remain uncertain instead.
-                        let problem = match error {
-                            rvoip_uctp::v2::native_negotiation::NativeOfferError::Conflict => {
-                                Error::new("conflict", "Native declaration revision conflicts")
-                            }
-                            rvoip_uctp::v2::native_negotiation::NativeOfferError::Unsupported => {
-                                Error::new(
-                                    "unsupported-media-profile",
-                                    "Native declaration profile is unsupported",
-                                )
-                            }
-                            rvoip_uctp::v2::native_negotiation::NativeOfferError::Capacity => {
-                                Error::new(
-                                    "capacity-exceeded",
-                                    "Native declaration capacity exceeded",
-                                )
-                            }
-                            _ => Error::forbidden(),
-                        };
-                        break 'captured CapturedStreamOutcome::NoEffect(
-                            lease.without_effect(problem),
-                        );
-                    }
-                }
-                lease.advertisement_received()
-            } else if let Some(invocation) = quality_invocation {
+            // Possible media IO stays uncertain. Definite local refusal does not.
+            let receipt = if let Some(invocation) = quality_invocation {
                 match native.configure_native_quality(&id, &a, &invocation) {
                     Ok(interval_ms) => lease.quality_configured(interval_ms),
                     Err(error) => {
@@ -181,11 +123,18 @@ impl Runtime {
             } else if let Some(invocation) = invocation {
                 // Bind metadata observation to the actual installed controller
                 // BEFORE Core runs, not to a post-hoc revision/binding read.
+                // Without an observer the commit could not be described later.
                 let subscription_observation = if kind == Control::Selection {
-                    native
+                    let observation = native
                         .media_controller(&id)
                         .ok()
-                        .and_then(|owner| invocation.begin_subscription_observation(&owner))
+                        .and_then(|owner| invocation.begin_subscription_observation(&owner));
+                    if observation.is_none() {
+                        break 'captured CapturedStreamOutcome::NoEffect(
+                            lease.without_effect(Error::forbidden()),
+                        );
+                    }
+                    observation
                 } else {
                     None
                 };
@@ -218,10 +167,16 @@ impl Runtime {
                         }
                     }
                     Ok(Observed::Streams(outcome)) => {
-                        let revision = outcome.revision;
-                        subscription_observation::capture(lease, &a, outcome, historical, || {
-                            captured_projection(&self, &id, revision)
-                        })
+                        let Some(bindings) = subscription_observation.and_then(|observation| {
+                            committed_projection(
+                                &observation,
+                                lease.expected_revision(),
+                                outcome.revision,
+                            )
+                        }) else {
+                            break 'captured CapturedStreamOutcome::Uncertain(lease);
+                        };
+                        subscription_observation::capture(lease, &a, outcome, historical, bindings)
                     }
                     Ok(Observed::Codecs(outcome)) => match codec_bindings(&outcome.bindings) {
                         Ok(bindings) => lease.codecs_committed(outcome.revision, bindings),
@@ -284,9 +239,6 @@ impl Runtime {
                 if let Some(id) = &refresh_routes {
                     self.refresh_native_quic_routes(id);
                 }
-                if let Some((declaration, entry, record)) = capability.take() {
-                    self.publish_capability(declaration, entry, record).await;
-                }
                 return;
             }
             Err(error) => {
@@ -318,9 +270,6 @@ impl Runtime {
         if recorded {
             if let Some(id) = &refresh_routes {
                 self.refresh_native_quic_routes(id);
-            }
-            if let Some((declaration, entry, record)) = capability.take() {
-                self.publish_capability(declaration, entry, record).await;
             }
         }
     }

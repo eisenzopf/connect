@@ -19,6 +19,7 @@ pub(crate) struct Attached {
 }
 
 struct Projected {
+    native: Option<Arc<super::NativeAttachment>>,
     identity: Arc<str>,
     public: Arc<str>,
     origin: Option<(Arc<str>, u64)>,
@@ -42,6 +43,23 @@ pub(super) struct Projections {
 }
 
 impl Projections {
+    pub(super) fn native(
+        &self,
+        slot: SlotRef,
+        connection: &ConnectionId,
+    ) -> Option<&Arc<super::NativeAttachment>> {
+        let projected = self.by_runtime.get(connection)?;
+        (projected.slot == slot).then_some(projected.native.as_ref()?)
+    }
+
+    pub(super) fn record_role(&mut self, connection: &ConnectionId, role: Option<String>) {
+        if let Some(role) = role {
+            self.roles.insert(connection.clone(), role.into());
+        } else {
+            self.roles.remove(connection);
+        }
+    }
+
     pub(super) fn remove(&mut self, slot: SlotRef, connection: &ConnectionId) -> bool {
         if self
             .by_runtime
@@ -93,6 +111,18 @@ impl SessionRuntime {
         slot: SlotRef,
         conversation: &str,
     ) {
+        self.project_bound_owner(connection, public, identity, slot, conversation, None);
+    }
+
+    pub(crate) fn project_bound_owner(
+        &self,
+        connection: ConnectionId,
+        public: &str,
+        identity: &str,
+        slot: SlotRef,
+        conversation: &str,
+        native: Option<Arc<super::NativeAttachment>>,
+    ) {
         let mut projections = self.owners.lock().unwrap_or_else(|p| p.into_inner());
         let conversation: Arc<str> = conversation.into();
         // Register first so re-projecting the final attachment retains the key.
@@ -114,6 +144,7 @@ impl SessionRuntime {
         projections.by_runtime.insert(
             connection,
             Projected {
+                native,
                 identity: identity.into(),
                 origin: None,
                 public,
@@ -200,6 +231,28 @@ impl SessionRuntime {
             .roles
             .get(connection)
             .cloned()
+    }
+
+    /// Whether the Session gives this exact admitted person a role that
+    /// listens and may not speak, with the generation of that role. It never
+    /// says why somebody else was refused.
+    pub(crate) fn listens_only_at(
+        &self,
+        slot: SlotRef,
+        source: &rvoip_core::staged_streams::MediaParticipantSource,
+    ) -> Option<u64> {
+        use rvoip_core::stream_lifecycle::Medium;
+        if !matches!(source.medium, Medium::Audio | Medium::Video) {
+            return None;
+        }
+        let id = ConnectionId::new(source.connection.as_str()).ok()?;
+        let person =
+            connect_session_runtime::ParticipantId::new(source.participant.as_str()).ok()?;
+        self.read(slot, |s| {
+            s.listens_only(&id, &person, source.membership_epoch)
+        })
+        .ok()
+        .flatten()
     }
 
     /// Route a role observation to the Session that owns the runtime ID.

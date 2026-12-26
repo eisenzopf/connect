@@ -33,7 +33,10 @@ fn source_key<T>(source: &Arc<T>, generation: u64, credential_epoch: u64) -> Sou
         owner: Arc::as_ptr(source) as usize,
     }
 }
-fn same_source_owner<T>(registered: Option<&Weak<T>>, current: Option<&Arc<T>>) -> bool {
+fn same_source_owner<T>(
+    registered: Option<&crate::back_reference::BackRef<T>>,
+    current: Option<&Arc<T>>,
+) -> bool {
     match (registered, current) {
         (None, None) => true,
         (Some(registered), Some(current)) => registered
@@ -51,7 +54,7 @@ pub(super) struct RouteKey {
 pub(super) const MAX_ROUTE_SNAPSHOTS: usize = 1024;
 #[derive(Clone)]
 struct PhaseBinding {
-    continuation: Weak<Continuation>,
+    continuation: crate::back_reference::BackRef<Continuation>,
     activation: Weak<NativeReplacementActivation>,
     // Same original phase progress. These metadata allocations own no entry,
     // Root, Core ticket, Store reader or permission. Ordinary refresh must keep
@@ -70,7 +73,7 @@ impl PhaseBinding {
             return Err(connect_protocol::Error::forbidden());
         }
         Ok(Self {
-            continuation: Arc::downgrade(current),
+            continuation: Arc::downgrade(current).into(),
             activation: Arc::downgrade(&current.metadata),
             publication: current.publication.clone(),
         })
@@ -82,7 +85,7 @@ impl PhaseBinding {
             .ok_or_else(connect_protocol::Error::forbidden)
     }
     fn matches(&self, current: &Arc<Continuation>, entry: &Arc<Connection>) -> bool {
-        std::ptr::eq(self.continuation.as_ptr(), Arc::as_ptr(current))
+        self.continuation.is(current)
             && std::ptr::eq(self.activation.as_ptr(), Arc::as_ptr(&current.metadata))
             && Self::current_entry(current, entry)
     }
@@ -191,7 +194,7 @@ impl ResolvedPhase {
 }
 #[derive(Clone)]
 pub(super) struct RouteSnapshot {
-    source: Option<Weak<Connection>>,
+    source: Option<crate::back_reference::BackRef<Connection>>,
     target_phase: Option<PhaseBinding>,
     source_phase: Option<PhaseBinding>,
     snapshot: NativeMediaSnapshot,
@@ -210,14 +213,14 @@ impl RouteSnapshot {
 }
 /// Root-owned cold metadata only. No packet-map entry exists before activation.
 pub(super) struct DormantRoute {
-    target: Weak<Connection>,
+    target: crate::back_reference::BackRef<Connection>,
     route: RouteKey,
     registered: RouteSnapshot,
 }
 /// An armed exact descriptor already published in the normal route map.
 /// This temporary metadata handle exists only for off-map-lock fresh preparation.
 pub(super) struct ActiveRoutePreparation {
-    target: Weak<Connection>,
+    target: crate::back_reference::BackRef<Connection>,
     registered: RouteSnapshot,
 }
 impl RouteSnapshot {
@@ -560,7 +563,7 @@ impl Connection {
             )?
         };
         Ok(RouteSnapshot {
-            source: weak_source,
+            source: weak_source.map(Into::into),
             target_phase,
             source_phase,
             snapshot,
@@ -660,7 +663,7 @@ impl Connection {
         let registered =
             self.build_route_snapshot(store, source, target_phase, source_phase, true)?;
         Ok(DormantRoute {
-            target: Arc::downgrade(self),
+            target: Arc::downgrade(self).into(),
             route,
             registered,
         })
@@ -797,6 +800,16 @@ impl Connection {
         Ok(())
     }
 
+    /// This connection's own ordinary publication, current now. Setup may have
+    /// deferred it while busy, and established packets never ask for it again.
+    pub(in crate::canonical_media) fn prepare_own_route(
+        self: &Arc<Self>,
+        store: &Arc<Store>,
+    ) -> connect_protocol::Result<()> {
+        self.prepare_lifetime_snapshot(store)?;
+        self.prepare_snapshot_route_current(store, None, None, None)
+    }
+
     pub(super) fn withdraw_inactive_ordinary_unary_route(&self) -> connect_protocol::Result<()> {
         self.withdraw_unary_route(None)
     }
@@ -855,6 +868,15 @@ impl Connection {
         Ok(())
     }
 
+    /// The next publication, refusal or revocation of this Connection's own
+    /// route. `None` while it has none; enroll it first.
+    pub(crate) fn own_snapshot_changes(
+        &self,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let routes = self.snapshots.snapshot().ok()?;
+        let published = routes.get(&key(None, None, None))?;
+        Some(published.snapshot.changes())
+    }
     pub(super) fn snapshot_read_for(
         self: &Arc<Self>,
         source: Option<&Arc<Connection>>,
@@ -925,7 +947,7 @@ mod tests {
     fn route_source_key_requires_exact_owner_generation_and_credential_epoch() {
         let source = Arc::new("same-runtime-id");
         let other = Arc::new("same-runtime-id");
-        let weak = Arc::downgrade(&source);
+        let weak = crate::back_reference::BackRef::from(Arc::downgrade(&source));
         let original = source_key(&source, 2, 3);
         assert_eq!(original, source_key(&source.clone(), 2, 3));
         assert_ne!(original, source_key(&other, 2, 3));
@@ -945,7 +967,7 @@ mod tests {
     #[test]
     fn dead_route_source_cannot_be_resurrected_by_equal_runtime_metadata() {
         let source = Arc::new("same-runtime-id");
-        let weak = Arc::downgrade(&source);
+        let weak = crate::back_reference::BackRef::from(Arc::downgrade(&source));
         let key = source_key(&source, 2, 3);
         drop(source);
         let successor = Arc::new("same-runtime-id");

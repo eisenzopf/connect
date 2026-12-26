@@ -50,6 +50,57 @@ def fingerprints(root, data, req):
     return result
 
 
+def failure_binding_error(requirement, record, patterns):
+    """A historical diagnosis must belong to a task assigned to this requirement."""
+    if 'failure_id' not in record and 'diagnosed_cause' not in record:
+        return None
+    failure = record.get('failure_id')
+    cause = record.get('diagnosed_cause')
+    if (not isinstance(failure, str) or failure not in patterns
+            or not isinstance(cause, str) or not cause.strip()):
+        return 'Missing diagnosis or unknown failure for ' + record['id']
+    if set(requirement['tasks']).isdisjoint(patterns[failure]):
+        return f"No shared task for {requirement['id']} and {failure} in {record['id']}"
+    return None
+
+
+def failure_coverage(data):
+    """Check causal RA-F coverage after validating the evidence and its independent reviews.
+
+    Each underlying CO-R evidence record names one failure_id and diagnosed_cause.
+    CO-R062's own inventory check cannot serve as its own behavioral evidence.
+    """
+    proof = data['verification']
+    patterns = data['failure_task_map']
+    pairs = {}
+    errors = []
+    for requirement in proof['requirements']:
+        if requirement['id'] == 'CO-R062' or requirement['status'] != 'verified':
+            continue
+        for record in proof['evidence_records']:
+            if record['id'] not in requirement['evidence'] or record['requirement_id'] != requirement['id']:
+                continue
+            error = failure_binding_error(requirement, record, patterns)
+            if error:
+                errors.append(error)
+                continue
+            failure = record.get('failure_id')
+            if not failure:
+                continue
+            if record['level'] != 'integrated-normal-entry':
+                continue
+            key = (failure, record['diagnosed_cause'], requirement['id'], record['source_commit'],
+                   record['model_digest'], record['dependency_digest'], record['profile'])
+            pairs.setdefault(key, set()).add(record['outcome'])
+    resolved = {key[0] for key, outcomes in pairs.items() if outcomes == {'pass', 'expected-failure'}}
+    for failure in sorted(patterns):
+        if failure not in resolved:
+            errors.append('Missing reviewed causal pair for ' + failure)
+    for cause in data['known_unresolved_causes']:
+        errors.append('Unresolved diagnosis for ' + cause)
+    return errors
+
+
 def validate(root, data):
     errors = []
     def need(ok, message):
@@ -68,6 +119,7 @@ def validate(root, data):
     stages = unique(loop['stages'], 'delivery stage')
     need(stages == {'specify', 'reproduce', 'implement', 'wire', 'challenge', 'review', 'qualify'}, 'Incomplete delivery stages')
     task_defs = {t['id']: t for t in data['tasks'] + data['subtasks']}
+    primary_tasks = {t['id'] for t in data['tasks']}
     cards = loop['task_execution']
     need(len(cards) == len(tasks) and {c['task_id'] for c in cards} == tasks, 'Missing/duplicate task execution card')
     for card in cards:
@@ -79,6 +131,11 @@ def validate(root, data):
         need(card['stage'] in stages | {'not-started'}, 'Unknown execution stage: ' + tid)
         need(bool(card['exit_milestone']) and bool(card['deliverables']) and bool(card['verification_method']), 'Missing execution exit/proof: ' + tid)
         need(bool(card['requirement_ids']) and set(card['requirement_ids']) <= requirements, 'Unmapped execution requirements: ' + tid)
+        # The primary cards mirror the CO-R task links used by failure_coverage.
+        # Subtasks may select inherited requirements from their parent.
+        if tid in primary_tasks:
+            assigned = {r['id'] for r in v['requirements'] if tid in r['tasks']}
+            need(set(card['requirement_ids']) == assigned, 'Task/requirement mismatch: ' + tid)
     visiting, visited = set(), set()
     def visit(tid):
         if tid in visiting:
@@ -238,6 +295,9 @@ def validate(root, data):
         r = by_id.get(e['requirement_id'])
         if not r:
             errors.append('Evidence has unknown requirement: ' + e['id']); continue
+        error = failure_binding_error(r, e, data['failure_task_map'])
+        if error:
+            errors.append(error)
         case = next((t for t in r['test_cases'] if t['id'] == e['case_id']), None)
         need(bool(case and case['binding']), 'Evidence has no executable case binding: ' + e['id'])
         for field in ('source_commit', 'model_digest', 'binary_identity', 'dependency_digest', 'profile', 'executed_at', 'summary_path', 'summary_sha256', 'input_sha256', 'observed_assertion'):
@@ -267,6 +327,8 @@ def validate(root, data):
     for fid, tids in data['failure_task_map'].items():
         need(bool(tids) and set(tids) <= tasks, 'Orphan failure task: ' + fid)
     need(set(data['failure_task_map']) == {f'RA-F{i:02}' for i in range(1, 13)}, 'Missing historical failure pattern')
+    if by_id.get('CO-R062', {}).get('status') == 'verified':
+        errors.extend(error for error in failure_coverage(data) if error not in errors)
     need({g['gate'] for g in v['gate_impact']} == set(range(1, 7)) and len(v['gate_impact']) == 6, 'Gate impact must cover 1–6')
     for g in v['gate_impact']:
         safe_file(root, g['contract'])
@@ -338,13 +400,37 @@ def render_attempt_receipt(reference):
     return ' · <a href="' + html.escape(href, quote=True) + '">Receipt</a>'
 
 
+def render_case(case):
+    esc = html.escape
+    label = f"<strong>{esc(case['id'])} · {esc(case['kind'])}</strong> {esc(case['expectation'])}"
+    binding = case['binding']
+    if binding:
+        href = '../../' + quote(binding['path'])
+        prereq = ('<dt>Setup</dt><dd>' + esc(binding['prerequisites']) + '</dd>'
+                  if binding.get('prerequisites') else '')
+        details = (f'<details><summary>Executable binding · {esc(binding.get("coverage", "See the assertion scope in source."))}</summary>'
+                   f'<a href="{href}">{esc(binding["path"])}</a>'
+                   f'<dl><dt>Selector</dt><dd><code>{esc(binding["selector"])}</code></dd>'
+                   f'<dt>Assertion</dt><dd><code>{esc(binding["assertion_id"])}</code></dd>'
+                   f'{prereq}<dt>Local command</dt><dd><code>{esc(binding["command"])}</code></dd></dl></details>')
+    else:
+        details = '<p>Open · ' + esc(case.get('gap', 'Executable binding pending.')) + '</p>'
+    return f'<li id="{esc(case["id"])}">{label}{details}</li>'
+
+
 def render(data):
     v = data['verification']; esc = html.escape
     link = lambda p, title: '<a href="' + esc(p, quote=True) + '">' + esc(title) + '</a>'
     counts = {s: sum(r['status'] == s for r in v['requirements']) for s in STATES}
+    cases = [case for r in v['requirements'] for case in r['test_cases']]
+    missing = [case['id'] for case in cases if not case['binding']]
+    status = (f'<p>{len(cases) - len(missing)} of {len(cases)} cases have executable selectors. '
+              'Expand each case for its exact scope. Component checks cannot qualify integrated behavior.</p>')
+    if missing:
+        status += '<p>Unbound cases · ' + ' · '.join(link('#'+case, case) for case in missing) + '</p>'
     cards = []
     for r in v['requirements']:
-        tests = ''.join('<li><strong>' + esc(t['id']) + ' · ' + t['kind'] + '</strong>: ' + esc(t['expectation']) + '<br><small>' + ('Executable binding registered' if t['binding'] else 'Specified; executable binding not yet registered') + '</small></li>' for t in r['test_cases'])
+        tests = ''.join(render_case(t) for t in r['test_cases'])
         cards.append('<article id="'+r['id']+'" data-status="'+r['status']+'"><h3>'+r['id']+' · '+esc(r['title'])+'</h3><p><strong>'+r['status']+'</strong> · '+esc(r['enforcement_boundary'])+'</p><p>'+link(v['design']+'#'+r['design_section'],'Design obligation')+' · '+esc(' / '.join(r['tasks']))+' · '+esc(', '.join(r['proof_ids']))+'</p><p>Owner: '+esc(r['owner'])+'; independent reviewer: '+esc(r['reviewer'])+'</p><p>Production bindings: '+str(len(r['production_bindings']))+'; evidence records: '+str(len(r['evidence']))+'</p>'+('<p>Contract decision: '+esc(r['decision_dependency'])+'</p>' if r['decision_dependency'] else '')+'<ul>'+tests+'</ul></article>')
     gates=''.join('<article id="gate-'+str(g['gate'])+'"><h3>Gate '+str(g['gate'])+' · '+esc(g['scope'])+'</h3><p><strong>'+esc(g['assessment_status'])+'</strong></p><p>'+esc(g['historical_evidence'])+'</p><p>'+esc(g['requalification_plan'])+'</p><p>'+esc(g['gap'])+'</p>'+link('../'+g['contract'][5:],'Existing gate contract')+'<details><summary>'+str(len(g['acceptance_items']))+' original acceptance items</summary><ul>'+''.join('<li><strong>'+esc(a['id']+' · '+a['title'])+'</strong><br>'+esc(a['disposition'])+' · '+esc(', '.join(a['requirement_ids']))+'</li>' for a in g['acceptance_items'])+'</ul></details></article>' for g in v['gate_impact'])
     decisions=''.join('<li>'+link(v['design']+'#'+d['id'],d['id'])+': '+esc(d['reason'])+' <strong>'+esc(d['status'])+'</strong>'+(' · '+link('../'+d['approval_reference'][5:],'Owner decision record') if d.get('approval_reference') else '')+'<p>Detailed specification: <strong>'+esc(d.get('specification_status','pending-cos-01'))+'</strong>. '+esc(d.get('remaining_specification',''))+'</p></li>' for d in v['readiness_decisions'])
@@ -376,13 +462,15 @@ def render(data):
     taskrows=''.join('<tr><td>'+link(data['html']+'#'+t['id'],t['id'])+'</td><td>'+esc(t['title'])+'</td><td>'+esc(t['status'])+'</td><td>'+esc(t['owner'])+' / '+esc(t.get('reviewer',''))+'</td></tr>' for t in data['tasks'])
     return '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration verification ledger</title><style>
 :root{color-scheme:light dark;--bg:#f4f7fc;--fg:#16263b;--panel:white;--border:#cbd6e5;--link:#164e9e}*{box-sizing:border-box}body{margin:0;overflow-wrap:anywhere;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui}main{max-width:76rem;padding:1rem;margin:auto}header,article,.notice{background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:1rem;margin:1rem 0}h1{font-size:clamp(1.8rem,6vw,3rem);line-height:1.15}h2,h3{line-height:1.3}a{color:var(--link)}code,a{overflow-wrap:anywhere}nav{display:flex;gap:1rem;flex-wrap:wrap}input,select{font:inherit;max-width:100%;padding:.5rem;margin:.3rem}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.6rem;border-bottom:1px solid var(--border);vertical-align:top}.scroll{overflow:auto}article{scroll-margin-top:1rem}small{opacity:.8}li{margin:.6rem 0}@media(prefers-color-scheme:dark){:root{--bg:#101722;--fg:#edf2f9;--panel:#192434;--border:#42526a;--link:#a5caff}}@media print{input,select{display:none}article{break-inside:avoid}}
-</style></head><body><main><header><p>Repository verification ledger · Updated ''' + esc(data['updated_at']) + ' · Revision ' + esc(str(data['revision'])) + '''</p><h1>Make every design obligation testable.</h1><p>''' + esc(v['scope']) + '''</p><nav>''' + link('connect-orchestration-readiness.html','Implementation entry')+' '+link(v['design'],'Architecture design')+' '+link(data['html'],'Implementation workplan')+' '+link(Path(LEDGER).name,'Structured ledger')+' '+link('connect-orchestration-verification-guide.md','Maintainer workflow')+'''<a href="#handoff-strategy-verification">Selected handoff tests</a><a href="#gates">Gate reassessment</a><a href="#requirements">Requirements</a></nav></header><section id="progress"><h2>Progress and authorization</h2><p>''' + esc(' · '.join(f'{counts[s]} {s}' for s in STATES)) + '''</p><p>''' + str(len(v['requirements']))+' requirements; '+str(sum(len(r['test_cases']) for r in v['requirements']))+''' specified positive/counter-tests. These counts are design coverage, not executed tests or matrix passes.</p><p>''' + esc(data['implementation_status']) + ' ' + esc(data['authorization_scope']) + ''' <a href="cos-02-progress.md">COS-02 scenario results</a> · <a href="cos-03-progress.md">COS-03 owner and effects results</a> · <a href="orchestration-readiness/native-session-wiring-verification.json">Rust Session and SQLite receipts</a>.</p>''' + ''.join(packet_results) + scenario_view + '''</section><section id="decisions"><h2>Approved directions and remaining specifications</h2><ul>'''+decisions+'''</ul><p>The implementation entry package records the contract bindings, independent reviews and the gate acceptance porting map.</p></section><section id="tasks"><h2>Existing tasks and owners</h2><div class="scroll"><table><thead><tr><th>ID</th><th>Task</th><th>Status</th><th>Owner / reviewer</th></tr></thead><tbody>'''+taskrows+'''</tbody></table></div></section>'''+delivery+render_handoff_packets(loop['work_packets'])+'''<section id="gates"><h2>Gate 6 remains valid; affected evidence must be requalified.</h2><p>Review the impact on every gate. Preserve historical results against their exact release/source/profile. Re-run affected behavior on the redesigned runtime using current interfaces; do not recreate obsolete APIs. No gate is silently reset, passed or waived. If dependencies are unknown, broaden qualification before closure. Existing gate IDs, criteria and G6-094 dependencies remain intact.</p>'''+gates+'''<p><strong>Carrier deployment remains separately unqualified:</strong> capacity/latency SLOs, soak, independent interoperability, failure/failover, durable recovery, security and operations need declared profiles and evidence. A local matrix pass alone cannot establish these.</p></section><section id="requirements"><h2>Requirement-level proofs</h2><label>Find <input id="query" type="search" placeholder="Requirement, task, boundary…"></label><label>Status <select id="status"><option value="">All</option>'''+''.join('<option>'+s+'</option>' for s in STATES)+'''</select></label><p id="visible" aria-live="polite"></p><div id="cards">'''+''.join(cards)+'''</div></section><footer>Generated by scripts/check-orchestration-verification.py --write. Evidence is accepted only with exact input identities, real test bindings and independent review. No runtime test is executed by this page or checker.</footer></main><script>const q=document.getElementById('query'),s=document.getElementById('status');function filter(){let n=0;document.querySelectorAll('#cards article').forEach(c=>{c.hidden=!(c.textContent.toLowerCase().includes(q.value.toLowerCase())&&(!s.value||c.dataset.status===s.value));if(!c.hidden)n++});document.getElementById('visible').textContent=n+' requirements shown'}q.addEventListener('input',filter);s.addEventListener('change',filter);filter();</script></body></html>\n'''
+</style></head><body><main><header><p>Repository verification ledger · Updated ''' + esc(data['updated_at']) + ' · Revision ' + esc(str(data['revision'])) + '''</p><h1>Make every design obligation testable.</h1><p>''' + esc(v['scope']) + '''</p><nav>''' + link('connect-orchestration-readiness.html','Implementation entry')+' '+link(v['design'],'Architecture design')+' '+link(data['html'],'Implementation workplan')+' '+link(Path(LEDGER).name,'Structured ledger')+' '+link('connect-orchestration-verification-guide.md','Maintainer workflow')+'''<a href="#handoff-strategy-verification">Selected handoff tests</a><a href="#gates">Gate reassessment</a><a href="#requirements">Requirements</a></nav></header><section id="progress"><h2>Progress and authorization</h2><p>''' + esc(' · '.join(f'{counts[s]} {s}' for s in STATES)) + '''</p><p>''' + str(len(v['requirements']))+' requirements; '+str(sum(len(r['test_cases']) for r in v['requirements']))+''' specified positive/counter-tests. These counts are design coverage, not executed tests or matrix passes.</p><p>''' + esc(data['implementation_status']) + ' ' + esc(data['authorization_scope']) + ''' <a href="cos-02-progress.md">COS-02 scenario results</a> · <a href="cos-03-progress.md">COS-03 owner and effects results</a> · <a href="orchestration-readiness/native-session-wiring-verification.json">Rust Session and SQLite receipts</a>.</p>''' + ''.join(packet_results) + scenario_view + '''</section><section id="decisions"><h2>Approved directions and remaining specifications</h2><ul>'''+decisions+'''</ul><p>The implementation entry package records the contract bindings, independent reviews and the gate acceptance porting map.</p></section><section id="tasks"><h2>Existing tasks and owners</h2><div class="scroll"><table><thead><tr><th>ID</th><th>Task</th><th>Status</th><th>Owner / reviewer</th></tr></thead><tbody>'''+taskrows+'''</tbody></table></div></section>'''+delivery+render_handoff_packets(loop['work_packets'])+'''<section id="gates"><h2>Gate 6 remains valid; affected evidence must be requalified.</h2><p>Review the impact on every gate. Preserve historical results against their exact release/source/profile. Re-run affected behavior on the redesigned runtime using current interfaces; do not recreate obsolete APIs. No gate is silently reset, passed or waived. If dependencies are unknown, broaden qualification before closure. Existing gate IDs, criteria and G6-094 dependencies remain intact.</p>'''+gates+'''<p><strong>Carrier deployment remains separately unqualified:</strong> capacity/latency SLOs, soak, independent interoperability, failure/failover, durable recovery, security and operations need declared profiles and evidence. A local matrix pass alone cannot establish these.</p></section><section id="requirements"><h2>Requirement-level proofs</h2>''' + status + '''<label>Find <input id="query" type="search" placeholder="Requirement, task, boundary…"></label><label>Status <select id="status"><option value="">All</option>'''+''.join('<option>'+s+'</option>' for s in STATES)+'''</select></label><p id="visible" aria-live="polite"></p><div id="cards">'''+''.join(cards)+'''</div></section><footer>Generated by scripts/check-orchestration-verification.py --write. Evidence is accepted only with exact input identities, real test bindings and independent review. No runtime test is executed by this page or checker.</footer></main><script>const q=document.getElementById('query'),s=document.getElementById('status');function filter(){let n=0;document.querySelectorAll('#cards article').forEach(c=>{c.hidden=!(c.textContent.toLowerCase().includes(q.value.toLowerCase())&&(!s.value||c.dataset.status===s.value));if(!c.hidden)n++});document.getElementById('visible').textContent=n+' requirements shown'}q.addEventListener('input',filter);s.addEventListener('change',filter);filter();</script></body></html>\n'''
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--write', action='store_true', help='Regenerate dashboard after validation')
     p.add_argument('--ready', action='store_true', help='Also require complete verified readiness (does not run tests)')
+    p.add_argument('--failure-coverage', action='store_true',
+                   help='Require independently reviewed integrated causal pairs for RA-F01 through RA-F12')
     args = p.parse_args()
     try:
         data = json.loads((ROOT / LEDGER).read_text())
@@ -393,6 +481,8 @@ def main():
             target.write_text(output)
         if not target.is_file() or target.read_text() != output:
             errors.append('Dashboard stale; run with --write')
+        if args.failure_coverage and not errors:
+            errors.extend(failure_coverage(data))
         if args.ready:
             errors.extend('Not verified: ' + r['id'] for r in data['verification']['requirements'] if r['status'] != 'verified')
             errors.extend('Contract specification incomplete: ' + d['id'] for d in data['verification']['readiness_decisions'] if d.get('specification_status') != 'complete')

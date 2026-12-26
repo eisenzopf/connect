@@ -175,7 +175,7 @@ fn captured_original_receipts_advance_only_ice_and_old_replay_cannot_reset_a_new
         .connection()
         .unwrap()
         .query_row(
-            "SELECT readiness_json FROM connections WHERE id='connection-native'",
+            "SELECT readiness_json FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| r.get::<_, String>(0),
         )
@@ -221,7 +221,7 @@ fn captured_original_receipts_advance_only_ice_and_old_replay_cannot_reset_a_new
         .connection()
         .unwrap()
         .query_row(
-            "SELECT readiness_json FROM connections WHERE id='connection-native'",
+            "SELECT readiness_json FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| r.get::<_, String>(0),
         )
@@ -428,7 +428,7 @@ fn a_restored_runtime_recovers_original_unknown_metadata_without_a_new_attempt()
     let directory = tempfile::tempdir().unwrap();
     let backup = directory.path().join("restored.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     let _runtime = f.restore_ice(&restored);
     assert_ne!(restored.runtime_epoch(), f.store.runtime_epoch());
     let proof = restored
@@ -626,7 +626,7 @@ fn continuation_cannot_cross_original_effects_or_installation_runtimes() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("restored.sqlite3");
     f.store.backup(&path).unwrap();
-    let restored = Store::open(&path, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert!(restored
         .resume_native_ice_authority(
             &f.keys[0],

@@ -168,12 +168,80 @@ impl Store {
             return origin.current(self, &c).map(|_| true);
         }
         self.provider_session_voice_current_in(&c, origin)
+            .map(|_| true)
     }
+
+    /// Arm the precise Session and authority dependencies before validation.
+    /// Neither the wake nor the deadline authorizes provider dispatch. The
+    /// invitation credential stops being a dependency on establishment.
+    pub fn provider_session_voice_lifetime(
+        &self,
+        origin: &ProviderSessionVoiceOrigin,
+        established: bool,
+    ) -> Result<(i64, impl std::future::Future<Output = ()> + Send + 'static)> {
+        use crate::media_authorization::established::Key;
+        origin.lifetime(self)?;
+        let owner = self.require_runtime_owner()?;
+        // Monitor on the blocking worker, with no try-lock retry timer.
+        let c = self.connection()?;
+        let projection = owner.memberships.provider_generation(origin.session_id())?;
+        let policy = &origin.policy;
+        let source = &origin.source;
+        let mut keys = std::collections::BTreeSet::new();
+        let mut add = |relation: &str, id: &str| {
+            keys.insert(Key::new(relation, id, None));
+        };
+        add("conversation", origin.conversation_id());
+        add("identity", &source.route_owner_id);
+        add("endpoint", &policy.endpoint_id);
+        add("endpoint", &policy.assistant_endpoint_id);
+        add("device", &source.device_id);
+        add("device", &source.assistant_device_id);
+        for member in source
+            .audience
+            .iter()
+            .chain([&source.caller, &source.target])
+        {
+            add("identity", &member.identity_id);
+            add("participant", &member.participant_id);
+        }
+        let mut grants = Vec::new();
+        for id in [
+            &policy.assistant_credential_id,
+            &policy.endpoint_credential_id,
+            &policy.route_credential_id,
+        ]
+        .into_iter()
+        .chain((!established).then_some(&origin.credential))
+        {
+            add("credential", id);
+            if let Some(writer) = owner.session_writer.get() {
+                grants.push(writer.direct.session_caller(self, id)?.1);
+            }
+        }
+        let changed =
+            crate::peer_authority::credential_witness::provider_changes(&owner, keys, &grants)?;
+        let until = if established {
+            self.provider_session_voice_current_in(&c, origin)?
+        } else {
+            origin.current(self, &c)?
+        };
+        let until = grants
+            .iter()
+            .fold(until, |at, grant| at.min(grant.deadline()));
+        Ok((until, async move {
+            tokio::select! {
+                _ = projection.invalidated() => {},
+                _ = changed => {},
+            }
+        }))
+    }
+
     fn provider_session_voice_current_in(
         &self,
         c: &Connection,
         origin: &ProviderSessionVoiceOrigin,
-    ) -> Result<bool> {
+    ) -> Result<i64> {
         let ai = actor_from_connection(c, &origin.policy.assistant_credential_id)?;
         let phone = actor_from_connection(c, &origin.policy.endpoint_credential_id)?;
         let route = actor_from_connection(c, &origin.policy.route_credential_id)?;
@@ -224,7 +292,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        Ok(true)
+        Ok(ai.expires_at.min(phone.expires_at).min(route.expires_at))
     }
 }
 

@@ -1,6 +1,6 @@
 # Orchestration model V3 change record
 
-V3 (`orchestration/connect.yaml`, SHA-256 `2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252`) is built from the frozen V2 release (`orchestration/history/v2.yaml`, SHA-256 `d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55`). It changes and removes nothing in V2: the 145 V2 transitions are the first 145 V3 transitions, unchanged and in order; every V2 event, guard, effect, fact and wire binding is byte-for-byte equal; every V2 region keeps its initial state, scope and state list as a prefix. `crates/connect-orchestration/tests/native_handoff_model_versions.rs` and `scripts/check-orchestration-model.py` check this.
+V3 (`orchestration/connect.yaml`, SHA-256 `185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b`) is built from the frozen V2 release (`orchestration/history/v2.yaml`, SHA-256 `d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55`). It changes and removes nothing in V2: the 145 V2 transitions are the first 145 V3 transitions, unchanged and in order; every V2 event, guard, effect, fact and wire binding is byte-for-byte equal; every V2 region keeps its initial state, scope and state list as a prefix. `crates/connect-orchestration/tests/native_handoff_model_versions.rs` and `scripts/check-orchestration-model.py` check this.
 
 Rule sources: the owner's December 13, 2026 rulings on the session runtime inventory. Approved into the chart: D1–D14 (D7 corrected: only operations that end Unknown are re-held at restart; Interrupted is the durable finish failed/interrupted). The owner also approved the C2 offer reservation, temporary (non-durable) moves and handoffs, the recorded (durable) consultation and the linked handoff, and ruled that `session.cancel-committed` falls under D14. Rejected, chart unchanged: D15 (the rejoin grace rows stay), D16 (presence stays tied to connections). D17 dropped (dead code). Inventory rows (M, G, C, H, L, V, B, K, R) are the runtime transitions the inventory listed as missing in the chart. Code references are to `crates/connect-session-runtime/src` at the inventoried revision.
 
@@ -8,7 +8,7 @@ The chart format has no note field on transitions (unknown fields are rejected),
 
 ## Approved rules that replace a V2 rule for the same input
 
-The existing connect-service path (`orchestration_owner`, `canonical_handoff`) and the reviewed scenarios drive the V2 rows below through the generated model. Changing those rows would change that path, so the V2 row stays and the approved V3 rule uses its own input name. `orchestration/superseded-v2-rows.json` (SHA-256 `60b8c8b0ac684487284d380e3b5210b3df2e716d20ea2247c4cadb50e5ed4c17`, pinned by `crates/connect-orchestration/tests/v3_runtime_rules.rs`) lists these V2 rows by ID, each under an approved rule (D1–D14, C2, ALIGN-004 or ALIGN-018) with either the V3 rows that replace it or a `refused` reason. Runtime transition groups (`Model::runtime_group`, `Model::decide_runtime`) and the generated typed step functions exclude them. Every listed row stays in V3, because release 3 reads V1 and V2 originals: a listed row may be removed (with any event, guard or effect only removed rows used) only in a release whose catalog entry reads neither. Removing or changing any other V2 row is always rejected by the superset checks.
+The existing connect-service path (`orchestration_owner`, `canonical_handoff`) and the reviewed scenarios drive the V2 rows below through the generated model. Changing those rows would change that path, so the V2 row stays and the approved V3 rule uses its own input name. `orchestration/superseded-v2-rows.json` (SHA-256 `8d29c58fdb7ade85d199744993865f48cc9c37caa86c75a1b3fd9c3cfcc81758`, pinned by `crates/connect-orchestration/tests/v3_runtime_rules.rs`) lists these V2 rows by ID, each under an approved rule (D1–D14, C2, ALIGN-004 or ALIGN-018) with either the V3 rows that replace it or a `refused` reason. Runtime transition groups (`Model::runtime_group`, `Model::decide_runtime`) and the generated typed step functions exclude them. Every listed row stays in V3, because release 3 reads V1 and V2 originals: a listed row may be removed (with any event, guard or effect only removed rows used) only in a release whose catalog entry reads neither. Removing or changing any other V2 row is always rejected by the superset checks.
 
 | D-id | V2 row kept for the existing path | V3 row stating the approved rule |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ The [preparation release](v3-preparation.yaml) at SHA-256 `d1acc79b476c51636960a
 
 ## December 14 public commands and settlement
 
-The [reconciliation release](v3-reconciliation.yaml), SHA-256 `366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b`, remains readable for original handoffs. The new reader preserves its first 234 rows verbatim. Of 249 total rows, 230 can be selected by the compiled runtime. Eighteen V2 rows and one earlier V3 row are excluded. The manifest also keeps the five historical invite and close selectors out of the service interpreter. Tests in [journal_paths.rs](../../crates/connect-orchestration/tests/support/journal_paths.rs) exercise the normalized inputs, invalid witnesses, negative outcomes and forbidden redispatch.
+The [reconciliation release](v3-reconciliation.yaml), SHA-256 `366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b`, remains readable for original handoffs. The new reader preserves its first 234 rows verbatim. Of 256 total rows, 237 can be selected by the compiled runtime. Eighteen V2 rows and one earlier V3 row are excluded. The manifest also keeps the five historical invite and close selectors out of the service interpreter. Tests in [journal_paths.rs](../../crates/connect-orchestration/tests/support/journal_paths.rs) exercise the normalized inputs, invalid witnesses, negative outcomes and forbidden redispatch.
 
 | Finding | New selectors and obligations | Binding boundary |
 | --- | --- | --- |
@@ -290,3 +290,207 @@ These inventory rows are not chart transitions. None was added.
 4. The runtime still has no move reservation-refused input (inventory section 2, row 26). ORCH-REPLACE/abort-reserve is unchanged; this is a runtime gap.
 5. A linked handoff that publishes after the agent (not the consultant) was fenced is not distinguished by the runtime inventory; no row was added for it.
 
+## December 20 · Session membership before media start
+
+The accepted appearance allowed by `ORCH-PRESENCE/leave` can still be negotiating.
+Rows 250 and 251 add `ORCH-SESSION-UPDATE/leave-negotiating` and
+`ORCH-SESSION-UPDATE/role-negotiating`. Both require the same authority, revision,
+compatibility, update reservation, and correlated applied witness as the active
+branches. They leave engagement unchanged. The first 249 rows retain their
+previous content and order. Original native handoffs from `2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252`
+remain readable under the recorded release policy.
+
+Rows 252 and 253 select policy preparation in negotiation for an upgrade
+or codec change. The same manager and compatibility checks apply. A pending
+invitation or a Session in grace cannot publish a policy. This leaves the
+[previous release](v3-before-membership.yaml) readable for native handoff.
+
+Row 254 resumes an already started Session on one verified public flow
+during grace. The existing all-accepted guard remains unchanged for initial
+activation and full-set recovery. Rows 255 and 256 cover loss of the last observed public flow while
+negotiating. Returning during that grace restores negotiation. Only the
+all-accepted readiness transition may record the initial start.
+
+## December 21 · Native contact pairing
+
+Rows 257–265 add `ORCH-OPERATION/contact-*` for the private application
+commands in [TX-026](../../docs/developer/validation/storage.html#TX-026).
+The [pairing contract](../../contracts/contact-pairing-v1.md) governs the
+ten-minute window, 32 pending challenges per owner, five unsuccessful
+presentations and owner revocation. The [operations contract](../../contracts/connect-operations.md)
+requires the chart to decide each transition and the journal to preserve
+the original result.
+
+The Store authenticates both identities, normalizes each presentation and
+supplies the original deadline and journal decision time. The generated
+`Contact.pairing` state holds the count of failed presentations. Any pending
+state can verify a correct challenge before expiry. A fifth miss exhausts the
+pairing. At the deadline, expiry wins even for a matching challenge.
+The [live and recovery reducer](../../crates/connect-store/src/contacts.rs)
+uses the same chart step and the existing private proof encoding. Each
+accepted transition emits one `journal.recordContactPairing` effect.
+[Restart and rollback checks](../../crates/connect-store/tests/contact_pairing.rs)
+cover retries, exhaustion and the final permitted success.
+
+The [previous release](v3-before-contact-pairing.yaml) keeps its first 256
+transition rows intact. Original handoff records for its SHA-256
+`185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b`
+remain readable under the release catalog.
+
+## December 23 · Confirmation after a cancel or a deadline
+
+Row 266, `ORCH-OPERATION/abort-applied`, serves an operation whose effect may
+already have happened when its cancel or its deadline arrives. `cancelling`
+and `expiring` had a way out for "not applied" and for "unknown", but none for
+"applied", so an exact confirmation had nowhere to go. The new row takes the
+same correlated witness as `ORCH-OPERATION/applied` and finishes the original
+operation. `unknown` keeps its rule: no row leaves it, so it may be written
+only once the confirmation can no longer arrive.
+
+The [release before it](v3-before-abort-applied.yaml) keeps its first 265
+transition rows intact. Original handoff records for its SHA-256
+`c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
+remain readable under the release catalog.
+
+## December 23 · A person is gone from a private consultation
+
+Rows 267–287 replace the separate rows for a lost and a revoked party. One
+question, "is the agent or the consultant gone, now?", is asked when a loss or
+revocation is confirmed, when a device move fails or its result becomes
+unknown, and on every way back into `private`. The
+[contract](../../contracts/private-consultation.md#when-someone-is-gone)
+defines the words.
+
+- `party-gone`, `applied-party-gone`, `handoff-unpublished-party-gone` and
+  `refused-party-gone` lead to the new state `closing`, which shuts off the
+  consultant's private device.
+- `candidate-isolated` leads to the new state `lifting` and asks Core to restore
+  the original audio, and only after Connect itself has confirmed that this
+  device can neither hear nor speak. The own state keeps the order of the two
+  steps in the chart. Neither state accepts a command.
+  `hold-ended` and `hold-ended-remote-alone` take Core's answer to `public`.
+  `isolation-failed` and `hold-end-failed` end the Session, whose end does not
+  depend on the consultation. A remote revoked in either state is fenced. A provider's cleanup
+  or a BYE appears in no row and holds nobody.
+- No row reaches `public` while Core still has work to do. `handoff-published`
+  is the exception: its switch is already applied, and its
+  `core.replaceWholeProgram` records that and is no second switch.
+- `restored-*` and `move-settled-remote-alone` tell the application when the
+  caller is alone, and never join a consultant who is gone.
+- `anyone-gone-*` settle a consultation before its switch.
+  `reservation-refused` ends one that the Store refused.
+
+The guards read the present state. None of these rows has `currentBinding`,
+because an old report of a true loss must not be refused.
+
+`history_only` lists the ten replaced V3 rows, and the two V2 rows
+`consult.applied` and `ORCH-RETURN/restored`. The Store records with their
+replacements. The server runs `party-gone` to `hold-end-failed` for each
+consultation that the live Session holds.
+
+[The rows were searched](../../crates/connect-orchestration/tests/party_gone.rs)
+for a caller who stays on hold or is alone without notice, a device that is not
+shut off, and a missing answer.
+
+The [previous release](v3-before-party-gone.yaml) keeps its 266 transition
+rows intact. Original handoff records for its SHA-256
+`d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f`
+remain readable under the release catalog.
+
+## December 24 · A handoff needs a consultant who was heard
+
+The owner decided on December 24 that a private consultation is `completed` when
+its media switch is confirmed. Until then it was completed only when Connect had
+decoded the consultant's audio, and that alone kept a call from being handed to
+somebody nobody had heard. The rule is now in the chart.
+
+- Rows 288 and 289, `ORCH-HANDOFF/begin-linked-heard` and
+  `ORCH-HANDOFF/begin-linked-ephemeral-heard`, replace `begin-linked` and
+  `begin-linked-ephemeral`. The only difference is the last guard,
+  `privateAudioHeard`. It is a fact of the consultation, which the Store has
+  recorded all along: silence, a mute or a device move later does not take it
+  back. A return has no such guard, so the customer can always come back.
+- Row 290, `ORCH-HANDOFF/switch-lost`, ends the Session when a submitted media
+  switch stopped half way, so nobody can say who is connected. It covers a
+  handoff with and without a consultation. The Session is fenced at once, its
+  media is joined, and its end is recorded with the reason `handoff-interrupted`.
+  A switch that the Store refuses to save for good is this event too. A saved
+  switch that still awaits the current role projection is not, nor is a refused
+  switch or one that never began: there the call goes on. The operation stays
+  `unknown`.
+
+The [previous release](v3-before-handoff-heard.yaml) keeps its 287 transition
+rows intact. Original handoff records for its SHA-256
+`d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722`
+remain readable under the release catalog.
+
+## December 24 · The deadline of an offer made in time
+
+No row changes. `graceInTime` in `ORCH-END/resume-public-flow` and
+`ORCH-END/resume-negotiating` compares the real time with the deadline that
+applies to that device. This is the reconnect deadline, or the expiry of the
+device's own offer if that offer was admitted before the reconnect deadline.
+`ORCH-END/grace-expiry` waits for the same offer through `remainingSessionEmpty`.
+The text of the guard `graceInTime` in the chart still names only the reconnect
+deadline and is out of date. The next release that changes a row corrects it.
+
+## December 25 · Calls lost in a restart
+
+These rows were written on December 23 as rows 267 to 274 and got their
+numbers when they were joined with the two releases above.
+
+Rows 291–296 serve ALIGN-029. The
+[settlement design](../../docs/developer/telephone-unknown-settlement.md)
+explains them. A lost call is one whose dial was sent by an earlier runtime
+and never retired. What this installation holds for it and what happened to
+it are separate facts, so no row here assigns `Operation.effect`.
+
+- `capacity-release-known` and `capacity-live-started` replace
+  `capacity-release` and `capacity-live` under new event names. The earlier
+  rows also accepted an `unknown` hold with no check of who ends it. They stay
+  in the history and are listed in `history_only`.
+- `custody-release` ends an `unknown` hold on an attributed decision. It needs
+  current authority, a lost call, the end of its ringing time and attributed
+  evidence. `Capacity.hold` becomes the new last value `released`, which no
+  row leaves.
+- `restart-connected` holds a lost call that had been answered.
+  `restart-connected-released` and `restart-unknown-released` keep a release
+  at every later restart.
+
+`custody-release` is stepped by the call settlement crate
+([release.rs](../../crates/connect-call-settlement/src/release.rs)) for the
+service's custody release. Both `restart-connected` rows have no caller in the
+product yet. The [lost call test](../../crates/connect-orchestration/tests/lost_calls.rs)
+checks every guard and shows that an `unknown` hold has no other way out.
+
+The [previous release](v3-before-lost-calls.yaml) keeps its 290
+transition rows intact. Original handoff records for its SHA-256
+`d4d7cca86ea764901309e1503d58587b1907e0d04c0f0c2651b19a07b51dc9c4`
+remain readable under the release catalog.
+
+## December 25 · Calls another copy accepted
+
+Row 297 serves ALIGN-029 for a restored backup. The
+[addendum](../../docs/developer/telephone-release-addendum.md) explains it. The
+original of a restored copy may still be on the call or dial it later, so the
+end of a ringing time proves nothing. `custody-release-copy` therefore has its
+own event and never reads a clock. It needs current authority, a call that a
+named other copy accepted (or one that names no copy, if the person accepts
+that explicitly), the statement that the original server is stopped or
+no longer has the call, the statement that the call itself is over
+(`callOver`), and attributed evidence. A recorded takeover can stand in for the
+statement about the server and never for the one about the call, because a
+carrier can keep the call up without the server. It assigns no
+`Operation.effect`.
+
+The [lost call test](../../crates/connect-orchestration/tests/lost_calls.rs)
+checks every guard, and that neither release accepts the other's facts.
+
+Row 298, `custody-release-unanswered`, is the only release that no person
+decides. Jonathan allowed it on December 23 for unanswered calls only. It needs a
+lost call, the end of its ringing time, no recorded answer under the rule that an
+answer is stored before its ACK (`unanswered`), and a dial made by this very copy
+(`dialledHere`). It has its own event, so no person's statement stands in for a
+missing fact. `currentAuthority` and `attributedEvidence` are missing on purpose.
+The [design](../../docs/developer/telephone-unanswered-release.md) keeps it
+switched off for each phone line until a check on that line passed.

@@ -21,6 +21,9 @@ pub(crate) fn stored(
     if let Some(fact) = objects::stored(c, uuid, cid, sid)? {
         return Ok(fact);
     }
+    if objects::installed(c).is_some() {
+        return Err(Error::forbidden());
+    }
     let revision:Option<u64>=c.query_row("SELECT revision FROM record_ready_facts WHERE uuid=?1 AND conversation_id=?2 AND session_id=?3",params![uuid,cid,sid],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
     let revision = revision.ok_or_else(Error::forbidden)?;
     let mut q=c.prepare("SELECT identity_id,participant_id,membership_epoch FROM record_ready_audiences WHERE uuid=?1 ORDER BY participant_id,membership_epoch").map_err(|_|Error::storage())?;
@@ -55,6 +58,9 @@ pub(crate) fn expiry(c: &Connection, intent: &RecordFetchIntent) -> Result<Optio
             .ok_or_else(Error::forbidden)?
             .availability
             .remaining(crate::now());
+    }
+    if objects::installed(c).is_some() {
+        return Err(Error::forbidden());
     }
     let raw:Option<Vec<u8>>=c.query_row("SELECT manifest FROM session_records WHERE uuid=?1 AND conversation_id=?2 AND session_id=?3 AND deleted=0",params![uuid,intent.conversation_id,intent.session_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?.flatten();
     manifest_policy(&raw.ok_or_else(Error::forbidden)?)?.remaining(crate::now())

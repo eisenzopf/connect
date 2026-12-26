@@ -107,10 +107,14 @@ def _problem(value: Any) -> CanonicalProblem:
 
 
 def _refused(problem: CanonicalProblem, key: OperationKey | None) -> SdkError:
+    # By reason first, then status, the same in every SDK.
     kind: ErrorKind = ("authentication" if problem.code in (401,403) else "resync-required" if problem.reason=="resync_required"
-                       else "conflict" if problem.code==409 else "unsupported" if problem.code in (488,501)
-                       else "validation" if problem.code in (400,413) else "application")
-    return SdkError(kind, "refused" if key is not None else "read-only", key, problem)
+                       else "receipt-unavailable" if problem.reason=="operation_gone" else "conflict" if problem.code==409 else "unsupported" if problem.code in (488,501)
+                       else "validation" if problem.code in (400,413) else "deadline" if problem.code==504 else "application")
+    # A server failure on a keyed mutation may have taken effect: only 501 says
+    # the command was not installed. The Rust SDK decides the same way.
+    certainty = "read-only" if key is None else "uncertain" if problem.code>=500 and problem.code!=501 or problem.reason=="reconciliation_required" else "refused"
+    return SdkError(kind, certainty, key, problem)
 
 
 def _reply(value: Any, original: dict, status: int, key: OperationKey | None) -> tuple[dict, ...]:

@@ -76,6 +76,7 @@ fn a_large_result_survives_backup_once_and_every_notification_rechecks_current_a
     let keys = runtime
         .block_on(provision(&world.store, &durable, &world.owner))
         .unwrap();
+    world.install_history(&durable, &runtime);
     let sink = DurableBinding::new(
         durable.clone(),
         world.store.clone(),
@@ -98,7 +99,26 @@ fn a_large_result_survives_backup_once_and_every_notification_rechecks_current_a
     let current = issue(true);
     let revoked = issue(true);
     let narrow = issue(false);
+    // Event cursors carry the issuing scope's operation and recipient
+    // ceiling. Capture every starting position before submitting the move.
     let cursor = world.cursor();
+    let position = |grant: &str| {
+        world
+            .store
+            .conversation_snapshot(
+                grant,
+                &world.conversation,
+                connect_protocol::events::SnapshotQuery {
+                    page: None,
+                    limit: Some(100),
+                },
+            )
+            .unwrap()
+            .cursor
+    };
+    let current_start = position(&current);
+    let revoked_start = position(&revoked);
+    let narrow_start = position(&narrow);
     let intent = AcceptRecord {
         key: OperationKey {
             tenant: world
@@ -126,6 +146,9 @@ fn a_large_result_survives_backup_once_and_every_notification_rechecks_current_a
     let Accept::New(accepted) = sink.accept(&intent).unwrap() else {
         panic!("new operation")
     };
+    sink.confirm_native_setup_for_test(runtime.handle(), &accepted, "conn-target", DIGEST);
+    sink.begin_external(&accepted, &takeover(&intent.key.operation))
+        .unwrap();
     let result = serde_json::json!({"private_result":"x".repeat(60 * 1024)}).to_string();
     let note = JournalNote {
         recipient: world.owner.clone(),
@@ -133,16 +156,16 @@ fn a_large_result_survives_backup_once_and_every_notification_rechecks_current_a
         body_json: result.clone().into(),
         membership: None,
     };
-    // A replacement is owner-visible only. Exercise a full delivery batch
-    // for that owner, never grant access to synthetic additional members.
-    let notes = vec![note; RuntimeJournalEntry::WRITE_BATCH];
+    // A replacement has one delivery to its issuer. A duplicate batch
+    // must never leak a prefix, even when only the last item is invalid.
+    let duplicates = vec![note.clone(); RuntimeJournalEntry::WRITE_BATCH];
+    let notes = [note];
     let outcome = Finish::Completed {
         result_json: result,
     };
-    // Last-item failures cannot leak a prefix or close the operation.
     // A valid JSON scalar is not a valid operation result object.
     for malformed in ["{", "1", "null", "[]"] {
-        let mut broken = notes.clone();
+        let mut broken = duplicates.clone();
         broken.last_mut().unwrap().body_json = malformed.into();
         assert_eq!(
             sink.finish(&accepted, &outcome, &broken),
@@ -150,22 +173,45 @@ fn a_large_result_survives_backup_once_and_every_notification_rechecks_current_a
         );
         assert_eq!(
             sink.stored(&intent.key).unwrap().unwrap().state,
-            DurableState::Accepted
+            DurableState::Committing
         );
         assert!(world.operation_events(&cursor).is_empty());
     }
+    assert!(sink.finish(&accepted, &outcome, &duplicates).is_err());
+    assert_eq!(
+        sink.stored(&intent.key).unwrap().unwrap().state,
+        DurableState::Committing
+    );
+    assert!(world.operation_events(&cursor).is_empty());
     let finished = sink.finish(&accepted, &outcome, &notes).unwrap();
     assert_eq!(finished.outcome.as_ref(), Some(&outcome));
-    let read = |store: &Store, grant: &str| {
+    // Reusing the broader grant's cursor cannot stand in for an empty
+    // page under a narrower grant. Only the matching cursor proves filtering.
+    let crossed = world
+        .store
+        .conversation_events(
+            &narrow,
+            &world.conversation,
+            connect_protocol::events::EventQuery {
+                after: Some(current_start.clone()),
+                limit: Some(32),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(crossed.resync_required);
+    assert!(crossed.events.is_empty());
+    assert!(crossed.lease.is_none());
+    let read = |store: &Store, grant: &str, start: &str| {
         events(
             store,
             grant,
             &world.conversation,
-            &cursor,
+            start,
             &accepted.record_id,
         )
     };
-    let original = read(&world.store, &current).unwrap();
+    let original = read(&world.store, &current, &current_start).unwrap();
     assert_eq!(original.len(), notes.len());
     assert_eq!(
         original
@@ -174,14 +220,21 @@ fn a_large_result_survives_backup_once_and_every_notification_rechecks_current_a
             .len(),
         notes.len()
     );
-    assert_eq!(read(&world.store, &revoked).unwrap(), original);
-    assert!(read(&world.store, &narrow).unwrap().is_empty());
+    assert_eq!(
+        read(&world.store, &revoked, &revoked_start).unwrap(),
+        original
+    );
+    assert!(read(&world.store, &narrow, &narrow_start)
+        .unwrap()
+        .is_empty());
     world
         .store
         .revoke(&world.store.revalidate(&world.key).unwrap(), &revoked)
         .unwrap();
     assert_eq!(
-        read(&world.store, &revoked).unwrap_err().code,
+        read(&world.store, &revoked, &revoked_start)
+            .unwrap_err()
+            .code,
         "unauthorized"
     );
     let snapshot = world.store.backup(&backup).unwrap();
@@ -208,6 +261,7 @@ fn a_large_result_survives_backup_once_and_every_notification_rechecks_current_a
         assert!(!entry.data_json().contains("private_result"));
     }
     drop(sink);
+    world.release_view();
     Arc::try_unwrap(durable).ok().unwrap().close();
     assert_eq!(
         Store::backup_database(&backup, &restored).unwrap(),
@@ -217,17 +271,30 @@ fn a_large_result_survives_backup_once_and_every_notification_rechecks_current_a
     let store = Arc::new(Store::open(&restored, Default::default()).unwrap());
     store.verify_durable_bindings().unwrap();
     let durable = Arc::new(open_for_store(&store, true).unwrap());
+    let restored_world = TestStore {
+        session_view: Default::default(),
+        offer_directory: Default::default(),
+        store: store.clone(),
+        owner: world.owner.clone(),
+        key: world.key.clone(),
+        conversation: world.conversation.clone(),
+        conversation_k: world.conversation_k,
+    };
+    restored_world.install_history(&durable, &runtime);
     let recovered = runtime
         .block_on(recover_unfinished(&durable, store.clone(), 1))
         .unwrap();
     assert!(recovered.closed.is_empty());
-    assert_eq!(read(&store, &current).unwrap(), original);
-    assert!(read(&store, &narrow).unwrap().is_empty());
-    assert_eq!(read(&store, &revoked).unwrap_err().code, "unauthorized");
+    assert_eq!(read(&store, &current, &current_start).unwrap(), original);
+    assert!(read(&store, &narrow, &narrow_start).unwrap().is_empty());
+    assert_eq!(
+        read(&store, &revoked, &revoked_start).unwrap_err().code,
+        "unauthorized"
+    );
     let sink = DurableBinding::new(durable, store.clone(), runtime.handle().clone());
     assert_eq!(sink.stored(&intent.key).unwrap().as_ref(), Some(&finished));
     assert_eq!(sink.accept(&intent).unwrap(), Accept::Replay(finished));
-    assert_eq!(read(&store, &current).unwrap(), original);
+    assert_eq!(read(&store, &current, &current_start).unwrap(), original);
 }
 
 #[test]
@@ -245,7 +312,16 @@ fn a_replacement_without_its_original_authority_never_reaches_the_writer() {
 #[test]
 fn an_unscoped_open_row_is_neither_replayed_nor_closed_using_todays_membership() {
     use crate::session_runtime::replace_recovery::recover_unfinished;
-    let f = fixture();
+    // A mounted writer now rejects this before it reserves the original.
+    // Plant the incomplete historical row before installing the journal.
+    let mut config = crate::session_runtime::durable_open::test_config(1);
+    config.transition_journal = None;
+    let f = fixture_with_config(config);
+    let journal_before = f
+        ._runtime
+        .block_on(f.durable.read(|r| r.session_recovery(0, 32)))
+        .unwrap()
+        .value;
     let request = record("damaged", DIGEST);
     let key = request.key;
     let owner = owner_key(&key);
@@ -276,6 +352,13 @@ fn an_unscoped_open_row_is_neither_replayed_nor_closed_using_todays_membership()
         .unwrap();
     assert_eq!(f.sink.stored(&key), Err(DurableError::Refused));
     let before = stored(&f, "damaged");
+    assert_eq!(
+        f._runtime
+            .block_on(f.durable.read(|r| r.session_recovery(0, 32)))
+            .unwrap()
+            .value,
+        journal_before
+    );
     let Fixture {
         dir,
         _runtime: runtime,
@@ -286,6 +369,8 @@ fn an_unscoped_open_row_is_neither_replayed_nor_closed_using_todays_membership()
         start,
     } = f;
     drop(sink);
+    // The historical fixture has no installed Session reader. Recovery
+    // must fail before deriving any current recipient or emitting a fact.
     Arc::try_unwrap(durable).ok().unwrap().close();
     let durable = durable::Durable::open(
         &dir.path().join("state.sqlite"),
@@ -301,5 +386,12 @@ fn an_unscoped_open_row_is_neither_replayed_nor_closed_using_todays_membership()
     let after = crate::session_runtime::durable_open::test_stored(&durable, &runtime, "damaged");
     assert_eq!(before, after);
     assert_eq!(after.state, durable::OperationState::Accepted);
+    let journal_after = runtime
+        .block_on(durable.read(|r| r.session_recovery(0, 32)))
+        .unwrap()
+        .value;
+    assert_eq!(journal_after, journal_before);
+    let durable = Arc::new(durable);
+    world.install_history(&durable, &runtime);
     assert!(world.operation_events(&start).is_empty());
 }

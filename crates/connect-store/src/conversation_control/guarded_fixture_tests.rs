@@ -1,37 +1,15 @@
 //! Public Conversation behavior with historical timestamps and ambiguous physical Session state.
-use crate::{AuthorityMode, AuthorityScope, Scope, Store};
+use crate::{test_clock::Clock, Scope, Store};
 use connect_protocol::{conversations::*, Limits, Operation, Outcome};
-use rusqlite::params;
 #[path = "../../tests/common/conversation_control.rs"]
 mod common;
 use common::Fixture;
 
-impl Fixture {
-    fn writer(&self, cid: &str) -> crate::installation_ownership::ConnectionGuard<'_> {
-        let scopes = [
-            AuthorityScope::conversation(cid, AuthorityMode::Write).unwrap(),
-            AuthorityScope::identity(&self.owner, AuthorityMode::Write).unwrap(),
-            AuthorityScope::identity(&self.peer, AuthorityMode::Write).unwrap(),
-        ];
-        let held = self.store.try_acquire_authority(&scopes).unwrap();
-        self.store.connection_with_authority(&held).unwrap()
-    }
-    fn set_opened_at(&self, cid: &str, timestamp: i64) {
-        assert_eq!(
-            self.writer(cid)
-                .execute(
-                    "UPDATE conversations SET opened_at=?2 WHERE id=?1",
-                    params![cid, timestamp]
-                )
-                .unwrap(),
-            1
-        );
-    }
-}
-
 #[test]
 fn conversation_idle_policy_default_and_persistent_inert_configuration() {
     let f = Fixture::new(Limits::default());
+    let now = crate::now();
+    let clock = Clock::at(now);
     let mut ephemeral = f.input();
     ephemeral.policy = ConversationPolicy::Ephemeral;
     let e = f.create("ephemeral", ephemeral);
@@ -39,9 +17,7 @@ fn conversation_idle_policy_default_and_persistent_inert_configuration() {
     let mut p = f.input();
     p.idle_close_secs = Some(1);
     let persistent = f.create("persistent", p);
-    let old_open = chrono::Utc::now().timestamp() - 120;
-    f.set_opened_at(&e.id, old_open);
-    f.set_opened_at(&persistent.id, old_open);
+    clock.set(now + 120);
     assert_eq!(f.store.expire_idle_conversations(32).unwrap(), 1);
     assert!(
         f.create("ephemeral", {
@@ -76,6 +52,9 @@ fn conversation_unknown_session_blocks_explicit_and_idle_close() {
     let mut r = f.input();
     r.policy = ConversationPolicy::Ephemeral;
     r.idle_close_secs = Some(1);
+    let host = f.store.task_media_host_observed_for_test();
+    let now = crate::now();
+    let clock = Clock::at(now);
     let v = f.create("ephemeral", r);
     let Outcome::Session(session) = f
         .store
@@ -92,26 +71,62 @@ fn conversation_unknown_session_blocks_explicit_and_idle_close() {
     else {
         panic!("expected invited Session");
     };
-    f.set_opened_at(&v.id, 1);
-    f.writer(&v.id)
-        .execute(
-            "UPDATE sessions SET state='unknown',updated_at=1 WHERE id=?1 AND conversation_id=?2",
-            params![session.id, v.id],
-        )
+    let mut roster = host.roster_before_removal(&f.token, &v.id, &session.id);
+    roster.session.state = "unknown".into();
+    roster.session.revision += 1;
+    f.store.publish_runtime_roster(roster).unwrap();
+    clock.set(now + 2);
+    assert_eq!(
+        f.store.check_idle_conversation(&v.id).unwrap(),
+        crate::IdleDecision::Blocked
+    );
+    // The UCTP conversation.close contract admits an explicit close with unresolved
+    // children, but only the owner may settle it. No final event or closed
+    // state can be produced by the ordinary Store mutation path.
+    let close = Operation::Close {
+        request_id: "close".into(),
+        conversation_id: v.id.clone(),
+        options: Default::default(),
+    };
+    {
+        let (proof, snapshot, _cut) = f
+            .store
+            .admit_conversation_close(&f.token, &close, None)
+            .unwrap();
+        assert!(proof.current());
+        assert!(!snapshot.closed);
+    }
+    let original = f
+        .sql()
+        .query_row("SELECT COUNT(*) FROM main.durable_journal_facts", [], |r| {
+            r.get::<_, u64>(0)
+        })
         .unwrap();
     assert_eq!(
-        f.close("close", &v.id, Default::default())
-            .unwrap_err()
-            .code,
-        "conflict"
+        f.store.execute(&f.token, &close).unwrap_err().code,
+        "storage-unavailable"
     );
+    assert_eq!(
+        f.sql()
+            .query_row("SELECT COUNT(*) FROM main.durable_journal_facts", [], |r| r
+                .get::<_, u64>(0))
+            .unwrap(),
+        original
+    );
+    let live = f
+        .store
+        .list_conversations(&f.token, ListQuery::default())
+        .unwrap()
+        .conversations;
+    assert_eq!(live.len(), 1);
+    assert!(!live[0].closed);
     assert_eq!(f.store.expire_idle_conversations(32).unwrap(), 0);
-    f.writer(&v.id)
-        .execute(
-            "UPDATE sessions SET state='ended',updated_at=1 WHERE id=?1 AND conversation_id=?2",
-            params![session.id, v.id],
-        )
-        .unwrap();
+    let mut settled = host.roster_before_removal(&f.token, &v.id, &session.id);
+    settled.session.state = "ended".into();
+    settled.session.revision += 2;
+    settled.session.updated_at = now + 2;
+    f.store.publish_runtime_roster(settled).unwrap();
+    clock.set(now + 4);
     assert_eq!(f.store.expire_idle_conversations(32).unwrap(), 1);
 }
 
@@ -124,6 +139,8 @@ fn conversation_journal_capacity_rolls_back_create_and_idle_close() {
     let mut r = f.input();
     r.policy = ConversationPolicy::Ephemeral;
     r.idle_close_secs = Some(1);
+    let now = crate::now();
+    let clock = Clock::at(now);
     let v = f.create("one", r);
     assert_eq!(
         f.store
@@ -138,41 +155,47 @@ fn conversation_journal_capacity_rolls_back_create_and_idle_close() {
             .code,
         "capacity-exceeded"
     );
+    let visible = || {
+        f.store
+            .list_conversations(&f.token, ListQuery::default())
+            .unwrap()
+            .conversations
+    };
+    let before = visible();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].id, v.id);
+    assert!(!before[0].closed);
     assert_eq!(
         f.sql()
-            .query_row("SELECT COUNT(*) FROM conversations", [], |r| r
+            .query_row("SELECT COUNT(*) FROM main.conversations", [], |r| r
                 .get::<_, u64>(0))
             .unwrap(),
-        1
+        0
     );
-    f.set_opened_at(&v.id, 1);
+    clock.set(now + 1);
     assert_eq!(
         f.store.expire_idle_conversations(32).unwrap_err().code,
         "capacity-exceeded"
     );
-    assert_eq!(
-        f.sql()
-            .query_row(
-                "SELECT COUNT(*) FROM conversations WHERE closed=1",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        0
-    );
+    let after = visible();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, v.id);
+    assert!(!after[0].closed);
+    assert_eq!(f.store.idle_deadlines_after(0).unwrap().len(), 1);
 }
 
 #[test]
 fn conversation_list_time_participant_tenant_and_recipient_filters_are_current() {
     let f = Fixture::new(Limits::default());
+    let now = crate::now();
+    let clock = Clock::at(now);
     let one = f.create("one", f.input());
+    clock.set(now + 100);
     let two = f.create("two", f.input());
-    f.set_opened_at(&one.id, 100);
-    f.set_opened_at(&two.id, 200);
     let query = ListQuery {
         filter: ListFilter {
-            since: chrono::DateTime::from_timestamp(150, 1),
-            until: chrono::DateTime::from_timestamp(200, 0),
+            since: chrono::DateTime::from_timestamp(now + 50, 1),
+            until: chrono::DateTime::from_timestamp(now + 100, 0),
             ..Default::default()
         },
         ..Default::default()
@@ -258,6 +281,8 @@ fn keyed_idle_deadline_rehydrates_and_rechecks_current_activity_without_closing_
 ) {
     use crate::IdleDecision;
     let f = Fixture::new(Limits::default());
+    let now = crate::now();
+    let clock = Clock::at(now);
     let mut ephemeral = f.input();
     ephemeral.policy = ConversationPolicy::Ephemeral;
     ephemeral.idle_close_secs = Some(120);
@@ -281,8 +306,7 @@ fn keyed_idle_deadline_rehydrates_and_rechecks_current_activity_without_closing_
         f.store.check_idle_conversation(&persistent.id).unwrap(),
         IdleDecision::Inactive
     );
-    f.set_opened_at(&first.id, 1);
-    f.set_opened_at(&second.id, 1);
+    clock.set(now + 120);
     assert_eq!(
         f.store.check_idle_conversation(&second.id).unwrap(),
         IdleDecision::Closed

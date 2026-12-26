@@ -28,7 +28,13 @@ fn conversation(operation: &Operation) -> Option<&str> {
         | Operation::CallEnd {
             conversation_id, ..
         }
+        | Operation::CallRelease {
+            conversation_id, ..
+        }
         | Operation::SipEnd {
+            conversation_id, ..
+        }
+        | Operation::SipRelease {
             conversation_id, ..
         }
         | Operation::ArtifactDelete {
@@ -66,6 +72,8 @@ pub(crate) fn operation_scopes(
 
 pub(crate) struct Admission {
     pub(crate) scopes: Vec<AuthorityScope>,
+    pub(crate) targets: Option<Vec<String>>,
+    pub(crate) completion: Option<crate::contacts::Completion>,
 }
 
 /// Only the operation writer consumes the resolved input. Scope discovery
@@ -79,11 +87,17 @@ pub(crate) fn operation_admission(
     if let Operation::Membership { request } = operation {
         return Ok(Admission {
             scopes: crate::membership::control::scopes(c, actor, request)?,
+            targets: None,
+            completion: None,
         });
     }
     let preparation = matches!(operation, Operation::ConnectionPrepare { .. });
     if !operation_writes_authority(operation) && !preparation {
-        return Ok(Admission { scopes: vec![] });
+        return Ok(Admission {
+            scopes: vec![],
+            targets: None,
+            completion: None,
+        });
     }
     let mode = if preparation {
         AuthorityMode::Read
@@ -91,7 +105,15 @@ pub(crate) fn operation_admission(
         AuthorityMode::Write
     };
     actor.require(operation.required_scope())?;
-    let targets = crate::operations::resources::authorize(c, actor, operation, store)?;
+    let (targets, completion) = match operation {
+        Operation::ContactPairingComplete { pairing_id, .. } => {
+            crate::contacts::authorize_pairing(c, actor, pairing_id, true)?
+        }
+        _ => (
+            crate::operations::resources::authorize(c, actor, operation, store)?,
+            None,
+        ),
+    };
     if targets.iter().any(|id| !actor.permits_recipient(id)) {
         return Err(Error::forbidden());
     }
@@ -106,5 +128,9 @@ pub(crate) fn operation_admission(
             scopes.push(scope);
         }
     }
-    Ok(Admission { scopes })
+    Ok(Admission {
+        scopes,
+        targets: Some(targets),
+        completion,
+    })
 }

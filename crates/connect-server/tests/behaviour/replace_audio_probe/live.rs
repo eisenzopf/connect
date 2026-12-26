@@ -6,6 +6,7 @@ use connect_protocol::replacement_activation::{NativeActivationAudience, NativeS
 use tokio::sync::oneshot;
 #[path = "track.rs"]
 mod track;
+pub(super) use track::Successor;
 use track::Track;
 
 pub struct Continuity {
@@ -79,7 +80,30 @@ pub async fn while_moving<T>(
         ending: Some(done),
         terminal: None,
     };
-    let established = established(remote, old, stable, finished);
+    // The independent callers keep sending and decoding while the control
+    // client signs, serializes, and traces a move. Delays on the server and
+    // network still count towards the real 100 ms playout limit.
+    let sender = track::Sender {
+        handle: remote.handle,
+        sequence: remote.sequence,
+        ssrc: remote.ssrc,
+        clock: remote.clock,
+    };
+    let incoming = remote.client.claim_native_datagrams().unwrap();
+    let media = old.client.claim_native_datagrams().unwrap();
+    let old_handle = old.handle;
+    let mut callers = tokio::task::JoinSet::new();
+    callers.spawn(async move {
+        let established = established(sender, incoming, old_handle, media, stable, finished);
+        let receiving = async move {
+            let (media, proof, sequence) = started.await.unwrap();
+            let (after, sequence) = successor(media, &proof, decoded, tail, sequence).await;
+            let finish = Instant::now();
+            stop.send(()).unwrap();
+            (after, proof, finish, sequence)
+        };
+        tokio::join!(established, receiving)
+    });
     let control = async {
         tokio::time::timeout(Duration::from_secs(8), warmed)
             .await
@@ -89,19 +113,16 @@ pub async fn while_moving<T>(
         let (value, original) = operation(target, &mut span).await;
         (value, original, submit)
     };
-    let receiving = async {
-        let (media, proof, sequence) = started.await.unwrap();
-        let (after, sequence) = successor(media, &proof, decoded, tail, sequence).await;
-        let finish = Instant::now();
-        stop.send(()).unwrap();
-        (after, proof, finish, sequence)
-    };
-    let ((old, reverse), (value, original, submit), (after, proof, finish, sequence)) =
+    let ((value, original, submit), measured) =
         tokio::time::timeout(Duration::from_secs(35), async {
-            tokio::join!(established, control, receiving)
+            tokio::join!(control, callers.join_next())
         })
         .await
         .expect("signed device move exceeded its observation deadline");
+    let ((old, reverse, sent), (after, proof, finish, sequence)) = measured
+        .expect("missing media observer")
+        .expect("media observer failed");
+    remote.sequence = sent;
     target.sequence = sequence;
     let ready = span.ready.unwrap();
     let terminal = span.terminal.unwrap();
@@ -134,13 +155,13 @@ pub async fn while_moving<T>(
 }
 
 async fn established(
-    remote: &mut Party,
-    old: &mut Party,
+    mut remote: track::Sender,
+    mut incoming: NativeDatagrams,
+    old_handle: u16,
+    mut media: NativeDatagrams,
     stable: oneshot::Sender<()>,
     mut done: oneshot::Receiver<()>,
-) -> (Track, Track) {
-    let mut media = old.client.claim_native_datagrams().unwrap();
-    let mut incoming = remote.client.claim_native_datagrams().unwrap();
+) -> (Track, Track, u32) {
     let mut tick = track::tick();
     let mut stable = Some(stable);
     let mut observed = Track::default();
@@ -150,11 +171,11 @@ async fn established(
         tokio::select! {
             _ = &mut done => break,
             _ = tick.tick() => {
-                track::send_remote(remote);
+                track::send_remote(&mut remote,&incoming);
                 sent+=1;
             },
             bytes = media.receive() => {
-                if observed.record(&bytes.unwrap(),old.handle,32) && observed.len()==10 {
+                if observed.record(&bytes.unwrap(),old_handle,32) && observed.len()==10 {
                     stable.take().unwrap().send(()).unwrap();
                 }
             },
@@ -168,7 +189,7 @@ async fn established(
         reverse.len(),
         reverse.age()
     );
-    (observed, reverse)
+    (observed, reverse, remote.sequence)
 }
 
 async fn successor(
@@ -177,10 +198,10 @@ async fn successor(
     decoded: oneshot::Sender<u64>,
     mut terminal: oneshot::Receiver<()>,
     mut sequence: u32,
-) -> (Track, u32) {
+) -> (Successor, u32) {
     let mut tick = track::tick();
     let mut decoded = Some(decoded);
-    let mut observed = Track::default();
+    let mut observed = Successor::default();
     let mut complete = false;
     let tail = tokio::time::sleep(Duration::from_secs(35));
     tokio::pin!(tail);
@@ -198,8 +219,9 @@ async fn successor(
                 track::send_target(&media,proof,sequence);
             },
             bytes = media.receive() => {
-                if observed.record(&bytes.unwrap(),proof.audio().stream_local_id,32) && observed.len()==3 {
-                    decoded.take().unwrap().send(3*160).unwrap();
+                let audio = proof.audio();
+                if let Some(samples) = observed.receive(&bytes.unwrap(), audio.stream_local_id, audio.payload_type) {
+                    decoded.take().unwrap().send(samples).unwrap();
                 }
             }
         }

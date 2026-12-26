@@ -31,6 +31,15 @@ impl Exchange {
         }
     }
 }
+/// The request that this frame answers. The news that somebody accepted or
+/// rejected an invitation names the inviting request too, but it is no reply to
+/// it: it can overtake that command's own receipt or come much later.
+pub(crate) fn reply_to(frame: &Envelope) -> Option<&str> {
+    match frame.kind() {
+        "session.accept" | "session.reject" => None,
+        _ => frame.scope(Scope::Reply),
+    }
+}
 impl CanonicalClient {
     pub(super) fn prepare_exchange(
         &self,
@@ -69,29 +78,55 @@ impl CanonicalClient {
             },
         ))
     }
-    pub(crate) fn with_owned_signaling_cause(&self, error: ClientError) -> ClientError {
+    fn authority_ended(&self) -> bool {
         self.owned_signaling
             .as_ref()
             .and_then(|reader| reader.terminal_error())
-            .unwrap_or(error)
+            .is_some_and(|error| matches!(error, ClientError::Authentication))
+    }
+    pub(crate) async fn with_owned_signaling_cause(&self, error: ClientError) -> ClientError {
+        let cause = match &self.owned_signaling {
+            Some(reader) => {
+                let status = reader.native_status();
+                let error = status.settled_error(&self.connection, error).await;
+                status.terminal_error().unwrap_or(error)
+            }
+            None => error,
+        };
+        // The reader may see this peer close just before its own expiry timer.
+        if chrono::Utc::now() >= self.authenticated_until.min(self.server_key_expires_at) {
+            return ClientError::Authentication;
+        }
+        cause
     }
     /// The SDK owns this peer and the one signature-verifying reader. A dropped
     /// wait cannot consume a partial frame or abandon another request's reply.
+    /// A reply still queued when the notice was verified may hold data that only
+    /// the retired authority allowed, so it is never handed out.
     pub(crate) async fn receive_owned_frame(&self) -> Result<Envelope> {
-        self.owned_signaling
+        let frame = self
+            .owned_signaling
             .as_ref()
             .ok_or(ClientError::Protocol)?
             .receive()
-            .await
+            .await?;
+        let notice = matches!(frame.kind(), "auth.bye" | "identity.assurance-changed");
+        if !notice && self.authority_ended() {
+            return Err(ClientError::Authentication);
+        }
+        Ok(frame)
     }
+    /// `sent` reports whether any byte of this request was accepted, also when
+    /// this fails or is dropped. See `write_observed`.
     pub(crate) async fn begin_exchange(
         &mut self,
         kind: &str,
         payload: Value,
         scope: CommandScope,
+        sent: &mut bool,
     ) -> Result<Exchange> {
         let (value, exchange) = self.prepare_exchange(kind, payload, scope, None)?;
-        tokio::time::timeout_at(exchange.deadline, self.write(value, true))
+        tokio::time::timeout_at(exchange.deadline, self.write_observed(value, true, sent))
             .await
             .map_err(|_| ClientError::Timeout)??;
         Ok(exchange)

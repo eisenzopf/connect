@@ -1,0 +1,357 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter/initial_participant.rs b/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
+index 7b10dd5..498460b 100644
+--- a/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
++++ b/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
+@@ -215,6 +215,12 @@ impl SipInitialAnswerHold {
+     pub fn release(&self) -> bool {
+         self.held.release()
+     }
++    /// The status with which the phone's side refused the call, once that
++    /// refusal has arrived. None when the call only ended on this side: then
++    /// the phone may have rung on, or answered with a reply that was lost.
++    pub fn refused(&self) -> Option<u16> {
++        self.held.refused()
++    }
+ }
+ impl SipInitialCallObservation {
+     /// Hold every answer to this call from before its INVITE is sent. One hold
+diff --git a/crates/sip/sip-dialog/src/manager/invite_answer_hold.rs b/crates/sip/sip-dialog/src/manager/invite_answer_hold.rs
+index b7305f5..d39cdba 100644
+--- a/crates/sip/sip-dialog/src/manager/invite_answer_hold.rs
++++ b/crates/sip/sip-dialog/src/manager/invite_answer_hold.rs
+@@ -26,6 +26,14 @@ use tracing::warn;
+ /// far end repeats it until the hold is released.
+ const HELD_FORKS: usize = 16;
+ 
++/// For this long after its owner is gone, the plan of an INVITE still reads a
++/// first 2xx. A hold must not end before it.
++#[cfg(not(test))]
++const LATE_ANSWER: std::time::Duration = super::transaction_integration::INVITE_FAILOVER_PLAN_TTL;
++/// The tests of this file can't wait 90 seconds.
++#[cfg(test)]
++const LATE_ANSWER: std::time::Duration = std::time::Duration::from_millis(3000);
++
+ pub(crate) type InviteAnswerHolds = DashMap<String, Arc<Gate>>;
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+@@ -40,7 +48,12 @@ struct Held {
+     phase: Phase,
+     /// The deadline runs from the first 2xx, or from the loss of the host.
+     armed: bool,
++    /// The answers that were not released got their BYE. Done once.
++    ended: bool,
+     answers: Vec<(Option<String>, TransactionEvent)>,
++    /// The status of a final refusal that came from the wire for the INVITE
++    /// that was sent last. A later INVITE with this Call-ID forgets it.
++    refused: Option<u16>,
+ }
+ 
+ pub(crate) struct Gate {
+@@ -85,6 +98,14 @@ impl InviteAnswerHold {
+         }
+     }
+ 
++    /// The status with which the far end refused this INVITE, when its 3xx to
++    /// 6xx was received for the INVITE that was sent last. None when the INVITE
++    /// only ended on our side: by a CANCEL that got no reply, by a timeout or
++    /// with the end of its owner. Then nobody here knows what the phone did.
++    pub fn refused(&self) -> Option<u16> {
++        self.gate.lock().refused
++    }
++
+     /// The host recorded that this INVITE was answered. False when that came
+     /// too late, or was said before: then this sends nothing.
+     pub fn release(&self) -> bool {
+@@ -110,11 +131,19 @@ impl InviteAnswerHold {
+ impl Drop for InviteAnswerHold {
+     fn drop(&mut self) {
+         let mut held = self.gate.lock();
+-        if held.phase == Phase::Waiting && !held.armed {
+-            held.armed = self
+-                .manager
+-                .arm_answer_hold(self.call_id.clone(), &self.gate);
++        if held.phase != Phase::Waiting {
++            return;
+         }
++        // Nobody is left to record an answer, so none waits any longer: a
++        // phone that was picked up gets its BYE now, and still no ACK.
++        // Decided here and not in the task below, so that an answer which
++        // arrives before that task runs is ended once, by its own event.
++        held.phase = Phase::Expired;
++        held.ended = true;
++        let parked = held.answers.iter().map(|(_, e)| e.clone()).collect();
++        drop(held);
++        self.manager
++            .end_answer_hold(self.call_id.clone(), &self.gate, Err(parked));
+     }
+ }
+ 
+@@ -126,7 +155,9 @@ impl DialogManager {
+             held: Mutex::new(Held {
+                 phase: Phase::Waiting,
+                 armed: false,
++                ended: false,
+                 answers: Vec::new(),
++                refused: None,
+             }),
+             first: watch::channel(None).0,
+         });
+@@ -141,6 +172,21 @@ impl DialogManager {
+         })
+     }
+ 
++    /// An INVITE is about to be the current attempt of its plan. What an
++    /// earlier attempt with the same Call-ID was told says nothing about it.
++    pub(crate) fn forget_invite_refusal(&self, request: &rvoip_sip_core::Request) {
++        if self.invite_answer_holds.is_empty() {
++            return;
++        }
++        if let Some(gate) = request
++            .call_id()
++            .and_then(|call_id| self.invite_answer_holds.get(call_id.as_str()))
++            .map(|entry| entry.value().clone())
++        {
++            gate.lock().refused = None;
++        }
++    }
++
+     fn forget_answer_hold(&self, hold: &InviteAnswerHold) -> bool {
+         self.invite_answer_holds
+             .remove_if(&hold.call_id, |_, gate| Arc::ptr_eq(gate, &hold.gate))
+@@ -150,6 +196,23 @@ impl DialogManager {
+     /// True when this event is a 2xx that a hold took. Then nothing else may
+     /// read it.
+     pub(crate) async fn hold_invite_answer(&self, event: &TransactionEvent) -> bool {
++        if let TransactionEvent::FailureResponse {
++            transaction_id,
++            response,
++            ..
++        } = event
++        {
++            if transaction_id.method() == &Method::Invite && !self.invite_answer_holds.is_empty() {
++                if let Some(gate) = response
++                    .call_id()
++                    .and_then(|call_id| self.invite_answer_holds.get(call_id.as_str()))
++                    .map(|entry| entry.value().clone())
++                {
++                    gate.lock().refused = Some(response.status_code());
++                }
++            }
++            return false;
++        }
+         let TransactionEvent::SuccessResponse {
+             transaction_id,
+             response,
+@@ -202,24 +265,48 @@ impl DialogManager {
+     /// One protocol deadline for each INVITE that was answered and not
+     /// released. False when no runtime is left to keep it.
+     fn arm_answer_hold(&self, call_id: String, gate: &Arc<Gate>) -> bool {
++        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
++            return false;
++        };
++        let horizon = self.transaction_manager.timer_settings().t1 * 64;
++        self.end_answer_hold(call_id, gate, Ok(horizon))
++    }
++
++    /// End every answer that was not released, after `wait` or at once, and
++    /// keep refusing an ACK for as long as a 2xx to this INVITE can still
++    /// arrive. That is longer than the far end repeats one answer: the plan of
++    /// an INVITE whose owner is gone still reads a late 2xx for
++    /// `INVITE_FAILOVER_PLAN_TTL`, and it would acknowledge it.
++    fn end_answer_hold(
++        &self,
++        call_id: String,
++        gate: &Arc<Gate>,
++        // The time to wait before the answers of then are ended, or the
++        // answers to end now.
++        when: Result<std::time::Duration, Vec<TransactionEvent>>,
++    ) -> bool {
+         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+             return false;
+         };
+         let horizon = self.transaction_manager.timer_settings().t1 * 64;
+         let (manager, gate) = (self.clone(), gate.clone());
+         runtime.spawn(async move {
+-            tokio::time::sleep(horizon).await;
+-            let answers: Vec<_> = {
+-                let mut held = gate.lock();
+-                let current = manager
+-                    .invite_answer_holds
+-                    .get(&call_id)
+-                    .is_some_and(|current| Arc::ptr_eq(current.value(), &gate));
+-                if !current {
+-                    return;
++            let answers: Vec<_> = match when {
++                Err(parked) => parked,
++                Ok(wait) => {
++                    tokio::time::sleep(wait).await;
++                    let mut held = gate.lock();
++                    let current = manager
++                        .invite_answer_holds
++                        .get(&call_id)
++                        .is_some_and(|current| Arc::ptr_eq(current.value(), &gate));
++                    if !current || held.ended {
++                        return;
++                    }
++                    held.ended = true;
++                    held.phase = Phase::Expired;
++                    held.answers.iter().map(|(_, e)| e.clone()).collect()
+                 }
+-                held.phase = Phase::Expired;
+-                held.answers.iter().map(|(_, e)| e.clone()).collect()
+             };
+             let mut first = None;
+             for answer in &answers {
+@@ -238,8 +325,9 @@ impl DialogManager {
+             if let Some(transaction_id) = first {
+                 manager.fail_unacknowledged_invite(&transaction_id).await;
+             }
+-            // Forks may still repeat their 2xx for as long again.
+-            tokio::time::sleep(horizon).await;
++            // Forks may still repeat their 2xx for as long again, and a plan
++            // that outlived its owner may still read a first one.
++            tokio::time::sleep(horizon + LATE_ANSWER).await;
+             manager
+                 .invite_answer_holds
+                 .remove_if(&call_id, |_, current| Arc::ptr_eq(current, &gate));
+@@ -259,6 +347,7 @@ impl DialogManager {
+             warn!(
+                 error_class = error.diagnostic_class(),
+                 "Failed to end an answered INVITE that was never acknowledged"
++
+             );
+         }
+     }
+diff --git a/crates/sip/sip-dialog/src/manager/invite_answer_hold/tests.rs b/crates/sip/sip-dialog/src/manager/invite_answer_hold/tests.rs
+index baea736..e110005 100644
+--- a/crates/sip/sip-dialog/src/manager/invite_answer_hold/tests.rs
++++ b/crates/sip/sip-dialog/src/manager/invite_answer_hold/tests.rs
+@@ -150,6 +150,46 @@ async fn invite(manager: &DialogManager, call_id: &str) -> (DialogId, Transactio
+     (id, transaction)
+ }
+ 
++impl Call {
++    /// The host of the call goes away without a release.
++    fn without_host(self) -> Self {
++        let Call {
++            manager,
++            wire,
++            dialog,
++            transaction,
++            hold,
++        } = self;
++        drop(hold);
++        Call {
++            hold: manager.hold_invite_answers("another-call").unwrap(),
++            manager,
++            wire,
++            dialog,
++            transaction,
++        }
++    }
++
++    async fn refuse(&self, status: StatusCode) {
++        let invite = self
++            .manager
++            .transaction_manager
++            .original_request(&self.transaction)
++            .await
++            .unwrap()
++            .unwrap();
++        let response = SimpleResponseBuilder::response_from_request(&invite, status, None)
++            .to("Bob", "sip:bob@example.com", Some("refusing"))
++            .build();
++        self.manager
++            .process_global_transaction_event(TransactionEvent::FailureResponse {
++                transaction_id: self.transaction.clone(),
++                response,
++            })
++            .await;
++    }
++}
++
+ async fn soon(what: &str, condition: impl Fn() -> bool) {
+     for _ in 0..600 {
+         if condition() {
+@@ -217,6 +257,9 @@ async fn an_answer_that_is_never_released_gets_one_bye_and_no_ack() {
+     assert_eq!(ended, ["first", "fork", "late fork"]);
+     assert!(call.sent(Method::Ack).is_empty());
+     tokio::time::sleep(T1 * 70).await;
++    // A plan without an owner could still read a first answer.
++    assert!(!call.manager.invite_answer_holds.is_empty());
++    tokio::time::sleep(LATE_ANSWER).await;
+     assert!(call.manager.invite_answer_holds.is_empty());
+ }
+ 
+@@ -297,3 +340,59 @@ async fn a_held_answer_does_not_keep_the_worker_from_another_call() {
+     assert!(call.hold.release());
+     soon("the held call", || call.sent(Method::Ack).len() == 2).await;
+ }
++
++/// A person who picked up must not hear silence until a deadline that nobody
++/// waits for any more.
++#[tokio::test]
++async fn an_answer_whose_host_went_away_ends_at_once_and_only_once() {
++    let call = Call::dial().await;
++    call.answer("first").await;
++    let gone = std::time::Instant::now();
++    let call = call.without_host();
++    soon("the call ends", || call.sent(Method::Bye) == ["first"]).await;
++    assert!(gone.elapsed() < T1 * 16, "it waited for the deadline");
++    // The deadline that the answer had armed finds nothing left to end.
++    tokio::time::sleep(T1 * 70).await;
++    // One BYE transaction: the wire shows it and its repeats, evenly spaced.
++    let byes = call.sent(Method::Bye).len();
++    assert!(byes < 10, "{byes} BYEs: the deadline ended the call again");
++    assert!(call.sent(Method::Ack).is_empty());
++}
++
++/// From 64 s to 90 s after a dial was given up, its plan still reads a first
++/// 2xx and would acknowledge it. The hold is older than that plan.
++#[tokio::test]
++async fn a_given_up_dial_gets_no_ack_for_as_long_as_a_late_answer_can_come() {
++    let call = Call::dial().await.without_host();
++    // Twice the time a far end repeats an answer: the hold used to end here.
++    tokio::time::sleep(T1 * 64 * 2 + T1 * 10).await;
++    assert!(call.manager.invite_answer_holds.contains_key(CALL_ID));
++    call.answer("late").await;
++    tokio::time::sleep(T1 * 5).await;
++    // The hold took the answer, so nothing else read it. In this test the
++    // INVITE transaction has timed out by now, so no BYE can be built either.
++    // A plan that keeps the transaction of a given-up dial alive gets the BYE
++    // from the same place as an answer that came after the deadline.
++    assert!(call.sent(Method::Ack).is_empty());
++    tokio::time::sleep(LATE_ANSWER).await;
++    assert!(!call.manager.invite_answer_holds.contains_key(CALL_ID));
++}
++
++#[tokio::test]
++async fn only_a_refusal_that_arrived_for_the_last_invite_is_reported() {
++    let mut call = Call::dial().await;
++    assert_eq!(call.hold.refused(), None);
++    call.manager
++        .cancel_invite_transaction_with_dialog(&call.transaction)
++        .await
++        .unwrap();
++    // Our own CANCEL says nothing about the phone.
++    assert_eq!(call.hold.refused(), None);
++    call.refuse(StatusCode::RequestTerminated).await;
++    assert_eq!(call.hold.refused(), Some(487));
++    // The same call is tried again, and this attempt gets no reply.
++    (call.dialog, call.transaction) = invite(&call.manager, CALL_ID).await;
++    assert_eq!(call.hold.refused(), None);
++    call.refuse(StatusCode::BusyHere).await;
++    assert_eq!(call.hold.refused(), Some(486));
++}
+diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+index 6d9ad85..1badbd8 100644
+--- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
++++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+@@ -5938,6 +5938,7 @@ impl DialogManager {
+                     &lease.dialog_id,
+                     &sent_request,
+                 );
++                self.forget_invite_refusal(&sent_request);
+                 let retained_transaction = std::sync::Arc::new(transaction_id.clone());
+                 self.index_invite_failover_attempt_locked(
+                     retained_transaction.clone(),

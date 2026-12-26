@@ -94,6 +94,7 @@ fn prepare(
                     end_requested: false,
                     provider_id: None,
                     ended_reason: None,
+                    custody: None,
                 },
             )?;
             if !row.audience.iter().any(|m| m.identity == route.identity_id) {
@@ -113,7 +114,10 @@ fn prepare(
             if row.terminal() {
                 return Ok((row, false));
             }
-            if row.call.state == "uncertain" {
+            // The original may still dial or be on this call, so this copy can
+            // neither cancel it nor hang it up. After a takeover it can end a
+            // call that the provider knows, once a fresh read finds it live.
+            if row.call.state == "uncertain" || !index.may_end(&row) {
                 return Err(Error::new(
                     "provider-uncertain",
                     "Reconcile the uncertain provider outcome before ending",
@@ -150,6 +154,21 @@ fn prepare(
             });
             Ok((row, true))
         }
+        Operation::CallRelease {
+            conversation_id,
+            call_id,
+            release,
+            ..
+        } => {
+            let mut row = index.row(call_id)?;
+            if row.scope.cid != *conversation_id {
+                return Err(Error::forbidden());
+            }
+            // The original audience of the call was checked before this.
+            crate::copied_calls::decide(actor, true, &row.copied(), &index.decider(), release)?;
+            row.released = true;
+            Ok((row, false))
+        }
         _ => Err(Error::storage()),
     }
 }
@@ -163,6 +182,10 @@ pub(crate) fn stage(
     task: Option<&crate::artifact_links::TaskLinkContext>,
 ) -> Result<OperationCommit> {
     let index = required(c)?;
+    let releases = matches!(op, Operation::CallRelease { .. });
+    if releases && task.is_some() {
+        return Err(Error::forbidden());
+    }
     let cid = op.conversation_id().ok_or_else(Error::storage)?;
     let member = crate::audience::member(c, &actor.identity_id, cid, true)?;
     let scope = Scope::new(c, cid, &actor.identity_id)?;
@@ -174,11 +197,17 @@ pub(crate) fn stage(
             let call = row.call.clone();
             (Change::Call(Box::new(row)), Ok(call), announce)
         }
+        // A refused release is not recorded, so the same request can be made
+        // again once it is right.
         Err(e)
-            if matches!(
-                e.code.as_str(),
-                "forbidden" | "conversation-closed" | "provider-uncertain" | "capacity-exceeded"
-            ) =>
+            if !releases
+                && matches!(
+                    e.code.as_str(),
+                    "forbidden"
+                        | "conversation-closed"
+                        | "provider-uncertain"
+                        | "capacity-exceeded"
+                ) =>
         {
             (Change::Rejection, Err(e), false)
         }
@@ -191,6 +220,10 @@ pub(crate) fn stage(
         task: task.cloned(),
         participant: (member.participant_id, member.membership_epoch),
         outcome: outcome.clone(),
+        released_by: releases.then(|| Releaser {
+            by: index.decider(),
+            credential: actor.credential_id.clone(),
+        }),
     };
     let originals = crate::operations::application::installed(c).ok_or_else(unavailable)?;
     let (decision, fact) = index.prepare(store, scope, change, Some(command), announce)?;
@@ -202,6 +235,16 @@ pub(crate) fn stage(
         outcome: outcome.map(Outcome::Call),
         new_receipt: true,
     })
+}
+pub(crate) fn source_revision(c: &Connection, cid: &str, id: &str) -> Result<i64> {
+    let index = required(c)?;
+    let state = index.read()?;
+    Ok(state
+        .calls
+        .get(id)
+        .filter(|r| r.scope.cid == cid)
+        .ok_or_else(Error::forbidden)?
+        .revision)
 }
 pub(crate) fn owner(c: &Connection, cid: &str, id: &str) -> Result<Option<String>> {
     let index = required(c)?;

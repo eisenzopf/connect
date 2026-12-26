@@ -16,14 +16,14 @@ const BUDGET: u64 = 827;
 
 pub(in crate::connection_control::tests) struct RuntimeReady(
     pub(in crate::connection_control::tests) NativeReadyObservation,
-    pub(in crate::connection_control::tests) CodecBinding,
+    pub(in crate::connection_control::tests) Vec<CodecBinding>,
 );
 impl NativeOfferRuntimeObservation for RuntimeReady {
     fn observe(&self) -> connect_protocol::Result<NativeOfferObservation> {
         Ok(NativeOfferObservation::Ready(self.0.clone()))
     }
     fn bindings(&self) -> connect_protocol::Result<Vec<CodecBinding>> {
-        Ok(vec![self.1.clone()])
+        Ok(self.1.clone())
     }
 }
 
@@ -61,61 +61,315 @@ pub(in crate::connection_control::tests) fn complete_offer(
     let crate::PeerCommand::NativeConnectionOffer(intent) = &request.command else {
         panic!("expected the original offer")
     };
-    let proof = f.admit(request);
+    let webrtc = intent.endpoint_transport().unwrap() == EndpointTransport::Webrtc;
+    let proof = if webrtc {
+        f.admit(request)
+    } else {
+        f.offer_writer(request)
+    };
     step("prepare");
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(intent.endpoint_transport().unwrap()),
-        )
-        .unwrap();
-    step("begin");
-    let (attempt, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin: Arc<crate::NativeMediaOrigin> = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &attempt)
-        .unwrap();
-    drop(proof);
+    let (attempt, origin) = f.begin_offer(actor, &proof);
     step("activation");
-    let writer = f
-        .store
-        .resume_native_offer_activation_authority(
-            &f.keys[actor],
-            &origin,
-            &attempt,
-            &AuthorityWait::new(Duration::from_secs(1)),
-        )
-        .unwrap();
-    let read = f
-        .store
-        .native_media_read_with_peer(&origin, None, &writer)
-        .unwrap();
-    let ready = runtime_ready(&attempt, read.target());
+    let writer = if webrtc {
+        drop(proof);
+        f.store
+            .resume_native_offer_activation_authority(
+                &f.keys[actor],
+                &origin,
+                &attempt,
+                &AuthorityWait::new(Duration::from_secs(1)),
+            )
+            .unwrap()
+    } else {
+        proof
+    };
     step("complete");
-    let completed = f
-        .store
-        .complete_native_offer_with_peer(&f.keys[actor], &attempt, &writer, &ready)
-        .unwrap();
-    assert_eq!(completed.state, OperationState::Completed);
+    f.ready_offer(actor, &writer, &attempt, &origin);
     step("end");
-    drop(read);
     drop(writer);
     (attempt, origin)
+}
+
+impl Fixture {
+    /// One member's offer, prepared, begun and reported ready.
+    pub(in crate::connection_control::tests) fn observed_offer(
+        &self,
+        actor: usize,
+        request: &crate::PeerAuthorityRequest,
+    ) -> (crate::NativeOfferLease, Arc<crate::NativeMediaOrigin>) {
+        complete_offer(self, actor, request, &mut |_| {})
+    }
+
+    /// As `observed_offer`, keeping the lease for `retire_offer`.
+    pub(in crate::connection_control::tests) fn retained_offer(
+        &self,
+        actor: usize,
+        request: &crate::PeerAuthorityRequest,
+    ) -> Arc<crate::NativeMediaOrigin> {
+        let (lease, origin) = self.observed_offer(actor, request);
+        self.offers.lock().unwrap().push(lease);
+        origin
+    }
+    /// The engine reports this exact physical slot gone. The real cleanup
+    /// command retires it and advances its generation.
+    pub(in crate::connection_control::tests) fn retire_offer(
+        &self,
+        origin: &crate::NativeMediaOrigin,
+    ) {
+        self.retire_runtime(origin.runtime_connection_id());
+    }
+    fn retire_runtime(&self, runtime: &str) {
+        self.try_retire_runtime(runtime).unwrap();
+    }
+    fn try_retire_runtime(&self, runtime: &str) -> Result<()> {
+        struct Retired<'a>(&'a crate::NativeOfferLease);
+        impl NativeOfferRuntimeObservation for Retired<'_> {
+            fn observe(&self) -> Result<NativeOfferObservation> {
+                Ok(NativeOfferObservation::Retired {
+                    runtime_connection_id: self.0.runtime_connection_id().into(),
+                    generation: self.0.generation(),
+                })
+            }
+        }
+        let offers = self.offers.lock().unwrap();
+        let lease = offers
+            .iter()
+            .find(|lease| lease.runtime_connection_id() == runtime)
+            .expect("the original lease was retained");
+        self.store
+            .settle_native_offer_cleanup(lease, &Retired(lease))
+            .map(drop)
+    }
+
+    /// `retire_offer` for the retained lease of this public connection id.
+    pub(in crate::connection_control::tests) fn retire_connection(&self, connection: &str) {
+        self.try_retire_connection(connection).unwrap();
+    }
+    pub(in crate::connection_control::tests) fn try_retire_connection(
+        &self,
+        connection: &str,
+    ) -> Result<()> {
+        let runtime = self
+            .offers
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|lease| lease.connection_id() == connection)
+            .expect("the original lease was retained")
+            .runtime_connection_id()
+            .to_owned();
+        self.try_retire_runtime(&runtime)
+    }
+    /// Revoke one credential with the administrator's command.
+    pub(in crate::connection_control::tests) fn revoke_key(&self, key: &str) {
+        let admin = self.store.revalidate(&self.admin).unwrap();
+        self.store.revoke(&admin, key).unwrap();
+    }
+    /// Replace one live credential's operations as the administrator.
+    pub(in crate::connection_control::tests) fn set_operations(
+        &self,
+        key: &str,
+        operations: &[String],
+    ) {
+        let admin = self.store.revalidate(&self.admin).unwrap();
+        let identity = self.store.revalidate(key).unwrap().identity_id;
+        self.store
+            .set_credential_operations_for_test(&admin, &identity, key, operations)
+            .unwrap();
+    }
+    /// The credential keeps everything except this one operation.
+    pub(in crate::connection_control::tests) fn drop_operation(&self, key: &str, operation: &str) {
+        let mut operations = self.store.revalidate(key).unwrap().scope.operations;
+        let before = operations.len();
+        operations.retain(|o| o != operation);
+        assert!(operations.len() < before, "{operation} was not granted");
+        self.set_operations(key, &operations);
+    }
+    /// The administrator removes this participant from the Conversation.
+    /// Keep the returned record to add the same person again.
+    pub(in crate::connection_control::tests) fn remove_member(
+        &self,
+        index: usize,
+    ) -> connect_protocol::membership::MemberView {
+        let member = self
+            .store
+            .membership_snapshot(&self.admin, &self.cid)
+            .unwrap()
+            .participants
+            .into_iter()
+            .find(|m| m.participant_id == self.pids[index])
+            .unwrap();
+        self.change_member(
+            &self.admin,
+            format!("remove-member-{index}"),
+            connect_protocol::membership::MembershipAction::Remove {
+                participant_id: self.pids[index].clone(),
+                reason: None,
+            },
+        );
+        member
+    }
+    /// Add a removed participant again, which starts its next epoch.
+    pub(in crate::connection_control::tests) fn readmit_member(
+        &self,
+        member: connect_protocol::membership::MemberView,
+    ) {
+        // The administrator is member 0, so a continuing member manages the
+        // room while others are out.
+        let manager = self.store.revalidate(&self.keys[2]).unwrap().identity_id;
+        assert_ne!(manager, member.identity_id);
+        let manager = self
+            .store
+            .issue(&manager, Scope::operator(), crate::now() + 600)
+            .unwrap()
+            .id;
+        self.change_member(
+            &manager,
+            format!("readmit-{}", member.participant_id),
+            connect_protocol::membership::MembershipAction::Add {
+                identity_id: member.identity_id,
+                kind: member.kind,
+                role: "participant".into(),
+            },
+        );
+    }
+    pub(in crate::connection_control::tests) fn change_member(
+        &self,
+        manager: &str,
+        operation_id: String,
+        change: connect_protocol::membership::MembershipAction,
+    ) {
+        let expected_revision = self
+            .store
+            .membership_snapshot(manager, &self.cid)
+            .unwrap()
+            .revision;
+        self.store
+            .execute_membership(
+                manager,
+                connect_protocol::membership::MembershipRequest {
+                    operation_id,
+                    conversation_id: self.cid.clone(),
+                    expected_revision,
+                    change,
+                },
+            )
+            .unwrap();
+    }
+    /// Every later native command, attempt or control fact fails to commit,
+    /// as on a failed disk, until `restore_native_facts`.
+    pub(in crate::connection_control::tests) fn fail_native_facts(&self) {
+        use connect_durable::session_journal as journal;
+        self.store
+            .connection()
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER fixture_native_outage BEFORE INSERT ON durable_journal_facts
+                  WHEN NEW.subject_kind IN ({},{},{},{})
+                  BEGIN SELECT RAISE(ABORT,'controlled outage'); END;",
+                journal::SUBJECT_NATIVE_COMMAND,
+                journal::SUBJECT_NATIVE_ATTEMPT,
+                journal::SUBJECT_NATIVE_CONTROL,
+                journal::SUBJECT_NATIVE_DATA_WRITE,
+            ))
+            .unwrap();
+    }
+    pub(in crate::connection_control::tests) fn restore_native_facts(&self) {
+        self.store
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fixture_native_outage")
+            .unwrap();
+    }
+
+    /// The one signed grant a ledger offer needs from preparation to
+    /// readiness. Production resumes such an offer only for WebRTC or a
+    /// private preparation; an ordinary QUIC name is already the Session
+    /// owner's, so a second admission of it is correctly refused.
+    pub(in crate::connection_control::tests) fn offer_writer(
+        &self,
+        request: &crate::PeerAuthorityRequest,
+    ) -> crate::PeerAuthorityGuard {
+        self.store
+            .admit_native_offer_preflight_refusal_authority(
+                request,
+                &AuthorityWait::new(Duration::from_secs(1)),
+            )
+            .unwrap()
+    }
+
+    pub(in crate::connection_control::tests) fn begin_offer(
+        &self,
+        actor: usize,
+        proof: &crate::PeerAuthorityGuard,
+    ) -> (crate::NativeOfferLease, Arc<crate::NativeMediaOrigin>) {
+        let crate::PeerCommand::NativeConnectionOffer(intent) = &proof.request.command else {
+            panic!("expected the original offer")
+        };
+        self.store
+            .prepare_native_offer_with_peer(
+                &self.keys[actor],
+                proof,
+                Some(intent.endpoint_transport().unwrap()),
+            )
+            .unwrap();
+        let (attempt, _) = self
+            .store
+            .begin_native_offer_with_peer(&self.keys[actor], proof)
+            .unwrap()
+            .unwrap();
+        let origin = self
+            .store
+            .native_media_origin_with_peer(&self.keys[actor], proof, &attempt)
+            .unwrap();
+        (attempt, origin)
+    }
+
+    /// Complete the offer with the production command. The controlled
+    /// observation reports every offered stream and no physical media.
+    pub(in crate::connection_control::tests) fn ready_offer(
+        &self,
+        actor: usize,
+        writer: &crate::PeerAuthorityGuard,
+        attempt: &crate::NativeOfferLease,
+        origin: &Arc<crate::NativeMediaOrigin>,
+    ) {
+        let read = self
+            .store
+            .native_media_read_with_peer(origin, None, writer)
+            .unwrap();
+        let ready = runtime_ready(attempt, read.target());
+        let completed = self
+            .store
+            .complete_native_offer_with_peer(&self.keys[actor], attempt, writer, &ready)
+            .unwrap();
+        assert_eq!(completed.state, OperationState::Completed);
+    }
 }
 
 pub(in crate::connection_control::tests) fn runtime_ready(
     attempt: &crate::NativeOfferLease,
     target: &crate::PeerConnectionProjection,
 ) -> RuntimeReady {
-    let stream = target.offer["streams_offered"][0]["id"]
-        .as_str()
+    let bindings: Vec<CodecBinding> = target.offer["streams_offered"]
+        .as_array()
         .unwrap()
-        .to_owned();
+        .iter()
+        .zip(1..)
+        .map(|(stream, local)| CodecBinding {
+            stream_id: stream["id"].as_str().unwrap().into(),
+            medium: stream["kind"].as_str().unwrap().into(),
+            direction: stream["direction"].as_str().unwrap().into(),
+            codec: match stream["kind"].as_str().unwrap() {
+                "data" => json!({"name":stream["codec_preferences"][0]}),
+                _ => json!({"name":"g.711-mu","sample_rate":8000,"channels":1}),
+            },
+            stream_local_id: local,
+            stream_generation: 1,
+            connection_generation: attempt.generation(),
+        })
+        .collect();
     RuntimeReady(
         NativeReadyObservation {
             private_consultation: target.private_consultation.clone(),
@@ -128,19 +382,12 @@ pub(in crate::connection_control::tests) fn runtime_ready(
             endpoint_id: target.connection.endpoint_id.clone(),
             device_id: target.device_id.clone(),
             generation: attempt.generation(),
-            stream_revision: 1,
+            // A muted private preparation is the engine's second stream fact.
+            stream_revision: 1 + u64::from(target.private_consultation.is_some()),
             participant_revision: 1,
-            streams: vec![stream.clone()],
+            streams: bindings.iter().map(|b| b.stream_id.clone()).collect(),
         },
-        CodecBinding {
-            stream_id: stream,
-            medium: "audio".into(),
-            direction: "sendrecv".into(),
-            codec: json!({"name":"g.711-mu","sample_rate":8000,"channels":1}),
-            stream_local_id: 1,
-            stream_generation: 1,
-            connection_generation: attempt.generation(),
-        },
+        bindings,
     )
 }
 

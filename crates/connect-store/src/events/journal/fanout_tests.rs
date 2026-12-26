@@ -1,4 +1,4 @@
-use super::{append_member_events, JOURNAL_WRITE_BATCH};
+use crate::events::JOURNAL_WRITE_BATCH;
 use rusqlite::Connection;
 
 // Exercise the actual shared append and SQLite transaction semantics. Public
@@ -17,13 +17,16 @@ fn failed_late_recipient_aborts_the_whole_audience_and_enclosing_mutation() {
          );
          -- The tables the append reads to derive what the writer omitted.
          CREATE TABLE participants(conversation_id TEXT, identity_id TEXT, participant_id TEXT, membership_epoch INTEGER, active INTEGER);
+         CREATE VIEW connect_current_participants_v161 AS SELECT * FROM participants;
          CREATE TABLE message_receipts(message_id TEXT, participant_id TEXT, membership_epoch INTEGER, channel TEXT, delivery_id TEXT);
          CREATE TABLE sessions(id TEXT, state_revision INTEGER);
          CREATE TABLE artifacts(id TEXT, state_revision INTEGER);
          CREATE TABLE voice_calls(id TEXT, state_revision INTEGER);
          CREATE TABLE sip_legs(id TEXT, state_revision INTEGER);
          CREATE TABLE context_deliveries(id TEXT, state_revision INTEGER);
-         CREATE TABLE conversations(id TEXT, revision INTEGER);
+         CREATE TABLE conversations(id TEXT, revision INTEGER, conversation_k INTEGER);
+             INSERT INTO conversations VALUES('conv',1,1);
+             CREATE TABLE identities(id TEXT PRIMARY KEY);
          CREATE TABLE operations(record_id TEXT, owner_id TEXT, operation_id TEXT);
          CREATE TABLE journal_context(singleton INTEGER, actor TEXT, operation_id TEXT);
          CREATE TABLE mutation(revision INTEGER NOT NULL);
@@ -38,6 +41,11 @@ fn failed_late_recipient_aborts_the_whole_audience_and_enclosing_mutation() {
         .rev()
         .map(|id| format!("member-{id:04}"))
         .collect();
+    for id in &recipients {
+        c.execute("INSERT INTO identities VALUES(?1)", [id])
+            .unwrap();
+    }
+    crate::membership::journal::register_bindings(&c, &std::sync::Weak::new()).unwrap();
     c.execute(
         "INSERT INTO fault VALUES(?1)",
         [&recipients[JOURNAL_WRITE_BATCH + 1]],
@@ -45,15 +53,21 @@ fn failed_late_recipient_aborts_the_whole_audience_and_enclosing_mutation() {
     .unwrap();
     let data = serde_json::json!({"participant_id":"changed"});
     let append = |db: &Connection| {
-        append_member_events(
-            db,
-            &recipients,
-            "conv",
-            "conversation_participant_updated",
-            &data,
-            2,
-            Some("original"),
-        )
+        let rows: Vec<_> = recipients
+            .iter()
+            .map(|recipient| crate::journal_append::JournalRow {
+                data_json: Some(data.to_string()),
+                resource_revision: Some(2),
+                operation_record_id: Some("original"),
+                ..crate::journal_append::JournalRow::new(
+                    uuid::Uuid::new_v4().to_string(),
+                    recipient,
+                    "conv",
+                    "conversation_participant_updated",
+                )
+            })
+            .collect();
+        crate::runtime_journal::as_ordered(|| crate::journal_append::append_all(db, &rows))
     };
     let audience = |db: &Connection| -> Vec<String> {
         db.prepare("SELECT recipient FROM journal ORDER BY sequence")

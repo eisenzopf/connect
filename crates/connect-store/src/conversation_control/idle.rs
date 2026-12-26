@@ -226,34 +226,10 @@ impl Store {
             )?;
             return Ok(IdleDecision::Closed);
         }
-        crate::sessions::ensure_conversation_closable(&tx, cid)?;
-        let mut recipients=tx.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id").map_err(|_|Error::storage())?;
-        let ids = recipients
-            .query_map([cid], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|_| Error::storage())?;
-        drop(recipients);
-        if !capacity(&tx, ids.len() as u64, 0, self)? {
-            return Err(Error::new(
-                "capacity-exceeded",
-                "Conversation policy journal capacity exceeded",
-            ));
-        }
-        tx.execute(
-            "UPDATE conversations SET closed=1,reason_code=0,reason='idle timeout' WHERE id=?1",
-            [cid],
-        )
-        .map_err(|_| Error::storage())?;
-        insert_events(
-            &tx,
-            ids.iter().map(String::as_str),
-            cid,
-            "conversation_closed",
-            None,
-        )?;
-        self.require_runtime_owner()?;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(IdleDecision::Closed)
+        // Only the installed membership owner records an idle close.
+        Err(Error::new(
+            "authority-unavailable",
+            "No Session owner is installed; nothing was recorded",
+        ))
     }
 }

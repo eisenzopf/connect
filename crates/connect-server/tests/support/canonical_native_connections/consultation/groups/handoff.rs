@@ -418,6 +418,29 @@ async fn verify_signed_handoff_trial(mode: &str) {
     }
 }
 
+#[cfg(feature = "test-support")]
+thread_local! {
+    /// Set by one test on its own current-thread runtime.
+    static BUSY_CUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The switch meets a really held Session model after the durable Begin. The
+/// same attempt must read its scene again and complete once.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_handoff_retries_its_own_switch_after_a_busy_session_model() {
+    for busy in [1, 3] {
+        for (outgoing, scope) in [
+            (OutgoingDisposition::Observe, RoleScope::Session),
+            (OutgoingDisposition::Leave, RoleScope::Session),
+        ] {
+            BUSY_CUTS.set(busy);
+            handoff_case_with_sdk(outgoing, scope, false, Some("EdDSA")).await;
+            assert_eq!(BUSY_CUTS.get(), 0, "the case armed the server");
+        }
+    }
+}
+
 async fn handoff_case_with_pilot(
     disposition: OutgoingDisposition,
     role_scope: RoleScope,
@@ -472,6 +495,12 @@ async fn handoff_case_with_pilot(
         sh,
         th,
     } = running;
+    #[cfg(feature = "test-support")]
+    let busy_cuts = {
+        let left = f.server.service.busy_handoff_cuts_for_test().unwrap();
+        left.store(BUSY_CUTS.take(), std::sync::atomic::Ordering::Release);
+        left
+    };
     // Hold the actual projection mutex of a disjoint Session through the direct
     // native handoff and the subsequent decoded audio probes.
     #[cfg(feature = "test-support")]
@@ -541,6 +570,13 @@ async fn handoff_case_with_pilot(
             th,
         ),
     ];
+    if !initial_activation {
+        // A fresh movement requires active engagement. Establish it with the
+        // original duplex pair before adding a private-only participant.
+        probe(&mut peers, RA, &[PA], "handoff-before-enrollment-forward").await;
+        probe(&mut peers, PA, &[RA], "handoff-before-enrollment-reverse").await;
+        session_activation::observed(&f, &cid, &["codec-source", "codec-target"], "active").await;
+    }
     let candidate = enroll_scoped(
         &f,
         &mut peers[PA].client,
@@ -583,15 +619,20 @@ async fn handoff_case_with_pilot(
             "initial-handoff-public-reverse",
         )
         .await;
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
+        let (view, flows, started) = f
+            .server
+            .service
+            .session_activation_for_test(&cid, "native-session", 2)
+            .await
+            .unwrap();
+        assert_eq!(view.state, "accepted");
+        assert!(started.is_none());
         assert_eq!(
-            db.query_row(
-                "SELECT state FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "accepted"
+            flows
+                .iter()
+                .map(|flow| flow.connid.as_str())
+                .collect::<Vec<_>>(),
+            ["codec-source", "codec-target"]
         );
     }
     let group = begin(&f, &mut peers, &cid, "private-before-handoff", PA, RA, CA).await;
@@ -673,34 +714,30 @@ async fn handoff_case_with_pilot(
         )
         .await;
     }
-    let initial_flow_count = if initial_activation {
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while db
-                .query_row(
-                    "SELECT COUNT(*) FROM native_connection_flow_facts",
-                    [],
-                    |r| r.get::<_, u64>(0),
-                )
-                .unwrap()
-                != 3
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
+    let initial_flows = if initial_activation {
+        let (view, flows, start) = tokio::time::timeout(
+            Duration::from_secs(5),
+            f.server
+                .service
+                .session_activation_for_test(&cid, "native-session", 3),
+        )
         .await
+        .unwrap()
         .unwrap();
         assert_eq!(
-            db.query_row(
-                "SELECT state FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "accepted",
+            view.state, "accepted",
             "a private consultation is not public group readiness"
         );
-        Some(3u64)
+        assert!(start.is_none());
+        assert_eq!(flows.len(), 3);
+        assert_eq!(
+            flows
+                .iter()
+                .map(|flow| flow.connid.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            peers.iter().map(|peer| peer.id.as_str()).collect()
+        );
+        Some(flows)
     } else {
         None
     };
@@ -797,33 +834,31 @@ async fn handoff_case_with_pilot(
             } else {
                 controller.transition(refused.clone()).await.unwrap();
             }
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            let failed = loop {
-                let value = controller
-                    .operation_get(
-                        id,
-                        CommandScope {
-                            conversation_id: Some(cid.clone()),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .unwrap();
-                let value = serde_json::to_value(value).unwrap();
-                if value["state"] == "failed" {
-                    break value;
-                }
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "preflight did not fail: {value}"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            };
+            let saved = operation_watch::observe(
+                &f,
+                &key.id,
+                id,
+                operation_watch::Need::State(OperationState::Failed),
+                Duration::from_secs(5),
+            )
+            .await;
+            let failed = controller
+                .operation_get(
+                    id,
+                    CommandScope {
+                        conversation_id: Some(cid.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let failed = serde_json::to_value(failed).unwrap();
+            assert_eq!(failed["record_id"], saved.record_id);
+            assert_eq!(failed["state"], "failed");
             assert_eq!(
                 failed["problem"],
                 json!({"code":code,"source":"native-handoff"})
             );
-            let saved = status(&f, &key.id, id).await;
             assert!(saved.effects.is_empty());
             assert!(saved.result.is_none());
             let replay = controller.transition(refused).await.unwrap();
@@ -857,22 +892,14 @@ async fn handoff_case_with_pilot(
         )
         .await;
     }
-    if disposition == OutgoingDisposition::Leave {
-        // Force the actual native EOF/retirement observation to precede
-        // durable role projection. A known leave must consume its exact
-        // retired source fact instead of waiting forever on the old live
-        // generation. This trigger affects only the isolated fixture.
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        c.execute_batch(&format!(
-            "CREATE TRIGGER handoff_wait_for_native_retirement
-                 BEFORE UPDATE OF state ON session_participants
-                 WHEN NEW.participant_id='{}' AND NEW.state='left'
-                   AND NOT EXISTS(SELECT 1 FROM connections WHERE id='{}' AND state='retired')
-                 BEGIN SELECT RAISE(ABORT,'wait for actual native handoff retirement'); END;",
-            peers[PA].participant, peers[PA].id
-        ))
-        .unwrap();
-    }
+    // Capture the actual live Core identity before a Leave removes the
+    // mapping. A retired offer cannot be rediscovered by logical ID alone.
+    let leaving_origin = (disposition == OutgoingDisposition::Leave).then(|| {
+        f.server
+            .store
+            .held_origin_for_test(&command.session_id, &peers[PA].id)
+            .unwrap()
+    });
     let recovery_probe = if transport_recovery {
         // Keep the actual admitted handoff pending at its existing coordinator
         // mutex while controller peers close/reopen. No grants, metadata facts
@@ -929,100 +956,98 @@ async fn handoff_case_with_pilot(
         None
     };
     #[cfg(feature = "test-support")]
-    let held_record =
-        if role_scope == RoleScope::Session
-            && sdk_algorithm.is_none()
-            && !mcp
-            && !initial_activation
-            && !transport_recovery
-        {
-            let pause = f
+    let held_record = if role_scope == RoleScope::Session
+        && sdk_algorithm.is_none()
+        && !mcp
+        && !initial_activation
+        && !transport_recovery
+    {
+        let pause = f
+            .server
+            .service
+            .pause_canonical_handoff_recording_for_test(&command.operation_id)
+            .unwrap();
+        controller.transition(command.clone()).await.unwrap();
+        let leaving = disposition == OutgoingDisposition::Leave;
+        with_live_media(&mut peers, leaving.then_some(PA), async {
+            tokio::time::timeout(Duration::from_secs(8), pause.entered())
+                .await
+                .unwrap()
+        })
+        .await;
+        let pending = status(&f, &key.id, &command.operation_id).await;
+        assert_eq!(pending.state, OperationState::Preparing);
+        assert_eq!(pending.effects.len(), 1);
+        assert_eq!(pending.effects[0].state, EffectState::Submitting);
+        assert!(pending.result.is_none());
+        assert_eq!(installed_private_endpoints(&f), 0);
+        if leaving {
+            let old = leaving_origin
+                .as_ref()
+                .unwrap()
+                .runtime_connection_id()
+                .to_owned();
+            let model = f
                 .server
                 .service
-                .pause_canonical_handoff_recording_for_test(&command.operation_id)
+                .canonical_session_metadata_for_test("native-session")
                 .unwrap();
-            controller.transition(command.clone()).await.unwrap();
-            let leaving = disposition == OutgoingDisposition::Leave;
-            with_live_media(&mut peers, leaving.then_some(PA), async {
-                tokio::time::timeout(Duration::from_secs(8), pause.entered())
-                    .await
+            assert!(
+                !model
+                    .read()
                     .unwrap()
-            })
-            .await;
-            let pending = status(&f, &key.id, &command.operation_id).await;
-            assert_eq!(pending.state, OperationState::Preparing);
-            assert_eq!(pending.effects.len(), 1);
-            assert_eq!(pending.effects[0].state, EffectState::Submitting);
-            assert!(pending.result.is_none());
-            assert_eq!(installed_private_endpoints(&f), 0);
-            if leaving {
-                let db = rusqlite::Connection::open(&f.config.database).unwrap();
-                let old: String = db.query_row(
-                "SELECT runtime_connection_id FROM connection_offers WHERE connection_id=?1",
-                [&peers[PA].id],
-                |row| row.get(0),
-            ).unwrap();
-                let model = f
-                    .server
-                    .service
-                    .canonical_session_metadata_for_test("native-session")
-                    .unwrap();
+                    .connections
+                    .contains_key(&rvoip_core::ids::ConnectionId::from_string(old),),
+                "Leave must retire the exact old Core connection before the receipt"
+            );
+            peers[PA].live = false;
+        }
+        with_private_writer_and_sql_held(&f, &cid, async {
+            // Force the ordinary physical pair past the old five-second
+            // planning snapshot, with both original control owners held.
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let expected = |endpoint| {
+                if leaving {
+                    vec![endpoint]
+                } else {
+                    vec![endpoint, PA]
+                }
+            };
+            for (source, receiver, phase) in [
+                (RA, CA, "held-handoff-retained-to-incoming"),
+                (CA, RA, "held-handoff-incoming-to-retained"),
+            ] {
+                let packets =
+                    probe_sequences(&mut peers, source, &expected(receiver), phase, true).await;
                 assert!(
-                    !model
-                        .read()
-                        .unwrap()
-                        .connections
-                        .contains_key(&rvoip_core::ids::ConnectionId::from_string(old),),
-                    "Leave must retire the exact old Core connection before the receipt"
+                    packets
+                        .iter()
+                        .filter(|packet| {
+                            packet.receiver == receiver
+                                && packet.non_silent
+                                && packet.decoded_samples == 160
+                        })
+                        .count()
+                        > 10
                 );
-                peers[PA].live = false;
             }
-            with_private_writer_and_sql_held(&f, &cid, async {
-                // Force the ordinary physical pair past the old five-second
-                // planning snapshot, with both original control owners held.
-                tokio::time::sleep(Duration::from_secs(6)).await;
-                let expected = |endpoint| {
-                    if leaving {
-                        vec![endpoint]
-                    } else {
-                        vec![endpoint, PA]
-                    }
-                };
-                for (source, receiver, phase) in [
-                    (RA, CA, "held-handoff-retained-to-incoming"),
-                    (CA, RA, "held-handoff-incoming-to-retained"),
-                ] {
-                    let packets =
-                        probe_sequences(&mut peers, source, &expected(receiver), phase, true).await;
-                    assert!(
-                        packets
-                            .iter()
-                            .filter(|packet| {
-                                packet.receiver == receiver
-                                    && packet.non_silent
-                                    && packet.decoded_samples == 160
-                            })
-                            .count()
-                            > 10
-                    );
-                }
-                if !leaving {
-                    probe(&mut peers, PA, &[], "held-handoff-observer-cannot-publish").await;
-                }
-            })
-            .await;
-            pause.release();
-            tokio::time::timeout(Duration::from_secs(2), pause.left())
-                .await
-                .unwrap();
-            let completed = wait_state(&f, &key.id, &command.operation_id, true).await;
-            assert_eq!(completed.record_id, pending.record_id);
-            assert_eq!(completed.effects.len(), 1);
-            assert_eq!(completed.effects[0].attempt, 1);
-            Some(completed)
-        } else {
-            None
-        };
+            if !leaving {
+                probe(&mut peers, PA, &[], "held-handoff-observer-cannot-publish").await;
+            }
+        })
+        .await;
+        pause.release();
+        tokio::time::timeout(Duration::from_secs(2), pause.left())
+            .await
+            .unwrap();
+        let completed = wait_state(&f, &key.id, &command.operation_id, true).await;
+        assert_eq!(completed.record_id, pending.record_id);
+        assert_eq!(completed.effects.len(), 1);
+        assert_eq!(completed.effects[0].attempt, 1);
+        Some(completed)
+    } else {
+        None
+    };
     #[cfg(not(feature = "test-support"))]
     let held_record: Option<OperationRecord> = None;
     #[cfg(feature = "test-support")]
@@ -1203,30 +1228,41 @@ async fn handoff_case_with_pilot(
             mark("fresh_sdk_recovered");
         }
     }
-    if let Some(flow_count) = initial_flow_count {
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while db
-                .query_row(
-                    "SELECT state FROM sessions WHERE id='native-session'",
-                    [],
-                    |r| r.get::<_, String>(0),
-                )
-                .unwrap()
-                != "active"
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(db.query_row("SELECT COUNT(*) FROM native_connection_flow_facts",[],|r|r.get::<_,u64>(0)).unwrap(),flow_count,"promotion must reuse actual observed flow; no new native packet is sent before this assertion");
-        let start = f
+    if let Some(old) = leaving_origin {
+        let model = f
             .server
-            .store
-            .session_started_template(&cid, "native-session")
-            .unwrap()
-            .0;
+            .service
+            .canonical_session_metadata_for_test("native-session")
+            .unwrap();
+        assert!(
+            !model.read().unwrap().connections.contains_key(
+                &rvoip_core::ids::ConnectionId::from_string(old.runtime_connection_id().to_owned())
+            ),
+            "a committed Leave must retire the original Core connection"
+        );
+        match f.server.store.try_native_connection_current(&old) {
+            Ok(current) => assert!(!current),
+            Err(error) => assert_eq!(error.code, "forbidden"),
+        }
+    }
+    if let Some(before) = initial_flows {
+        let (view, flows, start) = tokio::time::timeout(
+            Duration::from_secs(5),
+            f.server
+                .service
+                .session_activation_for_test(&cid, "native-session", 2),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(view.state, "active");
+        let start = start.expect("promotion must reuse previously observed flow without new input");
+        let surviving = before
+            .into_iter()
+            .filter(|flow| flow.connid != peers[PA].id)
+            .collect::<Vec<_>>();
+        assert_eq!(flows, surviving);
+        assert_eq!(start.active_connections, surviving);
         assert_eq!(
             start
                 .participants_present
@@ -1242,12 +1278,19 @@ async fn handoff_case_with_pilot(
                 .collect::<std::collections::BTreeSet<_>>(),
             std::collections::BTreeSet::from([peers[RA].id.as_str(), peers[CA].id.as_str()])
         );
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM session_started_facts", [], |r| r
-                .get::<_, u64>(0))
-                .unwrap(),
-            1
-        );
+        let db = rusqlite::Connection::open_with_flags(
+            &f.config.database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let starts = participants::observed_lifecycle(&db, &cid)
+            .into_iter()
+            .filter_map(|event| match event {
+                connect_protocol::events::JournalData::SessionStarted(fact) => Some(fact),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(starts, [start]);
     }
     let result = record.result.as_ref().unwrap();
     assert_eq!(result["retained_connection_ids"], json!([peers[RA].id]));
@@ -1383,6 +1426,12 @@ async fn handoff_case_with_pilot(
     assert_eq!(
         status(&f, &key.id, "native-public-handoff").await.effects[0].attempt,
         1
+    );
+    #[cfg(feature = "test-support")]
+    assert_eq!(
+        busy_cuts.load(std::sync::atomic::Ordering::Acquire),
+        0,
+        "every armed switch met the held model"
     );
     for p in peers {
         p.client.shutdown().await.unwrap();

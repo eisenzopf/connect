@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, AuthorityWait, InitialTelephonePacketPhase};
 use std::time::{Duration, Instant};
 // Cold enrollment may contend with the shared watcher before inserting any slot.
@@ -52,32 +53,21 @@ fn installed_initial_sip_survives_held_control_and_only_committed_route_revoke_r
                 assert_eq!(installed.admit().unwrap(), &role);
             }
         }
-        {
-            let mut sql = store.connection_with_authority(&held).unwrap();
-            let tx = sql.transaction().unwrap();
-            assert_eq!(
-                tx.execute(
-                    "UPDATE credentials SET revoked=1 WHERE id=?1",
-                    [&f.policy.route_credential_id]
-                )
-                .unwrap(),
-                1
-            );
-            assert!(epoch.current());
-            tx.rollback().unwrap();
-        }
+        drop(held);
+        // The journal refuses the first revoke, so it never happened.
+        let revoke = || {
+            let admin = store.revalidate(&f.keys[0]).unwrap();
+            store.revoke(&admin, &f.policy.route_credential_id)
+        };
+        let outage = |sql: &str| store.connection().unwrap().execute_batch(sql).unwrap();
+        outage(
+            "CREATE TRIGGER route_revoke_outage BEFORE INSERT ON durable_journal_facts
+             BEGIN SELECT RAISE(ABORT,'controlled outage'); END;",
+        );
+        assert!(revoke().is_err());
         assert!(epoch.current() && !installed.is_terminal());
-        {
-            let sql = store.connection_with_authority(&held).unwrap();
-            assert_eq!(
-                sql.execute(
-                    "UPDATE credentials SET revoked=1 WHERE id=?1",
-                    [&f.policy.route_credential_id]
-                )
-                .unwrap(),
-                1
-            );
-        }
+        outage("DROP TRIGGER route_revoke_outage");
+        revoke().unwrap();
         assert!(!epoch.current() && installed.is_terminal() && installed.admit().is_err());
     }));
     watcher.shutdown().unwrap();
@@ -100,22 +90,16 @@ fn installed_initial_sip_reauthorizes_role_and_fences_only_loss_of_its_selected_
         };
         let first = enroll(Instant::now() + Duration::from_secs(2), install);
         let first_epoch = first.packet_epoch();
-        let sql = change_connection(&f, &[1], true);
-        sql.execute(
-            "UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2",
-            params![f.request.session_id, f.parts[1]],
-        ).unwrap();
-        drop(sql);
+        f.publish_phone(|m| m.role = "observer".into());
         assert!(!first_epoch.current() && first.is_terminal());
         let second = enroll(Instant::now() + Duration::from_secs(2), install);
         assert_eq!(second.admit().unwrap(), "observer");
         let second_epoch = second.packet_epoch();
         let apply_codecs = |audio: &str| {
-            let sql = change_connection(&f, &[1], true);
-            sql.execute(
-                "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
-                params![f.request.session_id, f.parts[1], audio],
-            ).unwrap();
+            f.publish_phone(|m| {
+                m.role = "observer".into();
+                m.accepted = Some(serde_json::from_str(audio).unwrap());
+            });
         };
         apply_codecs(r#"{"audio":["g.711-mu","g.711-a"]}"#);
         apply_codecs(r#"{"audio":["g.711-mu"]}"#);

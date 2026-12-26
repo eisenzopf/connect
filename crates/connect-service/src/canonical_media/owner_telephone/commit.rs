@@ -1,8 +1,8 @@
 //! Build the participant and media owners before taking the final SIP
 //! route lock. Core's synchronous checks consult only these frozen owners,
 //! the exact managed route, and revocable in-memory facts.
-use super::{audio::Audio, control::active};
-use crate::canonical_media::{owner_move::NativeMove, *};
+use super::audio::Audio;
+use crate::canonical_media::{owner_members::active, owner_move::NativeMove, *};
 use connect_session_runtime::CutPlan;
 use rvoip_core::{
     orchestrator::participant_control::{
@@ -19,6 +19,10 @@ pub(in crate::canonical_media) struct Owners {
     pub(in crate::canonical_media) audio: Arc<Audio>,
     pub(in crate::canonical_media) plan: ManagedAudioDeviceReplacementPlan,
     owners: BTreeMap<ConnectionId, MediaOwner>,
+    /// Everybody else in the call when this turn was captured, and the
+    /// current subscriptions that involve any of them.
+    others: BTreeMap<ConnectionId, Arc<Connection>>,
+    hears: BTreeSet<(ConnectionId, ConnectionId)>,
 }
 impl Owners {
     pub(super) fn capture(
@@ -66,14 +70,47 @@ impl Owners {
                 return Err(deny());
             }
         }
+        // Core asks about everyone in the call. Each person answers from their
+        // own current owner and credential, derived here for this turn.
+        let mut others = BTreeMap::new();
+        for id in plan.media().audience().expected_receiver_revisions().keys() {
+            if owners.contains_key(id) {
+                continue;
+            }
+            let entry = root.member(&runtime, id)?;
+            owners.insert(id.clone(), active(&entry)?);
+            others.insert(id.clone(), entry);
+        }
+        let mut hears = BTreeSet::new();
+        for to in owners.keys() {
+            for from in owners.keys().filter(|from| *from != to) {
+                if !others.contains_key(from) && !others.contains_key(to) {
+                    continue; // The moving pair answers in Held::route.
+                }
+                if root.hears(&runtime, from, to, Medium::Audio).is_ok() {
+                    hears.insert((from.clone(), to.clone()));
+                }
+            }
+        }
         Ok(Arc::new(Self {
             audio: audio.clone(),
             plan: plan.clone(),
             owners,
+            others,
+            hears,
             root: root.clone(),
         }))
     }
     pub(in crate::canonical_media) fn owner(&self, id: &ConnectionId) -> ControlResult<MediaOwner> {
+        // `Commit::current` watches the moving pair. Anybody else may hang up
+        // or expire between the capture and the cut.
+        if self
+            .others
+            .get(id)
+            .is_some_and(|c| c.physical_retirement.peer_ended() || c.principal.is_expired())
+        {
+            return Err(StreamControlError::Authority);
+        }
         self.owners
             .get(id)
             .cloned()
@@ -83,11 +120,10 @@ impl Owners {
         &self,
         id: &ConnectionId,
     ) -> ControlResult<&Connection> {
-        [&self.root.source, &self.root.retained]
-            .into_iter()
-            .find(|c| c.origin.runtime_connection_id() == id.as_str())
-            .map(Arc::as_ref)
-            .ok_or(StreamControlError::Authority)
+        if let Some(other) = self.others.get(id) {
+            return Ok(other);
+        }
+        self.root.incumbent(id).map(Arc::as_ref)
     }
     pub(in crate::canonical_media) fn principal(
         &self,
@@ -246,7 +282,8 @@ impl Held {
         let peer = &pair.retained.origin;
         if !self.commit.current()
             || !(id == &pair.candidate && target.as_str() == peer.runtime_connection_id()
-                || target == &pair.candidate && id.as_str() == peer.runtime_connection_id())
+                || target == &pair.candidate && id.as_str() == peer.runtime_connection_id()
+                || b.hears.contains(&(id.clone(), target.clone())))
         {
             return Err(StreamControlError::Authority);
         }

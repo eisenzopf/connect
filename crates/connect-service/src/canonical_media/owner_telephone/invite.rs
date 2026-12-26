@@ -11,11 +11,12 @@ use std::sync::{Arc, OnceLock, Weak};
 
 pub(super) struct Invite {
     permit: Weak<Permit>,
+    ringing: crate::invite_expiry::Ringing,
     destination: Uri,
     recorded: OnceLock<String>,
     from: OnceLock<String>,
     confirmed: OnceLock<SipReplacementDialog>,
-    established: OnceLock<Weak<Line>>,
+    established: OnceLock<crate::back_reference::BackRef<Line>>,
 }
 
 fn denied() -> Error {
@@ -26,6 +27,7 @@ impl Invite {
     pub(super) fn new(permit: &Arc<Permit>, destination: &str) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
             permit: Arc::downgrade(permit),
+            ringing: crate::invite_expiry::Ringing::new(permit.leg.pair.deadline),
             destination: destination.parse::<Uri>().map_err(|_| denied())?,
             recorded: OnceLock::new(),
             from: OnceLock::new(),
@@ -68,12 +70,13 @@ impl Invite {
             return Err(denied());
         }
         self.established
-            .set(Arc::downgrade(line))
+            .set(Arc::downgrade(line).into())
             .map_err(|_| denied())
     }
 
-    // The dialog may follow its Contact URI, but cannot start another initial
-    // request or use a different route, Call-ID or either dialog tag.
+    // The dialog may follow its Contact, which the SIP stack holds to the
+    // route's networks, but cannot start another initial request or use a
+    // different Call-ID or either dialog tag.
     fn in_dialog(
         &self,
         message: &Message,
@@ -91,8 +94,7 @@ impl Invite {
                 .and_then(|to| to.tag())
                 .is_none_or(|tag| tag.is_empty() || !matches_remote(tag))
             || request.from().and_then(|from| from.tag()) != Some(from.as_str())
-            || request.uri.host_port() != self.destination.host_port()
-            || request.uri.scheme != self.destination.scheme
+            || !crate::telephone_target::admits(request, &self.destination)
         {
             return Err(denied());
         }
@@ -172,6 +174,9 @@ impl ClientRequestWriteAuthority for Invite {
             }) => result,
         }
     }
+    fn initial_invite_expires(&self) -> Option<u32> {
+        Some(self.ringing.stated())
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +203,7 @@ mod tests {
     fn only_the_original_established_dialog_can_update_its_contact() {
         let writer = Invite {
             permit: Weak::new(),
+            ringing: crate::invite_expiry::Ringing::stating(1, tokio::time::Instant::now()),
             destination: "sip:101@example.invalid".parse().unwrap(),
             recorded: OnceLock::new(),
             from: OnceLock::new(),
@@ -222,24 +228,26 @@ mod tests {
         ] {
             assert!(bound(&changed).is_err());
         }
-        for uri in [
-            "sip:101@foreign.invalid",
-            "sip:101@example.invalid:5090",
-            "sips:101@example.invalid",
-        ] {
-            let mut changed = update.clone();
-            let Message::Request(ref mut request) = changed else {
-                unreachable!()
-            };
-            request.uri = uri.parse().unwrap();
-            assert!(bound(&changed).is_err());
-        }
-        bound(&update).unwrap();
+        // Inside the call the answered Contact decides, on another machine too.
+        let mut moved = update.clone();
+        let Message::Request(ref mut inside) = moved else {
+            unreachable!()
+        };
+        inside.uri = "sip:101@other.example.invalid:5090".parse().unwrap();
+        bound(&moved).unwrap();
+        // The dial itself goes nowhere else.
+        let mut strayed = request("INVITE", "101", "local", "alpha", "");
+        let Message::Request(ref mut dial) = strayed else {
+            unreachable!()
+        };
+        dial.uri = "sip:101@other.example.invalid:5090".parse().unwrap();
+        assert!(writer.headers(&strayed).is_err());
     }
     #[test]
     fn first_dial_and_retransmissions_keep_the_same_recorded_call_and_initial_tag() {
         let writer = Invite {
             permit: Weak::new(),
+            ringing: crate::invite_expiry::Ringing::stating(1, tokio::time::Instant::now()),
             destination: "sip:101@example.invalid".parse().unwrap(),
             recorded: OnceLock::new(),
             from: OnceLock::new(),

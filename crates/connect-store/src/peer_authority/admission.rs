@@ -2,6 +2,7 @@
 use super::*;
 
 mod checks;
+mod offer;
 pub(crate) use checks::checked;
 use checks::checked_for_admission;
 
@@ -15,10 +16,24 @@ struct Checked {
     offer_member: Option<(String, u64)>,
 }
 
+/// The conversation of which this command reads the current state.
+fn current_state(command: &PeerCommand) -> Option<&str> {
+    match command {
+        PeerCommand::Snapshot {
+            conversation_id,
+            query,
+        } if query.page.is_none() => Some(conversation_id),
+        PeerCommand::Subscription(start) if start.query.after.is_none() => {
+            Some(&start.conversation_id)
+        }
+        _ => None,
+    }
+}
+
 impl Store {
-    /// The trusted runtime has already located an original. Its footprint
-    /// supplies the scopes, never an authorization. Validate the full signed
-    /// invocation under those scopes and keep its dependencies through reply.
+    /// The trusted runtime has located an original or the exact pair for a
+    /// new command. Validate the full signed invocation under its readers and
+    /// keep its dependencies through reply.
     fn resident_receipt(
         &self,
         request: &PeerAuthorityRequest,
@@ -30,10 +45,12 @@ impl Store {
         let Some(binding) = owner.session_writer.get() else {
             return Ok(None);
         };
-        let guard = self.acquire_authority(&AuthorityScope::merged(&scopes)?, wait)?;
-        let Some(signed) = binding.direct.session_signatures(request)? else {
-            return Ok(None);
-        };
+        let scopes = AuthorityScope::merged(&scopes)?;
+        let guard = self.acquire_authority(&scopes, wait)?;
+        let signed = binding
+            .direct
+            .session_signatures(request)?
+            .ok_or_else(Error::forbidden)?;
         let checked = checks::resident_receipt(self, request, subject, signed.entries)?;
         if !self.authority_covers(&guard, &checked.scopes) {
             return Err(Error::forbidden());
@@ -46,29 +63,78 @@ impl Store {
             return Err(Error::forbidden());
         }
         let (replacement_record, offer_access) = match subject {
+            runtime_replacement::Subject::Controller(_) => (None, None),
+            runtime_replacement::Subject::Control(origin) => {
+                if !owner
+                    .session_offers
+                    .lookup(origin.session_id(), origin.connection_id())?
+                    .is_some_and(|installed| Arc::ptr_eq(origin, &installed))
+                {
+                    return Err(Error::forbidden());
+                }
+                (None, Some(OfferAccess::Fresh(origin.clone())))
+            }
             runtime_replacement::Subject::Original(r) => (Some(r.record.clone()), None),
             runtime_replacement::Subject::SessionEnd(r) => {
                 (None, Some(OfferAccess::SessionEnd(r.record.clone())))
             }
+            runtime_replacement::Subject::ControlConflict(_) => (None, Some(OfferAccess::Conflict)),
             runtime_replacement::Subject::Offer(r) => (
                 None,
                 Some(OfferAccess::Receipt {
                     record: r.record.clone(),
-                    audience: None,
+                    // A readable receipt does not restore a live selection.
+                    // Keep the resume pointer only if the checked grant
+                    // included the entire optional origin footprint.
+                    audience: match &request.command {
+                        PeerCommand::NativeStream(_) if checked.scopes == scopes => {
+                            r.audience.as_ref().map(Arc::downgrade)
+                        }
+                        _ => None,
+                    },
                 }),
             ),
             _ => return Err(Error::forbidden()),
         };
+        let controller_pair = match subject {
+            runtime_replacement::Subject::Controller(pair) => Some(Box::new((*pair).clone())),
+            _ => None,
+        };
+        let original = subject.original();
+        let native_member = match subject {
+            runtime_replacement::Subject::Control(origin) => Some((
+                origin.participant_id().to_owned(),
+                origin.membership_epoch(),
+            )),
+            runtime_replacement::Subject::Offer(r)
+            | runtime_replacement::Subject::ControlConflict(r)
+                if matches!(request.command, PeerCommand::NativeStream(_)) =>
+            {
+                Some((r.participant.clone(), r.epoch))
+            }
+            _ => original
+                .filter(|r| r.target.is_some())
+                .map(|r| (r.participant.clone(), r.epoch)),
+        };
+        let successor = connection_media::SignedSuccessor::capture(
+            original,
+            request,
+            &checked.metadata,
+            &checked.key,
+            Some(&witness),
+            &owner,
+            &guard,
+        )?;
         let proof = PeerAuthorityGuard {
-            controller_pair: None,
+            controller_pair,
             session_admission: None,
             offer_issuer: None,
-            successor: None,
+            successor,
             credential_witness: Some(witness),
             membership: checked.membership,
             replacement_record,
             offer_access,
-            native_member: None,
+            native_member,
             _owner: owner,
             _scopes: guard,
             metadata: checked.metadata,
@@ -84,9 +150,8 @@ impl Store {
         Ok(Some(proof))
     }
 
-    /// Select the Session grant only at the production signed dispatcher.
-    /// A private preparation or an adapter still using the ledger must retain
-    /// its own independent checks through its original writer.
+    /// Mounted native offers use the installed Session authority exclusively.
+    /// Replacement effects retain their own signed dispatcher.
     pub fn admit_session_offer_peer(
         &self,
         request: &PeerAuthorityRequest,
@@ -94,11 +159,7 @@ impl Store {
     ) -> Result<PeerAuthorityGuard> {
         if let PeerCommand::NativeConnectionOffer(intent) = &request.command {
             if connection_projection::Issuer::session_route(self, intent)? {
-                return self.admit_peer_authority_scoped(
-                    request,
-                    wait,
-                    PeerAdmissionMode::SessionOffer,
-                );
+                return self.resident_offer(request, wait);
             }
         }
         self.admit_peer_authority(request, wait)
@@ -115,6 +176,22 @@ impl Store {
         let replacement_start = matches!(&request.command, PeerCommand::NativeConnectionOffer(intent)
             if intent.offer["replacement_preparation"]["profile"].as_str()
                 == Some("connect-replacement-media-v1"));
+        // A read of the current state waits here for a completed offer that is
+        // not listed yet. Its grant is released meanwhile and admitted again.
+        if let Some(cid) = current_state(&request.command) {
+            return self.after_listing(cid, wait, || {
+                let proof =
+                    self.admit_peer_authority_scoped(request, wait, PeerAdmissionMode::Read)?;
+                let owner = self.require_runtime_owner()?;
+                if owner.session_offers.negotiating(cid)? {
+                    let c = self.connection()?;
+                    let identity = &proof.metadata.actor.identity_id;
+                    let member = crate::audience::member(&c, identity, cid, true)?;
+                    owner.session_offers.require_listed(cid, &member)?;
+                }
+                Ok(proof)
+            });
+        }
         let observed_wait = replacement_start.then(|| wait.clone().observe_projection());
         self.admit_peer_authority_scoped(
             request,
@@ -209,15 +286,7 @@ impl Store {
                 expires_at,
                 membership,
                 offer_member,
-            } = checked_for_admission(
-                self,
-                c,
-                request,
-                true,
-                replacement,
-                matches!(mode, PeerAdmissionMode::SessionOffer),
-                None,
-            )?;
+            } = checked_for_admission(self, c, request, true, replacement, None)?;
             if replacement_resource {
                 let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
                     return Err(Error::forbidden());
@@ -251,7 +320,7 @@ impl Store {
                 scopes = AuthorityScope::merged(&scopes)?;
             }
             match mode {
-                PeerAdmissionMode::Read | PeerAdmissionMode::SessionOffer => {}
+                PeerAdmissionMode::Read => {}
                 PeerAdmissionMode::Write => {
                     scopes = scopes.iter().map(AuthorityScope::write_scope).collect();
                 }
@@ -361,7 +430,7 @@ impl Store {
                     scopes,
                     expires_at,
                     membership,
-                    offer_member,
+                    offer_member: _,
                 } = match bounded_read {
                     Some(command) => observe_peer_read_admission(command, "exact-recheck", || {
                         let facts = current(tx)?;
@@ -405,8 +474,12 @@ impl Store {
                 };
                 if let PeerCommand::NativeConnectionOffer(intent) = &request.command {
                     // Unswitched adapters still own their public preparations.
-                    // Test that namespace once, under the final Connection fence.
-                    if replacement.is_none()
+                    // Test that namespace under the final Connection fence for
+                    // a new command. An activation resumes its own reservation.
+                    // Only acquire_original_offer can enter this mode, with an
+                    // exact Store-issued origin and lease checked again on read.
+                    if !matches!(mode, PeerAdmissionMode::NativeOfferActivation)
+                        && replacement.is_none()
                         && connection_projection::Issuer::session_route(self, intent)?
                         && crate::connection_control::ledger_name_taken(tx, &intent.connection_id)?
                     {
@@ -421,14 +494,7 @@ impl Store {
                     PeerCommand::NativeStream(intent) => Some(&intent.conversation_id),
                     _ => None,
                 };
-                let native_member = if matches!(mode, PeerAdmissionMode::SessionOffer) {
-                    // The final signed scope check just found this exact
-                    // member under the actor and conversation fences.
-                    if membership.as_ref().is_none_or(|g| !g.current()) {
-                        return Err(Error::forbidden());
-                    }
-                    Some(offer_member.ok_or_else(Error::forbidden)?)
-                } else if let (Some(original), Some(_)) =
+                let native_member = if let (Some(original), Some(_)) =
                     (replacement.and_then(|r| r.original()), native_cid)
                 {
                     // The signed target proved this exact epoch above.
@@ -518,10 +584,7 @@ impl Store {
             let proof = PeerAuthorityGuard {
                 session_admission: None,
                 offer_issuer: connection_projection::Issuer::capture(
-                    request,
-                    &metadata,
-                    &key,
-                    matches!(mode, PeerAdmissionMode::SessionOffer),
+                    request, &metadata, &key, false,
                 ),
                 successor,
                 credential_witness,
@@ -602,7 +665,7 @@ pub(super) fn session_credentials(
         let db = store.try_connection_with_wait(wait)?;
         return crate::authority_facts::steady(&db, |snapshot| {
             let checked =
-                checked_for_admission(store, snapshot, request, false, None, false, Some(context))?;
+                checked_for_admission(store, snapshot, request, false, None, Some(context))?;
             bind_session_credentials(store, checked, context, owner, guard)
         });
     };

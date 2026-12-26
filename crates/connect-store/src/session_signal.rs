@@ -15,7 +15,7 @@ use connect_protocol::{
     Error, Result,
 };
 pub(crate) use evidence::entry as private_journal_entry;
-pub use evidence::replay;
+pub use evidence::{replay, SignalReservation};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -232,6 +232,8 @@ pub(crate) struct Index {
     unrecorded: Mutex<std::collections::BTreeSet<(Key, String)>>,
     unqueued: Mutex<std::collections::VecDeque<(Key, String)>>,
     recovery: std::sync::OnceLock<restore::Recovery>,
+    #[cfg(any(test, feature = "test-support"))]
+    lose_receipt: std::sync::atomic::AtomicBool,
 }
 
 fn conflict() -> Error {
@@ -239,6 +241,14 @@ fn conflict() -> Error {
 }
 
 impl Store {
+    /// The next signal is recorded, but its writer's answer never arrives.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lose_next_signal_receipt_for_test(&self) -> Result<()> {
+        self.signals()?
+            .lose_receipt
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
     /// Flush the original worker's captured outcomes on writer restoration.
     /// No registrations or payloads are retained and no signal is reissued.
     pub fn signal_writer_restored(&self) -> Result<usize> {
@@ -390,6 +400,13 @@ impl Index {
             &evidence::Change::Open(&source),
             move || owner.current() && d.current() && crate::now() < expires,
         )?;
+        #[cfg(any(test, feature = "test-support"))]
+        if self
+            .lose_receipt
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(Error::storage());
+        }
         let receipt = Arc::new(Receipt::new(source, address, digest, original, created));
         let mut entries = self.entries.lock().map_err(|_| Error::storage())?;
         if entries.contains_key(&key) {
@@ -538,6 +555,8 @@ impl Receipt {
         target: &str,
         frame: &str,
         channel: &str,
+        reservation: Arc<SignalReservation>,
+        current: impl Fn() -> bool + Send + 'static,
     ) -> Result<()> {
         self.require_target(store, target)?;
         let mut state = self.lock()?;
@@ -555,7 +574,11 @@ impl Receipt {
         let now = crate::now();
         let owner = store.require_runtime_owner()?;
         let expires = self.source.expires;
-        let seq = self.address.append(
+        let mut submission = evidence::Submission {
+            reservation: Some(reservation),
+            ..Default::default()
+        };
+        let seq = self.address.append_in(
             store,
             Phase::Attempt {
                 original_seq: self.original,
@@ -567,7 +590,8 @@ impl Receipt {
                 frame,
                 channel,
             },
-            move || owner.current() && crate::now() < expires,
+            move || owner.current() && crate::now() < expires && current(),
+            &mut submission,
         )?;
         state
             .targets
@@ -638,7 +662,10 @@ impl Receipt {
             .recovery
             .get()
             .map(|hook| (hook, hook.progress.generation()));
-        let mut submission = evidence::Submission { slot, full: false };
+        let mut submission = evidence::Submission {
+            slot,
+            ..Default::default()
+        };
         if let Err(error) = self.address.append_in(
             store,
             phase,

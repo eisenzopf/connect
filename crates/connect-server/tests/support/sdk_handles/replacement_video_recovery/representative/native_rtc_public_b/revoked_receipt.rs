@@ -6,35 +6,63 @@ pub(super) fn pending(observe: &(dyn Fn() -> Value + Send + Sync)) -> Value {
     let server = observe();
     assert_eq!(server["acknowledged"], false);
     assert!(server["receipt_id"].is_null() && server["reply_to"].is_null());
-    assert!(server["attempts"].as_u64().is_some_and(|n| (1..=6).contains(&n)));
+    assert!(server["attempts"]
+        .as_u64()
+        .is_some_and(|n| (1..=6).contains(&n)));
     server
 }
 
-pub(super) fn held(directory: &Path, rendered: &Value, server: &Value, record: &str, candidate: &str) {
+pub(super) fn held(
+    directory: &Path,
+    rendered: &Value,
+    server: &Value,
+    record: &str,
+    candidate: &str,
+) {
     let held = &rendered["held_ack"];
     let binding = &held["binding"];
     assert_eq!(held["publications"], 1);
     assert!(held["notice"].as_str().is_some_and(|s| !s.is_empty()));
-    assert!(held["acknowledgment"].as_str().is_some_and(|s| !s.is_empty()));
-    assert_eq!(binding, &server["notice"], "the same original effect is pending at both peers");
+    assert!(held["acknowledgment"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    assert_eq!(
+        binding, &server["notice"],
+        "the same original effect is pending at both peers"
+    );
     assert_eq!(binding["target_connection_id"], candidate);
     assert_eq!(binding["target_generation"], 2);
     assert_eq!(binding["operation_id"], MIXED);
     assert_eq!(binding["profile"], "connect/publication-receipt/1");
     let release = &rendered["signed_receiver_video_release"];
     assert_eq!(binding["publication_id"], release["source_cut_id"]);
-    assert_eq!(binding["owner_incarnation"], release["floor"]["physical_writer_incarnation"]);
+    assert_eq!(
+        binding["owner_incarnation"],
+        release["floor"]["physical_writer_incarnation"]
+    );
     assert_eq!(release["operation_record_id"], record);
-    publish_file(directory, "held-receiver-ack-before-revocation", &json!({
-        "operation_id":MIXED, "record_id":record, "target":candidate, "first_signed_write":held,
-        "server":server, "core_publications":1, "decoded_frames":rendered["video_frames"],
-        "decoded_audio_samples":rendered["audio_samples"], "source_hz":rendered["public_destination"]["source_hz"]
-    }));
+    publish_file(
+        directory,
+        "held-receiver-ack-before-revocation",
+        &json!({
+            "operation_id":MIXED, "record_id":record, "target":candidate, "first_signed_write":held,
+            "server":server, "core_publications":1, "decoded_frames":rendered["video_frames"],
+            "decoded_audio_samples":rendered["audio_samples"], "source_hz":rendered["public_destination"]["source_hz"]
+        }),
+    );
 }
 
 pub(super) fn result(
-    directory: &Path, record: &str, candidate: &str, steps: &[Value], resumed: &Value,
-    quiet: &Value, server: &Value, retained: &str, started: f64, committed: f64,
+    directory: &Path,
+    record: &str,
+    candidate: &str,
+    steps: &[Value],
+    resumed: &Value,
+    quiet: &Value,
+    server: &Value,
+    retained: &str,
+    started: f64,
+    committed: f64,
 ) {
     assert_eq!(quiet["operation_id"], MIXED);
     assert_eq!(quiet["record_id"], record);
@@ -49,11 +77,20 @@ pub(super) fn result(
         assert_eq!(resumed[key], before["first_signed_write"][key]);
     }
     assert_eq!(server["notice"], before["server"]["notice"]);
-    assert!(resumed["resumed_writes"].as_u64().is_some_and(|n| (1..=6).contains(&n)));
+    assert!(resumed["resumed_writes"]
+        .as_u64()
+        .is_some_and(|n| (1..=6).contains(&n)));
     assert!(resumed["age_ms"].as_f64().unwrap() < resumed["remaining_ms"].as_f64().unwrap());
     let state = resumed["socket_state"].as_u64().unwrap();
     assert!(matches!(state, 1..=3));
-    assert_eq!(resumed["disposition"], if state == 1 { "submitted-on-original-wss" } else { "discarded-by-closing-or-closed-original-wss" });
+    assert_eq!(
+        resumed["disposition"],
+        if state == 1 {
+            "submitted-on-original-wss"
+        } else {
+            "discarded-by-closing-or-closed-original-wss"
+        }
+    );
     assert_eq!(steps.len(), 2);
     for step in steps {
         assert!(step["decoded_frames"].as_u64().unwrap() >= 3);
@@ -61,12 +98,16 @@ pub(super) fn result(
         assert!(step["published_frames"].as_u64().unwrap() > 0);
         assert!(step["published_audio_packets"].as_u64().unwrap() > 0);
     }
-    publish_file(directory,"revoked-pending-ack-result",&json!({
-        "operation_id":MIXED,"record_id":record,"target":candidate,
-        "revocation_started_ms":started,"revocation_committed_ms":committed,
-        "original_receiver_write":resumed,"post_revocation_server_receipt":server,
-        "revoked_receiver_output":quiet,"unaffected_duplex_peer_deltas":steps,
-        "retained_native_session_peer":retained,"remaining_incoming_source_for_retained_peer":false,
-        "original_completed":true,"core_publications":1
-    }));
+    publish_file(
+        directory,
+        "revoked-pending-ack-result",
+        &json!({
+            "operation_id":MIXED,"record_id":record,"target":candidate,
+            "revocation_started_ms":started,"revocation_committed_ms":committed,
+            "original_receiver_write":resumed,"post_revocation_server_receipt":server,
+            "revoked_receiver_output":quiet,"unaffected_duplex_peer_deltas":steps,
+            "retained_native_session_peer":retained,"remaining_incoming_source_for_retained_peer":false,
+            "original_completed":true,"core_publications":1
+        }),
+    );
 }

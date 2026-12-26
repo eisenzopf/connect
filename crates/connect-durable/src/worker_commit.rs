@@ -16,6 +16,8 @@ struct Ready {
     cost: Cost,
     finished: Vec<OperationRecord>,
     appended: Vec<i64>,
+    #[cfg(feature = "fault-injection")]
+    fault_hit: bool,
 }
 
 impl State {
@@ -66,7 +68,7 @@ impl State {
                 receiver.close();
                 while let Some(job) = next.take().or_else(|| receiver.blocking_recv()) {
                     if let Job::Write { run, .. } = job {
-                        Self::fail_unrun(run);
+                        Self::fail_unrun(run, Error::Storage);
                     }
                 }
                 break;
@@ -79,6 +81,21 @@ impl State {
             .and_then(|mut s| s.execute([]))
             .map(|_| ())
             .map_err(storage)
+    }
+
+    fn begin(&self, db: &rusqlite::Connection) -> Result<()> {
+        if self.fenced {
+            return Err(Error::Storage);
+        }
+        db.prepare_cached("BEGIN IMMEDIATE")
+            .and_then(|mut s| s.execute([]))
+            .map(|_| ())
+            .map_err(|error| match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                    Error::Contended
+                }
+                _ => Error::Storage,
+            })
     }
 
     /// A failed COMMIT may have persisted all of its writes. Autocommit
@@ -110,34 +127,76 @@ impl State {
         jobs: Vec<WriteRun>,
         guarded: Option<&rusqlite::Connection>,
     ) {
-        debug_assert!(guarded.is_none() || jobs.len() == 1);
+        self.run_started(jobs, guarded, None)
+    }
+
+    pub(super) fn publish_one(
+        &mut self,
+        run: WriteRun,
+        pin: impl FnOnce(&mut dyn FnMut()),
+    ) -> Result<()> {
+        let writes = self.published.writes.clone();
+        let turn = writes.begin_turn();
+        let begin = meter::snapshot();
+        self.begin(&self.connection)?;
+        let mut prepared = Some((run, turn));
+        pin(&mut || {
+            // The pin controls when the one job runs, never its verdict.
+            if let Some((run, turn)) = prepared.take() {
+                self.run_started(vec![run], None, Some((begin, turn)));
+            }
+        });
+        if prepared.is_none() {
+            return Ok(());
+        }
+        if !Self::rollback_proven(&self.connection, false) {
+            self.fenced = true;
+            return Err(Error::Storage);
+        }
+        Err(Error::Forbidden("installed resource withdrawn"))
+    }
+
+    fn run_started(
+        &mut self,
+        jobs: Vec<WriteRun>,
+        guarded: Option<&rusqlite::Connection>,
+        mut started: Option<(Cost, super::WriterTurn<'_>)>,
+    ) {
+        debug_assert!((guarded.is_none() && started.is_none()) || jobs.len() == 1);
         let lone = jobs.len() == 1;
         let mut jobs = jobs.into_iter().peekable();
         while jobs.peek().is_some() {
             let db = guarded.unwrap_or(&self.connection);
             // Guard every exit, including failed admission, rollback, and a
             // lost commit acknowledgment. This is separate from commit progress.
-            let turn = self.published.writes.begin_turn();
-            let begin_at = meter::snapshot();
-            if self.fenced || Self::execute(db, "BEGIN IMMEDIATE").is_err() {
-                for run in jobs {
-                    Self::fail_unrun(run);
+            let (begin_at, turn) = match started.take() {
+                Some(owned) => owned,
+                None => {
+                    let turn = self.published.writes.begin_turn();
+                    let begin_at = meter::snapshot();
+                    if let Err(error) = self.begin(db) {
+                        for run in jobs {
+                            Self::fail_unrun(run, error.clone());
+                        }
+                        return;
+                    }
+                    (begin_at, turn)
                 }
-                return;
-            }
+            };
             // BEGIN IMMEDIATE is the ordering boundary for both writers.
             // Adopt only committed names. No history scan on movement.
             if self
                 .published
                 .sequence
                 .adopt(&mut self.keys, &mut self.live.originals)
+                .and_then(|()| self.published.sequence.begin_order(&mut self.keys, db))
                 .is_err()
             {
                 self.fenced = true;
                 self.live.originals.retired.suspend();
                 let _ = Self::execute(db, "ROLLBACK");
                 for run in jobs {
-                    Self::fail_unrun(run)
+                    Self::fail_unrun(run, Error::Storage)
                 }
                 return;
             }
@@ -145,13 +204,14 @@ impl State {
             let bounds = (self.keys, self.tally);
             let mut undo_all: Vec<Undo> = Vec::new();
             let mut ready: Vec<Ready> = Vec::new();
+            let mut session_runs = Vec::new();
             let mut bytes = 0usize;
             let mut aborted = false;
             let mut indeterminate: Option<Reply> = None;
             for run in jobs.by_ref() {
                 let started = meter::snapshot();
                 if !lone && Self::execute(db, "SAVEPOINT job").is_err() {
-                    Self::fail_unrun(run);
+                    Self::fail_unrun(run, Error::Storage);
                     aborted = true;
                     break;
                 }
@@ -173,12 +233,17 @@ impl State {
                     finished: Vec::new(),
                     pending_control_publications: 0,
                     session_appended: false,
+                    session_run: None,
                     session_guard: None,
                     appended: Vec::new(),
                     bytes: 0,
                     poisoned: None,
+                    #[cfg(feature = "fault-injection")]
+                    commit_fault: &self.published.commit_fault,
+                    #[cfg(feature = "fault-injection")]
+                    fault_hit: false,
                 };
-                let Some(ran) = run(Some(&mut tx)) else {
+                let Some(ran) = run(Ok(&mut tx)) else {
                     continue;
                 };
                 // A job can lose the transaction while it still owns staged
@@ -191,6 +256,7 @@ impl State {
                     }
                 }
                 let Tx {
+                    session_run,
                     session_guard,
                     charges,
                     offer_changes,
@@ -201,6 +267,8 @@ impl State {
                     appended,
                     bytes: job_bytes,
                     poisoned,
+                    #[cfg(feature = "fault-injection")]
+                    fault_hit,
                     ..
                 } = tx;
                 let error = poisoned.or(ran.error).or_else(|| {
@@ -227,6 +295,7 @@ impl State {
                             aborted = true;
                             break;
                         }
+                        session_runs.extend(session_run);
                         bytes += job_bytes;
                         undo_all.extend(undo);
                         ready.push(Ready {
@@ -238,6 +307,8 @@ impl State {
                             cost: meter::since(started),
                             finished,
                             appended,
+                            #[cfg(feature = "fault-injection")]
+                            fault_hit,
                         });
                     }
                     Some(error) => {
@@ -290,6 +361,12 @@ impl State {
             // All shard waits and later jobs are behind us. A sibling may
             // depend on any provisional row, so a denied guard invalidates
             // the group. Never convert an uncertain rollback into a refusal.
+            // Test fault: a proven rollback of the whole group, reported to
+            // guarded jobs exactly as a group lost before COMMIT.
+            #[cfg(feature = "fault-injection")]
+            if ready.iter().any(|job| job.fault_hit) {
+                aborted = true;
+            }
             let mut _installation = None;
             let denied = if aborted {
                 None
@@ -319,14 +396,26 @@ impl State {
                 && self
                     .published
                     .sequence
-                    .commit_group(bounds.0.session_seq, self.keys.session_seq, db, || {
-                        Self::execute(db, "COMMIT")?;
-                        #[cfg(test)]
-                        if tests::LOSE_COMMIT_ACK.replace(false) {
-                            return Err(Error::Storage);
-                        }
-                        Ok(())
-                    })
+                    .commit_group(
+                        bounds.0.session_seq,
+                        self.keys.session_seq,
+                        self.keys.ordinary_high,
+                        &session_runs,
+                        db,
+                        &mut self.live.originals.pending,
+                        |operations| {
+                            Self::execute(db, "COMMIT")?;
+                            #[cfg(test)]
+                            if tests::LOSE_COMMIT_ACK.replace(false) {
+                                return Err(Error::Storage);
+                            }
+                            // Publish only after the outer COMMIT, while
+                            // readers and writers still share the head lock.
+                            operations.apply(&self.live.moves, &undo_all);
+                            self.published.devices.committed(&mut undo_all);
+                            Ok(())
+                        },
+                    )
                     .is_ok();
             if !committed {
                 let rolled_back = Self::rollback_proven(db, attempted);
@@ -365,7 +454,7 @@ impl State {
                 }
                 if aborted || self.fenced {
                     for run in jobs.by_ref() {
-                        Self::fail_unrun(run);
+                        Self::fail_unrun(run, Error::Storage);
                     }
                 }
                 continue;
@@ -497,8 +586,8 @@ impl State {
     }
 
     /// A job that never ran because its transaction could not start.
-    fn fail_unrun(run: WriteRun) {
-        let _ = run(None);
+    fn fail_unrun(run: WriteRun, error: Error) {
+        let _ = run(Err(error));
     }
 
     /// Wake the waiters this commit satisfied.
@@ -569,6 +658,52 @@ mod tests {
             },
         )
         .expect("open")
+    }
+
+    #[tokio::test]
+    async fn resource_pin_wraps_the_only_commit_and_refusal_leaves_no_receipt() {
+        let d = writer();
+        let writes = d.write_progress();
+        let initial = writes.generation();
+        let refused = d
+            .write_published(
+                |_| {},
+                |_| -> crate::Result<()> {
+                    panic!("a refused pin cannot enter the transaction body")
+                },
+            )
+            .await;
+        assert!(matches!(refused, Err(Error::Forbidden(_))));
+        assert_eq!(writes.generation(), initial);
+        let rolled_back = d
+            .write_published(
+                |commit| commit(),
+                |tx| {
+                    tx.provision_tenant("withdrawn")?;
+                    Err::<(), _>(Error::Conflict("publication rollback"))
+                },
+            )
+            .await;
+        assert!(matches!(rolled_back, Err(Error::Conflict(_))));
+        assert_eq!(writes.generation(), initial);
+        let held = writes.clone();
+        let receipt = d
+            .write_published(
+                move |commit| {
+                    assert_eq!(held.generation(), initial);
+                    commit();
+                    // Progress is the worker's actual post-COMMIT event.
+                    assert_eq!(held.generation(), initial + 1);
+                    commit();
+                },
+                |tx| tx.provision_tenant("selected"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.value.get(), 1);
+        assert_eq!(receipt.group, 1);
+        assert_eq!(writes.generation(), initial + 1);
+        d.close();
     }
 
     #[tokio::test]
@@ -737,6 +872,7 @@ mod tests {
                     connection_id: Some("old".into()),
                     expected_revision: Some(1),
                     authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+                        private_consultation: None,
                         transport: Some(ReplacementTransport::Native),
                         actor_participant_id: "actor".into(),
                         actor_epoch: 2,
@@ -800,6 +936,10 @@ mod tests {
             db.expired_replacement(owner, &held.operation_id),
             Err(Error::Closed)
         ));
+        assert!(matches!(
+            db.committed_session_operation(owner, &held.operation_id),
+            Err(Error::Closed)
+        ));
         db.close();
         let reopened = Durable::open(
             &path,
@@ -809,6 +949,10 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(matches!(
+            reopened.committed_session_operation(owner, &held.operation_id),
+            Ok(crate::movement_ledger::SessionLookup::Absent)
+        ));
         let witness = reopened
             .expired_replacement(owner, &held.operation_id)
             .unwrap()

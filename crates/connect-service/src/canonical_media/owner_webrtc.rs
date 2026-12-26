@@ -4,6 +4,7 @@
 mod adoption;
 mod lifecycle;
 mod receipt;
+mod retirement;
 use super::{
     owner_start::{Start, Started},
     *,

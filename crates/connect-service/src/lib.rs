@@ -21,9 +21,14 @@ mod credential_binding;
 #[cfg(feature = "memory-diagnostics")]
 mod heap_diagnostics;
 mod idle_policy;
+mod lock_release;
 mod record_context;
+#[doc(hidden)]
+pub mod runtime_join;
 mod runtime_retention;
 mod store_commits;
+#[cfg(feature = "fault-injection")]
+pub use connect_durable::fault;
 pub use credential_binding::{StoreCredentialBinding, StoreInvocationAuthority};
 mod canonical;
 mod canonical_assurance;
@@ -33,11 +38,15 @@ mod canonical_delivery_wait;
 mod canonical_enrollment;
 mod canonical_http;
 mod canonical_media;
+#[cfg(feature = "test-support")]
+use canonical_media::publication_fixture::RetirementPoint;
 mod canonical_membership;
 mod canonical_native;
 mod canonical_native_capabilities;
 mod canonical_native_data;
 mod canonical_native_dtmf;
+#[cfg(feature = "test-support")]
+pub use canonical_native_dtmf::gate::{ToneGate, ToneStop};
 mod canonical_native_lifecycle;
 mod canonical_native_quality;
 mod canonical_native_streams;
@@ -48,6 +57,7 @@ mod canonical_receipts;
 mod canonical_received_dtmf;
 mod canonical_receiver_video_release;
 mod canonical_reconciliation_delivery;
+mod canonical_recording;
 mod canonical_records;
 mod canonical_runtime;
 mod canonical_session_codecs;
@@ -57,13 +67,16 @@ pub mod canonical_webrtc;
 pub use canonical_runtime::CanonicalRuntimeSnapshot;
 mod assistant_context;
 mod assistant_observations;
-pub use assistant_context::{AssistantContextRead, AssistantProviderContextRead};
+pub use assistant_context::{
+    AssistantAudioRoute, AssistantContextRead, AssistantProviderContextRead,
+};
 pub use assistant_observations::ProviderObservationSource;
 mod canonical_consultation;
 mod canonical_consultation_return;
 mod canonical_handoff;
 mod canonical_replacement;
 mod initial_telephone;
+pub mod invite_expiry;
 mod telephone_replacement;
 pub use initial_telephone::InitialTelephoneRoute;
 pub use telephone_replacement::TelephoneReplacementRoute;
@@ -75,6 +88,10 @@ mod canonical_invitations;
 pub(crate) mod orchestration_owner;
 #[allow(dead_code)]
 mod session_runtime;
+#[cfg(feature = "test-support")]
+pub use canonical_media::registry_probe::RegistryProbe;
+#[cfg(feature = "test-support")]
+pub use canonical_media::switch_faults::{SwitchFault, SwitchFaults};
 #[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
 #[cfg(feature = "test-support")]
@@ -114,6 +131,7 @@ pub use session_bindings::StoreSessionBindingResolver;
 pub mod readiness;
 pub mod resources;
 pub mod tasks;
+mod telephone_target;
 
 /// Actual private preparation state for bounded isolated downstream controls.
 /// This is metadata only and cannot authorize a packet or publish a route.
@@ -238,6 +256,41 @@ impl Service {
         );
         store.own_connector_journal(writer)
     }
+    /// Maximum simultaneous wire connections on the connector listener.
+    #[doc(hidden)]
+    pub const CONNECTOR_CONNECTION_LIMIT: usize = 1024;
+
+    /// Restore one live journal and its command owners for a connector
+    /// listener. The listener binds its wire adapter to this same Core.
+    #[doc(hidden)]
+    pub fn connector_host(
+        store: Arc<Store>,
+        discovery: connect_store::DiscoveryRuntime,
+        readiness: Arc<readiness::OperationalReadiness>,
+        profile: rvoip_core::Config,
+    ) -> Result<(Arc<Self>, Arc<rvoip_core::Orchestrator>)> {
+        store.verify_durable_bindings()?;
+        let service = Self::with_readiness(store, discovery, readiness);
+        let runtime = canonical_runtime::Runtime::with_transport(
+            service.store.clone(),
+            service.control_owners.clone(),
+            RuntimeModel::compiled(),
+            false,
+            Some(profile),
+        )?;
+        let core = runtime.core.clone();
+        service.publish_canonical_runtime(runtime)?;
+        Ok((service, core))
+    }
+
+    /// Resolve a dynamically assigned local address before sharing the host.
+    #[doc(hidden)]
+    pub fn bind_browser_signaling_url(&mut self, url: String) {
+        if let Some(browser) = &mut self.runtime.browser {
+            browser.binding.signaling_url = url;
+        }
+    }
+
     /// Install the canonical Core/QUIC composition before accepting peers.
     pub fn install_canonical_runtime(&self) -> Result<()> {
         self.install_canonical_runtime_with_session_owner(false)
@@ -366,6 +419,20 @@ impl Service {
             .private_audio_endpoints_for_test()
     }
 
+    /// Where the live Session has this consultation, by its chart name, and
+    /// who is in it: on hold, agent, consultant.
+    #[cfg(feature = "test-support")]
+    pub fn live_consultation_for_test(
+        &self,
+        session: &str,
+        consultation: &str,
+    ) -> Result<Option<(&'static str, [String; 3])>> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .live_consultation_for_test(session, consultation)
+    }
+
     /// Observe the installed private route epochs without acquiring authority
     /// or retaining their owners. Called only between fixture control steps.
     #[cfg(feature = "test-support")]
@@ -398,6 +465,60 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .suppress_reconciliation_hints_for_test(connection_id)
     }
+    /// How many further handoff switches meet a busy Session model. Zero
+    /// after a run proves that each one was really refused and retried.
+    #[cfg(feature = "test-support")]
+    pub fn busy_handoff_cuts_for_test(&self) -> Result<Arc<std::sync::atomic::AtomicUsize>> {
+        Ok(self
+            .canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .busy_handoff_cuts
+            .clone())
+    }
+    /// Stop every following tone here until the gate is released.
+    #[cfg(feature = "test-support")]
+    pub fn stop_tones_for_test(&self, stop: ToneStop) -> Result<Arc<ToneGate>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let gate = ToneGate::new(stop);
+        *runtime.tone_gate.lock().unwrap() = Some(gate.clone());
+        Ok(gate)
+    }
+    /// Faults inside the next consultation, return or handoff switch.
+    #[cfg(feature = "test-support")]
+    pub fn switch_faults_for_test(&self) -> Result<Arc<SwitchFaults>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.media.switch_faults.clone())
+    }
+    /// How many further Connections meet a busy route map at their first
+    /// registration. Zero after a run proves that each one was refused.
+    #[cfg(feature = "test-support")]
+    pub fn busy_first_media_routes_for_test(&self) -> Result<Arc<std::sync::atomic::AtomicUsize>> {
+        Ok(self
+            .canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .busy_first_routes_for_test())
+    }
+    /// Keep the Core Session of this conversation held, for `hold`, while its
+    /// next browser start takes the last reading before it is recorded ready.
+    #[cfg(feature = "test-support")]
+    pub fn hold_session_at_browser_start_for_test(
+        &self,
+        conversation: &str,
+        hold: std::time::Duration,
+    ) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        runtime.held_start.arm(conversation, hold);
+        Ok(())
+    }
+    /// Whether that hold still waits for a browser start.
+    #[cfg(feature = "test-support")]
+    pub fn session_hold_at_browser_start_pending_for_test(&self) -> Result<bool> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.held_start.armed())
+    }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
     pub fn canonical_session_metadata_for_test(
@@ -416,6 +537,31 @@ impl Service {
             .session(&rvoip_core::ids::SessionId::from_string(session_id))
             .ok_or_else(Error::forbidden)?;
         Ok(session)
+    }
+    /// Be the other change that one connection in a call is in the middle of,
+    /// such as a credential renewal, until the returned permit is dropped.
+    #[cfg(feature = "test-support")]
+    pub fn hold_media_transition_for_test(
+        &self,
+        session_id: &str,
+        connection_id: &str,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let origins = runtime
+            .media
+            .scene_origins(session_id)
+            .map_err(|_| Error::forbidden())?;
+        let origin = origins
+            .iter()
+            .find(|origin| origin.connection_id() == connection_id)
+            .ok_or_else(Error::forbidden)?;
+        runtime
+            .core
+            .hold_staged_member_transition_for_test(
+                &rvoip_core::ids::SessionId::from_string(session_id),
+                &rvoip_core::ids::ConnectionId::from_string(origin.runtime_connection_id()),
+            )
+            .map_err(|_| Error::new("authority-busy", "Another change is under way"))
     }
     /// Observe exact staged controller/ports/codec lifetime without retaining
     /// any strong media owner. The canonical server stays live in these tests.
@@ -470,15 +616,37 @@ impl Service {
         })
     }
 
+    /// Hold live Session hints after their events commit. The guard grants no
+    /// authority. Acquiring it again waits for the hints already being sent.
+    #[cfg(feature = "test-support")]
+    pub async fn hold_session_hints_for_test(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let hints = runtime.membership_writer()?.delivery.hints.clone();
+        Ok(hints.lock_owned().await)
+    }
+
+    /// The queue of committed invitation decisions takes nothing while `full`.
+    #[cfg(feature = "test-support")]
+    pub fn fill_decision_queue_for_test(&self, full: bool) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let delivery = &runtime.membership_writer()?.delivery;
+        delivery
+            .decisions_full
+            .store(full, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
     /// Hold only the actual role coordinator for an isolated scheduler-delay
     /// fixture. This grants no authority and does not hold a packet IO fence.
     #[cfg(feature = "test-support")]
     pub async fn hold_canonical_roles_for_test(
         &self,
         session: &str,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+    ) -> Result<Box<dyn std::any::Any + Send>> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
-        Ok(runtime.role_scopes.session(session)?.lock_owned().await)
+        Ok(Box::new(
+            runtime.role_scopes.session(session)?.lock_owned().await,
+        ))
     }
     /// Observe exact registry retirement only. This grants no resource authority.
     #[cfg(feature = "test-support")]
@@ -555,6 +723,20 @@ impl Service {
             .pause_replacement_projection_for_test(record, false)
     }
 
+    /// Keep the real packet epochs through a paused physical cut and
+    /// deliberately lose the first acknowledgement of that record's finish.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_sip_cut_for_test(
+        &self,
+        operation: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(&format!("sip-cut:{operation}"), false)
+    }
+
     /// Pause one physically selected SIP programme before ordinary packet
     /// enrollment, after the retained controllers' stream revisions settle.
     #[cfg(feature = "test-support")]
@@ -568,6 +750,23 @@ impl Service {
             .media
             .pause_replacement_projection_for_test(
                 &format!("telephone-programme-enrollment:{operation_id}"),
+                false,
+            )
+    }
+
+    /// Pause one transfer after its phone leg is muted and before Core
+    /// activates that leg against the rest of the call.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_telephone_muted_activation_for_test(
+        &self,
+        operation_id: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("telephone-muted-activation:{operation_id}"),
                 false,
             )
     }
@@ -703,21 +902,6 @@ impl Service {
             .pause_replacement_projection_for_test(record, true)
     }
 
-    /// Observe the actual unary Store slot without retaining its read or handle.
-    #[cfg(feature = "test-support")]
-    pub fn canonical_replacement_unary_snapshot_for_test(
-        &self,
-        record: &str,
-        runtime: &str,
-        ordinary: bool,
-    ) -> Result<connect_store::NativeMediaSnapshotStamp> {
-        self.canonical_runtime
-            .get()
-            .ok_or_else(Error::forbidden)?
-            .media
-            .replacement_unary_snapshot_for_test(record, runtime, ordinary)
-    }
-
     #[cfg(feature = "test-support")]
     pub fn pause_canonical_route_enrollment_for_test(
         &self,
@@ -765,7 +949,24 @@ impl Service {
         record: &str,
         runtime_connection: &str,
     ) -> Result<Arc<std::sync::atomic::AtomicBool>> {
-        self.arm_canonical_publication_retirement_for_test(record, runtime_connection, false)
+        self.arm_canonical_publication_retirement_for_test(
+            record,
+            runtime_connection,
+            RetirementPoint::BeforeSeal,
+        )
+    }
+    /// Stop the sealed target on the writer before the final lifecycle fence.
+    #[cfg(feature = "test-support")]
+    pub fn retire_canonical_replacement_before_append_once_for_test(
+        &self,
+        record: &str,
+        runtime_connection: &str,
+    ) -> Result<Arc<std::sync::atomic::AtomicBool>> {
+        self.arm_canonical_publication_retirement_for_test(
+            record,
+            runtime_connection,
+            RetirementPoint::BeforeAppend,
+        )
     }
     /// Retire the actual controller after publication ordering, before SQL commit.
     #[cfg(feature = "test-support")]
@@ -774,14 +975,18 @@ impl Service {
         record: &str,
         runtime_connection: &str,
     ) -> Result<Arc<std::sync::atomic::AtomicBool>> {
-        self.arm_canonical_publication_retirement_for_test(record, runtime_connection, true)
+        self.arm_canonical_publication_retirement_for_test(
+            record,
+            runtime_connection,
+            RetirementPoint::DuringAppend,
+        )
     }
     #[cfg(feature = "test-support")]
     fn arm_canonical_publication_retirement_for_test(
         &self,
         record: &str,
         runtime_connection: &str,
-        during: bool,
+        point: RetirementPoint,
     ) -> Result<Arc<std::sync::atomic::AtomicBool>> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         let id = rvoip_core::ids::ConnectionId::from_string(runtime_connection);
@@ -794,7 +999,7 @@ impl Service {
             .ok_or_else(Error::forbidden)?;
         runtime
             .media
-            .retire_replacement_publication_once_for_test(record, controller, during)
+            .retire_replacement_publication_once_for_test(record, controller, point)
     }
     /// Inject one contended registry at the exact held replacement commit owner check.
     #[cfg(feature = "test-support")]
@@ -944,7 +1149,7 @@ impl Service {
     pub fn arm_canonical_preparation_registry_probe_for_test(
         &self,
         operation: &str,
-    ) -> Result<Arc<std::sync::atomic::AtomicUsize>> {
+    ) -> Result<Arc<RegistryProbe>> {
         self.canonical_runtime
             .get()
             .ok_or_else(Error::forbidden)?
@@ -1417,7 +1622,7 @@ impl Service {
         } else {
             runtime_retention::Kind::Application
         };
-        runtime_retention::spawn_blocking(kind, move || {
+        Self::spawn_application_worker(kind, move || {
             store.execute_with_runtime(&credential_id, &operation, &runtime)
         })
         .await
@@ -1597,7 +1802,7 @@ mod tests {
         let response: Response = response.decode_payload().unwrap();
         assert_eq!(response.result.unwrap_err().code, "cancelled");
     }
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn commit_between_catchup_and_wait_is_not_lost() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
@@ -1612,6 +1817,7 @@ mod tests {
         let agent_key = store
             .issue(&agent.id, Scope::messaging(vec![app.id]), expiry)
             .unwrap();
+        let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let conversation = match store
             .execute(
                 &app_key.id,

@@ -42,20 +42,22 @@ fn plan(
 ) -> Result<(InvitationPage, Vec<AuthorityScope>)> {
     actor.require("conversation.participant.add")?;
     crate::conversations::page_limit(limit, store.limits.page_size.min(100))?;
-    let tenant: String = c
-        .query_row(
-            "SELECT tenant_id FROM identities WHERE id=?1 AND revoked=0",
-            [&actor.identity_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let high: i64 = c
-        .query_row(
+    let person = crate::identity::directory::lookup(c, &actor.identity_id)?;
+    if person.revoked {
+        return Err(Error::forbidden());
+    }
+    let tenant = person.tenant_id;
+    let index = journal::index(c);
+    let high = if let Some(index) = &index {
+        index.invitation_high()?
+    } else {
+        c.query_row(
             "SELECT COALESCE(MAX(sequence),0) FROM membership_invitations",
             [],
             |r| r.get(0),
         )
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     let scope = scope_hash(actor)?;
     let (last, high, expires) = if let Some(value) = after {
         let cursor: Cursor = crate::cursor::open(c, value).map_err(|e| {
@@ -81,16 +83,16 @@ fn plan(
     } else {
         (0, high, (now() + 30).min(actor.expires_at))
     };
-    let mut st=c.prepare("SELECT x.sequence,x.id,x.conversation_id,x.inviter_id FROM membership_invitations x JOIN identities target ON target.id=x.identity_id AND target.tenant_id=x.tenant_id JOIN identities issuer ON issuer.id=x.inviter_id AND issuer.tenant_id=x.tenant_id JOIN conversations v ON v.id=x.conversation_id AND v.tenant_id=x.tenant_id WHERE x.identity_id=?1 AND x.tenant_id=?2 AND x.state='pending' AND x.expires_at>?3 AND x.sequence>?4 AND x.sequence<=?5 AND target.revoked=0 AND issuer.revoked=0 AND v.closed=0 ORDER BY x.sequence").map_err(|_|Error::storage())?;
-    let rows = st
-        .query_map(params![actor.identity_id, tenant, now(), last, high], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })
+    let at = now();
+    let mut statement = if index.is_none() {
+        Some(c.prepare("SELECT x.sequence,x.id,x.conversation_id,x.inviter_id FROM membership_invitations x JOIN identities target ON target.id=x.identity_id AND target.tenant_id=x.tenant_id JOIN identities issuer ON issuer.id=x.inviter_id AND issuer.tenant_id=x.tenant_id JOIN conversations v ON v.id=x.conversation_id AND v.tenant_id=x.tenant_id WHERE x.identity_id=?1 AND x.tenant_id=?2 AND x.state='pending' AND x.expires_at>?3 AND x.sequence>?4 AND x.sequence<=?5 AND target.revoked=0 AND issuer.revoked=0 AND v.closed=0 ORDER BY x.sequence").map_err(|_|Error::storage())?)
+    } else {
+        None
+    };
+    let mut rows = statement
+        .as_mut()
+        .map(|st| st.query(params![actor.identity_id, tenant, at, last, high]))
+        .transpose()
         .map_err(|_| Error::storage())?;
     let mut scopes = vec![AuthorityScope::identity(
         &actor.identity_id,
@@ -100,8 +102,35 @@ fn plan(
     let mut position = last;
     let mut bytes = 0;
     let mut more = false;
-    for row in rows {
-        let (sequence, id, cid, issuer) = row.map_err(|_| Error::storage())?;
+    loop {
+        let (sequence, id, cid, issuer) = if let Some(index) = &index {
+            let Some(next) =
+                index.next_invitation(&actor.identity_id, &tenant, position, high, at)?
+            else {
+                break;
+            };
+            let issuer = crate::identity::directory::lookup(c, &next.3)?;
+            if issuer.revoked || issuer.tenant_id != tenant {
+                position = next.0;
+                continue;
+            }
+            next
+        } else {
+            let Some(row) = rows
+                .as_mut()
+                .ok_or_else(Error::storage)?
+                .next()
+                .map_err(|_| Error::storage())?
+            else {
+                break;
+            };
+            (
+                row.get(0).map_err(|_| Error::storage())?,
+                row.get(1).map_err(|_| Error::storage())?,
+                row.get(2).map_err(|_| Error::storage())?,
+                row.get(3).map_err(|_| Error::storage())?,
+            )
+        };
         if crate::session_media::fenced(c, &cid)? {
             position = sequence;
             continue;

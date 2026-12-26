@@ -4,7 +4,7 @@ pub(crate) mod grants;
 mod offline;
 use crate::{now, random_secret, verifier, Store};
 use connect_protocol::{Error, Identity, Result};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use offline::test_installation;
 pub(crate) use offline::History;
 use rusqlite::{params, OptionalExtension};
@@ -232,33 +232,15 @@ impl Store {
         Ok(directory::lookup(&*self.connection()?, id)?.identity())
     }
     pub fn resolve(&self, actor: &Actor, address: &str) -> Result<Identity> {
-        let actor = self.revalidate(&actor.credential_id)?;
-        actor.require("resolve")?;
-        let alias = address
-            .strip_prefix("connect:")
-            .and_then(|a| a.strip_suffix("@local"))
-            .ok_or_else(|| Error::new("invalid-request", "Use connect:alias@local"))?;
-        let c = self.connection()?;
-        let identity = if let Some(index) = crate::operations::application::installed(&c) {
-            let person = index.identities.resolve(alias)?;
-            if person.revoked {
-                return Err(Error::forbidden());
-            }
-            person.identity()
-        } else {
-            c.query_row(
-                "SELECT id,alias,capabilities FROM identities WHERE alias=?1 AND revoked=0",
-                [alias],
-                identity_row,
-            )
-            .optional()
-            .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)?
+        // Dispatch once so authority and the resolved alias share the same
+        // read window, including revocation on another installation handle.
+        let query = connect_protocol::Operation::Resolve {
+            address: address.to_owned(),
         };
-        if !actor.permits_recipient(&identity.id) {
-            return Err(Error::forbidden());
-        };
-        Ok(identity)
+        match self.execute(&actor.credential_id, &query)? {
+            connect_protocol::Outcome::Identity(identity) => Ok(identity),
+            _ => Err(Error::storage()),
+        }
     }
     pub fn issue(
         &self,
@@ -310,10 +292,9 @@ impl Store {
         let digest = bearer_digest(token)?;
         let owner = self.runtime_ownership.permit(&self.path)?;
         if let Some(binding) = owner.as_ref().and_then(|o| o.session_writer.get()) {
-            if let Some(grant) = binding.direct.admit(self, &digest)? {
-                grant.current_metadata(self)?;
-                return Arc::try_unwrap(grant.metadata).map_err(|_| Error::storage());
-            }
+            let grant = binding.direct.admit(self, &digest)?;
+            grant.current_metadata(self)?;
+            return Arc::try_unwrap(grant.metadata).map_err(|_| Error::storage());
         }
         let connection = self.connection()?;
         crate::peer_credentials::metadata_for_verifier(&connection, &digest)
@@ -332,15 +313,14 @@ impl Store {
         let owner = self.runtime_ownership.permit(&self.path)?;
         let digest = bearer_digest(token)?;
         if let Some(binding) = owner.as_ref().and_then(|o| o.session_writer.get()) {
-            if let Some(grant) = binding.direct.admit(self, &digest)? {
-                grant.current_metadata(self)?;
-                // Enrolled clients still pass through the transport
-                // and browser-origin guards on every invocation.
-                if grant.metadata.enrollment.is_some() {
-                    return Ok((grant.metadata, None));
-                }
-                return Ok((grant.metadata.clone(), Some(grant)));
+            let grant = binding.direct.admit(self, &digest)?;
+            grant.current_metadata(self)?;
+            // Enrolled clients still pass through the transport
+            // and browser-origin guards on every invocation.
+            if grant.metadata.enrollment.is_some() {
+                return Ok((grant.metadata, None));
             }
+            return Ok((grant.metadata.clone(), Some(grant)));
         }
         let seen = crate::authority_facts::Seen::begin(owner.clone());
         let mut metadata = {
@@ -387,9 +367,8 @@ impl Store {
         let digest = bearer_digest(token)?;
         let owner = self.runtime_ownership.permit(&self.path)?;
         if let Some(binding) = owner.as_ref().and_then(|o| o.session_writer.get()) {
-            if let Some(grant) = binding.direct.admit(self, &digest)? {
-                return Ok(grant.current_metadata(self)?.actor.clone());
-            }
+            let grant = binding.direct.admit(self, &digest)?;
+            return Ok(grant.current_metadata(self)?.actor.clone());
         }
         let connection = self.connection()?;
         lookup::for_verifier(&connection, &digest, now())
@@ -547,16 +526,6 @@ fn create_identity_on_connection(
         Err(_) => Err(Error::storage()),
     }
 }
-fn identity_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Identity> {
-    let capabilities: String = row.get(2)?;
-    Ok(Identity {
-        id: row.get(0)?,
-        alias: row.get(1)?,
-        capabilities: serde_json::from_str(&capabilities)
-            .map_err(|_| rusqlite::Error::InvalidQuery)?,
-    })
-}
-
 pub(crate) fn actor_from_connection(
     connection: &rusqlite::Connection,
     credential_id: &str,

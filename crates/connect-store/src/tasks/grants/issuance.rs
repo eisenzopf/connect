@@ -178,6 +178,7 @@ impl Store {
             tx.commit()?;
             return Ok(IssuedTaskGrant::new(grant, token));
         }
+        crate::authority_facts::refuse_retired_write(&tx)?;
         tx.execute(
             "INSERT INTO task_grants(
                 id,task_id,credential_id,adapter,binding_kind,external_id,

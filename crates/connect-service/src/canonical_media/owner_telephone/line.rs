@@ -114,6 +114,56 @@ impl Line {
                 }) == Ok(true)
             })
     }
+    /// Name this published line for signals. The Store proves the route, the
+    /// member and the endpoint again at every read.
+    pub(crate) fn signal_origin(
+        &self,
+        store: &connect_store::Store,
+        conversation: &str,
+        identity: &str,
+        target: &connect_protocol::events::ConnectionState,
+        route_credential: &str,
+    ) -> connect_protocol::Result<Arc<connect_store::InstalledTelephoneOrigin>> {
+        let forbidden = connect_protocol::Error::forbidden;
+        if !self.published_present()
+            || self.public != target.connection_id
+            || self.generation != target.generation
+            || self.endpoint.id != target.endpoint_id
+        {
+            return Err(forbidden());
+        }
+        let call = self
+            .context
+            .prepared_call_reference()
+            .map_err(|_| forbidden())?;
+        store.installed_telephone_origin(
+            connect_store::InstalledTelephone {
+                record_id: self.record.clone(),
+                connection_id: self.public.clone(),
+                runtime_connection_id: self.connection.as_str().into(),
+                sip_call_id: call.expose_secret().into(),
+                conversation_id: conversation.into(),
+                session_id: target.session_id.clone(),
+                participant_id: target.participant_id.clone(),
+                membership_epoch: target.membership_epoch,
+                generation: target.generation,
+                identity_id: identity.into(),
+                route_credential_id: route_credential.into(),
+            },
+            self.membership.clone(),
+            self.credential.clone(),
+            self.endpoint.clone(),
+        )
+    }
+    pub(crate) fn connection(&self) -> &ConnectionId {
+        &self.connection
+    }
+    pub(crate) fn public(&self) -> &str {
+        &self.public
+    }
+    pub(crate) fn route_reference(&self) -> Option<&str> {
+        self.endpoint.secret_ref.as_deref()
+    }
     pub(crate) fn retire(&self) {
         self.stop.cancel();
     }
@@ -123,7 +173,7 @@ impl Line {
             _=self.membership.telephone_role_changed()=>{},
         }
     }
-    async fn retired(&self) {
+    pub(crate) async fn retired(&self) {
         tokio::select! {
             _=self.stop.cancelled()=>{},
             _=self.membership.telephone_retired()=>{},
@@ -140,7 +190,10 @@ impl Line {
         }
         Box::pin(self.end()).await;
     }
-    pub(crate) async fn end(&self) {
+    /// True only if Core joined adapter cleanup for this exact route and
+    /// the original attachment is now absent. Authority loss alone is not
+    /// an adapter acknowledgement.
+    pub(crate) async fn end(&self) -> bool {
         self.retire();
         if let (Some(owner), Some(&active)) = (self.session.upgrade(), self.active.get()) {
             if owner
@@ -168,16 +221,20 @@ impl Line {
                     .route_attached(&self.connection, self.generation)
             };
             if attached() {
-                let _ = host
+                let joined = host
                     .core
                     .end_connection(self.connection.clone(), EndReason::Normal)
-                    .await;
+                    .await
+                    .is_ok();
                 // An adapter acknowledgement cannot substitute for removal.
                 if attached() {
                     host.retirement_failed
                         .store(true, std::sync::atomic::Ordering::Release);
+                    return false;
                 }
+                return joined;
             }
         }
+        false
     }
 }

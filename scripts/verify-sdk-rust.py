@@ -101,6 +101,12 @@ def main():
     for package in manifest['prepared_packages']:
         prefix = 'vendor/' + package['name'] + '-' + package['version'] + '/'
         base = PurePosixPath(package['manifest_source']).parent
+        if package['name'] == 'connect-orchestration':
+            for name in ('orchestration/connect.yaml', 'orchestration/native-handoff-recovery.json',
+                         'orchestration/superseded-v2-rows.json', 'orchestration/history/v2.yaml'):
+                expected = sources.get(name, {}).get('sha256')
+                if not expected or actual.get(prefix + name) != expected:
+                    raise ValueError('Packaged chart differs from verified source ' + name)
         if actual.get(prefix + 'Cargo.toml') != package['normalized_manifest_sha256']:
             raise ValueError('Prepared manifest differs')
         if actual.get(prefix + package['source_manifest_file']) != sources[str(base / 'Cargo.toml')]['sha256']:

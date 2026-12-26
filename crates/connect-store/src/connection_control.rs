@@ -157,6 +157,11 @@ pub(crate) fn ledger_name_taken(c: &Connection, id: &str) -> Result<bool> {
     if preparation::get(c, id)?.is_some() {
         return Ok(true);
     }
+    if let Some(names) = crate::operations::application::history::installed(c)? {
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+        return Ok(names.prior_connection(id)
+            || crate::transitions::private_execution::sip::reservation::name_taken(&owner, id)?);
+    }
     c.query_row_cached("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 UNION ALL SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)", [id], |row| row.get(0))
         .map_err(|_| Error::storage())
 }
@@ -164,14 +169,15 @@ pub(crate) fn ledger_name_taken(c: &Connection, id: &str) -> Result<bool> {
 impl Store {
     /// A transitional adapter must check this while holding its original
     /// write transaction. A subscriber or End does not reserve another name.
-    pub(crate) fn require_unclaimed_name(&self, c: &Connection, id: &str) -> Result<()> {
+    pub(crate) fn require_unclaimed_name(&self, _c: &Connection, id: &str) -> Result<()> {
         if let Some(owner) = self.runtime_ownership.permit(&self.path)? {
             if let Some(installed) = owner.session_writer.get() {
                 let durable = installed.durable.upgrade().ok_or_else(Error::storage)?;
                 if durable
                     .device_name_taken(id)
                     .map_err(|_| Error::storage())?
-                    || connect_durable::operations::offer_name_taken_in(c, id)
+                    || durable
+                        .store_offer_name_taken(id)
                         .map_err(|_| Error::storage())?
                 {
                     return Err(conflict());
@@ -190,6 +196,28 @@ pub(crate) fn apply(
 ) -> Result<Outcome> {
     let (member, tenant, recipients, revision) = validate(c, actor, r, store)?;
     persist_legacy(c, actor, r, member, tenant, recipients, revision)
+}
+
+/// Count native, imported physical and initial telephone slots once each.
+pub(crate) fn occupied_connections(c: &Connection) -> Result<usize> {
+    let names = crate::operations::application::history::installed(c)?;
+    let session = if names.is_some() {
+        crate::authority_facts::active_owner(c)
+            .ok_or_else(Error::forbidden)?
+            .session_offers
+            .occupied()
+    } else {
+        0
+    };
+    let prepared = if names.is_some() {
+        let native = crate::transitions::native_command::occupied_preparations(c)?;
+        let sip = crate::transitions::private_execution::sip::reservation::occupied(c)?;
+        native.checked_add(sip).ok_or_else(Error::storage)?
+    } else {
+        c.query_row_cached("SELECT COUNT(*) FROM current_native_connections WHERE state NOT IN ('retired','failed','interrupted')", [], |row| row.get(0))
+            .map_err(|_| Error::storage())?
+    };
+    session.checked_add(prepared).ok_or_else(Error::storage)
 }
 
 fn validate(
@@ -247,8 +275,7 @@ fn validate(
         (tenant, endpoint_caps)
     };
     check_profile(&r.intent, &session, &endpoint_caps, &accepted)?;
-    let count:u64=c.query_row_cached("SELECT COUNT(*) FROM current_native_connections WHERE state NOT IN ('retired','failed','interrupted')", [],|row|row.get(0)).map_err(|_|Error::storage())?;
-    if count >= store.limits.connections as u64 {
+    if occupied_connections(c)? >= store.limits.connections {
         return Err(Error::new(
             "capacity-exceeded",
             "Connection capacity exhausted",
@@ -355,3 +382,5 @@ impl Store {
 }
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::TaskSessionHost;

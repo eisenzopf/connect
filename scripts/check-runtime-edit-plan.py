@@ -36,10 +36,16 @@ def tracker_counts(gaps):
     return len(rows), len(rows) - len(open_items), len(open_items), sum(g['priority'] == 1 for g in open_items)
 
 
-def tracker_summary(gaps):
-    total, corrected, remaining, p1 = tracker_counts(gaps)
+def tracker_summary(gaps, active):
+    total, corrected, remaining, _ = tracker_counts(gaps)
+    pending = {code for code, row in active.items() if row.get('coding') != 'Verified'}
+    p1 = sum(g['id'] in pending and g['priority'] == 1 for g in gaps)
+    if not pending and not remaining:
+        priorities = sum(g['id'] in active and g['priority'] == 1 for g in gaps)
+        return (f'{corrected} of {total} findings have source corrections. '
+                f'Both reviewers approved all {len(active)} batch items, including {priorities} P1s.')
     return (f'{corrected} of {total} findings have source corrections. '
-            f'{remaining} remain open, including {p1} P1s.')
+            f'{remaining} await source changes. {len(pending)} batch items await sign-off, including {p1} P1s.')
 
 
 def check_batch_scope(active):
@@ -73,7 +79,7 @@ def check_batch_closure(workstreams, active, gaps, index):
             require('verification' not in row, f'Unexpected sign-off on unfinished {code}')
             continue
         require(code in corrected and row.get('next') is None, f'Work still pending on {code}')
-        require(row['checks'] or code == 'ALIGN-035', f'Missing batch checks for {code}')
+        require(row['checks'], f'Missing batch checks for {code}')
         pending = [case for case in row['checks'] if index.get(case, {}).get('status') != 'Passed']
         require(not pending, f'Pending batch checks for {code} ' + ', '.join(pending))
         record = row.get('verification')
@@ -125,9 +131,11 @@ def check_tracker_links(gaps, index, write):
             targets = set(re.findall(r'#row-(RT-\d+)', before))
             require(targets <= workstreams.keys(), 'Unknown linked workstream')
             check_batch_closure(workstreams, active, gaps, index)
-        summary = tracker_summary(gaps)
-        after, count = re.subn(r'\d+ of \d+ findings have source corrections\. \d+ remain open, including \d+ P1s\.',
-                               summary, before)
+        summary = tracker_summary(gaps, active)
+        summary_pattern = (r'\d+ of \d+ findings have source corrections\. '
+                           r'(?:\d+ remain open|\d+ await source changes\. \d+ batch items await sign-off|'
+                           r'Both reviewers approved all \d+ batch items), including \d+ P1s\.')
+        after, count = re.subn(summary_pattern, summary, before)
         require(count == 1 and 'connect-runtime-edit-plan.html#gaps' in after,
                 'Missing migration tracker link or summary in ' + str(file))
         if page.endswith('.html'):
@@ -135,6 +143,11 @@ def check_tracker_links(gaps, index, write):
                     f'{verified} of 28 have final behavior sign-off.</p>')
             after, count = re.subn(r'<p id="batch-checks">.*?</p>', line, after)
             require(count == 1, 'Missing active batch regression summary in ' + page)
+        if page == status_page:
+            pending = len(active) - verified
+            after, count = re.subn(r'\["\d+","Items awaiting sign-off"\]',
+                                   f'["{pending}","Items awaiting sign-off"]', after)
+            require(count == 1, 'Missing active batch sign-off counter')
         if write and after != before:
             file.write_text(after)
         require(after == file.read_text(), f'Stale {page} tracker summary. Run --write.')
@@ -237,14 +250,27 @@ def reverse_links(index, owners, relation, kinds):
                     f'{owner} inconsistent {kind} reverse links')
 
 
-PRODUCT_ROOTS = ('contracts', 'orchestration', 'crates', 'sdk')
+PRODUCT_ROOTS = ('contracts', 'orchestration', 'crates', 'sdk', 'Cargo.toml', 'Cargo.lock', 'dependencies', 'patches')
+
+
+REVIEW_SPEC_PATHS = ('docs/developer/connect-session-fixture-ports.json',
+                     'docs/developer/connect-preparation-bindings.json')
 
 
 def product_diff(base):
     def names(*args):
-        return set(subprocess.check_output(['git', *args, '-z', '--', *PRODUCT_ROOTS],
+        return set(subprocess.check_output(['git', *args, '-z', '--', *PRODUCT_ROOTS, *REVIEW_SPEC_PATHS],
                                           cwd=ROOT, text=True).rstrip('\0').split('\0')) - {''}
     return names('diff', '--name-only', '--no-renames', base) | names('ls-files', '--others', '--exclude-standard')
+
+
+def check_locked_patches(hashes, patches):
+    for path, digest in hashes.items():
+        if not path.startswith('patches/rvoip/'):
+            continue
+        matches = [entry.get('sha256') for entry in patches
+                   if entry.get('path') == path and entry.get('target', 'rvoip') == 'rvoip']
+        require(matches == [digest], 'Missing, duplicate or stale dependency patch ' + path)
 
 
 def check_changes(index, changes, changed=None):
@@ -256,6 +282,7 @@ def check_changes(index, changes, changed=None):
     unchanged = changes.get('unchanged_inputs', {})
     require(not unchanged.keys() & changes['sha256'].keys(), 'A changed input cannot be historical')
     hashes = changes['sha256'] | unchanged
+    check_locked_patches(hashes, json.loads((ROOT / 'dependencies/source-lock.json').read_text())['patches'])
     outcomes = validate_receipts(changes, read('validation-ids'))
     for case, (status, scope) in outcomes.items():
         require(index.get(case, {}).get('status') == status and index[case]['note'].startswith(scope + '.'),
@@ -264,6 +291,23 @@ def check_changes(index, changes, changed=None):
     expected_reverse = defaultdict(set)
     # All transactions inherit the ten obligations. Review the specific
     # decision here so a broad transaction union cannot authorize drift.
+    if 'CHANGE-45' in changes['reviews']:
+        require({'Cargo.lock', 'dependencies/source-lock.json',
+                 'patches/rvoip/connect-webrtc-transport-wakes.patch',
+                 'patches/rvoip/connect-ice-transport-progress.patch'}
+                <= set(changes['reviews']['CHANGE-45']['files']),
+                'Media checks must bind their upstream transport and locks')
+        require({'Cargo.lock', 'dependencies/source-lock.json',
+                 'patches/rvoip/connect-sip-registration-wakes.patch'}
+                <= set(changes['reviews']['CHANGE-55']['files']),
+                'Registration checks must bind the committed SIP change source')
+        require({'Cargo.lock', 'dependencies/source-lock.json',
+                 'patches/rvoip/connect-handoff-duplex-wake.patch',
+                 'patches/rvoip/connect-test-subscription-validation.patch'}
+                <= set(changes['reviews']['CHANGE-56']['files']),
+                'Handoff checks must bind the exact Core duplex wake source and test harness')
+        require(set(REVIEW_SPEC_PATHS) <= set(changes['reviews']['CHANGE-51']['files']),
+                'SDK checks must bind fixture and preparation manifests')
     if 'CHANGE-03' in changes['reviews']:
         receipts = changes['reviews']['CHANGE-03']
         require(set(receipts['methods']) == {'SDK-026', 'SDK-027', 'SDK-028'} and
@@ -342,7 +386,7 @@ def check_changes(index, changes, changed=None):
         'CHANGE-34': (65, 73, 920, 921, 922, 923, 924, 925, 926, 934, 958, 959),
         'CHANGE-35': (927, 928, 929, 930, 931, 932, 933),
         'CHANGE-36': (596, 597, 696),
-        'CHANGE-37': (185, 960, 973, 974, 978, 981, 982, 985, 986, 987, 1024, 1025, 1026),
+        'CHANGE-37': (185, 960, 973, 974, 978, 981, 982, 1608, 986, 987, 1024, 1025, 1026),
         'CHANGE-38': (968, 969, 990, 1009, 1012, 1013, 1027),
         'CHANGE-39': (30, 126, 130, 478, 513, 963, 964),
         'CHANGE-40': (336, 337, 667, 1017, 1018),
@@ -360,7 +404,7 @@ def check_changes(index, changes, changed=None):
     for tx, sdk, family, selectors in [
         ('TX-009', 'SDK-018', 'REPLACE', {52: 'begin', 179: 'begin-ephemeral', 57: 'request-publish'}),
         ('TX-011', 'SDK-013', 'HANDOFF', {53: 'begin', 180: 'begin-ephemeral',
-                                          198: 'begin-linked', 199: 'begin-linked-ephemeral'}),
+                                          288: 'begin-linked-heard', 289: 'begin-linked-ephemeral-heard'}),
     ]:
         for number, row_name in selectors.items():
             rule = f'YAML-{number:03}'
@@ -379,7 +423,7 @@ def check_changes(index, changes, changed=None):
                     and rule in index[sdk]['links']['YAML v3']
                     and sdk in index[rule]['links']['SDK scope'],
                     f'Missing shared movement edges for {rule} and {tx}')
-    for number in range(200, 206):
+    for number in (200, 204, 205, 273, 274):
         rule = f'YAML-{number:03}'
         require(rule in index['TX-011']['links']['YAML v3']
                 and rule in index['TX-010']['links']['YAML v3']
@@ -390,7 +434,8 @@ def check_changes(index, changes, changed=None):
         require(rule in index['TX-009']['links']['YAML v3']
                 and rule not in index['TX-011']['links']['YAML v3'],
                 f'Unexpected handoff receiver drain for {rule}')
-    require({f'RTEST-{n}' for n in (*range(262,272), 301, 302)} <=
+    # RTEST-265 checks a function that the server does not call.
+    require({f'RTEST-{n}' for n in (262, 263, 264, *range(266,272), 301, 302)} <=
             set(index['CHANGE-21']['links']['Regression references']),
             'Missing engagement checks across Store, server and Rust owners')
     for group, required in [('CHANGE-07', 'SDK-025'), ('CHANGE-08', 'SDK-020 SDK-021'),
@@ -474,19 +519,32 @@ def check_changes(index, changes, changed=None):
         require(len(back) == len(set(back)) and set(back) == expected_reverse.get(key, set()),
                 f'{key} extra or missing change review link')
         if entry['kind'] == 'Regression reference':
-            require(back, 'Orphan test ' + key)
+            require(back or entry['links'].get('Function under test'), 'Orphan test ' + key)
     require(reviewed == set(hashes), f'Source inventory differs from change review {sorted(reviewed ^ set(hashes))}')
     if changed is not None:
         require(changed == set(changes['sha256']), f'Unmapped edit or stale baseline {sorted(changed ^ set(changes['sha256']))}')
     removed = changes.get('removed_fixtures', {})
-    require(set(removed) <= set(changes['sha256']), 'Missing fixture deletion in the product review')
+    retired = changes.get('retired_sources', {})
+    require(not set(removed) & set(retired), 'Ambiguous removal')
+    moved = 'crates/connect-service/src/canonical_replacement/movement/'
+    # The old timer loop was eliminated. The live Commit owner takes over.
+    # Only the exact migration may use this exception to the fixture rule.
+    if retired:
+        prior = moved + 'commit_admission.rs'
+        successor = moved + 'managed_final.rs'
+        require(set(retired) == {prior} and retired[prior]['owner'] == successor and
+                'fn commit_prepared_native_cut(' in (ROOT / successor).read_text() and
+                'mod commit_admission' not in (ROOT / (moved[:-1] + '.rs')).read_text(),
+                'Unexpected production retirement or missing Commit owner')
+    removed = removed | retired
+    require(set(removed) <= set(changes['sha256']), 'Missing deletion in the product review')
     for path, digest in hashes.items():
         if path in removed:
             # A deletion must name the original fixture content and a reviewed
             # replacement. It may never be disguised as an empty source file.
             prior = removed[path]
-            require(path.startswith('crates/connect-store/src/') and '..' not in Path(path).parts
-                    and ('/tests/' in path or '_tests/' in path) and path.endswith('.rs')
+            require((path in retired or (path.startswith('crates/connect-store/src/') and
+                    ('/tests/' in path or '_tests/' in path))) and '..' not in Path(path).parts and path.endswith('.rs')
                     and not (ROOT / path).exists() and not (ROOT / path).is_symlink()
                     and re.fullmatch('[a-f0-9]{64}', prior['original'])
                     and prior['owner'] in reviewed and prior['owner'] not in removed
@@ -497,16 +555,36 @@ def check_changes(index, changes, changed=None):
             require(hashlib.sha256(('removed\0' + prior['original'] + '\0' + prior['owner']).encode()).hexdigest() == digest,
                     'Stale fixture migration ' + path)
             continue
-        require(path.split('/')[0] in PRODUCT_ROOTS and length(path) > 0 and
+        require((path.split('/')[0] in PRODUCT_ROOTS or path in REVIEW_SPEC_PATHS) and length(path) > 0 and
                 hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest,
                 f'Review modified source, tests or generated output before recording its digest {path}')
 
 
 
 
+def stale(changes, changed):
+    """Everything the change review no longer describes, in one pass."""
+    hashes = changes['sha256'] | changes.get('unchanged_inputs', {})
+    removed = changes.get('removed_fixtures', {}).keys() | changes.get('retired_sources', {}).keys()
+    found = []
+    for path, digest in sorted(hashes.items()):
+        file = ROOT / path
+        if path in removed:
+            if file.exists():
+                found.append(('recorded as removed but present', path))
+        elif not file.is_file():
+            found.append(('missing file', path))
+        elif hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+            found.append(('stale digest', path))
+    found += [('in no change group', path) for path in sorted(changed - changes['sha256'].keys())]
+    found += [('no longer differs from the baseline', path)
+              for path in sorted(changes['sha256'].keys() - changed)]
+    return found
+
+
 def validate(index, edits, review, audit, gaps, journal, ids, changes):
     tx = {v['original'].removeprefix('TX/'): k for k, v in index.items() if v['kind'] == 'Transaction'}
-    require(edits['version'] == 1 and len(tx) == 27 and len(ids) == len(set(ids)) == 65,
+    require(edits['version'] == 1 and len(tx) == 27 and len(ids) == len(set(ids)) == 67,
             'Review transaction and checkpoint inventory')
     require(set(tx) == set(edits['transactions']) == set(review) == set(audit) == set(journal),
             'Transaction coverage differs from master')
@@ -639,7 +717,7 @@ def spread(values):
 
 
 def reviewed_sources(paths, changes):
-    removed = changes.get('removed_fixtures', {})
+    removed = changes.get('removed_fixtures', {}) | changes.get('retired_sources', {})
     current = files([path for path in paths if path not in removed])
     migrations = ''.join('<p>Removed <code>' + esc(path) + '</code>. See ' + source(removed[path]['owner']) + '.</p>'
                          for path in paths if path in removed)
@@ -664,8 +742,19 @@ def verify_original_fixtures(changes):
         if path in removed:
             require(names == cases, f'Unmapped removed tests in {path} {cases - names}')
 
+def fixture_regressions(ledger, active, register):
+    by_name = {path + '#' + case: code for code, (path, case) in references(register).items()}
+    assigned = set(active['ALIGN-034']['checks'])
+    owners = {name for port in ledger['ports'] for name in port['owners']}
+    missing = sorted(name for name in owners if by_name.get(name) not in assigned)
+    require(not missing, f'Unverified fixture replacement outside ALIGN-034 {missing}')
+    return {name: by_name[name] for name in owners}
+
+
 def session_fixture_ports():
+
     ledger = read('session-fixture-ports')
+    owners = fixture_regressions(ledger, read('runtime-active-batch'), read('validation-ids'))
     require(ledger['finding'] == 'ALIGN-034' and ledger['baseline'] == '22e9ac8d6',
             'Session fixture migration needs its original scope')
     rows = []
@@ -686,15 +775,17 @@ def session_fixture_ports():
                                        + re.escape(name) + r')\s*\(', source_text))
             require(len(matches) == 1, f'Expected a single executable test in {target}')
             line = source_text.count('\n', 0, matches[0].start(1)) + 1
-            destinations.append(f'<a href="../../{esc(owner)}#L{line}">{esc(name)}</a>')
+            code = owners[target]
+            destinations.append(f'<a href="validation/proof.html#{code}">{code}</a> · '
+                                f'<a href="../../{esc(owner)}#L{line}">{esc(name)}</a>')
         require(destinations and len(set(destinations)) == len(destinations), f'Missing or repeated owner for {before}')
         rows.append(row(f'<code>{esc(symbol)}</code><br>{esc(path)}', '<br>'.join(destinations)))
     require(len(rows) == 77, 'Review the complete invitation and native fixture inventory')
     return ('<details id="fixture-ports"><summary>Review ' + str(len(rows)) +
             ' Session test migrations for ALIGN-034</summary>'
             '<p>Original names refer to commit <code>22e9ac8d6</code>. Several SQL-specific assertions now share '
-            'an owner scenario. Links identify the replacement checks. Equivalence, execution and independent '
-            'review remain open. The earlier isolated run does not qualify these cases.</p>' +
+            f'an owner scenario. All {len(owners)} distinct replacements are required by ALIGN-034. '
+            'Check each execution result and the independent reviews before accepting equivalence.</p>' +
             table(['Original Store test', 'Current checks'], rows) + '</details>')
 
 
@@ -760,10 +851,16 @@ def active_batch(gaps, index):
             disposition = 'Verified'
             signoff = item['verification']
             evidence += details('Independent review', esc(', '.join(signoff['reviewers'])) + files(signoff['evidence']))
-        rows.append(row(f'<span id="batch-{code}">P{priority}</span> ' + link(code) + '<br>' + esc(item['title']) + '<br>' + mapping,
-                        '<strong>' + esc(disposition) + '</strong><br>' + esc(item['edits']) + details('Review source', '<p>Implementation by ' + esc(item['implementation']) + '</p>' + files(item['sources'])),
+        lead, separator, history = item['edits'].partition('. ')
+        description = esc(lead + ('.' if separator else ''))
+        if history:
+            paragraphs = re.split(r'(?<=\.) (?=[A-Z])', history)
+            description += details('Implementation history',
+                                   ''.join('<p>' + esc(part) + '</p>' for part in paragraphs))
+        rows.append(row(f'<span id="batch-{code}">P{priority}</span> ' + link(code) + '<br>' + esc(item['title']) + '<br>' + mapping + f'<br><a href="connect-runtime-batch-reviews.html#{code}">Both reviews</a>',
+                        '<strong>' + esc(disposition) + '</strong><br>' + description + details('Review source', '<p>Implementation by ' + esc(item['implementation']) + '</p>' + files(item['sources'])),
                         evidence, esc(item['remaining'])))
-    return progress + table(['Finding', 'Changes in this batch', 'Checks by ID', 'Remaining work'], rows) + session_fixture_ports()
+    return progress + table(['Finding', 'Changes in this batch', 'Checks by ID', 'Further qualification'], rows) + session_fixture_ports()
 
 
 def render(index, edits, review, audit, gaps, journal, ids, changes):
@@ -957,6 +1054,27 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
 
 
 def self_test(data):
+    name = 'patches/rvoip/connect-webrtc-transport-wakes.patch'
+    patch = {'path': name, 'sha256': 'a' * 64}
+    check_locked_patches({name: patch['sha256']}, [patch])
+    for bad in ([], [patch, patch], [dict(patch, sha256='b' * 64)], [dict(patch, target='other')]):
+        try:
+            check_locked_patches({name: patch['sha256']}, bad)
+        except ValueError:
+            pass
+        else:
+            raise ValueError('Accepted an unapplied or misbound media patch')
+    ledger = read('session-fixture-ports')
+    selected = read('runtime-active-batch')
+    register = read('validation-ids')
+    owners = fixture_regressions(ledger, selected, register)
+    selected['ALIGN-034']['checks'].remove(next(iter(owners.values())))
+    try:
+        fixture_regressions(ledger, selected, register)
+    except ValueError:
+        pass
+    else:
+        raise ValueError('Accepted a migrated fixture without its named regression')
     active = read('runtime-active-batch')
     closed = {f'RT-{i}': 'done' for i in range(14)}
     gaps = [dict(id=code, source_corrected=True) for code in sorted(ACTIVE_BATCH)]
@@ -1051,7 +1169,23 @@ def self_test(data):
     name = tests[key][1]
     split = (f'Running tests/decision_journal.rs (decision_journal-abcdef)\ntest {name} ... \n'
              f'running 1 test\nInitialized local installation: /tmp/test\nok\n\nsuccesses:\n    {name}\n')
+    signed_child = split.replace("Initialized", f"test {name} ... Initialized").replace(
+        "\nok\n", "\n2026-12-20 DEBUG consultation\ninterruption-before-kill {}\nok\n")
+    child_failed = (f'FAILED\n\nfailures:\n\nfailures:\n    {name}\n\n'
+                    'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured\n\n')
+    both_failed = signed_child.replace('\nok\n', '\n' + child_failed + 'FAILED\n').replace(
+        'successes:', 'failures:')
     for log, expected in (
+        (both_failed, 'Failed'),
+        (both_failed.replace(child_failed, child_failed + child_failed), 'Unrun'),
+        (both_failed.replace(child_failed + 'FAILED', child_failed + 'ok'), 'Unrun'),
+        (both_failed.split(child_failed)[0] + child_failed + 'FAILED\n', 'Unrun'),
+        (signed_child, 'Passed'),
+        (signed_child.replace(f'test {name} ... Initialized', 'test other ... Initialized'), 'Unrun'),
+        (signed_child.replace('\nok\n', '\n'), 'Unrun'),
+        (signed_child.replace('\nok\n', '\nok\nok\n'), 'Unrun'),
+        (signed_child.replace('\nok\n', '\nFAILED\nok\n'), 'Unrun'),
+        (signed_child.replace('\nok\n', '\ntest other ... ok\nok\n'), 'Unrun'),
         (split, 'Passed'),
         (split.replace('ok\n', 'FAILED\n').replace('successes:', 'failures:'), 'Failed'),
         (split.replace('successes:', 'failures:'), 'Unrun'),
@@ -1063,6 +1197,27 @@ def self_test(data):
     ):
         require(log_result(run, key, tests[key], log) == expected, 'Ambiguous nested Cargo result')
     print('Checked split parent results, conflicting lists, duplicate and nested child output.')
+    run = data['changes']['runs']['private_continuation']
+    key = 'RTEST-973'
+    name = run['modules'][key] + '::' + tests[key][1]
+    paused = ('Running tests/gate6_canonical_runtime.rs (gate6_canonical_runtime-abc123)\n'
+              f'test {name} ... G6_PAUSED_AUDIO_DIAGNOSTIC ' + '{"armed":true}\n'
+              f'ok\n\nsuccesses:\n    {name}\n')
+    for output, expected in (
+        (paused, 'Passed'),
+        (paused.replace('\nok\n', '\nFAILED\n').replace('successes:', 'failures:'), 'Failed'),
+        (paused.replace('successes:', 'failures:'), 'Unrun'),
+        (paused.replace('{"armed":true}', 'invalid'), 'Unrun'),
+        (paused.replace('\nok\n', '\ntest other ... ok\n'), 'Unrun'),
+        (paused.split('successes:')[0], 'Unrun'),
+        (paused + paused, 'Unrun'),
+        (paused + f'    {name}\n', 'Unrun'),
+        (paused.replace('\nok\n', '\nok\nFAILED\n'), 'Unrun'),
+        (paused + f'test {name} ... ok\n', 'Unrun'),
+        (paused + f'test {name} ... \nrunning 1 test\n', 'Unrun'),
+    ):
+        require(log_result(run, key, tests[key], output) == expected, 'Ambiguous paused audio result')
+    print('Checked paused audio evidence against the exact libtest verdict and named list.')
     browser = data['changes']['runs']['codec_node']
     key = next(k for k in browser['cases'] if '${path}' in tests[k][1])
     def variant(transport, mark='✔'):
@@ -1078,7 +1233,7 @@ def self_test(data):
     def missing_log(d):
         runs = d['changes']['runs']
         for run in runs.values():
-            if 'log_sha256' in run:
+            if run.get('log_sha256'):
                 del run['log_sha256']
                 return
         # With no receipts at all, introduce an unsupported success.
@@ -1176,10 +1331,19 @@ if __name__ == '__main__':
                         help='Print grouped test commands for the selected change reviews')
     parser.add_argument('--self-test', action='store_true')
     parser.add_argument('--diff', action='store_true', help='Require every changed or new product file since the reviewed baseline')
+    parser.add_argument('--stale', action='store_true',
+                        help='List every recorded file that needs a new review, then stop')
     parser.add_argument('--log', nargs=2, action='append', metavar=('RUN', 'FILE'), default=[],
                         help='Compare a local private log to both the receipt digest and every listed test')
     args = parser.parse_args()
     data = inputs()
+    if args.stale:
+        found = stale(data['changes'], product_diff(data['changes']['baseline']))
+        for reason, path in found:
+            print(f'{reason}: {path}')
+        for reason in sorted({reason for reason, _ in found}):
+            print(f'{sum(r == reason for r, _ in found)} {reason}')
+        raise SystemExit(1 if found else 0)
     for name, path in args.log:
         require(name in data['changes']['runs'], 'Unknown run ' + name)
         run = data['changes']['runs'][name]
@@ -1205,7 +1369,7 @@ if __name__ == '__main__':
     if args.write:
         OUTPUT.write_text(rendered)
     require(OUTPUT.read_text() == rendered, 'Refresh the edit plan with --write after review')
-    print('27 transactions, 65 paths, 28 shared SDK routes, 81 proposed tests. Structural checks only.')
+    print('27 transactions, 67 paths, 28 shared SDK routes, 81 proposed tests. Structural checks only.')
     if args.batch:
         print('Selected commands only. No behavior tests executed by this check.')
         print('bash scripts/prepare-dependencies.sh')

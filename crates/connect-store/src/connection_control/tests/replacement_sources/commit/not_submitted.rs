@@ -1,6 +1,7 @@
 //! Real Store custody and rollback; native absence is an explicit fixture fact.
 use super::super::candidate::Absent;
 use super::*;
+use crate::changed_rows::Changed as _;
 
 #[test]
 fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup() {
@@ -200,86 +201,7 @@ fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup(
     assert_eq!(ready, 0);
 }
 
-#[test]
-fn candidate_cleanup_still_records_an_actual_participant_departure() {
-    let m = fixture(true);
-    let read =
-        m.f.store
-            .try_native_replacement_scene_write(&m.origin, &m.sources)
-            .unwrap();
-    let attempt =
-        m.f.store
-            .begin_native_replacement_commit(m.origin.clone(), &read)
-            .unwrap();
-    let gone = Absent(
-        read.media().target().runtime_connection_id.clone(),
-        read.media().target().connection.generation,
-    );
-    let refusal = attempt.not_submitted();
-    drop(read);
-    m.f.store
-        .record_native_replacement_commit_not_submitted(&refusal)
-        .unwrap();
-
-    let departing = &m.sources[1];
-    let appearance =
-        crate::connection_control::tests::replacement_sources::appearance::Appearance::new(
-            &m.f.store, departing, true,
-        );
-    {
-        // Model a real last-route departure awaiting its lifecycle projection.
-        let writer = m.f.controlled_conversation_writer(0);
-        let mut c = m.f.store.connection_with_authority(&writer).unwrap();
-        let tx = c.transaction().unwrap();
-        assert!(appearance.active());
-        assert_eq!(
-            tx.execute(
-                "UPDATE connections SET state='retired' WHERE id=?1",
-                [departing.connection_id()],
-            )
-            .unwrap(),
-            1
-        );
-        assert!(
-            !crate::session_participant_lifecycle::reconcile_is_unchanged(
-                &tx,
-                &m.f.store,
-                departing.session_id(),
-            )
-            .unwrap()
-        );
-        tx.commit().unwrap();
-    }
-
-    let read =
-        m.f.store
-            .try_native_media_read(&m.sources[0], None)
-            .unwrap();
-    let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
-    assert_eq!(
-        m.f.store
-            .record_native_replacement_started_candidate_stopped(&m.started, &gone)
-            .unwrap_err()
-            .code,
-        "authority-busy",
-        "a real departure must retain its Conversation writer"
-    );
-    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
-    assert!(read.current());
-    drop(read);
-
-    assert!(
-        appearance.active(),
-        "a refused writer must leave the previous appearance intact"
-    );
-    let settled =
-        m.f.store
-            .record_native_replacement_started_candidate_stopped(&m.started, &gone)
-            .unwrap();
-    assert_eq!(settled.state, OperationState::Failed);
-    appearance.retire(&m.f.store, departing);
-    assert!(!appearance.active());
-}
+// RTEST-1049 now runs in connect-server/tests/behaviour/replacement_stop.rs.
 
 #[test]
 fn pre_core_cleanup_exception_never_settles_unknown_or_confirmed_movement() {
@@ -348,12 +270,12 @@ fn live_negative_capture_resolves_unknown_metadata_without_crossing_runtime_owne
     {
         let mut c = m.f.change_fixture();
         let tx = c.transaction().unwrap();
-        tx.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND provider='native-replacement-commit'",[&record_id]).unwrap();
+        tx.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND provider='native-replacement-commit'",[&record_id]).changed();
         tx.execute(
             "UPDATE operations SET state='unknown' WHERE record_id=?1",
             [&record_id],
         )
-        .unwrap();
+        .changed();
         tx.commit().unwrap();
     }
     assert_eq!(
@@ -381,7 +303,7 @@ fn live_negative_capture_resolves_unknown_metadata_without_crossing_runtime_owne
     );
     let path = m.f.store.path().to_owned();
     drop(m.f.store);
-    let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
     let before = Store::inspect_snapshot(&path).unwrap();
     assert_eq!(
         successor

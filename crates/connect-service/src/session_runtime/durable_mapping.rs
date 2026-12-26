@@ -42,6 +42,8 @@ pub(super) fn error(error: durable::Error) -> DurableError {
         // The worker reports Storage when a statement or the commit failed;
         // a failed COMMIT may still have reached the file.
         durable::Error::Storage => DurableError::Unknown,
+        // Nothing ran. The owner retries the same write, as for Storage.
+        durable::Error::Contended => DurableError::Unknown,
         durable::Error::Gone => DurableError::Gone,
         durable::Error::NotFound => DurableError::NotOpen,
         durable::Error::Conflict(_) => DurableError::NotOpen,
@@ -71,6 +73,7 @@ pub(super) fn record_of(
     record: &durable::OperationRecord,
     key: &OperationKey,
     record_id: &str,
+    ids: &durable::IdCodec,
 ) -> durable::Result<DurableRecord> {
     use durable::Status as S;
     if record.command != durable::Command::ConnectionReplace
@@ -136,6 +139,7 @@ pub(super) fn record_of(
         state,
         outcome,
         attempts: Vec::new(),
+        effects: crate::session_runtime::effect_entry::entries(ids, record_id, record)?,
     })
 }
 
@@ -173,6 +177,7 @@ pub(super) fn finish_in(
         Finish::ExpiredAfterTeardown => return Err(durable::Error::Invalid("unnormalized expiry")),
         Finish::Cancelled => FinishOutcome::Cancelled,
         Finish::Unknown => FinishOutcome::Unknown,
+        Finish::UnknownAfterCut => return tx.close_withdrawn_telephone_cut(handle),
         Finish::Interrupted => {
             return tx.close_operation(
                 handle.op(),

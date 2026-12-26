@@ -22,6 +22,23 @@ pub(super) enum Case {
     PostPanic,
     BeginFault,
 }
+// A revoked credential cannot observe this operation through the SDK. Only use
+// the original's notification as a hint to re-read its committed fixture facts.
+struct Settlement {
+    operation: String,
+    record: String,
+    ready: tokio::sync::Notify,
+}
+impl connect_store::StoreChangeSignal for Settlement {
+    fn changed(&self, event: &connect_store::StoreChange) {
+        use connect_store::StoreChange;
+        if matches!(event, StoreChange::Operation(change) | StoreChange::OperationLost(change)
+            if change.operation_id == self.operation && change.record_id == self.record)
+        {
+            self.ready.notify_one();
+        }
+    }
+}
 struct Holder {
     release: Option<std::sync::mpsc::Sender<()>>,
     owner: Option<std::thread::JoinHandle<connect_protocol::Result<bool>>>,
@@ -55,8 +72,9 @@ pub(super) async fn verify(
         .expect("reader-free cold preparation did not enter");
     let original_until = custody.original_cutoff().unwrap();
     let original = status(f, key, &command.operation_id).await;
-    let before:usize=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit'",[&original.record_id],|r|r.get(0)).unwrap();
-    assert_eq!(before, 0, "cold preparation started a final attempt");
+    let before = movement_steps(f, &command.operation_id);
+    confirmed_setup(&before, 3);
+    assert!(before.iter().all(|r| r.change.get("Issue").is_none()));
     // Preserve the once-chosen five-second publication cutoff. These short
     // control observations preserve >10 fresh frames and the same measured
     // 300ms minimum/200ms quiet tail, while reserving decision time explicitly.
@@ -82,7 +100,14 @@ pub(super) async fn verify(
         // Actual SQLite transaction has begun before this INSERT trigger
         // refuses. Public storage errors cannot prove pre-DML retry eligibility.
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        db.execute_batch("CREATE TRIGGER fixture_final_begin_failure BEFORE INSERT ON operation_effects WHEN NEW.provider='native-replacement-commit' BEGIN SELECT RAISE(ABORT,'controlled real post-BEGIN final begin failure'); END;").unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER fixture_final_begin_failure BEFORE INSERT ON durable_journal_facts
+               WHEN NEW.subject_kind=12 AND NEW.kind=4 AND NEW.original_seq={}
+                AND json_type(CAST(NEW.body AS TEXT),'$.change.Issue.effect')='integer'
+               BEGIN SELECT RAISE(ABORT,'controlled real post-BEGIN final begin failure'); END;",
+            before[0].seq
+        ))
+        .unwrap();
         drop(db);
         // Force one genuine primary-reservation WouldBlock/Ok(None), before
         // any WriterNotice, BEGIN or Core effect; this is still the actual raw
@@ -140,18 +165,11 @@ pub(super) async fn verify(
             0,
             "no Core post may be fabricated"
         );
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        let count:usize=db.query_row("SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit'",[&original.record_id],|r|r.get(0)).unwrap();
-        assert_eq!(count, 0, "actual failed transaction must roll back");
-        let effects: usize = db
-            .query_row(
-                "SELECT count(*) FROM operation_effects WHERE id=?1",
-                [&binding.2],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(effects, 0, "original effect INSERT must roll back");
-        drop(db);
+        assert_eq!(
+            movement_steps(f, &command.operation_id),
+            before,
+            "a failed Issue must roll back the attempt and its effect together"
+        );
         // Removing the fault must not cause resubmission during the SAME
         // original publication interval: the owned outcome stays uncertain.
         rusqlite::Connection::open(&f.config.database)
@@ -165,25 +183,13 @@ pub(super) async fn verify(
             observed,
             "no call/SQL entry/outcome after uncertainty, even after removing the fault"
         );
-        assert_eq!(custody.actual_begin_submissions(), observed.calls);
+        assert_eq!(custody.actual_begin_submissions(), observed.issued);
         assert_eq!(custody.native_begin_binding_for_test(), binding);
         assert_eq!(custody.actual_unpublished_returns(), 0);
-        let count:usize=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit'",[&original.record_id],|r|r.get(0)).unwrap();
         assert_eq!(
-            count, 0,
-            "uncertainty cannot become a fresh persisted Started/NotSubmitted"
-        );
-        let effects: usize = rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FROM operation_effects WHERE id=?1",
-                [&binding.2],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            effects, 0,
-            "uncertainty must not recreate the original effect"
+            movement_steps(f, &command.operation_id),
+            before,
+            "removing the fault must not recreate an Issue or reclassify attempted work"
         );
         eprintln!("SERVICE_FINAL_BEGIN real_sql_trigger_after_begin=true typed={observed:?} actual_core_calls=0 original_ids_retained=true");
         return Outcome {
@@ -221,35 +227,41 @@ pub(super) async fn verify(
     )
     .await
     .expect("held actual model did not produce a real opaque StillUnpublished");
-    let started=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT s.attempt_id,s.effect_id,e.attempt,e.submission_generation,e.state FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit' AND s.started=1",[&original.record_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,u64>(2)?,r.get::<_,u64>(3)?,r.get::<_,String>(4)?))).unwrap();
+    let submitted = movement_steps(f, &command.operation_id);
+    assert_eq!(submitted.len(), before.len() + 1);
+    assert_eq!(&submitted[..before.len()], before.as_slice());
+    let issue = submitted.last().unwrap();
     assert_eq!(
-        (&started.2, &started.3, started.4.as_str()),
-        (&1, &1, "submitting")
+        (issue.kind, issue.attempt, issue.terminal, issue.revision),
+        (4, Some(issue.seq), false, before[0].revision + 1)
     );
+    let effect = issue.change["Issue"]["effect"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .expect("missing submitted effect");
+    let started = (issue.seq, effect);
     // Actual Store writer acquisition while the SAME model is still excluded.
     // Old Writer-across-Core-wait code cannot satisfy this control.
     let writer_until = original_until.min(tokio::time::Instant::now() + Duration::from_secs(1));
-    let writer = loop {
-        match f
-            .server
-            .store
-            .try_acquire_authority(&[connect_store::AuthorityScope::identity(
-                &f.client.identity_id,
-                connect_store::AuthorityMode::Write,
-            )
-            .unwrap()])
-        {
-            Ok(writer) => break writer,
-            Err(_) => {
-                assert!(
-                    tokio::time::Instant::now() < writer_until,
-                    "final retry retained an idle Store writer"
-                );
-                tokio::task::yield_now().await;
-            }
-        }
-    };
-    drop(writer);
+    let store = f.server.store.clone();
+    let actor = f.client.identity_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let wait = connect_store::AuthorityWait::new(
+            writer_until.saturating_duration_since(tokio::time::Instant::now()),
+        );
+        let scope =
+            connect_store::AuthorityScope::identity(&actor, connect_store::AuthorityMode::Write)
+                .unwrap();
+        let _writer = store
+            .acquire_authority(&[scope], &wait)
+            .expect("final retry retained an idle Store writer");
+        assert!(
+            tokio::time::Instant::now() < writer_until,
+            "Store writer acquired too late"
+        );
+    })
+    .await
+    .unwrap();
     let held_writer_before = custody.counters_for_test().snapshot();
     evidence.live_duplex(f, peers, media_until).await;
     let held_writer_after = custody.counters_for_test().snapshot();
@@ -315,35 +327,43 @@ pub(super) async fn verify(
                 assert!(starts<=1,"original cleanup submitted more than once");tokio::task::yield_now().await;
             }
         }).await.expect("actual publication unwind lost its post/resource custody");
-        let actual:(String,u64,u64,Option<String>)=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT e.state,e.attempt,e.submission_generation,s.observation_json FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit'",[&original.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
         assert_eq!(
-            actual,
-            ("submitting".into(), 1, 1, None),
+            movement_steps(f, &command.operation_id),
+            submitted,
             "panic cannot manufacture Known capture or replay a possible effect"
         );
     } else if negative {
         let until = tokio::time::Instant::now() + Duration::from_secs(3);
+        let wake = std::sync::Arc::new(Settlement {
+            operation: command.operation_id.clone(),
+            record: original.record_id.clone(),
+            ready: tokio::sync::Notify::new(),
+        });
+        let listener: std::sync::Arc<dyn connect_store::StoreChangeSignal> = wake.clone();
+        f.server.store.register_store_changes(&listener).unwrap();
+        let mut deadline_reached = false;
         loop {
-            let db = rusqlite::Connection::open(&f.config.database).unwrap();
-            let actual:(String,String,u64,u64,String,Option<String>)=db.query_row("SELECT s.attempt_id,s.effect_id,e.attempt,e.submission_generation,e.state,s.observation_json FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit'",[&original.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();
-            assert_eq!(
-                (&actual.0, &actual.1, actual.2, actual.3),
-                (&started.0, &started.1, 1, 1)
-            );
-            assert!(
-                actual.5.is_none(),
-                "invalid final publication acquired a false observation"
-            );
-            assert_ne!(actual.4, "confirmed");
-            if actual.4 == "unknown" {
+            let actual = movement_steps(f, &command.operation_id);
+            assert!(actual.starts_with(&submitted));
+            if actual.len() != submitted.len() {
+                assert_eq!(actual.len(), submitted.len() + 1);
+                let end = actual.last().unwrap();
+                assert_eq!(
+                    (end.kind, end.attempt, end.terminal, end.revision),
+                    (6, Some(started.0), false, issue.revision + 1)
+                );
+                let finish = &end.change["Finish"];
+                assert_eq!(finish["state"], "Unknown");
+                assert!(finish["payload"].is_null() && finish["withdrawn_cut"].is_null());
                 break;
             }
             assert!(
-                tokio::time::Instant::now() < until,
+                !deadline_reached,
                 "same invoked attempt did not retain uncertainty"
             );
-            drop(db);
-            tokio::task::yield_now().await;
+            deadline_reached = tokio::time::timeout_at(until, wake.ready.notified())
+                .await
+                .is_err();
         }
         evidence.cancelled_original(f, peers, until).await;
     }

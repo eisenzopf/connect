@@ -20,6 +20,13 @@ class InvitationStream(_Reader[IncomingInvitation]):
     def _close_action(self) -> dict:
         return {"type":"incoming_close", "reader_id":self._reader, "acknowledged":self._acknowledged}
 
+    def _cancel_action(self) -> dict:
+        return {"type":"incoming_cancel", "reader_id":self._reader}
+
+    def _decode_cancel(self, value: Any) -> None:
+        if not _object(value, ("reader_id", "cancelled")) or value["reader_id"] != self._reader or type(value["cancelled"]) is not bool:
+            _bad()
+
     def _decode(self, value: Any) -> _Reply[IncomingInvitation]:
         if not _object(value, ("reader_id", "delivery_id", "invitation")) or value["reader_id"] != self._reader:
             return _bad()

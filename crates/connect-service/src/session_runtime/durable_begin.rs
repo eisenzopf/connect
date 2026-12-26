@@ -104,9 +104,14 @@ impl Attempt {
         if row.owner_epoch != writer.durable.owner_epoch()
             || row.op != op
             || row.accepted_at != self.handle.accepted_at()
-            || record_of(&row, &accepted.key, &writer.record_id(op))
-                .map_err(error)?
-                .accepted
+            || record_of(
+                &row,
+                &accepted.key,
+                &writer.record_id(op),
+                writer.durable.ids(),
+            )
+            .map_err(error)?
+            .accepted
                 != *accepted
         {
             return Err(DurableError::NotOpen);
@@ -244,8 +249,18 @@ impl Attempt {
         &mut self,
         writer: &DurableBinding,
         accepted: &AcceptedRef,
+        outcome: &Finish,
     ) -> Result<(Arc<durable::Accepted>, Vec<durable::EffectKey>), DurableError> {
         self.resolve(writer, accepted)?;
+        // Recovering a committed Begin after a lost reply is not proof that
+        // the worker had permission to place the call or apply its cut.
+        if *outcome == Finish::UnknownAfterCut
+            && !matches!(self.effects.as_slice(), [dial, cut]
+                if dial.acknowledged && dial.attempt.provider == "sip-invite"
+                    && cut.acknowledged && cut.attempt.provider == "telephone-cut")
+        {
+            return Err(DurableError::Refused);
+        }
         Ok((
             self.handle.clone(),
             self.effects

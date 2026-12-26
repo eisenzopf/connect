@@ -6,7 +6,7 @@ use crate::{
     session_runtime::{
         replace::audio::AudioOwner,
         replace_participant_control::{ControllerHost, RvoipParticipantControl, Staged},
-        replace_preparation::Pending,
+        replace_preparation::{Pending, Settled},
     },
 };
 use connect_media::replace::OwnerEvent;
@@ -14,12 +14,22 @@ use connect_protocol::{Error, Result};
 
 use rvoip_core::staged_streams::{audience::AudioAudienceCommit, StreamController};
 // Do not retain the service or the public transport through a dormant leg.
-struct Host(Weak<Runtime>);
+struct Host(Weak<Runtime>, Weak<NativeMove>);
 impl ControllerHost for Host {
     fn controller(&self, id: &ConnectionId) -> Option<Arc<StreamController>> {
+        let root = self.1.upgrade()?;
+        if let Some(sip) = root.sip.as_ref().filter(|leg| leg.names(id)) {
+            return sip.controller().filter(|_| sip.current());
+        }
         self.0.upgrade()?.connection_media_controller(id).ok()
     }
     fn observe_audience(&self, id: &ConnectionId, commit: &AudioAudienceCommit) -> bool {
+        let Some(root) = self.1.upgrade() else {
+            return false;
+        };
+        if let Some(sip) = root.sip.as_ref().filter(|leg| leg.names(id)) {
+            return sip.current() && sip.observe_audience(commit).is_some();
+        }
         self.0
             .upgrade()
             .is_some_and(|r| r.observe_native_audio_audience_commit(id, commit).is_ok())
@@ -59,7 +69,7 @@ impl NativeMove {
                     peer: Some(allocated.peer.upgrade().ok_or_else(Error::forbidden)?),
                     controller: started.controller.clone(),
                     authority: Arc::new(Authority(Arc::downgrade(self))),
-                    host: Arc::new(Host(Arc::downgrade(runtime))),
+                    host: Arc::new(Host(Arc::downgrade(runtime), Arc::downgrade(self))),
                 },
             )
             .map_err(|_| Error::forbidden())?;
@@ -81,17 +91,25 @@ impl NativeMove {
                 _ = tokio::time::sleep_until(until) => None,
                 result = &mut worker => Some(result),
             };
-            match outcome {
+            let (code, reason) = match outcome {
                 Some(Ok(result)) if live.complete(&result).await => return,
+                Some(Ok(Settled::Failed(reason))) => ("refused", Some(reason)),
+                Some(Ok(Settled::Proceed { .. })) => ("completion-refused", None),
+                Some(Err(_)) => ("worker-lost", None),
                 None => {
                     input.event(OwnerEvent::Deadline {
                         original: original.as_str().to_owned(),
                     });
                     let _ = worker.await;
+                    ("interrupted", None)
                 }
-                _ => {}
-            }
+            };
             if let (Some(plan), Some(owner)) = (weak.upgrade(), owner.upgrade()) {
+                if let Some(handle) = plan.prepared.get() {
+                    tracing::debug!(target: "connect_service::session_runtime::replacement",
+                        record = %handle.intent().operation_id, retained_sip = plan.sip.is_some(), stage = "prepare-audio",
+                        code, ?reason, "Replacement preparation ended before cut");
+                }
                 plan.discard();
                 let _ = owner
                     .owner()

@@ -9,7 +9,7 @@ use serde_json::json;
 fn signal_schema_accepts_only_opaque_intents_and_tone_free_receive_facts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize(&path, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
     let database = Connection::open(&path).unwrap();
     let copy = Connection::open_in_memory().unwrap();
     copy.execute_batch(
@@ -101,5 +101,5 @@ fn signal_schema_accepts_only_opaque_intents_and_tone_free_receive_facts() {
     assert!(receive("received", &id, &raw).is_err());
     drop(database);
     drop(store);
-    Store::open(&path, Limits::default()).unwrap();
+    Store::open_owned_for_test(&path, Limits::default()).unwrap();
 }

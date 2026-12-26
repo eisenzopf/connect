@@ -24,7 +24,7 @@ fn historical(cut: Cut, directory: &Directory) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn joined(w: &Writer) -> Fact {
+fn appearance(w: &Writer) -> delivery::Published {
     let actor = member(1);
     let event = JournalData::SessionParticipantJoined(SessionParticipantJoined {
         fact_id: "first-appearance".into(),
@@ -40,11 +40,32 @@ fn joined(w: &Writer) -> Fact {
         },
         via_connection: "device".into(),
     });
-    let published: delivery::Published = serde_json::from_value(json!({
+    serde_json::from_value(json!({
         "members": [actor], "terminal": false, "data": event,
     }))
-    .unwrap();
-    published.seal([9, 11, 101], 1, AT).unwrap()
+    .unwrap()
+}
+
+fn joined(w: &Writer) -> Fact {
+    appearance(w).seal([9, 11, 101], 1, AT).unwrap()
+}
+
+fn assert_paired_departure(left: &Entry, end: &Entry) {
+    assert_eq!((left.seq, end.seq), (8, 9));
+    assert_eq!(left.fact.subject_kind, delivery::SUBJECT_LIFECYCLE);
+    assert_eq!(end.fact.subject_kind, SUBJECT_SESSION);
+    assert_eq!(end.fact.session_k, Some(101));
+    let published = delivery::Published::checked(&left.fact, [9, 11, 101], "call", "room").unwrap();
+    let JournalData::SessionParticipantLeft(departure) = published.data else {
+        panic!("the original appearance did not leave before End")
+    };
+    assert_eq!(departure.participant_id, "pid1");
+    assert_eq!(departure.membership_epoch, 1);
+    assert_eq!(departure.reason, "all-connections-ended");
+    assert_eq!(left.fact.deliveries, end.fact.deliveries);
+    let child: Body = serde_json::from_slice(&end.fact.body).unwrap();
+    assert!(child.terminal && matches!(child.request.action, Action::End { .. }));
+    assert_eq!(child.request.operation_id, "end-call");
 }
 
 async fn append(w: &Writer, fact: Fact) -> i64 {
@@ -84,7 +105,12 @@ async fn reopen(path: &std::path::Path) -> (Writer, Ordered) {
 
 async fn reserve(path: &std::path::Path) -> (Writer, Arc<Directory>, Ticket, Vec<Child>) {
     let w = writer(path);
-    let d = room();
+    w.delivery.prepare();
+    let mut d = room();
+    Arc::get_mut(&mut d)
+        .unwrap()
+        .display_names
+        .insert("pid1".into(), "Caller".into());
     let mut children = Vec::new();
     for (sid, key) in [("call", 101), ("second", SECOND)] {
         for (actor, initial, mut request) in [
@@ -102,7 +128,24 @@ async fn reserve(path: &std::path::Path) -> (Writer, Arc<Directory>, Ticket, Vec
             operation: OriginalId::new(format!("end-{sid}")).unwrap(),
         });
     }
-    assert_eq!(append(&w, joined(&w)).await, 5);
+    // Publish the fifth row through the lifecycle owner. A direct
+    // journal append would leave the warm owner unaware of this join.
+    w.append_observations(&d, slot(&w), 0, 1, AT, vec![appearance(&w)])
+        .await
+        .unwrap();
+    let observed = w
+        .journal
+        .read(|r| r.session_recovery(4, 2))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        observed,
+        vec![Entry {
+            seq: 5,
+            fact: joined(&w)
+        }]
+    );
     let roster = w.directory_sessions(&d).unwrap();
     let checkpoint = Checkpoint {
         subject: subject(),
@@ -215,27 +258,28 @@ async fn only_the_unissued_child_resumes_after_a_partial_close() {
     assert!(matches!(
         cold.resume_standalone(retry()).await,
         Ok(Close::Closed {
-            sequence: 9,
+            sequence: 10,
             revision: 1
         })
     ));
     let rows = cold
         .journal
-        .read(|r| r.session_recovery(7, 3))
+        .read(|r| r.session_recovery(7, 4))
         .await
         .unwrap()
         .value;
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].fact.session_k, Some(101));
-    let body: serde_json::Value = serde_json::from_slice(&rows[1].fact.body).unwrap();
-    assert_eq!(body["joined"], json!([7, 8]));
+    assert_eq!(rows.len(), 3);
+    assert_paired_departure(&rows[0], &rows[1]);
+    assert_eq!(rows[2].fact.subject_kind, SUBJECT_CONVERSATION_CLOSE);
+    let body: serde_json::Value = serde_json::from_slice(&rows[2].fact.body).unwrap();
+    assert_eq!(body["joined"], json!([7, 9]));
     drop(cold);
     let (_cold, index) = reopen(&path).await;
     let closed = index.restore(historical, AT).await.unwrap().pop().unwrap();
     assert!(matches!(
         closed.recovery,
         Recovery::Closed {
-            sequence: 9,
+            sequence: 10,
             revision: 1
         }
     ));
@@ -258,9 +302,19 @@ async fn a_private_end_attempt_is_never_treated_as_an_unissued_child() {
     else {
         panic!("missing staged end")
     };
-    end_attempt::issue(&w.journal, &fact, &stamp, w.clock, || true)
-        .await
-        .unwrap();
+    end_attempt::issue(
+        &w.journal,
+        &fact,
+        &stamp,
+        w.clock,
+        end_attempt::Release::Legs(vec![end_attempt::Leg {
+            owner: "sip".into(),
+            id: "leg-1".into(),
+        }]),
+        || true,
+    )
+    .await
+    .unwrap();
     drop(w);
     for _ in 0..2 {
         let (cold, index) = reopen(&path).await;
@@ -326,11 +380,14 @@ async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
     // their generations must not create authority to finalize this close.
     let rows = w
         .journal
-        .read(|r| r.session_recovery(5, 4))
+        .read(|r| r.session_recovery(5, 5))
         .await
         .unwrap()
         .value;
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
+    assert_paired_departure(&rows[2], &rows[3]);
+    assert_eq!(ends, vec![7, 9]);
+    let releases = [rows[1].clone(), rows[3].clone()];
     let mut crossed = rows[0].clone();
     let mut body: serde_json::Value = serde_json::from_slice(&crossed.fact.body).unwrap();
     assert_eq!(body["children"][1][1], json!(SECOND));
@@ -354,7 +411,7 @@ async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
     {
         let mut directory = original.owner.lock().unwrap();
         assert!(checkpoint
-            .restore(&mut directory, &crossed, &rows[1..], None, 3, AT)
+            .restore(&mut directory, &crossed, &releases, None, 3, AT)
             .is_err());
         assert!(!directory.is_fenced());
     }
@@ -407,7 +464,7 @@ async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
     ));
     assert!(cold
         .journal
-        .read(|r| r.session_recovery(8, 1))
+        .read(|r| r.session_recovery(9, 1))
         .await
         .unwrap()
         .value
@@ -515,6 +572,7 @@ async fn native_movement_requires_prior_matching_live_session_and_allows_late_se
         connection_id: Some("old".into()),
         expected_revision: Some(1),
         authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+            private_consultation: None,
             transport: Some(ReplacementTransport::Native),
             actor_participant_id: "pid1".into(),
             actor_epoch: 1,

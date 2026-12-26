@@ -38,11 +38,12 @@ acknowledges the delivery. Hint/source IDs remain distinct from a separately
 saved decision ID. Hints can be stale after Session cancellation or membership
 removal; refresh before deciding under current authority.
 
-Rust polls the original SDK future for at most 25 ms without consuming a dropped
-wait. An abandoned Node reply is re-polled through Rust's current closure/expiry
-and inbox-failure checks before return. No replacement helper or mutation replay
-occurs. Participant helper 3 and the matching CLI are required; administrative
-helper 2 and local validators 1 remain separate.
+Participant helper 4 and its matching CLI park a single Rust wait. An invitation,
+source failure, closure or deadline wakes it. Local cancellation sends
+`incoming_cancel` to end the wait while preserving any unacknowledged hint.
+A later wait rechecks authority and expiry before returning it. No replacement
+helper or mutation replay occurs. Administrative helper 2 and local validators
+1 remain separate.
 
 All 94 component/helper/HTTP/type functions pass with 217 guarded inputs unchanged;
 all prior 93 checks remain. Nine incoming functions also pass through the installed

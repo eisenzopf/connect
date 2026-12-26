@@ -93,6 +93,10 @@ def build():
         # Mask only the type modifier and preserve every byte offset.
         if path.suffix == '.ts':
             source = re.sub(rb'(?m)^(export )type(?= \* from ["\'])', rb'\1    ', source)
+        # Same grammar gap as the writer inventory: a cfg attribute on a
+        # destructured field. Erase only that probe and keep line numbers.
+        if path.suffix == '.rs':
+            source = re.sub(rb'#\[cfg\(feature = "fault-injection"\)\]\n +fault_hit,', b'\n', source)
         if file == 'crates/connect-client/src/canonical/calls.rs':
             source = raw.replace(b'macro_rules! canonical_calls { ($client:ty) => { impl $client {',
                                  b'impl CanonicalCalls {').replace(b'}; }\ncanonical_calls!', b'\ncanonical_calls!')

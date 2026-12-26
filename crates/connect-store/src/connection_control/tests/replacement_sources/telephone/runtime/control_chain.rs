@@ -1,5 +1,6 @@
 //! Actual SQL/file contention and original submission custody; no SIP IO claim.
 use super::*;
+use crate::changed_rows::Changed as _;
 use std::{sync::mpsc, time::Duration};
 
 #[test]
@@ -122,7 +123,7 @@ fn submission_control_cancel_revocation_and_post_dml_error_are_terminal_not_defe
             {
                 let c = f.store.connection_with_authority(&writer).unwrap();
                 c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&key])
-                    .unwrap();
+                    .changed();
             }
             drop(writer);
             assert_eq!(

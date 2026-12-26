@@ -443,6 +443,100 @@ fn a_disconnected_appearance_can_be_reissued_once_without_stealing_a_reconnect()
     .unwrap();
 }
 
+/// The server's own fence never waits for the journal. What the journal is
+/// writing at that moment still settles, and then the end can be recorded.
+#[test]
+fn an_interruption_fences_at_once_while_a_write_is_outstanding() {
+    use crate::membership::INTERRUPTED;
+    for result in [MembershipWrite::Committed, MembershipWrite::RolledBack] {
+        let (r, slot) = setup();
+        commit(&r, slot, open(&["guest"]));
+        commit(
+            &r,
+            slot,
+            command("guest", "accept", 0, MembershipAction::Accept),
+        );
+        let role = |id| {
+            command(
+                "host",
+                id,
+                1,
+                MembershipAction::Role {
+                    target: p("guest"),
+                    role: Role::observer(),
+                },
+            )
+        };
+        let stamp = write(&r, slot, role("listen"));
+        r.precommit_membership(&stamp, 5, true).unwrap();
+        let interrupt = || r.turn(slot, 6, |s| s.interrupt_member_session()).unwrap();
+        let (held, _) = interrupt().unwrap();
+        assert!(r.read(slot, |s| s.fenced_for_end()).unwrap());
+        let id = orig(INTERRUPTED).id;
+        let end = |held| {
+            r.turn(slot, 7, |s| s.member_interruption_joined(held, &id))
+                .unwrap()
+        };
+        assert_eq!(end(&held).err(), Some(Refusal::Unavailable));
+        let decided = r.finish_membership(&stamp, 8, result).unwrap();
+        assert_eq!(decided.is_some(), result == MembershipWrite::Committed);
+        // It is still the same interruption, and nothing new can begin.
+        assert!(interrupt().is_ok());
+        assert!(matches!(
+            r.stage_membership(slot, 8, role("again")),
+            Err(Refusal::Ended | Refusal::StaleRevision)
+        ));
+        end(&held).unwrap();
+        let reason = r
+            .read_membership(slot, |m| m.ending().map(|e| e.reason.to_string()))
+            .unwrap();
+        assert_eq!(reason.as_deref(), Some(INTERRUPTED));
+    }
+}
+
+/// The same holds when the server ends the Session because it could not give
+/// its call back.
+#[test]
+fn a_failed_session_fences_at_once_while_a_write_is_outstanding() {
+    for result in [MembershipWrite::Committed, MembershipWrite::RolledBack] {
+        let (r, slot) = setup();
+        commit(&r, slot, open(&["guest"]));
+        let accept = command("guest", "accept", 0, MembershipAction::Accept);
+        let stamp = write(&r, slot, accept);
+        r.precommit_membership(&stamp, 5, true).unwrap();
+        r.turn(slot, 6, |s| s.fail_member_session())
+            .unwrap()
+            .unwrap();
+        let id = orig("consultation-end-failed").id;
+        let end = || {
+            r.turn(slot, 7, |s| s.member_failure_joined(&id).map(|_| ()))
+                .unwrap()
+        };
+        assert_eq!(end(), Err(Refusal::Unavailable));
+        let decided = r.finish_membership(&stamp, 8, result).unwrap();
+        assert_eq!(decided.is_some(), result == MembershipWrite::Committed);
+        assert!(r.read(slot, |s| s.member_session_failing()).unwrap());
+        end().unwrap();
+        let reason = r
+            .read_membership(slot, |m| m.ending().map(|e| e.reason.to_string()))
+            .unwrap();
+        assert_eq!(reason.as_deref(), Some(id.as_str()));
+    }
+}
+
+/// A command that had not reached the journal is refused by the fence.
+#[test]
+fn an_interruption_refuses_a_command_that_was_not_yet_written() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    let accept = command("guest", "accept", 0, MembershipAction::Accept);
+    let stamp = write(&r, slot, accept);
+    r.turn(slot, 2, |s| s.interrupt_member_session())
+        .unwrap()
+        .unwrap();
+    assert!(r.precommit_membership(&stamp, 3, true).is_err());
+}
+
 #[test]
 fn authority_loss_is_immediate_while_the_role_write_is_outstanding() {
     let (r, slot) = setup();
@@ -750,6 +844,7 @@ fn physical_closure_starts_grace_at_last_flow_loss_even_when_reload_is_required(
         s.attach(connection.clone(), host.clone()).unwrap();
         let generation = s.attachment(&connection).unwrap().generation;
         assert!(s.public_flow(&connection, &host, 1, generation).unwrap());
+        s.confirm_member_start("c1", "s1", 0).unwrap();
         s.roster.as_mut().unwrap().reload = true;
     })
     .unwrap();
@@ -774,4 +869,121 @@ fn physical_closure_starts_grace_at_last_flow_loss_even_when_reload_is_required(
     })
     .unwrap();
     assert!(r.read_membership(slot, SessionMembership::phase).is_err());
+}
+
+#[test]
+fn confirmed_start_survives_preview_and_leave_waits_for_the_exact_writer() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    commit(
+        &r,
+        slot,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    let role = command(
+        "host",
+        "demote",
+        1,
+        MembershipAction::Role {
+            target: p("guest"),
+            role: Role::observer(),
+        },
+    );
+    let stamp = write(&r, slot, role.clone());
+    assert!(!r.read_membership(slot, |m| m.started).unwrap());
+    r.turn(slot, 1, |s| {
+        assert_eq!(
+            s.confirm_member_start("c1", "other", 1),
+            Err(Refusal::WrongScope)
+        );
+        assert_eq!(
+            s.confirm_member_start("c1", "s1", 0),
+            Err(Refusal::StaleRevision)
+        );
+        s.confirm_member_start("c1", "s1", 1).unwrap();
+        assert_eq!(
+            s.confirm_member_start("c1", "s1", 1),
+            Err(Refusal::WrongState)
+        );
+        assert!(s.permit_of(&p("guest")).unwrap().may_send);
+    })
+    .unwrap();
+    r.precommit_membership(&stamp, 2, true).unwrap();
+    r.finish_membership(&stamp, 3, MembershipWrite::Committed)
+        .unwrap()
+        .unwrap();
+    assert!(r.read_membership(slot, |m| m.started).unwrap());
+    assert!(matches!(
+        r.stage_membership(slot, 4, role),
+        Ok(MembershipStage::Replay { revision: 2 })
+    ));
+    let leave = command(
+        "guest",
+        "leave",
+        2,
+        MembershipAction::Leave { target: p("guest") },
+    );
+    let first = write(&r, slot, leave.clone());
+    r.precommit_membership(&first, 5, true).unwrap();
+    r.finish_membership(&first, 6, MembershipWrite::RolledBack)
+        .unwrap();
+    let second = write(&r, slot, leave.clone());
+    assert!(r
+        .finish_membership(&first, 7, MembershipWrite::Committed)
+        .is_err());
+    assert!(!r
+        .read(slot, |s| s.permit_of(&p("guest")).unwrap().may_send)
+        .unwrap());
+    r.precommit_membership(&second, 8, true).unwrap();
+    let applied = r
+        .finish_membership(&second, 9, MembershipWrite::Committed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(applied.revision, 3);
+    assert!(r
+        .read(slot, |s| s.permit_of(&p("guest")).is_none())
+        .unwrap());
+    assert!(matches!(
+        r.stage_membership(slot, 10, leave),
+        Ok(MembershipStage::Replay { revision: 3 })
+    ));
+}
+
+#[test]
+fn policy_uses_the_actual_engagement_and_rejects_grace_before_reserving_a_write() {
+    use connect_orchestration::typed::connection_selection::SessionEngagement;
+    for codec in [false, true] {
+        let (r, slot) = setup();
+        commit(&r, slot, open(&[]));
+        let request = |id, rev| command("host", id, rev, MembershipAction::Parameters { codec });
+        let engagement = || r.read_membership(slot, |m| m.chart_engagement()).unwrap();
+        assert_eq!(engagement(), SessionEngagement::Negotiating);
+        commit(&r, slot, request("before-start", 0));
+        assert_eq!(engagement(), SessionEngagement::Negotiating);
+        let host = p("host");
+        let connection = crate::ConnectionId::new("device").unwrap();
+        r.turn(slot, 4, |s| {
+            s.attach(connection.clone(), host.clone()).unwrap();
+            let generation = s.attachment(&connection).unwrap().generation;
+            assert!(s.public_flow(&connection, &host, 1, generation).unwrap());
+            s.confirm_member_start("c1", "s1", 1).unwrap();
+        })
+        .unwrap();
+        assert_eq!(engagement(), SessionEngagement::Active);
+        commit(&r, slot, request("active", 1));
+        r.turn(slot, 5, |s| {
+            s.detach_device(&connection);
+        })
+        .unwrap();
+        assert_eq!(engagement(), SessionEngagement::Grace);
+        assert!(matches!(
+            r.stage_membership(slot, 6, request("grace", 2)),
+            Err(Refusal::WrongState)
+        ));
+        assert_eq!(r.read_membership(slot, |m| m.revision()).unwrap(), 2);
+        assert!(matches!(
+            r.stage_membership(slot, 7, request("active", 1)),
+            Ok(MembershipStage::Replay { revision: 2 })
+        ));
+    }
 }

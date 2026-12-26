@@ -25,6 +25,7 @@ fn movement(c: &Connection, op: i64, room: i64, session: &str, revision: u64) {
             session: session.into(),
             expected_revision: Some(revision),
             authority: Box::new(ReplacementAuthority {
+                private_consultation: None,
                 transport: Some(ReplacementTransport::Native),
                 actor_participant_id: "member".into(),
                 actor_epoch: 9,
@@ -50,7 +51,7 @@ fn movement(c: &Connection, op: i64, room: i64, session: &str, revision: u64) {
             &change,
         )
         .unwrap();
-        crate::session_journal::append(c, high, std::slice::from_ref(&stored), false, false)
+        crate::session_journal::append(c, high, std::slice::from_ref(&stored), false, false, None)
             .unwrap();
     };
     append(seq - 1, &fact);
@@ -95,6 +96,7 @@ fn movement(c: &Connection, op: i64, room: i64, session: &str, revision: u64) {
     });
     fact.body = serde_json::to_vec(&Change::Finish {
         state: OperationState::Succeeded,
+        withdrawn_cut: None,
         code: None,
         payload: Some(vec![1]),
         projection: Box::new(Projection {

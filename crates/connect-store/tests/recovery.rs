@@ -5,7 +5,9 @@ use connect_store::{Scope, Store};
 #[test]
 fn online_snapshot_recovers_wal_receipts_events_and_cursors() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     let identity = store.create_identity("app").unwrap();
     let key = store
         .issue(
@@ -45,7 +47,9 @@ fn online_snapshot_recovers_wal_receipts_events_and_cursors() {
         Store::inspect_snapshot(&dir.path().join("snapshot.sqlite3")).unwrap()
     );
     assert!(store.backup(&dir.path().join("snapshot.sqlite3")).is_err());
-    let restored = Store::open(&dir.path().join("snapshot.sqlite3"), Limits::default()).unwrap();
+    let restored =
+        Store::open_owned_for_test(&dir.path().join("snapshot.sqlite3"), Limits::default())
+            .unwrap();
     assert_eq!(
         restored.authenticate(&key.token).unwrap().identity_id,
         identity.id
@@ -68,7 +72,8 @@ fn receipt_capacity_bounds_rejected_operations_without_losing_existing_receipts(
         operation_receipts: 2,
         ..Limits::default()
     };
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), limits).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), limits).unwrap();
     let app = store.create_identity("app").unwrap();
     let key = store
         .issue(

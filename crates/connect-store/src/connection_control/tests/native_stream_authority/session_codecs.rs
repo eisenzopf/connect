@@ -230,6 +230,8 @@ fn subscription_video_withdrawal_changes_only_current_acceptance_under_exact_wri
         drop(c);
         let peer = f.store.try_native_media_read(origin, None).unwrap();
         let target = peer.target();
+        assert_eq!(target.accepted_capabilities, value);
+        assert!(leases[0].current() && target.session_lifetime.current());
         let physical = (
             target.connection.clone(),
             target.endpoint_capabilities.clone(),
@@ -238,9 +240,9 @@ fn subscription_video_withdrawal_changes_only_current_acceptance_under_exact_wri
             origin.generation(),
             origin.membership_epoch(),
         );
-        (value, physical)
+        (value, physical, target.session_lifetime.clone())
     };
-    let (mut expected, physical) = snapshot();
+    let (mut expected, physical, prior) = snapshot();
     assert!(expected["video"].as_array().is_some_and(|v| !v.is_empty()));
     let foreign = f
         .store
@@ -260,6 +262,7 @@ fn subscription_video_withdrawal_changes_only_current_acceptance_under_exact_wri
         "forbidden"
     );
     drop(foreign);
+    assert!(prior.current());
     let writer = f.controlled_conversation_writer(0);
     f.store
         .withdraw_native_session_video_for_test(
@@ -270,7 +273,13 @@ fn subscription_video_withdrawal_changes_only_current_acceptance_under_exact_wri
         .unwrap();
     drop(writer);
     expected.as_object_mut().unwrap().remove("video");
-    assert_eq!(snapshot(), (expected, physical));
+    assert!(
+        !prior.current(),
+        "prior acceptance must no longer authorize video"
+    );
+    let (narrowed, original, current) = snapshot();
+    assert!(current.current());
+    assert_eq!((narrowed, original), (expected, physical));
 }
 
 mod idle;

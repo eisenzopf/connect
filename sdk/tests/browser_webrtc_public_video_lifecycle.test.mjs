@@ -88,7 +88,7 @@ async function scenario(run,options={}){
         operation_record_id:root.recordId,operation_id:root.operationId,target_connection_id:root.targetConnectionId,target_generation:2,binding:{...selectedBinding},
         ...(phaseName!=='negotiated-never-fed'?{source_cut_id:'cut',public_readiness:{nonce:'public-nonce',decoder_startup:'fresh-receiver-first-decoded-frame'}}:{})});
     const receipt=()=>{const ready={stream_revision:4,streams:['audio','camera-a','public-b'],participant_revision:2};return{activation_state:'ready',connection_id:'target',replaces:'old',generation:2,endpoint_id:'endpoint',device_id:'device',retained_connection_ids:['retained'],admitted_connection_ids:['target'],retired_connection_ids:['old'],readiness:ready,physical_readiness:{...ready}};};
-    const record=(connection,state)=>{const observed=phaseName?(phaseChange?phaseChange(phase()):phase()):undefined;return envelope('operation.updated',{operation_id:'move',record_id:'record',command_type:'connection.replace',revision:options.sameRevision?1:++revision,state,native_replacement_prepared:true,
+    const record=(connection,state)=>{const observed=phaseName?(phaseChange?phaseChange(phase()):phase()):undefined;const payload={operation_id:'move',record_id:'record',command_type:'connection.replace',revision:options.sameRevision?1:++revision,state,native_replacement_prepared:true,
         ...(state==='preparing'?{webrtc_video_receive_reservation:{...intent}}:{}),
         ...(observed!==undefined?{webrtc_public_video_phase:observed}:{}),
         ...(options.bridge?{webrtc_public_video_bridge:(()=>{const v=bridgeSnapshot();if(v.feeding)v.feeding.bridge_readiness.expires_at=bridgeExpiry;return v;})()}:{}),
@@ -98,7 +98,9 @@ async function scenario(run,options={}){
         ...(options.bridge&&phaseName==='decoded-ready'&&options.decodedWitnessChange?{receiver_video_post_cut:options.decodedWitnessChange(witness('connect-receiver-video-post-cut-v1'))}:{ }),
         ...(state==='completed'&&!options.missingRelease?{receiver_video_release:options.releaseChange?options.releaseChange(witness('connect-receiver-video-release-v1')):witness('connect-receiver-video-release-v1')}:{ }),
         ...(state==='completed'?{result:options.resultChange?.(receipt())??receipt()}:{}),
-    },{cid:'room',sid:'session',connid:connection,operation_id:'move'});};
+    };
+        if(state==='completed')options.completedChange?.(payload);
+        return envelope('operation.updated',payload,{cid:'room',sid:'session',connid:connection,operation_id:'move'});};
     const watches=new Set();
     const client={closed:false,watchOperation(){const watch=new OperationWatch(()=>watches.delete(watch));watches.add(watch);return watch;},controlTransport:'websocket',deviceId:'device',onClose(fn){closeListeners.add(fn);return()=>closeListeners.delete(fn);},onEvent(fn){
             eventListeners.add(fn);
@@ -106,8 +108,9 @@ async function scenario(run,options={}){
             return()=>eventListeners.delete(fn);
         },
         async requestReplacementContinuation(type,body,sentScope){requests.push({type,body:structuredClone(body),scope:structuredClone(sentScope)});
-            if(type==='operation.get'){statusCalls++;if(bridgeFeeding&&!bridgeMarker){keyframesPolled.resolve();for(const read of keyframeReads.splice(0))read.resolve();}if(phaseName==='decoded-ready')decodedObserved.resolve();return[record('old',committed?'completed':statusState??'preparing')];}
+            if(type==='operation.get'){statusCalls++;const lost=options.loseRead?.({bridgeFeeding,keyframes});if(lost)throw lost;if(bridgeFeeding&&!bridgeMarker){keyframesPolled.resolve();for(const read of keyframeReads.splice(0))read.resolve();}if(phaseName==='decoded-ready')decodedObserved.resolve();return[record('old',committed?'completed':statusState??'preparing')];}
             assert.equal(type,'connection.offer');const marker=body.replacement_preparation;
+            const refusal=options.refuseReady?.(marker.profile);if(refusal)throw refusal;
             if(marker.profile==='connect-replacement-preparation-v1')return[record('target','preparing')];
             if(marker.profile==='connect-replacement-media-v1'){
                 phaseName='negotiated-never-fed';return[envelope('connection.answer',{substrate:'websocket+webrtc',substrate_setup:{kind:'websocket+webrtc',sdp:sdp(true)},capabilities:{},
@@ -151,7 +154,7 @@ async function scenario(run,options={}){
                 for(const listener of [...eventListeners])listener(frame);
                 return payload;
             },
-            advance(value){now+=value;},expire(){now=5000;},commit(){committed=true;phaseName='activated';for(const watch of watches)watch.notify();},unknown(){statusState='unknown';},
+            notice(){for(const watch of watches)watch.notify();},advance(value){now+=value;},expire(){now=5000;},commit(){committed=true;phaseName='activated';for(const watch of watches)watch.notify();},unknown(){statusState='unknown';},
             phaseChange(fn){phaseChange=fn;},setPrivateFrames(value){privateFrames=value;},setPrivateBFrames(value){privateBFrames=value;},blockReceiver(){blockedStats=deferred();},releaseReceiver(){blockedStats?.resolve(receiverReport());blockedStats=undefined;},
             abort(){originalAbort.abort();},closeClient(){client.closed=true;for(const fn of [...closeListeners])fn();},
             canvas:{getContext(){return{drawImage(source){canvasDraws.push(source);}};}},
@@ -238,6 +241,54 @@ test('reserved public readiness replays identical frozen marker only after curre
     assert(f.requests.slice(f.requests.indexOf(sends[0])+1,f.requests.indexOf(sends[1])).some(row=>row.type==='operation.get'));
     f.commit();await f.begun.completed;
 },{public503:true,sameRevision:true}));
+
+const readinessProfiles={
+    private:'connect-replacement-ready-v1',
+    bridge:'connect-replacement-public-video-bridge-ready-v1',
+    public:'connect-replacement-public-video-ready-v1',
+};
+for(const [stage,profile] of Object.entries(readinessProfiles))
+    test(`a repeatedly refused ${stage} readiness replays once, then only after a notice`,()=>{
+        let refused=0;
+        return scenario(async f=>{
+            const sends=()=>f.requests.filter(row=>row.body.replacement_preparation?.profile===profile);
+            const settle=async()=>{for(let turn=0;turn<20;turn++)await tick();};
+            await f.begun.prepared;await f.publicElement();await f.privateInput();
+            if(stage!=='private'){
+                await f.privateSeen();const picture=await f.publicInput();
+                if(stage==='public'){await f.bridgeSeen();for(let i=0;i<3;i++)f.frame(picture);}
+            }
+            await settle();assert.equal(sends().length,2);
+            const count=f.requests.length;
+            f.advance(400);await new Promise(resolve=>setTimeout(resolve,200));await settle();
+            assert.equal(f.requests.length,count,'no timer may send or read again');
+            f.notice();await settle();assert.equal(sends().length,3);
+            assert.equal(refused,2);
+            for(const send of sends())assert.equal(canonicalJson(send.body),canonicalJson(sends()[0].body));
+            assert.equal(f.requests[f.requests.indexOf(sends()[2])-1].type,'operation.get');
+            f.abort();await assert.rejects(f.begun.completed);
+        },{bridge:true,refuseReady:value=>value===profile&&refused<2&&++refused
+            ?new ConnectError('refused','controlled refusal',{code:503,category:'storage',reason:'storage_unavailable'}):undefined});
+    });
+
+for(const [stage,profile] of Object.entries(readinessProfiles))
+    test(`one lost ${stage} readiness and one lost status read still replay without a notice`,()=>{
+        let refused=false,loseNext=false;
+        return scenario(async f=>{
+            const sends=()=>f.requests.filter(row=>row.body.replacement_preparation?.profile===profile);
+            await f.begun.prepared;await f.publicElement();await f.privateInput();
+            if(stage!=='private'){
+                await f.privateSeen();const picture=await f.publicInput();
+                if(stage==='public'){await f.bridgeSeen();for(let i=0;i<3;i++)f.frame(picture);}
+            }
+            for(let turn=0;turn<20;turn++)await tick();
+            assert.equal(sends().length,2);assert.equal(loseNext,false);
+            assert.equal(canonicalJson(sends()[0].body),canonicalJson(sends()[1].body));
+            f.abort();await assert.rejects(f.begun.completed);
+        },{bridge:true,
+            refuseReady:value=>value===profile&&!refused?(refused=loseNext=true,new ConnectError('timeout','controlled readiness loss')):undefined,
+            loseRead:()=>loseNext?(loseNext=false,new ConnectError('timeout','controlled status loss')):undefined});
+    });
 
 test('decoded-ready and uncertain original status recover by reads only without resubmitting a public marker',()=>scenario(async f=>{
     await f.privateInput();await f.privateSeen();await f.publicInput();await f.publicCaptured();await f.decodedObserved();f.unknown();f.advance(100);
@@ -755,3 +806,82 @@ test('a release accepted before physical retirement cannot select a fresh signed
 test('a queued premature signed publication retires the listener even during its original registration',()=>scenario(async f=>{
     await assert.rejects(f.begun.completed);assert.equal(f.counts().publicCalls,0);assert.equal(f.canvasDraws.length,0);
 },{queuedPublication:true}));
+
+function stoppedCompletion(value) {
+    delete value.webrtc_public_video_phase;
+    delete value.webrtc_public_video_bridge;
+    delete value.receiver_video_release;
+    value.webrtc_video_receive_reservation={...intent};
+    value.native_replacement_prepared=false;
+    Object.assign(value.result,{
+        activation_state:'stopped',readiness:null,retired_connection_ids:['old','target'],
+        participant_id:'participant',membership_epoch:1,session_revision:2,conversation_revision:null,
+        native_activation:{
+            profile:'connect/native-public-sequence-cut/1',operation_record_id:'record',operation_id:'move',
+            source_connection_id:'old',target_connection_id:'target',target_generation:2,stream_revision:4,
+            audience:{scope:'unsupported',reason:'non-native-adapter'},
+        },
+    });
+}
+
+async function expectTerminalRejection(bridge,completedChange,code) {
+    await scenario(async f=>{
+        await f.begun.prepared;
+        if(bridge)await f.publicElement();
+        await f.privateInput();await f.privateSeen();
+        const picture=await f.publicInput();
+        if(bridge){
+            await f.bridgeSeen();
+            for(let frame=0;frame<3;frame++)f.frame(picture);
+        }
+        await f.publicCaptured();await f.decodedObserved();
+        const original=f.begun.owner.signaling.originalPublicVideoReplacement();
+        f.commit();
+        await assert.rejects(f.begun.completed,{code});
+        assert.equal(original.mayHaveCommitted,code!=='refused','Only an original stopped receipt settles the target');
+        assert.equal(f.counts().privateCalls,1);
+        assert.equal(f.counts().publicCalls,1);
+        assert.equal(f.counts().bridgeCalls,bridge?1:0);
+        assert.equal(f.canvasDraws.length,0);
+    },{bridge,completedChange});
+}
+
+test('reserved stopped completion refuses without live phase or bridge for either opt-in',async()=>{
+    for(const bridge of [false,true])await expectTerminalRejection(bridge,stoppedCompletion,'refused');
+    await expectTerminalRejection(false,value=>{
+        stoppedCompletion(value);
+        value.result.native_activation=null;
+    },'refused');
+});
+
+test('reserved stopped completion rejects forged ready, activated, foreign or incomplete history',async()=>{
+    for(const change of [
+        (value,live)=>{value.result=live.result;},
+        (value,live)=>{value.webrtc_public_video_phase=live.webrtc_public_video_phase;},
+        (value,live)=>{value.receiver_video_release=live.receiver_video_release;},
+        value=>{value.result.connection_id='foreign';},
+        value=>{value.result.generation++;},
+        value=>{value.result.retired_connection_ids=['old'];},
+        value=>{value.result.readiness=value.result.physical_readiness;},
+        value=>{value.result.physical_readiness.streams=['audio'];},
+        value=>{delete value.result.native_activation;},
+        value=>{value.result.native_activation.operation_id='foreign';},
+        value=>{value.result.native_activation.operation_record_id='foreign';},
+        value=>{value.result.native_activation.target_generation++;},
+        value=>{value.result.native_activation.stream_revision++;},
+        value=>{value.result.native_activation.audience={scope:'private-consultation',original_operation:'other'};},
+        value=>{value.result.participant_id='foreign';},
+        value=>{value.result.membership_epoch=0;},
+        value=>{value.result.session_revision=0;},
+        value=>{value.result.conversation_revision=1;},
+    ]) await expectTerminalRejection(false,value=>{
+        const live=structuredClone(value);
+        stoppedCompletion(value);
+        change(value,live);
+    },'protocol');
+    await expectTerminalRejection(true,value=>{
+        const bridge=value.webrtc_public_video_bridge;
+        stoppedCompletion(value);
+        value.webrtc_public_video_bridge=bridge;
+    },'protocol');
+});

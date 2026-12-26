@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {OperationNews,OperationWatches,until} from '../typescript/dist/operation_watch.js';
+import {OperationNews,OperationWatches} from '../typescript/dist/operation_watch.js';
 const notice=(operation_id,extra={},payload={})=>({v:2,type:'operation.updated',id:'n',ts:'t',operation_id,payload:{operation_id,state:'preparing',revision:2,...payload},...extra});
 const clock = t => {
     t.mock.timers.enable({apis: ['setTimeout']});
@@ -43,8 +43,20 @@ test('replies, journal hints and full records are left to their owners',()=>{
  for(const frame of [notice('move',{in_reply_to:'r'}),notice('move',{},{journal_hint:true}),notice('move',{},{record_id:'record'}),{...notice('move'),type:'session.ended'}])assert.equal(all.accept(frame),false);
  assert.equal(all.accept(notice('nobody-waits')),true);
 });
-test('a passed replay time never causes a busy loop',()=>{
- assert.equal(until(performance.now()-1),Infinity);assert.ok(until(performance.now()+50)>0);
+test('a returning consultation keeps its news and wakes no waiter of the consult operation',()=>{
+ const all=new OperationWatches(),watch=all.watch('consult');
+ const consultation={state:'returning',connection_id:'agent-browser',remote_continuing:true};
+ assert.equal(all.accept(notice('consult',{},{record_id:'record',state:'completed',consultation})),false);
+ assert.equal(watch.take(),false);
+ watch.close();
+});
+test('a crossed or malformed progress hint cannot release an operation waiter',()=>{
+ const all=new OperationWatches(),watch=all.watch('move');
+ for(const fields of [{operation_id:'foreign'},{revision:0.5},{revision:-1},{revision:'1'},{state:null},{extra:'unknown'}]){
+  assert.equal(all.accept(notice('move',{},fields)),false);
+  assert.equal(watch.take(),false);
+ }
+ watch.close();
 });
 test('a busy caller coalesces notices and accepts the same revision again after a read', async () => {
     const all = new OperationWatches(), watch = all.watch('move');

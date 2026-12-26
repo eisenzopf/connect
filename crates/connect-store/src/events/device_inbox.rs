@@ -5,12 +5,12 @@ use crate::runtime_journal::{device::Lifetime, offer};
 use connect_durable::device_ledger;
 use connect_protocol::membership::{ContentKind, MemberView};
 
-// Both history and cursor paging must bind to the exact same original.
+// Cursor paging binds to the same original validated by the lifetime fold.
 // Resolve only device rows, by the integer primary key of their admission.
 macro_rules! addressed {
     () => {
         "SELECT f.seq,f.subject_kind,f.body,f.occurred_ms,f.revision,d.projection,
-          f.seq + f.ordinary_anchor,d.recipient_k,f.original_seq,f.actor_k,
+          d.recipient_k,f.original_seq,f.actor_k,
           CASE WHEN f.subject_kind=13 THEN (
             SELECT o.mutation_id FROM durable_journal_facts o
             WHERE o.seq=f.original_seq AND o.original_seq=o.seq AND o.kind=2
@@ -50,10 +50,10 @@ pub(super) fn project(
     let observed_ms: i64 = row.get(3).map_err(storage)?;
     let operation_revision: u64 = row.get(4).map_err(storage)?;
     let projection: i64 = row.get(5).map_err(storage)?;
-    let recipient: i64 = row.get(7).map_err(storage)?;
-    let original: i64 = row.get(8).map_err(storage)?;
-    let owner: i64 = row.get(9).map_err(storage)?;
-    let mutation: String = row.get(10).map_err(storage)?;
+    let recipient: i64 = row.get(6).map_err(storage)?;
+    let original: i64 = row.get(7).map_err(storage)?;
+    let owner: i64 = row.get(8).map_err(storage)?;
+    let mutation: String = row.get(9).map_err(storage)?;
     if !member.active || member.identity_id != actor.identity_id {
         return Ok(None);
     }
@@ -144,7 +144,14 @@ pub(super) fn project(
             {
                 return Err(Error::storage());
             }
-            if !authorized(c, actor, member, owner, &details)? {
+            if !authorized(
+                c,
+                actor,
+                member,
+                owner,
+                &details.identity_id,
+                &details.connection,
+            )? {
                 return Ok(None);
             }
             let payload = if event.kind == "connection_ready" {
@@ -190,19 +197,23 @@ pub(super) fn project(
     }))
 }
 
-fn authorized(
+pub(super) fn authorized(
     c: &Connection,
     actor: &Actor,
     member: &MemberView,
     owner: i64,
-    details: &Lifetime,
+    issuer: &str,
+    v: &ConnectionState,
 ) -> Result<bool> {
-    if !actor.permits("session_get") || !actor.permits_recipient(&details.identity_id) {
+    if !member.active
+        || member.identity_id != actor.identity_id
+        || !actor.permits("session_get")
+        || !actor.permits_recipient(issuer)
+    {
         return Ok(false);
     }
     let cid = &member.conversation_id;
-    let sid = &details.session_id;
-    let v = &details.connection;
+    let sid = &v.session_id;
     // A guest can issue the offer. The Session's original owner, the guest
     // and the reader's exact appearance must all still authorize disclosure.
     if !audience::session_runtime(c)?.memberships.matches_original(
@@ -214,11 +225,11 @@ fn authorized(
                 member.membership_epoch,
                 &actor.identity_id,
             ),
-            (&v.participant_id, v.membership_epoch, &details.identity_id),
+            (&v.participant_id, v.membership_epoch, issuer),
         ],
     )? || !audience::visible(c, actor, cid, ContentKind::Session, sid)?
     {
         return Ok(false);
     }
-    publications::endpoint_visible(c, actor, cid, v, Some((&details.identity_id, owner)))
+    publications::endpoint_visible(c, actor, cid, v, Some((issuer, owner)))
 }

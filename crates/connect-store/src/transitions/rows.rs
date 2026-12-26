@@ -85,6 +85,9 @@ fn find_record(c: &Connection, tenant: &str, owner: &str, id: &str) -> Result<Op
     if let Some(name) = crate::operations::application::find(c, tenant, owner, id)? {
         return Ok(Some(name));
     }
+    if let Some(names) = crate::operations::application::history::installed(c)? {
+        return Ok(names.record(tenant, owner, id).map(str::to_owned));
+    }
     crate::authority_facts::row(
         c,
         "SELECT /*rows of operation ?3*/ record_id FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",
@@ -107,7 +110,7 @@ pub(super) fn find_for_authority(
         .map(|r| for_authority(c, &r))
         .transpose()
 }
-pub(super) fn by_record(c: &Connection, id: &str) -> Result<Saved> {
+pub(crate) fn by_record(c: &Connection, id: &str) -> Result<Saved> {
     load(c, id, true)
 }
 /// Without the events that mention it, so never to be shown as a record: for a
@@ -236,6 +239,7 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
         row.lease_until = None;
         row.runtime = None;
     }
+    row.record.custody = private_execution::sip::custody::state(c, id)?;
     if render_causal_page {
         let record = &mut row.record;
         if let Some(ids) = if row.initial_telephone {
@@ -485,6 +489,7 @@ fn load_row(c: &Connection, id: &str) -> Result<Saved> {
             problem,
             effects,
             causal_event_ids: Vec::new(),
+            custody: None,
             events_omitted: 0,
         },
         tenant,
@@ -533,6 +538,7 @@ pub(crate) fn snapshot_source(
     actor: &Actor,
     cid: &str,
     record: &str,
+    members: Option<&[connect_protocol::membership::MemberView]>,
 ) -> Result<Option<(OperationRecord, Vec<crate::AuthorityScope>)>> {
     actor.require("operation.get")?;
     let render = || {
@@ -551,7 +557,21 @@ pub(crate) fn snapshot_source(
         {
             authority::require_owner(c, actor, &row)?;
             let receipt = crate::operations::receipts::by_record(c, record)?;
-            let result = authority::control_result(c, actor, &receipt)?;
+            let result = match (&receipt.result, members) {
+                (Ok(connect_protocol::Outcome::Conversation(room)), Some(members))
+                    if room.id == cid =>
+                {
+                    crate::operations::receipts::check_receipt_authority(c, actor, &receipt, None)?;
+                    let mut current =
+                        crate::conversation_control::view_in_phase(c, actor, cid, Some(members))?;
+                    current.receipt = room.receipt.clone();
+                    Some(
+                        serde_json::to_value(connect_protocol::Outcome::Conversation(current))
+                            .map_err(|_| Error::storage())?,
+                    )
+                }
+                _ => authority::control_result(c, actor, &receipt)?,
+            };
             return Ok((row, Some(receipt), result));
         }
         authority::read(c, actor, &row)?;
@@ -653,11 +673,12 @@ fn change_with_reason(
     } else {
         "UPDATE operations SET state=?2,revision=revision+1,result_json=?3,updated_at=?4 WHERE record_id=?1"
     };
-    c.execute_cached(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(row.record.state),
         sql,
         params![row.record.record_id, next.as_str(), result, crate::now()],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     event_linked(
         c,
         &row.record.record_id,

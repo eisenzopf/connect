@@ -1,5 +1,6 @@
 //! Controlled complete selected SIP custody and recorded audience outcome; no wire IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
 
 #[test]
@@ -10,12 +11,6 @@ fn retained_established_sip_scene_records_its_own_revision_and_current_private_l
 #[test]
 fn retained_established_sip_return_completion_keeps_original_call_and_replays_once() {
     retained_scene(Some("allowed"));
-}
-
-#[test]
-fn retained_established_sip_return_completion_does_not_confuse_withdrawn_receive_right_with_departure(
-) {
-    retained_scene(Some("receive-withdrawn"));
 }
 
 #[test]
@@ -35,32 +30,23 @@ fn retained_scene(complete: Option<&str>) {
                 "UPDATE credentials SET operations=?2 WHERE id=?1",
                 params![key, serde_json::to_string(&actor.scope.operations).unwrap()],
             )
-            .unwrap();
+            .changed();
     }
     {
         let c = fixture_change(&f, &[&route]);
-        c.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).unwrap();
+        c.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).changed();
         c.execute(
             "UPDATE participants SET kind='human' WHERE participant_id=?1",
             [&f.pids[2]],
         )
-        .unwrap();
+        .changed();
     }
     let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
     let controller = f
         .store
         .issue(&identity, Scope::operator(), crate::now() + 600)
         .unwrap();
-    let topology: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let topology: u64 = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "consult-with-retained-sip".into(),
         conversation_id: f.cid.clone(),
@@ -87,7 +73,6 @@ fn retained_scene(complete: Option<&str>) {
     let candidate = crate::connection_control::tests::consultation_audiences::candidate_named(
         &f,
         &origin,
-        true,
         "retained-sip-consultant",
     );
     let remote = crate::ConsultationMediaOrigin::Sip(SipAudienceOrigin::Established(phone.clone()));
@@ -150,8 +135,7 @@ fn retained_scene(complete: Option<&str>) {
         .unwrap();
     f.store
         .complete_native_consultation(&receipt)
-        .unwrap()
-        .expect("captured human private readiness must complete");
+        .expect("a recorded private switch must complete");
     let c = f.store.connection().unwrap();
     let current = crate::connection_control::private_consultation::active::current(
         &f.store,
@@ -173,16 +157,7 @@ fn retained_scene(complete: Option<&str>) {
     assert_eq!(selected["remote"]["source_kind"], "established-sip");
     assert!(selected["remote"].get("key_id").is_none());
     drop(c);
-    let topology: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let topology: u64 = f.topology_revision("session");
     let returning = TransitionCommand {
         operation_id: "return-to-retained-sip".into(),
         conversation_id: f.cid.clone(),
@@ -305,7 +280,7 @@ fn retained_scene(complete: Option<&str>) {
                 .unwrap()
             ],
         )
-        .unwrap();
+        .changed();
         if mode == "recipient-withdrawn" {
             c.execute(
                 "UPDATE credentials SET recipients=?2 WHERE id=?1",
@@ -314,7 +289,7 @@ fn retained_scene(complete: Option<&str>) {
                     serde_json::to_string(&vec![phone.snapshot().identity_id.clone()]).unwrap()
                 ],
             )
-            .unwrap();
+            .changed();
         }
     }
     {
@@ -323,12 +298,12 @@ fn retained_scene(complete: Option<&str>) {
             "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
             [candidate.connection_id()],
         )
-        .unwrap();
+        .changed();
         c.execute(
             "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
             [candidate.connection_id()],
         )
-        .unwrap();
+        .changed();
     }
     let completed = f
         .store

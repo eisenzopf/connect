@@ -99,6 +99,12 @@ pub struct SipMediaConfig {
     /// environment variable when the server starts and is never serialized.
     #[serde(default)]
     pub outbound: Option<SipOutboundConfig>,
+    /// The carrier's networks. With any listed, calls and their requests must
+    /// come from them. With none, a call may use only the address it dialled
+    /// or, when it called us, the one it came from. A call from a private,
+    /// loopback or link-local address is taken only if that address is listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carrier_networks: Vec<rvoip_sip::PeerNetwork>,
     /// Explicit durable authority for inbound dialogs.
     pub route: InboundMediaRoute,
 }
@@ -217,7 +223,7 @@ impl ServerConfig {
             || l.request_timeout_ms == 0
             || l.request_timeout_ms > 60_000
             || l.connections == 0
-            || l.connections > 1024
+            || l.connections > connect_service::Service::CONNECTOR_CONNECTION_LIMIT
             || l.sessions == 0
             || l.artifact_file_bytes == 0
             || l.artifact_file_bytes > 64 * 1024 * 1024
@@ -298,6 +304,7 @@ mod tests {
             certificate: "certificate.der".into(),
             private_key: "private-key.der".into(),
             sip: Some(SipMediaConfig {
+                carrier_networks: Default::default(),
                 bind: "0.0.0.0:5060".parse().expect("SIP address"),
                 media_bind_ip: None,
                 advertised: Some("203.0.113.8:5060".parse().expect("advertised address")),
@@ -319,5 +326,9 @@ mod tests {
         config.sip.as_mut().expect("SIP config").media_bind_ip =
             Some("192.168.1.104".parse().expect("media bind address"));
         config.validate().expect("explicit media bind is valid");
+        config.limits.connections = connect_service::Service::CONNECTOR_CONNECTION_LIMIT;
+        config.validate().expect("maximum connector ingress");
+        config.limits.connections += 1;
+        assert!(config.validate().is_err());
     }
 }

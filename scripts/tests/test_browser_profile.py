@@ -108,7 +108,7 @@ class ChromeProfileContract(unittest.TestCase):
             return PROFILE.create_profile('chrome', self.binary, destination, self.root_der)
 
     def test_approved_mac_chrome_seeds_observed_schema_and_preserves_trust_bytes(self):
-        fixture_path = Path(__file__).resolve().parents[1] / 'fixtures/browser-profile/chrome158-patch88-server-certificate-schema.json'
+        fixture_path = Path(__file__).resolve().parents[1] / 'fixtures/browser-profile/chrome159-patch113-server-certificate-schema.json'
         original = json.loads(fixture_path.read_text())
         self.assertIs(original['observation_complete'], True, 'The approved runtime requires an original empty-profile schema observation')
         for field in ['browser_binary_sha256', 'observation_report_sha256', 'original_database_sha256',

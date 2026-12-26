@@ -96,7 +96,9 @@ impl Drop for Change {
 struct Active {
     id: u64,
     connection: usize,
-    owner: Arc<InstallationOwnership>,
+    owner: Option<Arc<InstallationOwnership>>,
+    /// Set for the Store's primary writer only.
+    writer: Option<Arc<crate::authority_writer_boundary::State>>,
 }
 thread_local! {
     // SQL guards stay on the thread that took them, so this names the facts
@@ -155,7 +157,24 @@ impl Interval {
         connection: &Connection,
         owner: Option<&Arc<InstallationOwnership>>,
     ) -> Option<Self> {
-        let owner = owner?.clone();
+        Self::enter(connection, Some(owner?), None)
+    }
+    /// The Store's primary writer also names the state that its writes charge.
+    /// It is named even before an owner is bound: a mutation proof can bind the
+    /// owner later in the same SQL unit.
+    pub(crate) fn writer(
+        connection: &Connection,
+        owner: Option<&Arc<InstallationOwnership>>,
+        writer: &Arc<crate::authority_writer_boundary::State>,
+    ) -> Option<Self> {
+        Self::enter(connection, owner, Some(writer.clone()))
+    }
+    fn enter(
+        connection: &Connection,
+        owner: Option<&Arc<InstallationOwnership>>,
+        writer: Option<Arc<crate::authority_writer_boundary::State>>,
+    ) -> Option<Self> {
+        let owner = owner.cloned();
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         ACTIVE
             .try_with(|active| {
@@ -163,6 +182,7 @@ impl Interval {
                     id,
                     connection: connection as *const Connection as usize,
                     owner,
+                    writer,
                 })
             })
             .ok()?;
@@ -190,9 +210,88 @@ pub(crate) fn active_owner(connection: &Connection) -> Option<Arc<InstallationOw
         .try_with(|active| {
             let active = active.borrow();
             let entry = active.iter().rev().find(|e| e.connection == tag)?;
-            Some(entry.owner.clone())
+            entry.owner.clone()
         })
         .ok()?
+}
+
+/// The primary writer's state, when this connection is one.
+pub(crate) fn active_writer(
+    connection: &Connection,
+) -> Option<Arc<crate::authority_writer_boundary::State>> {
+    let tag = connection as *const Connection as usize;
+    ACTIVE
+        .try_with(|active| {
+            let active = active.borrow();
+            let entry = active.iter().rev().find(|e| e.connection == tag)?;
+            entry.writer.clone()
+        })
+        .ok()?
+}
+
+/// A new decision needs the installation's own Session writer. Without one
+/// nothing can record it, so refuse; there is no second writer to fall back to.
+/// Retained receipts stay readable, so call this after the replay lookup.
+pub(crate) fn require_session_writer(connection: &Connection) -> Result<()> {
+    active_owner(connection)
+        .filter(|owner| {
+            owner
+                .session_writer
+                .get()
+                .is_some_and(|w| w.available() && w.durable.upgrade().is_some())
+        })
+        .map(|_| ())
+        .ok_or_else(|| {
+            Error::new(
+                "authority-unavailable",
+                "No Session owner is installed; nothing was recorded",
+            )
+        })
+}
+
+/// These tables hold only history recorded before an owner was mounted. With
+/// no owner nothing can record the decision; a mounted owner records it in the
+/// journal. Neither may write a second way, so every such write is refused.
+/// Replays and reads of that history are answered before this call.
+pub(crate) fn refuse_retired_write(connection: &Connection) -> Result<()> {
+    #[cfg(test)]
+    if retired_history::importing() {
+        return crate::identity::directory::require_unmounted(connection);
+    }
+    require_session_writer(connection)?;
+    Err(Error::storage())
+}
+
+/// Work that an earlier installation left in the old tables can still settle
+/// there while an owner is mounted. Without one, nothing may settle it.
+pub(crate) fn refuse_unowned_settlement(connection: &Connection) -> Result<()> {
+    #[cfg(test)]
+    if retired_history::importing() {
+        return Ok(());
+    }
+    require_session_writer(connection)
+}
+
+/// Tests stand in for an earlier installation that did write these tables.
+#[cfg(test)]
+pub(crate) mod retired_history {
+    use std::cell::Cell;
+    thread_local! {
+        static IMPORTING: Cell<bool> = const { Cell::new(false) };
+    }
+    pub(super) fn importing() -> bool {
+        IMPORTING.get()
+    }
+    pub(crate) fn import<T>(record: impl FnOnce() -> T) -> T {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                IMPORTING.set(self.0);
+            }
+        }
+        let _reset = Reset(IMPORTING.replace(true));
+        record()
+    }
 }
 
 /// Read a group exactly once against a single SQLite snapshot.
@@ -258,5 +357,47 @@ pub(crate) fn participant_identity(
     )
 }
 
+/// A single response assembled entirely from the mounted directories. Its
+/// caller retains Store custody and revalidates the credential before finish.
+/// The writer hook brackets COMMIT through publication, including on sibling
+/// handles. A crossing commit invalidates the whole page and its cursor.
+/// Unowned SQL writers cannot publish these directories.
+#[must_use]
+pub(crate) struct MountedRead {
+    owner: Arc<InstallationOwnership>,
+    epoch: u64,
+}
+
+impl MountedRead {
+    fn epoch(owner: &InstallationOwnership) -> Result<u64> {
+        let writers = owner.facts().writers.lock().map_err(|_| Error::storage())?;
+        if !owner.current() {
+            return Err(Error::forbidden());
+        }
+        if writers.active != 0 {
+            return Err(crate::events::admission::changed());
+        }
+        Ok(writers.epoch)
+    }
+
+    pub(crate) fn begin(c: &Connection) -> Result<Option<Self>> {
+        let Some(owner) = active_owner(c).filter(|o| o.session_writer.get().is_some()) else {
+            return Ok(None);
+        };
+        used_process_state();
+        let epoch = Self::epoch(&owner)?;
+        Ok(Some(Self { owner, epoch }))
+    }
+
+    pub(crate) fn finish<T>(self, response: T) -> Result<T> {
+        if Self::epoch(&self.owner)? != self.epoch {
+            return Err(crate::events::admission::changed());
+        }
+        Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod ownerless_tests;
 #[cfg(test)]
 mod tests;

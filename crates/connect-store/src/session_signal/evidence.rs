@@ -3,6 +3,81 @@ use super::*;
 use connect_durable::movement_ledger::session_address;
 use connect_durable::session_journal::FORMAT_VERSION;
 use connect_protocol::transitions::id;
+use event_listener::{Event, Listener};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
+
+// The waiter may withdraw a pending reservation even while SQLite has
+// the writer blocked in BEGIN. After the final guard wins, it must drain
+// the real receipt. A timeout cannot establish a known rollback then.
+const PENDING: u8 = 0;
+const WITHDRAWN: u8 = 1;
+const COMMITTING: u8 = 2;
+
+/// One physical delivery's original deadline and cancellation boundary.
+/// No authority is retained here. This ticket cannot issue a frame.
+pub struct SignalReservation {
+    deadline: Instant,
+    state: AtomicU8,
+    changed: Event,
+    #[cfg(test)]
+    queued: Event,
+    connected: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl SignalReservation {
+    /// The frame lease starts at recipient admission and is never renewed
+    /// while waiting for the writer or the physical submission.
+    pub const FRAME_LEASE: std::time::Duration = std::time::Duration::from_millis(200);
+
+    pub(crate) fn direct() -> Arc<Self> {
+        Self::new(Instant::now() + Self::FRAME_LEASE, || true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queued_for_test(&self) -> event_listener::EventListener {
+        self.queued.listen()
+    }
+
+    /// The connection check runs on the writer and must be nonblocking.
+    pub fn new(
+        deadline: Instant,
+        connected: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            deadline,
+            state: AtomicU8::new(PENDING),
+            changed: Event::new(),
+            #[cfg(test)]
+            queued: Event::new(),
+            connected: Box::new(connected),
+        })
+    }
+
+    /// Wake only a reservation whose final guard has not won.
+    pub fn withdraw(&self) {
+        if self
+            .state
+            .compare_exchange(PENDING, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.changed.notify(usize::MAX);
+        }
+    }
+
+    fn withdrawn(&self) -> bool {
+        self.state.load(Ordering::Acquire) == WITHDRAWN
+    }
+
+    fn claim(&self) -> bool {
+        (self.connected)()
+            && Instant::now() < self.deadline
+            && self
+                .state
+                .compare_exchange(PENDING, COMMITTING, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+}
 
 /// Only refusal to enqueue may be retried on queue space. A submitted job
 /// that reports Busy through its completion still needs commit evidence.
@@ -10,6 +85,7 @@ use connect_protocol::transitions::id;
 pub(super) struct Submission {
     pub slot: Option<connect_durable::worker::WriteSlot>,
     pub full: bool,
+    pub reservation: Option<Arc<SignalReservation>>,
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
@@ -111,22 +187,48 @@ impl Address {
         let tag = seal(writer.ids(), &fact, &fact.body)?;
         fact.body.extend_from_slice(&tag);
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let start = submission.reservation.take();
+        let listener = start.as_ref().map(|ticket| ticket.changed.listen());
+        let gate = start.clone();
+        let completed = start.clone();
         writer
             .write_observed_in_slot(
                 submission.slot.take(),
                 move |db| {
+                    if gate.as_ref().is_some_and(|ticket| {
+                        ticket.withdrawn() || Instant::now() >= ticket.deadline
+                    }) {
+                        return Err(connect_durable::Error::Forbidden(
+                            "withdrawn signal reservation",
+                        ));
+                    }
                     let seq = db.append_session_facts(&[fact])?;
-                    db.guard_session_commit(guard)?;
+                    db.guard_session_commit(move || {
+                        guard() && gate.as_ref().is_none_or(|ticket| ticket.claim())
+                    })?;
                     Ok(seq)
                 },
                 move |done| {
                     let _ = tx.send(done);
+                    if let Some(ticket) = completed {
+                        ticket.changed.notify(usize::MAX);
+                    }
                 },
             )
             .map_err(|e| {
                 submission.full = matches!(e, connect_durable::Error::Busy);
                 Error::storage()
             })?;
+        if let (Some(ticket), Some(listener)) = (start, listener) {
+            #[cfg(test)]
+            ticket.queued.notify(usize::MAX);
+            if !ticket.withdrawn() && listener.wait_deadline(ticket.deadline).is_none() {
+                ticket.withdraw();
+            }
+            if ticket.withdrawn() {
+                return Err(Error::forbidden());
+            }
+        }
         rx.recv()
             .map_err(|_| Error::storage())?
             .map_err(|e| match e {
@@ -519,6 +621,8 @@ impl Index {
             unrecorded: Default::default(),
             unqueued: Default::default(),
             recovery: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            lose_receipt: Default::default(),
             reserved: Default::default(),
             entries: Mutex::new(entries),
             recovered: Mutex::new(recovered),

@@ -1,39 +1,6 @@
 use super::*;
 use connect_protocol::{conversations::CreateRequest, messages::MessageDraft, Operation, Outcome};
 
-fn conversation(f: &Fixture, name: &str, peers: Vec<String>) -> String {
-    let Outcome::Conversation(value) = f
-        .store
-        .execute(
-            &f.credential,
-            &Operation::Create {
-                request_id: name.into(),
-                request: CreateRequest::persistent(peers),
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    value.id
-}
-fn send(f: &Fixture, cid: &str, name: &str, draft: MessageDraft) -> String {
-    let Outcome::Accepted { message_id, .. } = f
-        .store
-        .execute(
-            &f.credential,
-            &Operation::Send {
-                request_id: name.into(),
-                conversation_id: cid.into(),
-                message: draft,
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    message_id
-}
 fn insert(c: &Connection, f: &Fixture, cid: &str, id: &str) -> rusqlite::Result<usize> {
     c.execute("INSERT INTO messages(id,conversation_id,sender,body,audience_mode,sender_participant_id,content_type,body_encoding,accepted_at) SELECT ?1,?2,?3,'new body','explicit',participant_id,'text/plain','utf8',?4 FROM participants WHERE conversation_id=?2 AND identity_id=?3",
         rusqlite::params![id,cid,f.identity,crate::now()])
@@ -47,59 +14,108 @@ fn matched(c: &Connection, id: &str, cid: &str) -> bool {
     .unwrap()
 }
 
+fn conversation(store: &Store, key: &str, name: &str) -> String {
+    let Outcome::Conversation(value) = store
+        .execute(
+            key,
+            &Operation::Create {
+                request_id: name.into(),
+                request: CreateRequest::persistent(vec![]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    value.id
+}
+fn send(store: &Store, key: &str, cid: &str, name: &str, draft: MessageDraft) -> String {
+    let Outcome::Accepted { message_id, .. } = store
+        .execute(
+            key,
+            &Operation::Send {
+                request_id: name.into(),
+                conversation_id: cid.into(),
+                message: draft,
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    message_id
+}
+/// The committed message the conversation's own history command returns.
+fn history(store: &Store, key: &str, cid: &str) -> Vec<(String, String)> {
+    let Outcome::History { messages, .. } = store
+        .execute(
+            key,
+            &Operation::History {
+                conversation_id: cid.into(),
+                after: None,
+                limit: 100,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected history")
+    };
+    messages
+        .into_iter()
+        .map(|message| (message.id, message.body))
+        .collect()
+}
+
 #[test]
 fn new_message_append_never_waits_for_or_invalidates_original_conversation_read() {
-    let f = Fixture::new("message-birth-public");
-    let cid = conversation(&f, "conversation", vec![]);
-    let read = f
-        .store
+    // This one is about the public command, so it runs with the Session owner
+    // every serving process has. The message is a signed fact, not a row.
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::initialize_owned_for_test(
+        &directory.path().join("state.sqlite3"),
+        Limits::default(),
+    )
+    .unwrap();
+    let person = store.create_identity("message-birth-public").unwrap().id;
+    let key = store
+        .issue(&person, Scope::operator(), crate::now() + 600)
+        .unwrap()
+        .id;
+    let cid = conversation(&store, &key, "conversation");
+    let read = store
         .try_acquire_authority(&[AuthorityScope::conversation(&cid, AuthorityMode::Read).unwrap()])
         .unwrap();
-    let before = f.store.authority.test_admission_attempts();
-    let id = send(
-        &f,
-        &cid,
-        "original-message",
-        MessageDraft::text_all("one original body"),
-    );
-    assert_eq!(f.store.authority.test_admission_attempts(), before);
+    let before = store.authority.test_admission_attempts();
+    let original = || MessageDraft::text_all("one original body");
+    let id = send(&store, &key, &cid, "original-message", original());
+    assert_eq!(store.authority.test_admission_attempts(), before);
     assert!(read.covers(&[AuthorityScope::conversation(&cid, AuthorityMode::Read).unwrap()]));
-    let c = f.store.connection().unwrap();
+    let c = store.connection().unwrap();
     assert!(
         !matched(&c, &id, &cid),
-        "scoped birth must end before the public operation commits"
+        "a public send leaves no birth permit behind"
     );
-    assert!(c
-        .execute("UPDATE messages SET body='changed' WHERE id=?1", [&id])
-        .is_err());
-    assert!(c
-        .execute("DELETE FROM messages WHERE id=?1", [&id])
-        .is_err());
-    assert_eq!(
-        c.query_row("SELECT body FROM messages WHERE id=?1", [&id], |row| row
-            .get::<_, String>(
-            0
-        ))
-        .unwrap(),
-        "one original body"
-    );
+    // No SQL row exists for a raw writer to change or delete.
+    for table in ["messages", "message_audiences"] {
+        let rows: u64 = c
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 0, "{table}");
+    }
     drop(c);
+    let once = vec![(id.clone(), "one original body".to_owned())];
+    assert_eq!(history(&store, &key, &cid), once);
     // Same original request remains idempotent without inventing a new audience.
-    assert_eq!(
-        send(
-            &f,
-            &cid,
-            "original-message",
-            MessageDraft::text_all("one original body")
-        ),
-        id
-    );
+    assert_eq!(send(&store, &key, &cid, "original-message", original()), id);
+    assert_eq!(history(&store, &key, &cid), once);
 }
 
 #[test]
 fn live_message_birth_rejects_commit_and_read_only_or_autocommit_admission() {
     let f = Fixture::new("message-birth-commit");
-    let cid = conversation(&f, "conversation", vec![]);
+    let cid = f.room("conversation", &[]);
     let c = f.store.connection().unwrap();
     assert!(f
         .store
@@ -153,7 +169,7 @@ fn live_message_birth_rejects_commit_and_read_only_or_autocommit_admission() {
 #[test]
 fn rollback_invalidates_message_nonce_and_stale_drop_cannot_clear_successor() {
     let f = Fixture::new("message-birth-rollback");
-    let cid = conversation(&f, "conversation", vec![]);
+    let cid = f.room("conversation", &[]);
     let c = f.store.connection().unwrap();
     c.execute_batch("BEGIN IMMEDIATE").unwrap();
     let old = f
@@ -188,21 +204,22 @@ fn rollback_invalidates_message_nonce_and_stale_drop_cannot_clear_successor() {
 fn message_birth_is_exact_connection_namespace_and_never_an_old_parent_or_replace_permit() {
     let f = Fixture::new("message-birth-exact");
     let peer = f.store.create_identity("message-birth-peer").unwrap().id;
-    let cid = conversation(&f, "conversation", vec![peer.clone()]);
-    let other_cid = conversation(&f, "other-conversation", vec![]);
-    let owner_pid: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT participant_id FROM participants WHERE conversation_id=?1 AND identity_id=?2",
-            rusqlite::params![cid, f.identity],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let mut addressed = MessageDraft::text_all("old private body");
-    addressed.to = connect_protocol::messages::MessageAudience::Participants(vec![owner_pid]);
-    let old = send(&f, &cid, "old-message", addressed);
+    let cid = f.room("conversation", &[&peer]);
+    let other_cid = f.room("other-conversation", &[]);
+    // One committed message, so its original audience is already closed.
+    let old = "old-message".to_owned();
+    {
+        let c = f.store.connection().unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let birth = f
+            .store
+            .authority_writer_boundary
+            .new_message_birth(&c, &old, &cid)
+            .unwrap();
+        insert(&c, &f, &cid, &old).unwrap();
+        drop(birth);
+        c.execute_batch("COMMIT").unwrap();
+    }
     let foreign = Fixture::new("message-birth-foreign");
     let c = f.store.connection().unwrap();
     let other = foreign.store.connection().unwrap();
@@ -268,7 +285,7 @@ fn new_message_guard_schema_requires_current_version_and_never_converts_previous
 #[test]
 fn savepoint_restore_of_old_parent_keeps_original_sql_unit_writer_pinned() {
     let f = Fixture::new("message-birth-savepoint");
-    let cid = conversation(&f, "conversation", vec![]);
+    let cid = f.room("conversation", &[]);
     {
         let c = f.store.connection().unwrap();
         c.execute_batch("BEGIN IMMEDIATE").unwrap();

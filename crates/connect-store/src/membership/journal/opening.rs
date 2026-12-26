@@ -29,13 +29,14 @@ pub(super) fn is_opening(body: &[u8]) -> bool {
     body.starts_with(b"{\"opening\":")
 }
 impl Opening {
-    fn seal(&self, w: &Durable) -> Result<[u8; 32]> {
+    fn canonical(&self) -> Result<Vec<u8>> {
         let mut canonical = serde_json::to_value(("room-opening/v1", self)).map_err(storage)?;
         canonical.sort_all_objects();
-        Ok(w.ids().close_witness(
-            &w.installation_id(),
-            &serde_json::to_vec(&canonical).map_err(storage)?,
-        ))
+        serde_json::to_vec(&canonical).map_err(storage)
+    }
+    fn seal(&self, w: &Durable) -> Result<[u8; 32]> {
+        Ok(w.ids()
+            .close_witness(&w.installation_id(), &self.canonical()?))
     }
     fn fact(&self, body: Vec<u8>) -> Result<Fact> {
         let v = &self.conversation;
@@ -105,6 +106,20 @@ impl Opening {
             body,
             deliveries: self.addresses.iter().map(Address::delivery).collect(),
         })
+    }
+    /// The seal proves which installation wrote this, not who issued it. Early
+    /// replay publishes no room, so it asks only about the issuer.
+    fn issued_by_its_principal(
+        &self,
+        identities: &crate::identity::directory::Directory,
+    ) -> Result<()> {
+        let issuer = identities.get(&self.issuer).map_err(storage)?;
+        if issuer.keys != Some((self.tenant, self.principal))
+            || issuer.tenant_id != self.conversation.tenant_id
+        {
+            return Err(Error::storage());
+        }
+        Ok(())
     }
     fn saved(&self) -> Saved {
         Saved {
@@ -215,6 +230,55 @@ pub(super) fn decode(e: &Entry) -> Result<Signed> {
     }
     Ok(env)
 }
+fn verified(
+    e: &Entry,
+    verifier: &connect_durable::InstallationVerifier,
+) -> Result<Option<Opening>> {
+    if !is_opening(&e.fact.body) {
+        return Ok(None);
+    }
+    let env = decode(e)?;
+    if !verifier.verify(&env.opening.canonical()?, &env.seal) {
+        return Err(Error::storage());
+    }
+    Ok(Some(env.opening))
+}
+/// Start-up close-outs run before the room directory is installed. Name the
+/// room from its signed opening when it has no parent row.
+pub(crate) fn id_at(c: &Connection, address: i64) -> Result<Option<String>> {
+    let journal: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='durable_journal_facts')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(storage)?;
+    if !journal {
+        return Ok(None);
+    }
+    let Some(entry) =
+        connect_durable::session_journal::room_opening_at(c, address).map_err(storage)?
+    else {
+        return Ok(None);
+    };
+    let verifier = connect_durable::installation_verifier(c).map_err(storage)?;
+    Ok(verified(&entry, &verifier)?.map(|opening| opening.conversation.id))
+}
+/// Read-only replay runs before the room directory is installed. Verify the
+/// signed opening and its issuer without publishing a room.
+pub(crate) fn inspect(
+    e: &Entry,
+    verifier: &connect_durable::InstallationVerifier,
+    identities: &crate::identity::directory::Directory,
+    id: &str,
+    tenant: &str,
+) -> Result<bool> {
+    let Some(v) = verified(e, verifier)? else {
+        return Ok(false);
+    };
+    v.issued_by_its_principal(identities)?;
+    Ok(v.conversation.id == id && v.conversation.tenant_id == tenant)
+}
 pub(super) fn fold(
     _c: &Connection,
     e: &Entry,
@@ -227,11 +291,8 @@ pub(super) fn fold(
     if v.seal(w)? != env.seal {
         return Err(Error::storage());
     }
-    let issuer = originals.identities.get(&v.issuer).map_err(storage)?;
-    if issuer.keys != Some((v.tenant, v.principal)) || issuer.tenant_id != v.conversation.tenant_id
-    {
-        return Err(Error::storage());
-    }
+    // `decode` proved that the issuer is one of these addresses, so checking
+    // each of them also checks the issuer's keys and tenant.
     for a in &v.addresses {
         let person = originals.identities.get(&a.identity).map_err(storage)?;
         if person.keys != Some((v.tenant, a.principal))
@@ -416,7 +477,8 @@ mod tests {
     fn mounted_create_plan_adopts_old_addresses_and_uses_no_sql_for_new_names() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("adopt.sqlite3"), Default::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("adopt.sqlite3"), Default::default())
+                .unwrap();
         let alice = store.create_identity("alice").unwrap().id;
         let bob = store.create_identity("bob").unwrap().id;
         let key = store
@@ -464,7 +526,7 @@ mod tests {
     #[test]
     fn installed_room_uses_one_membership_entry_and_replays_the_original_appearances() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize(
+        let store = Store::initialize_owned_for_test(
             &dir.path().join("state.sqlite3"),
             connect_protocol::Limits::default(),
         )

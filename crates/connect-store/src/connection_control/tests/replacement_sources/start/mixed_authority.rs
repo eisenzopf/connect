@@ -346,8 +346,7 @@ fn dormant_start_projection_uses_query_only_observer_under_primary_sql_custody()
     drop(projected);
     drop(primary);
     drop(proof);
-    let unchanged =
-        f.count("journal") == journal_before && f.setup_steps() == steps_before;
+    let unchanged = f.count("journal") == journal_before && f.setup_steps() == steps_before;
     let writer = f.controlled_conversation_writer(0);
     let writer_progress = f.store.connection_with_authority(&writer).is_ok();
     drop(writer);
@@ -390,8 +389,7 @@ fn dormant_start_projection_observer_refusal_retains_no_extra_reader_or_effect()
     let writer = f.controlled_conversation_writer(0);
     let writer_progress = f.store.connection_with_authority(&writer).is_ok();
     drop(writer);
-    let unchanged =
-        f.count("journal") == journal_before && f.setup_steps() == steps_before;
+    let unchanged = f.count("journal") == journal_before && f.setup_steps() == steps_before;
     assert_eq!(code.as_deref(), Some("authority-busy"));
     assert!(current && writer_progress && unchanged);
 }

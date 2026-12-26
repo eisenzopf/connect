@@ -75,10 +75,10 @@ class VerificationChecks(unittest.TestCase):
         self.data['delivery_loop']['work_packets'][0]['scenario_run']['source_identity'] = '0' * 40
         self.assert_rejected('Scenario run has no matching successful attempt')
 
-    def seed_verified_fixture(self):
+    def seed_verified_fixture(self, requirement_id='CO-R001'):
         # Synthetic metadata exists only to test validator acceptance/rejection.
         # It is never written to the repository ledger.
-        r = self.data['verification']['requirements'][0]
+        r = next(r for r in self.data['verification']['requirements'] if r['id'] == requirement_id)
         r['status'] = 'verified'
         r['production_bindings'] = [{'path': 'fixtures/owner.rs', 'symbol': 'orchestrate_normal_entry', 'boundary': 'test fixture', 'entry_point': 'normal_entry'}]
         for t, path, selector in zip(r['test_cases'], ['fixtures/positive.rs', 'fixtures/negative.rs'], ['normal_entry_positive', 'held_control_negative']):
@@ -168,7 +168,11 @@ class VerificationChecks(unittest.TestCase):
         self.assert_rejected('Positive and counterexample required')
 
     def test_false_verified_without_bindings_rejected(self):
-        self.data['verification']['requirements'][0]['status'] = 'verified'
+        r = self.data['verification']['requirements'][0]
+        r['status'] = 'verified'
+        r['production_bindings'] = []
+        for case in r['test_cases']:
+            case['binding'] = None
         self.assert_rejected('no production binding')
         self.assert_rejected('unbound tests')
         self.assert_rejected('Missing case evidence')
@@ -245,6 +249,64 @@ class VerificationChecks(unittest.TestCase):
         r, _ = self.seed_verified_fixture()
         r['evidence'] = []
         self.assert_rejected('Orphan evidence record')
+
+    def test_failure_pair_needs_both_outcomes_on_the_same_profile(self):
+        _, records = self.seed_verified_fixture('CO-R048')
+        for record in records:
+            record.update(failure_id='RA-F01', diagnosed_cause='fixture mismatch')
+        self.assertEqual(self.errors(), [])
+        missing = 'Missing reviewed causal pair for RA-F01'
+        self.assertNotIn(missing, checker.failure_coverage(self.data))
+        self.assertIn('Missing reviewed causal pair for RA-F02', checker.failure_coverage(self.data))
+        records[1]['profile'] = 'another-profile'
+        self.assertIn(missing, checker.failure_coverage(self.data))
+        records[1]['profile'] = records[0]['profile']
+        records[1]['level'] = 'component'
+        self.assertIn(missing, checker.failure_coverage(self.data))
+
+    def test_failure_pair_cannot_borrow_a_disjoint_requirement(self):
+        _, records = self.seed_verified_fixture('CO-R001')
+        for record in records:
+            record.update(failure_id='RA-F01', diagnosed_cause='fixture mismatch')
+        self.assert_rejected('No shared task for CO-R001 and RA-F01')
+        self.assertIn('Missing reviewed causal pair for RA-F01', checker.failure_coverage(self.data))
+
+    def test_unilateral_requirement_reassignment_cannot_supply_a_shared_task(self):
+        requirement, records = self.seed_verified_fixture('CO-R001')
+        for record in records:
+            record.update(failure_id='RA-F01', diagnosed_cause='fixture mismatch')
+        requirement['tasks'].append('COS-08')
+        self.assert_rejected('Task/requirement mismatch: COS-08')
+
+    def test_failure_pair_cannot_mix_failures_or_diagnoses_in_the_same_task(self):
+        _, records = self.seed_verified_fixture('CO-R048')
+        records[0].update(failure_id='RA-F01', diagnosed_cause='fixture mismatch')
+        records[1].update(failure_id='RA-F08', diagnosed_cause='fixture mismatch')
+        self.assertEqual(self.errors(), [])
+        missing = 'Missing reviewed causal pair for '
+        errors = checker.failure_coverage(self.data)
+        self.assertIn(missing + 'RA-F01', errors)
+        self.assertIn(missing + 'RA-F08', errors)
+        records[1].update(failure_id='RA-F01', diagnosed_cause='different fixture')
+        self.assertIn(missing + 'RA-F01', checker.failure_coverage(self.data))
+
+    def test_incomplete_historical_diagnosis_is_rejected_before_promotion(self):
+        _, records = self.seed_verified_fixture('CO-R048')
+        records[0].update(failure_id='RA-F01')
+        self.assert_rejected('Missing diagnosis or unknown failure')
+        records[0].update(failure_id='RA-F99', diagnosed_cause='fixture mismatch')
+        self.assert_rejected('Missing diagnosis or unknown failure')
+
+    def test_case_view_names_assertion_and_outstanding_scope_safely(self):
+        case = self.data['verification']['requirements'][0]['test_cases'][0]
+        case['binding'] = None
+        case['gap'] = 'Missing <adversarial> probe'
+        self.assertIn('Missing &lt;adversarial&gt; probe', checker.render_case(case))
+        self.seed_verified_fixture()
+        case['binding'].update(coverage='A & B', assertion_id='a < b')
+        view = checker.render_case(case)
+        self.assertIn('a &lt; b', view)
+        self.assertIn('A &amp; B', view)
 
     def test_missing_failure_mapping_rejected(self):
         del self.data['failure_task_map']['RA-F12']

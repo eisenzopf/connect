@@ -15,50 +15,427 @@ mod start_replay;
 #[path = "replacement/successor_first.rs"]
 mod successor_first;
 async fn wait_prepared(f: &Fixture, key: &str, operation: &str) -> OperationRecord {
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let record = status(f, key, operation).await;
-        if record.effects.iter().any(|e| {
-            e.provider == "native-replacement-prepare" && e.state == EffectState::Confirmed
-        }) {
-            return record;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "preparation did not settle: {record:?}"
-        );
-        assert!(
-            !matches!(
-                record.state,
-                OperationState::Failed | OperationState::Unknown | OperationState::Cancelled
-            ),
-            "{record:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    operation_watch::observe(
+        f,
+        key,
+        operation,
+        operation_watch::Need::ReplacementPrepared,
+        Duration::from_secs(10),
+    )
+    .await
 }
 async fn stopped(f: &Fixture, key: &str, op: &str, state: OperationState) {
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let r = status(f, key, op).await;
-        if r.state == state
-            && f.server
-                .service
-                .canonical_runtime_snapshot()
-                .unwrap()
-                .replacement_preparations
-                == 0
-        {
-            assert!(r.result.is_none());
-            return;
+    let record = operation_watch::observe(
+        f,
+        key,
+        op,
+        operation_watch::Need::State(state),
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(record.result.is_none());
+    assert_eq!(
+        f.server
+            .service
+            .canonical_runtime_snapshot()
+            .unwrap()
+            .replacement_preparations,
+        0
+    );
+}
+
+// Fixture evidence only. Correlate every setup attempt and observation with
+// the original signed command, including physical work invisible to operation.get.
+#[derive(Debug, PartialEq, Eq)]
+struct Checkpoint {
+    seq: i64,
+    revision: u64,
+    kind: i64,
+    attempt: Option<i64>,
+    terminal: bool,
+    change: Value,
+}
+
+fn ledger(f: &Fixture, operation: &str, subject: i64) -> Vec<Checkpoint> {
+    let db = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut q = db
+        .prepare(
+            "SELECT x.seq,x.revision,x.kind,x.attempt_seq,x.terminal,x.body,
+            x.original_seq=a.seq AND
+            (x.tenant_k,x.actor_k,x.conversation_k,x.session_k,x.subject_kind,x.subject_k)
+            IS (a.tenant_k,a.actor_k,a.conversation_k,a.session_k,a.subject_kind,a.subject_k)
+         FROM durable_journal_facts a JOIN durable_journal_facts x
+         ON x.original_seq=a.seq OR
+            (x.tenant_k,x.subject_kind,x.subject_k)=(a.tenant_k,a.subject_kind,a.subject_k)
+         WHERE a.mutation_id=?1 AND a.subject_kind=?2 AND a.kind=2 AND a.seq=a.original_seq
+         ORDER BY x.seq",
+        )
+        .unwrap();
+    let mut rows = q.query(rusqlite::params![operation, subject]).unwrap();
+    let mut facts = Vec::new();
+    while let Some(row) = rows.next().unwrap() {
+        assert!(row.get::<_, bool>(6).unwrap(), "crossed journal original");
+        let mut envelope: Value =
+            serde_json::from_slice(&row.get::<_, Vec<u8>>(5).unwrap()).unwrap();
+        assert_eq!(envelope["proof"].as_array().unwrap().len(), 32);
+        facts.push(Checkpoint {
+            seq: row.get(0).unwrap(),
+            revision: row.get(1).unwrap(),
+            kind: row.get(2).unwrap(),
+            attempt: row.get(3).unwrap(),
+            terminal: row.get(4).unwrap(),
+            change: envelope["change"].take(),
+        });
+    }
+    assert!(!facts.is_empty(), "missing admission for {operation}");
+    assert_eq!(facts[0].kind, 2);
+    assert_eq!(facts.iter().filter(|r| r.kind == 2).count(), 1);
+    facts
+}
+
+fn movement_steps(f: &Fixture, op: &str) -> Vec<Checkpoint> {
+    ledger(f, op, 12)
+}
+
+fn confirmed_setup(steps: &[Checkpoint], phases: usize) {
+    assert!((1..=3).contains(&phases));
+    assert_eq!(steps.len(), 1 + 2 * phases);
+    let first = &steps[1].change["Setup"];
+    for (name, pair) in ["Prepare", "Allocate", "Start"]
+        .into_iter()
+        .zip(steps[1..].chunks_exact(2))
+    {
+        let setup = &pair[0].change["Setup"];
+        assert_eq!(setup["step"], name);
+        for field in ["endpoint", "device", "target", "generation"] {
+            assert_eq!(setup[field], first[field]);
         }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "preparation not stopped: {r:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        let request: [u8; 32] = serde_json::from_value(setup["request"].clone()).unwrap();
+        assert_ne!(request, [0; 32]);
+        if name == "Prepare" {
+            assert!(setup["binding"].is_null());
+        } else {
+            assert!(setup["binding"].is_u64());
+            assert_eq!(setup["binding"], steps[3].change["Setup"]["binding"]);
+        }
+        assert_eq!((pair[0].kind, pair[0].attempt), (4, Some(pair[0].seq)));
+        assert_eq!((pair[1].kind, pair[1].attempt), (5, Some(pair[0].seq)));
+        assert!(pair
+            .iter()
+            .all(|s| !s.terminal && s.revision == steps[0].revision));
+        assert_eq!(pair[1].change, "Prepared");
     }
 }
+
+fn preparation(
+    f: &Fixture,
+    command: &TransitionCommand,
+    root: &OperationRecord,
+    key: &str,
+    endpoint: &str,
+    device: &str,
+    attachment_generation: u64,
+) -> (Vec<Checkpoint>, String) {
+    use sha2::{Digest, Sha256};
+    assert_eq!(root.command_type, "connection.replace");
+    assert_eq!(root.connection_id, command.connection_id);
+    assert_eq!(root.expected_revision, Some(command.expected_revision));
+    assert_eq!(root.operation_id, command.operation_id);
+    assert!(root.effects.is_empty());
+    let steps = movement_steps(f, &command.operation_id);
+    confirmed_setup(&steps, 1);
+    let admit = &steps[0].change["Admit"];
+    assert_eq!(admit["conversation"], command.conversation_id);
+    assert_eq!(admit["session"], command.session_id);
+    assert_eq!(admit["expected_revision"], command.expected_revision);
+    let grant = &admit["authority"];
+    assert_eq!(
+        grant["source_connection_id"],
+        command.connection_id.as_deref().unwrap()
+    );
+    let TransitionIntent::Replace {
+        retained_connid,
+        candidate_connid,
+        ..
+    } = &command.intent
+    else {
+        unreachable!()
+    };
+    assert_eq!(grant["retained_connection_id"], *retained_connid);
+    assert_eq!(grant["candidate_connection_id"], json!(candidate_connid));
+    let setup = &steps[1].change["Setup"];
+    assert_eq!(setup["generation"], attachment_generation);
+    assert_eq!(steps[0].revision, 1);
+    assert_eq!(setup["endpoint"], endpoint);
+    assert_eq!(setup["device"], device);
+    let target = setup["target"].as_str().unwrap();
+    assert!(!target.is_empty());
+    let mut hash = Sha256::new();
+    hash.update(b"connect:connection.replace:v1\0");
+    let (tenant, principal) = f
+        .server
+        .store
+        .credential_metadata(key)
+        .unwrap()
+        .durable_keys
+        .unwrap();
+    hash.update(tenant.to_be_bytes());
+    hash.update(principal.to_be_bytes());
+    hash.update(command.operation_id.as_bytes());
+    let runtime = format!("replace-target-{}", hex::encode(hash.finalize()));
+    assert_eq!(
+        target,
+        candidate_connid.as_deref().unwrap_or(runtime.as_str())
+    );
+    let descriptor = json!([
+        "connect/native-setup/v2",
+        "Prepare",
+        root.record_id,
+        steps[0].revision,
+        command.operation_id,
+        runtime,
+        target,
+        attachment_generation,
+        endpoint,
+        device,
+        null
+    ]);
+    let expected = Sha256::digest(serde_json::to_vec(&descriptor).unwrap()).to_vec();
+    assert_eq!(setup["request"], json!(expected));
+    (steps, runtime)
+}
+
+fn current_connections(
+    f: &Fixture,
+    key: &str,
+    cid: &str,
+    owner: &str,
+) -> (String, Vec<connect_protocol::events::ConnectionState>) {
+    try_current_connections(f, key, cid, owner).unwrap()
+}
+
+fn try_current_connections(
+    f: &Fixture,
+    key: &str,
+    cid: &str,
+    owner: &str,
+) -> connect_protocol::Result<(String, Vec<connect_protocol::events::ConnectionState>)> {
+    use connect_protocol::events::SnapshotItem;
+    let page = f
+        .server
+        .store
+        .conversation_snapshot(key, cid, Default::default())?;
+    assert!(!page.has_more);
+    let mut role = None;
+    let mut current = Vec::new();
+    for item in page.items {
+        match item {
+            SnapshotItem::SessionParticipant(m)
+                if m.session_id == "native-session" && m.participant_id == owner =>
+            {
+                assert!(role.replace(m.role).is_none());
+            }
+            SnapshotItem::Connection(c)
+                if c.session_id == "native-session" && c.state == "ready" =>
+            {
+                current.push(c)
+            }
+            _ => {}
+        }
+    }
+    Ok((role.expect("original Session member"), current))
+}
+
+fn completed_movement(
+    f: &Fixture,
+    credential: &str,
+    prepared: &OperationRecord,
+    done: &OperationRecord,
+) {
+    assert_eq!(done.record_id, prepared.record_id);
+    assert_eq!(done.state, OperationState::Completed);
+    assert!(done.effects.is_empty());
+    let steps = movement_steps(f, &done.operation_id);
+    assert_eq!(steps.len(), 9);
+    confirmed_setup(&steps[..7], 3);
+    let issue = &steps[7];
+    assert_eq!(
+        (issue.kind, issue.attempt, issue.terminal),
+        (4, Some(issue.seq), false)
+    );
+    assert!(issue.change["Issue"]["effect"]
+        .as_i64()
+        .is_some_and(|n| n > 0));
+    let finish = &steps[8];
+    assert_eq!(
+        (finish.kind, finish.attempt, finish.terminal),
+        (5, Some(issue.seq), true)
+    );
+    let result = &finish.change["Finish"];
+    assert_eq!(result["state"], "Succeeded");
+    let bytes: Vec<u8> = serde_json::from_value(result["payload"].clone()).unwrap();
+    let mut receipt: Value = serde_json::from_slice(&bytes).unwrap();
+    // The owner seals physical identities and receiver revisions in the
+    // journal only. Validate them against the original grant before comparing
+    // the exact remaining fields with the signed operation result.
+    let grant = &steps[0].change["Admit"]["authority"];
+    let fields = receipt.as_object_mut().unwrap();
+    let capture = fields.remove("private_successor");
+    let revisions = fields.remove("private_receiver_revisions");
+    let retained = fields.remove("retained_receiver_revision");
+    if let Some(parent) = grant["private_consultation"].as_str() {
+        assert!(retained.is_none());
+        let capture = capture.expect("sealed private successor");
+        assert_eq!(capture["consultation_record_id"], parent);
+        assert_eq!(
+            capture["predecessor"]["connection_id"],
+            grant["source_connection_id"]
+        );
+        assert_eq!(capture["target"]["connection_id"], receipt["connection_id"]);
+        assert_eq!(capture["target"]["generation"], receipt["generation"]);
+        let revisions = revisions.expect("sealed receiver revisions");
+        let receivers = revisions.as_object().unwrap();
+        assert!(!receivers.is_empty());
+        for pair in receivers.values() {
+            let pair = pair.as_array().unwrap();
+            assert_eq!(pair.len(), 2);
+            let before = pair[0].as_u64().unwrap();
+            let after = pair[1].as_u64().unwrap();
+            assert!(before > 0 && (after == before || before.checked_add(1) == Some(after)));
+        }
+    } else {
+        assert!(capture.is_none() && revisions.is_none());
+        let retained = retained.expect("sealed public receiver revision");
+        assert_eq!(retained["connection_id"], grant["retained_connection_id"]);
+        assert_eq!(
+            retained["connection_id"],
+            receipt["retained_connection_ids"][0]
+        );
+        assert!(retained["runtime_connection_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
+        assert!(retained["generation"]
+            .as_u64()
+            .is_some_and(|generation| generation > 0));
+        let before = retained["before"].as_u64().unwrap();
+        let after = retained["after"].as_u64().unwrap();
+        assert!(before > 0 && (before == after || before.checked_add(1) == Some(after)));
+        if receipt["activation_state"] == "ready" {
+            // The generation-three controller has already revoked the first
+            // device. Observe the same receiver through the current caller.
+            let (_, ready) = current_connections(
+                f,
+                credential,
+                prepared.conversation_id.as_deref().unwrap(),
+                grant["actor_participant_id"].as_str().unwrap(),
+            );
+            let id = retained["connection_id"].as_str().unwrap();
+            assert_eq!(
+                ready
+                    .iter()
+                    .find(|c| c.connection_id == id)
+                    .and_then(|c| c.stream_revision),
+                Some(after),
+                "the confirmed receiver must expose its own physical revision"
+            );
+        }
+    }
+    let public = done.result.as_ref().unwrap();
+    assert!(public.get("private_successor").is_none());
+    assert!(public.get("private_receiver_revisions").is_none());
+    assert!(public.get("retained_receiver_revision").is_none());
+    assert_eq!(public, &receipt);
+    let proof = &receipt["native_activation"];
+    assert_eq!(proof["operation_record_id"], done.record_id);
+    assert_eq!(proof["operation_id"], done.operation_id);
+    // Activation binds the physical successor. Its generation advances
+    // from the replaced device's generation, checked at each call site.
+    assert_eq!(proof["source_connection_id"], grant["source_connection_id"]);
+    assert_eq!(proof["source_connection_id"], receipt["replaces"]);
+    assert_eq!(proof["target_generation"], receipt["generation"]);
+    assert_eq!(
+        proof["stream_revision"],
+        receipt["physical_readiness"]["stream_revision"]
+    );
+    assert_eq!(proof["target_connection_id"], receipt["connection_id"]);
+    assert_eq!(receipt["endpoint_id"], steps[1].change["Setup"]["endpoint"]);
+    assert_eq!(receipt["device_id"], steps[1].change["Setup"]["device"]);
+    let projected: Value =
+        serde_json::from_str(result["projection"]["data_json"].as_str().unwrap()).unwrap();
+    assert_eq!(projected["record_id"], done.record_id);
+    assert_eq!(projected["operation_id"], done.operation_id);
+    assert_eq!(projected["state"], "completed");
+    for key in [
+        "private_successor",
+        "private_receiver_revisions",
+        "retained_receiver_revision",
+    ] {
+        assert!(projected.get(key).is_none());
+        assert!(projected["result"].get(key).is_none());
+    }
+}
+
+// Independent check of the durable FailureCode and the public problem.
+// Only a more specific problem than the stored code requires a payload.
+fn stopped_finish(finish: &Value, terminal: &OperationRecord) {
+    assert!(terminal.result.is_none());
+    if terminal.state == OperationState::Cancelled {
+        assert_eq!(finish["state"], "Cancelled");
+        assert!(terminal.problem.is_none());
+        assert!(finish["code"].is_null() && finish["payload"].is_null());
+        return;
+    }
+    assert_eq!(terminal.state, OperationState::Failed);
+    assert_eq!(finish["state"], "Failed");
+    let problem = terminal.problem.as_ref().unwrap()["code"].as_str().unwrap();
+    let (stored, detail) = match problem {
+        "expired" => ("Expired", false),
+        "refused" => ("Refused", false),
+        "forbidden" => ("Forbidden", false),
+        "conflict" => ("Conflict", false),
+        "invalid" => ("Invalid", false),
+        "unavailable" => ("Unavailable", false),
+        "provider-failed" => ("ProviderFailed", false),
+        "timeout" => ("Timeout", false),
+        "credential-revoked" => ("Forbidden", true),
+        "uncertain" => ("Unavailable", true),
+        "target-lost" => ("Refused", true),
+        "not-published" => ("ProviderFailed", true),
+        other => panic!("unexpected terminal replacement failure {other}"),
+    };
+    assert_eq!(finish["code"], stored);
+    if detail {
+        let bytes: Vec<u8> = serde_json::from_value(finish["payload"].clone()).unwrap();
+        let decoded: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded, json!({"problem": problem}));
+    } else {
+        assert!(finish["payload"].is_null());
+    }
+}
+
+async fn wait_for_start(
+    f: &Fixture,
+    command: &TransitionCommand,
+    allocated: &[Checkpoint],
+    until: tokio::time::Instant,
+) -> Vec<Checkpoint> {
+    operation_watch::checkpoint(f, &command.operation_id, until, || {
+        let steps = movement_steps(f, &command.operation_id);
+        assert!(steps.starts_with(allocated));
+        assert!(steps.len() <= 7);
+        if steps.len() < 7 {
+            return None;
+        }
+        confirmed_setup(&steps, 3);
+        Some(steps)
+    })
+    .await
+}
+
 #[tokio::test]
 async fn production_replacement_prepares_actual_core_once_preserves_audio_and_cancels_without_allocating(
 ) {
@@ -213,11 +590,15 @@ enum ActivationAudit {
     #[cfg(feature = "test-support")]
     RetireAtPublication,
     #[cfg(feature = "test-support")]
+    RetireBeforeAppend,
+    #[cfg(feature = "test-support")]
     RetireDuringPublication,
     #[cfg(feature = "test-support")]
     RefuseDataObserver,
     #[cfg(feature = "test-support")]
     LifecycleRegistryBusy,
+    #[cfg(feature = "test-support")]
+    RetainedWriter,
 }
 impl ActivationAudit {
     fn data_observer(self) -> bool {
@@ -441,26 +822,9 @@ async fn replacement_with_av_transfer_body(
             .unwrap()
             .participant_id
             .clone();
-        if observer {
-            clients[1]
-                .session_command(Request {
-                    operation_id: "replacement-source-observer".into(),
-                    conversation_id: cid.clone(),
-                    session_id: "native-session".into(),
-                    by_participant: None,
-                    expected_revision: Some(revision(&f)),
-                    action: Action::Role {
-                        participant_id: owner.clone(),
-                        role: "observer".into(),
-                    },
-                })
-                .await
-                .unwrap();
-        }
         let mut target_scope = Scope::collaboration(vec!["*".into()]);
-        if movement {
-            target_scope.operations.push("stream.subscribe".into());
-        }
+        // A device that takes over a call must itself be allowed to listen.
+        target_scope.operations.push("stream.subscribe".into());
         #[cfg(feature = "test-support")]
         let target_expiry = if matches!(
             activation_audit,
@@ -488,14 +852,7 @@ async fn replacement_with_av_transfer_body(
             target_scope,
             target_expiry,
         );
-        let endpoint: String = rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .query_row(
-                "SELECT id FROM endpoints WHERE device_id=?1",
-                [&target.device_id],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let endpoint = endpoint_of(&f, &target.device_id);
         let primary = clients.pop().unwrap();
         let other = clients.pop().unwrap();
         let make = |client, identity, participant, id: &str, handle| Peer {
@@ -531,14 +888,38 @@ async fn replacement_with_av_transfer_body(
             // old video handle before the shared strict audio-only probe.
             av::drain_exercised_video(&mut peers[1], old_receiver).await;
         }
-        probe(&mut peers, 0, &[1], "replace-before-prepare-remote").await;
-        probe(
-            &mut peers,
-            1,
-            if observer { &[] } else { &[0] },
-            "replace-before-prepare-source",
-        )
-        .await;
+        // Confirm the original duplex Session before demoting a speaker.
+        // After the role change the observer must still receive, but cannot
+        // supply the second flow required to establish active engagement.
+        if observer {
+            probe(&mut peers, 0, &[1], "replace-before-demotion-remote").await;
+            probe(&mut peers, 1, &[0], "replace-before-demotion-source").await;
+        } else {
+            probe(&mut peers, 0, &[1], "replace-before-prepare-remote").await;
+            probe(&mut peers, 1, &[0], "replace-before-prepare-source").await;
+        }
+        let active_revision =
+            session_activation::observed(&f, &cid, &["codec-source", "codec-target"], "active")
+                .await;
+        if observer {
+            peers[1]
+                .client
+                .session_command(Request {
+                    operation_id: "replacement-source-observer".into(),
+                    conversation_id: cid.clone(),
+                    session_id: "native-session".into(),
+                    by_participant: None,
+                    expected_revision: Some(active_revision),
+                    action: Action::Role {
+                        participant_id: owner.clone(),
+                        role: "observer".into(),
+                    },
+                })
+                .await
+                .unwrap();
+            probe(&mut peers, 0, &[1], "replace-before-prepare-remote").await;
+            probe(&mut peers, 1, &[], "replace-before-prepare-source").await;
+        }
         // Provision the controller before the unanswered native invocation holds
         // its current identity/conversation readers.
         let mut scope = Scope::collaboration(vec!["*".into()]);
@@ -576,10 +957,18 @@ async fn replacement_with_av_transfer_body(
                 parameters.scope(connect_client::canonical::Scope::Connection),
                 Some(candidate_id)
             );
-            let database = rusqlite::Connection::open(&f.config.database).unwrap();
-            let original:(String,String)=database.query_row("SELECT root.record_id,mapping.runtime_connection_id FROM connections c JOIN connection_offers mapping ON mapping.connection_id=c.id JOIN operations root ON root.connection_id=c.id AND root.operation_id=mapping.operation_id JOIN native_offer_operations original ON original.operation_record_id=root.record_id JOIN operation_effects effect ON effect.id=original.effect_id WHERE c.id=?1 AND c.session_id='native-session' AND c.participant_id=?2 AND c.endpoint_id=?3 AND c.state='preparing' AND c.generation=1 AND c.observed_runtime_id IS NULL AND c.readiness_json IS NULL AND original.effect_started=1 AND original.generation=c.generation AND original.attempt_runtime=?4 AND root.state='preparing' AND root.lease_owner=original.attempt_id AND effect.state='submitting' AND effect.attempt=1",rusqlite::params![candidate_id,owner,endpoint,f.server.store.runtime_epoch()],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
-            original_candidate = Some((original.0, original.1, request_id));
-            drop(database);
+            let pending = ledger(&f, "node-candidate-initial-offer", 13);
+            assert_eq!(pending.len(), 2);
+            let accept = &pending[0].change["Device"]["Accept"];
+            let seed = &accept["seed"];
+            assert_eq!(seed["connection"], candidate_id);
+            assert_eq!(seed["participant"], owner);
+            assert_eq!(seed["session"], "native-session");
+            assert_eq!(seed["conversation"], cid);
+            assert_eq!(pending[1].kind, 4);
+            assert_eq!(pending[1].attempt, Some(pending[1].seq));
+            assert!(pending[1].change["Issue"]["effect"].is_i64());
+            original_candidate = Some((pending, request_id));
             Some(client)
         } else {
             None
@@ -611,6 +1000,14 @@ async fn replacement_with_av_transfer_body(
         } else {
             None
         };
+        // The stop observer is restricted to cases that never request a cut.
+        // It correlates the Session's exact prepare and discard effects with
+        // the committed finish, including a cancellation that has no Issue.
+        let stop_probe = (!movement).then(|| {
+            f.server
+                .service
+                .watch_native_stop_for_test(&command.operation_id, &cid)
+        });
         let mcp_probe = if mcp {
             Some(crate::canonical_mcp::TransitionProbe::submit(&f, &command, &key.token).await)
         } else {
@@ -641,19 +1038,54 @@ async fn replacement_with_av_transfer_body(
         let original_cutoff = decoded_readiness::original_cutoff(&prepared);
         assert_eq!(prepared.state, OperationState::Preparing);
         assert!(prepared.result.is_none());
-        assert_eq!(prepared.effects.len(), 1 + usize::from(candidate_target));
-        assert_eq!(prepared.effects[0].attempt, 1);
+        assert_eq!(
+            public_root.record_id.as_ref().unwrap().as_str(),
+            prepared.record_id
+        );
+        // Setup records the Session-wide attachment generation. The two
+        // active connections and any ordinary provisional offer attach
+        // before admission creates the private replacement attachment.
+        // Demoting the source fences its sender with a fresh generation.
+        let attachment_generation = 3 + u64::from(candidate_target) + u64::from(observer);
+        let (reservation, candidate_runtime_id) = preparation(
+            &f,
+            &command,
+            &prepared,
+            &key.id,
+            &endpoint,
+            &target.device_id,
+            attachment_generation,
+        );
+        let public_candidate = if candidate_target {
+            candidate_id.to_owned()
+        } else {
+            format!("replacement_{}", prepared.record_id)
+        };
+        let candidate = public_candidate.as_str();
+        if let Some(probe) = &stop_probe {
+            assert_eq!(probe.effects(), ["prepare"]);
+            let _ = probe.pending(&prepared.record_id, false).await;
+        }
+        let (source_role, connections) = current_connections(&f, &key.id, &cid, &owner);
+        assert_eq!(source_role == "observer", observer);
+        assert_eq!(connections.len(), 2);
+        assert!(connections.iter().all(|c| c.generation == 1));
+        assert!(connections.iter().all(|c| c.connection_id != candidate));
+        // Exactly this reservation still holds the original source and
+        // retained peer. Reading it must release all grants before replay.
+        drop(f.server.service.replacement_sibling_for_test(
+            &prepared.record_id,
+            "codec-target",
+            "codec-source",
+        ));
         if let Some(probe) = &mcp_probe {
             probe.replay().await;
         } else {
             controller.transition(command.clone()).await.unwrap();
         }
-        assert_eq!(
-            status(&f, &key.id, &command.operation_id).await.effects,
-            prepared.effects
-        );
+        assert_eq!(status(&f, &key.id, &command.operation_id).await, prepared);
+        assert_eq!(movement_steps(&f, &command.operation_id), reservation);
         let current = f.server.service.canonical_runtime_snapshot().unwrap();
-        assert_eq!(current.replacement_preparations, 1);
         let before = sdk_probe.as_ref().map(|p| p.baseline).unwrap_or((
             baseline.connections,
             baseline.physical_peers,
@@ -665,30 +1097,24 @@ async fn replacement_with_av_transfer_body(
         );
         assert_eq!(current.physical_peers, before.1);
         assert_eq!(current.live_sessions, before.2);
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let (plan,observation):(String,String)=c.query_row("SELECT n.plan_json,s.observation_json FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        let plan: Value = serde_json::from_str(&plan).unwrap();
-        let observation: Value = serde_json::from_str(&observation).unwrap();
-        assert_eq!(observation, plan["expected_preparation"]);
-        assert_eq!(plan["generation"], 2);
-        let candidate = plan["candidate_connection_id"].as_str().unwrap();
-        let exists: bool = c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1)",
-                [candidate],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(exists, candidate_target);
-        if candidate_target {
+        if let Some((pending, original_request)) = &original_candidate {
             assert_eq!(candidate, candidate_id);
-            let (original_record, old_runtime, _) = original_candidate.as_ref().unwrap();
-            assert_ne!(plan["candidate_runtime_id"], old_runtime.as_str());
-            let retired:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_candidates q JOIN operation_effects e ON e.id=q.retirement_effect_id JOIN connections v ON v.id=q.candidate_connection_id JOIN connection_offers mapping ON mapping.connection_id=v.id JOIN operations original ON original.record_id=q.original_record_id WHERE q.operation_record_id=?1 AND q.original_record_id=?2 AND json_extract(q.claim_json,'$.core')=?3 AND e.provider='native-candidate-retire' AND e.state='confirmed' AND e.attempt=1 AND json_extract(e.observation_json,'$.core')=?3 AND json_extract(e.observation_json,'$.retired_generation')=2 AND v.state='retired' AND v.generation=2 AND v.observed_runtime_id IS NULL AND v.readiness_json IS NULL AND mapping.runtime_connection_id=?3 AND original.state='failed')",rusqlite::params![prepared.record_id,original_record,old_runtime],|row|row.get(0)).unwrap();
-            assert!(retired);
-        }
-        drop(c);
-        if let Some((_, _, original_request)) = &original_candidate {
+            assert_ne!(candidate_runtime_id, candidate);
+            let complete = ledger(&f, "node-candidate-initial-offer", 13);
+            assert!(complete.starts_with(pending));
+            assert_eq!(complete.len(), 3);
+            assert!(complete[2].terminal);
+            assert_eq!(complete[2].attempt, Some(pending[1].seq));
+            let result = &complete[2].change["Device"]["Result"];
+            assert_eq!(result["state"], "Failed");
+            assert!(result["payload"].is_null());
+            let event = |value: &Value| {
+                serde_json::from_str::<Value>(value["event"]["data_json"].as_str().unwrap())
+                    .unwrap()
+            };
+            let original = event(&pending[0].change["Device"]["Accept"]);
+            assert_eq!(original["operation_id"], "node-candidate-initial-offer");
+            assert_eq!(event(result)["record_id"], original["record_id"]);
             // Retirement ends the still-unanswered original exchange. Consume
             // and verify its own terminal reply before expecting the fresh
             // replacement exchange on this same authenticated physical peer.
@@ -709,38 +1135,28 @@ async fn replacement_with_av_transfer_body(
             ] {
                 assert_eq!(ended.original()[field], expected);
             }
-            assert_eq!(ended.original()["payload"]["code"], 400);
-            assert_eq!(ended.original()["payload"]["reason"], "operation_rejected");
+            // The retired provisional offer ("offer-replaced") is superseded.
+            assert_eq!(ended.original()["payload"]["code"], 409);
+            assert_eq!(ended.original()["payload"]["reason"], "revision_conflict");
         }
-        // Real ticket ownership retains no idle Store grant. A bounded writer
-        // may temporarily deny fresh polling without destroying the ticket.
-        let until = tokio::time::Instant::now() + Duration::from_secs(2);
+        // Keep the real control writer for the original contention interval.
+        // Its acquisition waits on the refused holder's release.
+        let store = f.server.store.clone();
+        let identity = connect_store::AuthorityScope::identity(
+            &f.client.identity_id,
+            connect_store::AuthorityMode::Write,
+        )
+        .unwrap();
+        let wait = connect_store::AuthorityWait::new(Duration::from_secs(2));
         let writer =
-            loop {
-                match f.server.store.try_acquire_authority(&[
-                    connect_store::AuthorityScope::identity(
-                        &f.client.identity_id,
-                        connect_store::AuthorityMode::Write,
-                    )
-                    .unwrap(),
-                ]) {
-                    Ok(w) => break w,
-                    Err(_) => {
-                        assert!(tokio::time::Instant::now() < until);
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                }
-            };
+            tokio::task::spawn_blocking(move || store.acquire_authority(&[identity], &wait))
+                .await
+                .unwrap()
+                .unwrap();
         tokio::time::sleep(Duration::from_millis(250)).await;
         drop(writer);
-        assert_eq!(
-            f.server
-                .service
-                .canonical_runtime_snapshot()
-                .unwrap()
-                .replacement_preparations,
-            1
-        );
+        assert_eq!(status(&f, &key.id, &command.operation_id).await, prepared);
+        assert_eq!(movement_steps(&f, &command.operation_id), reservation);
         let mut replacement_handle = None;
         let mut decoded_preparation = None;
         let mut original_video_sequence = 40u16;
@@ -786,22 +1202,18 @@ async fn replacement_with_av_transfer_body(
                 .unwrap();
             let allocated = status(&f, &key.id, &command.operation_id).await;
             assert_eq!(allocated.state, OperationState::Preparing);
-            assert_eq!(allocated.effects.len(), 2 + usize::from(candidate_target));
-            assert!(allocated
-                .effects
-                .iter()
-                .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
-            assert!(allocated.result.is_none());
+            assert_eq!(allocated, prepared);
+            let allocation = movement_steps(&f, &command.operation_id);
+            assert!(allocation.starts_with(&reservation));
+            confirmed_setup(&allocation, 2);
             client
                 .request_value("connection.offer", offer.clone(), offer_scope.clone())
                 .await
                 .unwrap()
                 .ack()
                 .unwrap();
-            assert_eq!(
-                status(&f, &key.id, &command.operation_id).await.effects,
-                allocated.effects
-            );
+            assert_eq!(status(&f, &key.id, &command.operation_id).await, allocated);
+            assert_eq!(movement_steps(&f, &command.operation_id), allocation);
             let mut wrong = offer.clone();
             wrong["streams_offered"][0]["direction"] = json!("sendonly");
             assert!(client
@@ -824,26 +1236,11 @@ async fn replacement_with_av_transfer_body(
                 baseline.connections + 1 - usize::from(candidate_target)
             );
             assert_eq!(snapshot.live_sessions, baseline.live_sessions);
-            assert_eq!(snapshot.replacement_preparations, 1);
-            let c = rusqlite::Connection::open(&f.config.database).unwrap();
-            let captured: String = c
-                .query_row(
-                    "SELECT observation_json FROM native_replacement_steps WHERE phase='allocate'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            let captured: Value = serde_json::from_str(&captured).unwrap();
-            assert_eq!(captured["candidate"], plan["candidate_runtime_id"]);
-            assert_eq!(captured["generation"], 2);
-            assert_eq!(captured["allocated"], true);
-            assert_eq!(
-                c.query_row("SELECT COUNT(*) FROM connections", [], |r| r
-                    .get::<_, u64>(0))
-                    .unwrap(),
-                2 + u64::from(candidate_target)
-            );
-            drop(c);
+            assert_eq!(movement_steps(&f, &command.operation_id), allocation);
+            let (role, before_cut) = current_connections(&f, &key.id, &cid, &owner);
+            assert_eq!(role, source_role);
+            assert_eq!(before_cut.len(), 2);
+            assert!(before_cut.iter().all(|c| c.connection_id != candidate));
             if start_media {
                 let (request_id, scope) = if reject_answer {
                     // Deliberately malformed parameters are a signed server
@@ -907,7 +1304,9 @@ async fn replacement_with_av_transfer_body(
                     // by an unrelated Session's preparation or projection.
                     let roles = tokio::time::timeout(
                         Duration::from_secs(1),
-                        f.server.service.hold_canonical_roles_for_test(&command.session_id),
+                        f.server
+                            .service
+                            .hold_canonical_roles_for_test(&command.session_id),
                     )
                     .await
                     .expect("pending native negotiation held the global role coordinator")
@@ -923,6 +1322,34 @@ async fn replacement_with_av_transfer_body(
                     let streams = payload["substrate_setup"]["streams"].as_array().unwrap().iter()
                         .map(|v| json!({"id":v["strm_id"],"kind":v["kind"],"direction":match v["direction"].as_str().unwrap(){"sendonly"=>"recvonly","recvonly"=>"sendonly",_=>"sendrecv"},"codec":v["codec"]})).collect::<Vec<_>>();
                     let mut response = json!({"by_participant":payload["by_participant"],"substrate":"quic","capabilities":offer["capabilities"],"streams_answered":streams,"substrate_setup":payload["substrate_setup"]});
+                    // A signed but unrelated answer cannot dispose of
+                    // this Start. The same peer's exact, correlated refusal
+                    // below must end it without a second negotiation.
+                    let mut unrelated = response.clone();
+                    unrelated["by_participant"] = json!("other-participant");
+                    let foreign = client
+                        .answer_connection_offer(
+                            &callback,
+                            serde_json::from_value(unrelated).unwrap(),
+                            &scope,
+                        )
+                        .await
+                        .unwrap();
+                    let refusal = tokio::time::timeout_at(
+                        original_cutoff.min(tokio::time::Instant::now() + Duration::from_secs(10)),
+                        client.receive_control(),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(refusal.kind(), "error");
+                    assert_eq!(refusal.original()["in_reply_to"], foreign);
+                    assert_eq!(refusal.original()["payload"]["code"], 403);
+                    assert_eq!(status(&f, &key.id, &command.operation_id).await, prepared);
+                    let in_flight = movement_steps(&f, &command.operation_id);
+                    assert_eq!(in_flight.len(), 6);
+                    assert!(in_flight.starts_with(&allocation));
+                    assert_eq!(in_flight[5].change["Setup"]["step"], "Start");
                     response["substrate_setup"]["revision"] = json!(999);
                     client
                         .answer_connection_offer(
@@ -944,59 +1371,33 @@ async fn replacement_with_av_transfer_body(
                     // The offer was answered during negotiation; it has no invented
                     // final ACK/connection.ready. Resource capture remains preparing
                     // and is observed through the original operation status.
-                    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-                    let started = loop {
-                        let current = status(&f, &key.id, &command.operation_id).await;
-                        if current.effects.len() == 5 + usize::from(candidate_target)
-                            && current
-                                .effects
-                                .iter()
-                                .all(|e| e.state == EffectState::Confirmed)
-                        {
-                            break current;
-                        }
-                        assert!(
-                            tokio::time::Instant::now() < deadline,
-                            "Replacement resource capture did not settle: {current:?}"
-                        );
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    };
-                    assert_eq!(started.state, OperationState::Preparing);
-                    assert!(started.result.is_none());
-                    assert_eq!(started.effects.len(), 5 + usize::from(candidate_target));
-                    assert!(started
-                        .effects
-                        .iter()
-                        .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
-                    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-                    let actual: String = c
-                    .query_row(
-                        "SELECT observation_json FROM native_replacement_steps WHERE phase='start'",
-                        [],
-                        |r| r.get(0),
+                    let started = wait_for_start(
+                        &f,
+                        &command,
+                        &allocation,
+                        original_cutoff.min(tokio::time::Instant::now() + Duration::from_secs(3)),
                     )
-                    .unwrap();
-                    let actual: Value = serde_json::from_str(&actual).unwrap();
-                    assert_eq!(actual["generation"], 2);
-                    assert_eq!(actual["stream_revision"], 2);
-                    assert_eq!(actual["prepared_muted"], true);
-                    assert_eq!(actual["media_ready"], false);
+                    .await;
+                    assert_eq!(status(&f, &key.id, &command.operation_id).await, prepared);
+                    let (role, before_ready) = current_connections(&f, &key.id, &cid, &owner);
+                    assert_eq!(role, source_role);
+                    assert_eq!(before_ready.len(), 2);
+                    assert!(before_ready.iter().all(|c| c.connection_id != candidate));
                     let mut replay = offer.clone();
                     replay["replacement_preparation"]["profile"] =
                         json!("connect-replacement-media-v1");
-                    drop(c);
-                    start_replay::acknowledge_confirmed_start(
-                        &mut client,
-                        replay,
-                        scope,
+                    // Replay the confirmed Start once on the same signed peer.
+                    tokio::time::timeout_at(
                         original_cutoff,
+                        client.request_value("connection.offer", replay, scope),
                     )
                     .await
+                    .unwrap()
+                    .unwrap()
+                    .ack()
                     .unwrap();
-                    assert_eq!(
-                        status(&f, &key.id, &command.operation_id).await.effects,
-                        started.effects
-                    );
+                    assert_eq!(status(&f, &key.id, &command.operation_id).await, prepared);
+                    assert_eq!(movement_steps(&f, &command.operation_id), started);
                 }
             }
             Some(client)
@@ -1088,13 +1489,19 @@ async fn replacement_with_av_transfer_body(
                 assert!(!deferred_projection && !candidate_target && !observer);
                 let record = status(&f, &key.id, &command.operation_id).await;
                 let service = &f.server.service;
-                let pause = if matches!(case, activation::continuation::Case::OrdinaryAlias | activation::continuation::Case::Writer | activation::continuation::Case::Revoke) {
+                let pause = if matches!(
+                    case,
+                    activation::continuation::Case::OrdinaryAlias
+                        | activation::continuation::Case::Writer
+                        | activation::continuation::Case::Revoke
+                ) {
                     service
                         .pause_canonical_replacement_ordinary_promotion_for_test(&record.record_id)
                 } else {
                     service.pause_canonical_replacement_projection_for_test(&record.record_id)
                 };
-                Some((case, pause.unwrap()))
+                let before = activation::pre_core::original_bindings(&f, &candidate_runtime_id);
+                Some((case, pause.unwrap(), before))
             } else {
                 None
             };
@@ -1103,6 +1510,7 @@ async fn replacement_with_av_transfer_body(
                 activation_audit,
                 ActivationAudit::RefuseBeforeCore
                     | ActivationAudit::RetireAtPublication
+                    | ActivationAudit::RetireBeforeAppend
                     | ActivationAudit::RetireDuringPublication
                     | ActivationAudit::RefuseDataObserver
             ) {
@@ -1118,15 +1526,40 @@ async fn replacement_with_av_transfer_body(
                         .service
                         .refuse_canonical_replacement_data_observer_once_for_test(&record.record_id)
                         .unwrap()
-                } else if matches!(activation_audit, ActivationAudit::RetireDuringPublication) {
-                    activation::publication::arm_during(&f, &record.record_id)
                 } else {
-                    activation::publication::arm(&f, &record.record_id)
+                    activation::publication::arm(
+                        &f,
+                        &record.record_id,
+                        &candidate_runtime_id,
+                        activation_audit,
+                    )
                 };
-                Some((armed, activation::pre_core::original_bindings(&f)))
+                Some((
+                    armed,
+                    activation::pre_core::original_bindings(&f, &candidate_runtime_id),
+                ))
             } else {
                 None
             };
+            #[cfg(feature = "test-support")]
+            let retained_pause =
+                matches!(activation_audit, ActivationAudit::RetainedWriter).then(|| {
+                    let pause = f
+                        .server
+                        .service
+                        .pause_canonical_replacement_ordinary_promotion_for_test(
+                            &prepared.record_id,
+                        )
+                        .unwrap();
+                    let receiver = f
+                        .server
+                        .store
+                        .held_origin_for_test("native-session", "codec-source")
+                        .unwrap();
+                    let before = receiver.retained_stream_revision_for_test().unwrap();
+                    assert_eq!(before, stream_revision(&f, "codec-source"));
+                    (pause, receiver, before)
+                });
             let (_frozen_decoded_ready, mut preparation_video_tail) = {
                 let (retained, rest) = peers.split_at_mut(1);
                 let retained = &mut retained[0];
@@ -1154,12 +1587,27 @@ async fn replacement_with_av_transfer_body(
                 .await
             };
             #[cfg(feature = "test-support")]
+            if let Some((pause, receiver, before)) = retained_pause {
+                activation::pre_core::held_writer(
+                    &f,
+                    &key.id,
+                    &command,
+                    &prepared,
+                    &mut controller,
+                    candidate,
+                    pause,
+                    receiver,
+                    before,
+                )
+                .await;
+            }
+            #[cfg(feature = "test-support")]
             if let ActivationAudit::SuccessorNegative(case) = activation_audit {
                 let evidence = successor_first::negatives::verify(
                     &f,
                     &key.id,
                     &command,
-                    plan["candidate_runtime_id"].as_str().unwrap(),
+                    &candidate_runtime_id,
                     &mut peers,
                     &mut controller,
                     final_control_probe.as_ref().unwrap(),
@@ -1185,7 +1633,7 @@ async fn replacement_with_av_transfer_body(
                     &f,
                     &key.id,
                     &command,
-                    plan["candidate_runtime_id"].as_str().unwrap(),
+                    &candidate_runtime_id,
                     &mut peers,
                     final_control_probe.as_ref().unwrap(),
                 )
@@ -1210,7 +1658,7 @@ async fn replacement_with_av_transfer_body(
                     &f,
                     &key.id,
                     &command,
-                    plan["candidate_runtime_id"].as_str().unwrap(),
+                    &candidate_runtime_id,
                     &mut peers,
                     probe,
                     case,
@@ -1244,6 +1692,7 @@ async fn replacement_with_av_transfer_body(
                         &key.id,
                         &command,
                         candidate,
+                        &prepared,
                         &mut controller,
                         &mut peers,
                         armed,
@@ -1256,6 +1705,7 @@ async fn replacement_with_av_transfer_body(
                         &key.id,
                         &command,
                         candidate,
+                        &prepared,
                         &mut controller,
                         &mut peers,
                         armed,
@@ -1268,6 +1718,7 @@ async fn replacement_with_av_transfer_body(
                         &key.id,
                         &command,
                         candidate,
+                        &prepared,
                         &mut controller,
                         &mut peers,
                         armed,
@@ -1325,12 +1776,13 @@ async fn replacement_with_av_transfer_body(
                 continue;
             }
             #[cfg(feature = "test-support")]
-            if let Some((case, pause)) = continuation_audit {
+            if let Some((case, pause, before)) = continuation_audit {
                 let (stopped, owners) = activation::continuation::paused(
                     &f,
                     &cid,
                     candidate,
                     &key.id,
+                    &mut controller,
                     &target.credential,
                     &command,
                     &mut peers,
@@ -1345,6 +1797,7 @@ async fn replacement_with_av_transfer_body(
                     }),
                     &mut original_video_sequence,
                     pause,
+                    before,
                     preparation_video_tail.as_mut(),
                 )
                 .await;
@@ -1363,26 +1816,23 @@ async fn replacement_with_av_transfer_body(
             }
 
             if deferred_projection {
-                let until = tokio::time::Instant::now() + Duration::from_secs(5);
-                let captured_effects = loop {
-                    let r = status(&f, &key.id, &command.operation_id).await;
-                    if r.effects.iter().any(|e| {
-                        e.provider == "native-replacement-commit"
-                            && e.state == EffectState::Confirmed
-                    }) {
-                        assert_eq!(r.state, OperationState::Preparing);
-                        assert!(r.result.is_none());
-                        if activation_barrier_audit {
-                            activation::unpublished(&f, candidate, &r.record_id);
-                        }
-                        break r.effects;
-                    }
-                    assert!(
-                        tokio::time::Instant::now() < until,
-                        "Known movement was not captured: {r:?}"
-                    );
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                };
+                // This fault case requires evidence of an actual captured
+                // commit. An issued attempt is not a capture or crash proof.
+                let captured = operation_watch::observe(
+                    &f,
+                    &key.id,
+                    &command.operation_id,
+                    operation_watch::Need::CapturedCommit,
+                    Duration::from_secs(5),
+                )
+                .await;
+                assert_eq!(captured.record_id, prepared.record_id);
+                assert_eq!(captured.state, OperationState::Preparing);
+                assert!(captured.result.is_none());
+                if activation_barrier_audit {
+                    activation::unpublished(&f, candidate, &captured.record_id);
+                }
+                let captured_effects = captured.effects;
                 if activation_barrier_audit {
                     activation::crash::pause_after_capture(&f, candidate, &command, &key.token)
                         .await;
@@ -1405,26 +1855,23 @@ async fn replacement_with_av_transfer_body(
                     .unwrap()
                     .execute_batch("DROP TRIGGER fixture_projection_block")
                     .unwrap();
-                let until = tokio::time::Instant::now() + Duration::from_secs(10);
-                loop {
-                    let r = status(&f, &key.id, &command.operation_id).await;
-                    if r.state == OperationState::Completed {
-                        assert_eq!(r.effects.len(), 7 + usize::from(candidate_target));
-                        assert!(r
-                            .effects
-                            .iter()
-                            .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
-                        if activation_barrier_audit {
-                            assert_eq!(r.effects, captured_effects);
-                            activation::stopped_without_ready(&f, candidate, &r);
-                        }
-                        break;
-                    }
-                    assert!(
-                        tokio::time::Instant::now() < until,
-                        "Captured movement projection did not recover: {r:?}"
-                    );
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                let r = operation_watch::observe(
+                    &f,
+                    &key.id,
+                    &command.operation_id,
+                    operation_watch::Need::Completed,
+                    Duration::from_secs(10),
+                )
+                .await;
+                assert_eq!(r.record_id, prepared.record_id);
+                assert_eq!(r.effects.len(), 7 + usize::from(candidate_target));
+                assert!(r
+                    .effects
+                    .iter()
+                    .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+                if activation_barrier_audit {
+                    assert_eq!(r.effects, captured_effects);
+                    activation::stopped_without_ready(&f, candidate, &r);
                 }
                 if let Some(probe) = sdk_probe {
                     let value = status(&f, &key.id, &command.operation_id)
@@ -1434,20 +1881,21 @@ async fn replacement_with_av_transfer_body(
                     super::sdk_movements::replacement_completed(&f, probe, &command, &value).await;
                 }
                 wait_slots(&f, 1).await;
-                let until = tokio::time::Instant::now() + Duration::from_secs(5);
-                loop {
-                    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-                    let retired:bool=c.query_row("SELECT c.state='retired' AND l.retired=1 FROM connections c JOIN native_connection_lifetimes l ON l.connection_id=c.id WHERE c.id=?1",[candidate],|r|r.get(0)).unwrap();
-                    drop(c);
-                    if retired {
-                        break;
-                    }
-                    assert!(
-                        tokio::time::Instant::now() < until,
-                        "Revoked target remained after captured commit"
-                    );
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
+                assert_eq!(r.result.as_ref().unwrap()["activation_state"], "stopped");
+                assert!(r.result.as_ref().unwrap()["retired_connection_ids"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|id| id == candidate));
+                assert!(current_connections(&f, &key.id, &cid, &owner)
+                    .1
+                    .iter()
+                    .all(|c| c.connection_id != candidate));
+                assert!(f
+                    .server
+                    .store
+                    .held_origin_for_test("native-session", candidate)
+                    .is_err_and(|e| e.code == "forbidden"));
                 peers[1].live = false;
                 peers[2].live = false;
                 probe(
@@ -1478,27 +1926,14 @@ async fn replacement_with_av_transfer_body(
                 continue;
             }
 
-            let until = tokio::time::Instant::now() + Duration::from_secs(10);
-            let done = loop {
-                let r = status(&f, &key.id, &command.operation_id).await;
-                if r.state == OperationState::Completed {
-                    break r;
-                }
-                assert!(
-                    !matches!(
-                        r.state,
-                        OperationState::Failed
-                            | OperationState::Unknown
-                            | OperationState::Cancelled
-                    ),
-                    "Movement failed: {r:?}"
-                );
-                assert!(
-                    tokio::time::Instant::now() < until,
-                    "Movement did not commit: {r:?}"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            };
+            let done = operation_watch::observe(
+                &f,
+                &key.id,
+                &command.operation_id,
+                operation_watch::Need::Completed,
+                Duration::from_secs(10),
+            )
+            .await;
             #[cfg(feature = "test-support")]
             if let Some(observed) = &final_control_observation {
                 observed.validate_completed(&done);
@@ -1518,27 +1953,20 @@ async fn replacement_with_av_transfer_body(
             }
             #[cfg(feature = "test-support")]
             if let Some(state) = &lifecycle_registry_probe {
-                // SQL completion can be observed before lifecycle attachment;
-                // wait for the original owner to finish this exact probe.
+                // Completion may precede the original registry callback.
                 let until = tokio::time::Instant::now() + Duration::from_secs(5);
-                loop {
-                    let observed = state.load(std::sync::atomic::Ordering::Acquire);
-                    if observed >= 2 {
-                        assert_eq!(observed, 2, "post-publication lifecycle attachment failed under actual registry contention");
-                        break;
-                    }
-                    assert!(
-                        tokio::time::Instant::now() < until,
-                        "original lifecycle registry probe did not finish"
-                    );
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
+                let observed =
+                    operation_watch::checkpoint(&f, &command.operation_id, until, || {
+                        let observed = state.load(std::sync::atomic::Ordering::Acquire);
+                        (observed >= 2).then_some(observed)
+                    })
+                    .await;
+                assert_eq!(
+                    observed, 2,
+                    "post-publication lifecycle attachment failed under actual registry contention"
+                );
             }
-            assert_eq!(done.effects.len(), 7 + usize::from(candidate_target));
-            assert!(done
-                .effects
-                .iter()
-                .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+            completed_movement(&f, &key.id, &prepared, &done);
             assert_eq!(done.result.as_ref().unwrap()["connection_id"], candidate);
             assert_eq!(done.result.as_ref().unwrap()["generation"], 2);
             peers[1].live = false;
@@ -1584,6 +2012,7 @@ async fn replacement_with_av_transfer_body(
                     &mut peers,
                     &cid,
                     candidate,
+                    done.result.as_ref().unwrap(),
                     source_video_handle.unwrap(),
                     replacement_video_handle.unwrap(),
                     retained_video.unwrap().0,
@@ -1597,6 +2026,7 @@ async fn replacement_with_av_transfer_body(
                     &mut peers,
                     &cid,
                     candidate,
+                    done.result.as_ref().unwrap(),
                     source_video_handle.unwrap(),
                     replacement_video_handle.unwrap(),
                 )
@@ -1678,26 +2108,40 @@ async fn replacement_with_av_transfer_body(
                 status(&f, &key.id, &command.operation_id).await.state,
                 OperationState::Completed
             );
-            let c = rusqlite::Connection::open(&f.config.database).unwrap();
-            let (state, generation): (String, u64) = c
-                .query_row(
-                    "SELECT state,generation FROM connections WHERE id=?1",
-                    [candidate],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
-            assert_eq!((state, generation), ("ready".into(), 2));
-            let role:String=c.query_row("SELECT role FROM session_participants WHERE session_id='native-session' AND participant_id=?1",[&owner],|r|r.get(0)).unwrap();
+            let (role, ready) = current_connections(&f, &key.id, &cid, &owner);
+            let selected = ready
+                .iter()
+                .find(|item| item.connection_id == candidate)
+                .expect("the new native connection is ready");
+            assert_eq!(selected.generation, 2);
+            assert_eq!(selected.participant_id, owner);
+            assert_eq!(selected.endpoint_id, endpoint);
+            assert_eq!(selected.device_id, target.device_id);
             assert_eq!(
                 role,
                 if observer {
                     "observer"
                 } else {
-                    plan["source_role"].as_str().unwrap()
+                    source_role.as_str()
                 }
             );
-            drop(c);
+            let active = f
+                .server
+                .store
+                .held_origin_for_test("native-session", candidate)
+                .unwrap();
+            assert_eq!(active.runtime_connection_id(), candidate_runtime_id);
+            assert_eq!(active.runtime_claimed_candidate(), candidate_target);
+            assert!(active.runtime_successor_endpoint(
+                &f.client.identity_id,
+                &endpoint,
+                &target.device_id
+            ));
+            drop(active);
             let active = if !av && !observer && !revoke_endpoint && !revoke_target_key {
+                // Retiring a provisional offer consumes one generation.
+                // Publication stamps both attachments before the next admit.
+                let next_attachment = attachment_generation + u64::from(candidate_target) + 2 + 1;
                 subsequent_move(
                     &f,
                     &mut controller,
@@ -1707,6 +2151,7 @@ async fn replacement_with_av_transfer_body(
                     candidate,
                     &target.credential,
                     &mut peers,
+                    next_attachment,
                 )
                 .await
             } else {
@@ -1721,14 +2166,14 @@ async fn replacement_with_av_transfer_body(
                     .credential_id;
                 f.server.store.revoke(&admin, &credential).unwrap();
             } else if revoke_endpoint {
-                let revision: u64 = rusqlite::Connection::open(&f.config.database)
+                let revision = f
+                    .server
+                    .store
+                    .endpoint_directory()
                     .unwrap()
-                    .query_row(
-                        "SELECT revision FROM endpoints WHERE id=?1",
-                        [&endpoint],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
+                    .verified(&endpoint)
+                    .unwrap()
+                    .revision;
                 f.server
                     .store
                     .execute_provisioning(
@@ -1745,20 +2190,29 @@ async fn replacement_with_av_transfer_body(
                 let _ = target_peer.client.shutdown().await;
             }
             wait_slots(&f, 1).await;
-            let until = tokio::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                let c = rusqlite::Connection::open(&f.config.database).unwrap();
-                let retired:bool=c.query_row("SELECT c.state='retired' AND l.retired=1 FROM connections c JOIN native_connection_lifetimes l ON l.connection_id=c.id WHERE c.id=?1",[&active],|r|r.get(0)).unwrap();
-                drop(c);
-                if retired {
-                    break;
-                }
-                assert!(
-                    tokio::time::Instant::now() < until,
-                    "Established retirement was not recorded"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            operation_watch::checkpoint(
+                &f,
+                &command.operation_id,
+                tokio::time::Instant::now() + Duration::from_secs(5),
+                || {
+                    // Core may release its slot before the membership writer
+                    // finishes withdrawing the same receiver. A busy snapshot
+                    // supplies no evidence. Wait for the registered hint or the
+                    // original deadline before reacquiring the same view.
+                    let (_, remaining) = match try_current_connections(&f, &key.id, &cid, &owner) {
+                        Ok(view) => view,
+                        Err(error) if error.code == "authority-busy" => return None,
+                        Err(error) => panic!("replacement retirement snapshot refused: {error:?}"),
+                    };
+                    (remaining.iter().all(|c| c.connection_id != active)
+                        && f.server
+                            .store
+                            .held_origin_for_test("native-session", &active)
+                            .is_err_and(|e| e.code == "forbidden"))
+                    .then_some(())
+                },
+            )
+            .await;
             for p in peers.iter_mut().skip(1) {
                 p.live = false;
             }
@@ -1784,19 +2238,29 @@ async fn replacement_with_av_transfer_body(
             continue;
         }
         if let Some(client) = allocated_target.as_mut() {
-            // Only separately authorized host silence may reach the isolated
-            // target. Marked original call audio remains forbidden.
+            // A refused Start has already torn down its transport. For a
+            // live preparation permit only the signed, muted local probe.
+            // Allocation alone has no media authority.
             let until = tokio::time::Instant::now() + Duration::from_millis(300);
             while tokio::time::Instant::now() < until {
-                let Ok(packet) = tokio::time::timeout(
-                    Duration::from_millis(100),
-                    client.receive_native_media_datagram(),
-                )
-                .await
+                let Ok(packet) =
+                    tokio::time::timeout_at(until, client.receive_native_media_datagram()).await
                 else {
                     break;
                 };
-                let packet = rvoip_uctp::substrate::unpack_rtp_datagram(&packet.unwrap()).unwrap();
+                let bytes = match packet {
+                    Ok(bytes) => bytes,
+                    Err(connect_client::ClientError::Transport) if reject_answer => break,
+                    Err(error) => panic!("provisional media observation failed: {error}"),
+                };
+                let packet = rvoip_uctp::substrate::unpack_rtp_datagram(&bytes).unwrap();
+                assert!(
+                    start_media && !reject_answer,
+                    "unconfirmed candidate received media"
+                );
+                assert_eq!(Some(packet.stream_local_id), replacement_handle);
+                assert_eq!(packet.rtp.payload_type, 0);
+                assert_eq!(packet.rtp.payload.len(), 160);
                 assert!(
                     packet.rtp.payload.iter().all(|b| matches!(*b, 0xff | 0x7f)),
                     "Provisional candidate received call audio"
@@ -1825,14 +2289,14 @@ async fn replacement_with_av_transfer_body(
             );
             stopped(&f, &key.id, &command.operation_id, OperationState::Failed).await;
         } else if revoke_endpoint {
-            let endpoint_revision: u64 = rusqlite::Connection::open(&f.config.database)
+            let endpoint_revision = f
+                .server
+                .store
+                .endpoint_directory()
                 .unwrap()
-                .query_row(
-                    "SELECT revision FROM endpoints WHERE id=?1",
-                    [&endpoint],
-                    |r| r.get(0),
-                )
-                .unwrap();
+                .verified(&endpoint)
+                .unwrap()
+                .revision;
             let store = f.server.store.clone();
             let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
             let endpoint = endpoint.clone();
@@ -1887,40 +2351,48 @@ async fn replacement_with_av_transfer_body(
             )
             .await;
         }
-        assert_eq!(
-            terminal.effects.len(),
-            if start_media && !reject_answer {
-                10
-            } else if start_media {
-                6
-            } else if allocate {
-                4
-            } else {
-                2
+        let stop_probe = stop_probe.expect("preparation must have an original discard observer");
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            stop_probe.committed_without_fault(),
+        )
+        .await
+        .expect("a terminal record without physical discard cannot release the slot");
+        assert_eq!(stop_probe.effects(), ["prepare", "discard"]);
+        assert_eq!(terminal.record_id, prepared.record_id);
+        assert!(terminal.effects.is_empty());
+        let stopped_steps = movement_steps(&f, &command.operation_id);
+        let phases = 1 + usize::from(allocate) + usize::from(start_media);
+        assert_eq!(stopped_steps.len(), 2 + 2 * phases);
+        let setup = &stopped_steps[..1 + 2 * phases];
+        assert!(setup.starts_with(&reservation));
+        if reject_answer {
+            confirmed_setup(&setup[..5], 2);
+            // Only the issued Start can be cancelled by exact Core discard.
+            assert_eq!(setup[5].change["Setup"]["step"], "Start");
+            for field in ["target", "endpoint", "device", "generation", "binding"] {
+                assert_eq!(
+                    setup[5].change["Setup"][field],
+                    setup[3].change["Setup"][field]
+                );
             }
-        );
-        assert!(terminal.effects.iter().all(|e| e.attempt == 1));
-        assert_eq!(
-            terminal
-                .effects
-                .iter()
-                .filter(|e| e.state == EffectState::Unknown)
-                .count(),
-            usize::from(reject_answer)
-        );
-        assert_eq!(
-            terminal
-                .effects
-                .iter()
-                .filter(|e| e.state == EffectState::Confirmed)
-                .count(),
-            terminal.effects.len() - usize::from(reject_answer)
-        );
+            assert_eq!(setup[5].attempt, Some(setup[5].seq));
+            assert_eq!(setup[6].attempt, Some(setup[5].seq));
+            assert_eq!(setup[6].change, "CancelledStart");
+        } else {
+            confirmed_setup(setup, phases);
+        }
+        let last = stopped_steps.last().unwrap();
+        assert!(last.terminal);
+        stopped_finish(&last.change["Finish"], &terminal);
         controller.transition(command.clone()).await.unwrap();
-        assert_eq!(
-            status(&f, &key.id, &command.operation_id).await.state,
-            terminal.state
-        );
+        let replay = status(&f, &key.id, &command.operation_id).await;
+        assert_eq!(replay.state, terminal.state);
+        assert_eq!(replay.record_id, terminal.record_id);
+        assert_eq!(replay.problem, terminal.problem);
+        assert_eq!(movement_steps(&f, &command.operation_id), stopped_steps);
+        assert_eq!(stop_probe.effects(), ["prepare", "discard"]);
+        drop(stop_probe);
         probe(&mut peers, 0, &[1], "replace-after-stop-remote-audio").await;
         probe(
             &mut peers,
@@ -1953,21 +2425,22 @@ async fn replacement_with_av_transfer_body(
                 .unwrap();
             stopped(&f, &key.id, &next.operation_id, OperationState::Cancelled).await;
         }
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let count: u64 = c
-            .query_row("SELECT COUNT(*) FROM connections", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 2);
-        let role:String=c.query_row("SELECT role FROM session_participants WHERE session_id='native-session' AND participant_id=?1",[&owner],|r|r.get(0)).unwrap();
+        let (role, originals) = current_connections(&f, &key.id, &cid, &owner);
+        assert_eq!(originals.len(), 2);
+        for original in &connections {
+            assert!(originals
+                .iter()
+                .any(|c| c.connection_id == original.connection_id
+                    && c.generation == original.generation));
+        }
         assert_eq!(
             role,
             if observer {
                 "observer"
             } else {
-                plan["source_role"].as_str().unwrap()
+                source_role.as_str()
             }
         );
-        drop(c);
         if let Some(client) = allocated_target {
             let _ = client.shutdown().await;
         }
@@ -1995,26 +2468,25 @@ async fn subsequent_move(
     source: &str,
     old_credential: &str,
     peers: &mut Vec<Peer>,
+    attachment_generation: u64,
 ) -> String {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("stream.subscribe".into());
     let target = party_with_scope(f, &f.client.identity_id, 282, vec!["audio".into()], scope);
-    let endpoint: String = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&target.device_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let endpoint = endpoint_of(f, &target.device_id);
     let command = TransitionCommand {
         operation_id: "actual-managed-replacement-generation-three".into(),
         conversation_id: cid.into(),
         session_id: "native-session".into(),
         connection_id: Some(source.into()),
-        expected_revision: revision(f),
+        expected_revision: f
+            .server
+            .store
+            .session_view(&key.id, cid, "native-session")
+            .unwrap()
+            .topology_revision,
         intent: TransitionIntent::Replace {
-            endpoint_id: Some(endpoint),
+            endpoint_id: Some(endpoint.clone()),
             candidate_connid: None,
             retained_connid: "codec-source".into(),
             video: None,
@@ -2024,17 +2496,20 @@ async fn subsequent_move(
     let public = controller.transition(command.clone()).await.unwrap();
     let prepared = wait_prepared(f, &key.id, &command.operation_id).await;
     let original_cutoff = decoded_readiness::original_cutoff(&prepared);
-    let raw: String = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT plan_json FROM native_replacements WHERE operation_record_id=?1",
-            [&prepared.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let plan: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(plan["generation"], 3);
-    let candidate = plan["candidate_connection_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        public.record_id.as_ref().unwrap().as_str(),
+        prepared.record_id
+    );
+    let (reservation, _) = preparation(
+        f,
+        &command,
+        &prepared,
+        &key.id,
+        &endpoint,
+        &target.device_id,
+        attachment_generation,
+    );
+    let candidate = format!("replacement_{}", prepared.record_id);
     let mut client = CanonicalClient::open(target).await.unwrap();
     let offer = json!({"substrate":"quic","capabilities":capabilities(),"streams_offered":[{"id":"replacement-third-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}],"replacement_preparation":{"profile":"connect-replacement-preparation-v1","operation_record_id":prepared.record_id}});
     client
@@ -2045,6 +2520,9 @@ async fn subsequent_move(
         )
         .await
         .unwrap();
+    let allocation = movement_steps(f, &command.operation_id);
+    assert!(allocation.starts_with(&reservation));
+    confirmed_setup(&allocation, 2);
     let (_, scope) = client
         .begin_native_replacement_media(&command, &public, serde_json::from_value(offer).unwrap())
         .await
@@ -2056,18 +2534,14 @@ async fn subsequent_move(
     assert_eq!(callback.kind(), "connection.offer");
     let decoded_preparation =
         decoded_readiness::answer(&mut client, &callback, &scope, original_cutoff).await;
-    let until = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let r = status(f, &key.id, &command.operation_id).await;
-        if r.effects.len() == 5 && r.effects.iter().all(|e| e.state == EffectState::Confirmed) {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "Second replacement did not activate: {r:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for_start(
+        f,
+        &command,
+        &allocation,
+        original_cutoff.min(tokio::time::Instant::now() + Duration::from_secs(5)),
+    )
+    .await;
+    assert_eq!(status(f, &key.id, &command.operation_id).await, prepared);
     peers.push(Peer {
         client,
         config: None,
@@ -2088,24 +2562,17 @@ async fn subsequent_move(
         &prepared,
     )
     .await;
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let r = status(f, &key.id, &command.operation_id).await;
-        if r.state == OperationState::Completed {
-            assert_eq!(r.result.as_ref().unwrap()["generation"], 3);
-            assert_eq!(r.effects.len(), 7);
-            break;
-        }
-        assert!(
-            !matches!(r.state, OperationState::Unknown | OperationState::Failed),
-            "Second movement failed: {r:?}"
-        );
-        assert!(
-            tokio::time::Instant::now() < until,
-            "Second movement did not complete: {r:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let done = operation_watch::observe(
+        f,
+        &key.id,
+        &command.operation_id,
+        operation_watch::Need::Completed,
+        Duration::from_secs(10),
+    )
+    .await;
+    completed_movement(f, &key.id, &prepared, &done);
+    assert_eq!(done.result.as_ref().unwrap()["generation"], 3);
+    assert_eq!(done.result.as_ref().unwrap()["connection_id"], candidate);
     peers[2].live = false;
     wait_slots(f, 2).await;
     probe(
@@ -2116,7 +2583,13 @@ async fn subsequent_move(
     )
     .await;
     probe(peers, 3, &[0], "replace-generation-three-target-publishes").await;
-    let remote_revision = stream_revision(f, "codec-source");
+    let remote_revision = current_connections(f, &key.id, cid, owner)
+        .1
+        .into_iter()
+        .find(|c| c.connection_id == "codec-source")
+        .unwrap()
+        .stream_revision
+        .unwrap();
     stream_control(
         &mut peers[0].client,
         cid,

@@ -1,0 +1,855 @@
+diff --git a/crates/foundation/rvoip-core/src/adapter.rs b/crates/foundation/rvoip-core/src/adapter.rs
+index 4aee20d..1639a1b 100644
+--- a/crates/foundation/rvoip-core/src/adapter.rs
++++ b/crates/foundation/rvoip-core/src/adapter.rs
+@@ -458,6 +458,11 @@ pub fn legacy_normalized_event_receiver(
+     receiver
+ }
+ 
++/// A physical route's latched end, independent of terminal event delivery.
++/// Waiters never own the connection, adapter or controller.
++pub type ReplacementRouteLoss =
++    std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
++
+ /// The cross-transport adapter contract. Every transport-specific crate
+ /// (rvoip-sip, rvoip-webrtc, rvoip-quic, rvoip-webtransport, rvoip-websocket)
+ /// implements this so the [`crate::Orchestrator`] can dispatch generically.
+@@ -584,6 +589,14 @@ pub trait ConnectionAdapter: Send + Sync {
+         Ok(())
+     }
+ 
++    /// Arm under the same route identity used by is_connection_live.
++    /// Resolve once on irreversible loss, even if it precedes the first
++    /// await. An event stream or an attempted cleanup is insufficient.
++    /// A transport without this guarantee cannot join a replacement.
++    fn replacement_route_loss(&self, _conn: &ConnectionId) -> Option<ReplacementRouteLoss> {
++        None
++    }
++
+     /// Whether the adapter still owns a live route for `conn`. The
+     /// Orchestrator consults this before accepting queued inbound/principal
+     /// events, preventing an event that was queued before abrupt teardown
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
+index 17c414a..5f18104 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
+@@ -319,8 +319,7 @@ impl ManagedHandoffGuard<'_> {
+                 .position(|ticket| ticket.connection_id == *id)
+                 .expect("validated outgoing lifecycle");
+             let state = &mut self.lifecycles[index];
+-            state.active = false;
+-            state.retired = true;
++            state.retire();
+             if let Some(permit) = &state.peer_admission {
+                 permit.retire_delivery();
+             }
+@@ -525,7 +524,7 @@ impl super::ManagedAudiencePublication for PreparedHandoffGuard<'_, '_, '_> {
+             self.session.connections.remove(id);
+             self.removed_originals.push(self.state.routes.remove(id).expect("validated retiring original route"));
+             self.removed_originals.last_mut().expect("outer-owned removed route").publication.retire_held(routes);
+-            let state=&mut self.lifecycles[*index];state.active=false;state.retired=true;
++            let state=&mut self.lifecycles[*index];state.retire();
+             if let Some(permit)=&state.peer_admission{permit.retire_delivery();}
+             state.generation=state.generation.saturating_add(1);
+         }
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs
+new file mode 100644
+index 0000000..d144ba5
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs
+@@ -0,0 +1,178 @@
++//! Exact physical and Core lifetimes of one pending move.
++use super::*;
++use crate::adapter::ReplacementRouteLoss;
++use std::task::Poll;
++
++struct Armed {
++    losses: Vec<ReplacementRouteLoss>,
++    reserved: Option<CancellationToken>,
++}
++
++impl Armed {
++    fn arm(owner: &Orchestrator, p: &DeviceReplacementPreparation) -> ControlResult<Self> {
++        let mut losses: Vec<ReplacementRouteLoss> = Vec::with_capacity(10);
++        let mut reserved = None;
++        if let Ok(mut health) = owner.subscribe_operational_event_stream_health() {
++            losses.push(Box::pin(async move {
++                health.changed().await;
++            }));
++        }
++        // The allocation and the adapter hook share this registry lock.
++        // A reservation transition can wake us early but cannot expose a
++        // half-installed route. Only these three lifecycles are observed.
++        for ticket in p
++            .source_lifecycles
++            .iter()
++            .chain(std::iter::once(&p.candidate))
++        {
++            let id = &ticket.connection_id;
++            let registry = (id == &p.intent.replacement).then(|| {
++                owner
++                    .connection_registry_lock
++                    .lock()
++                    .unwrap_or_else(|p| p.into_inner())
++            });
++            let mut life = ticket.state.lock().unwrap_or_else(|p| p.into_inner());
++            if life.retired || life.generation != ticket.generation {
++                return Err(ParticipantControlError::Cancelled);
++            }
++            let change = life
++                .replacement_change
++                .get_or_insert_with(CancellationToken::new)
++                .clone();
++            if !life.active {
++                if id != &p.intent.replacement || life.replacement_reservation != Some(p.nonce) {
++                    return Err(ParticipantControlError::Cancelled);
++                }
++                reserved = Some(change);
++                continue;
++            }
++            losses.push(Box::pin(change.cancelled_owned()));
++            if let Some(permit) = &life.peer_admission {
++                losses.push(Box::pin(permit.cancellation().cancelled_owned()));
++            }
++            drop(life);
++            drop(registry);
++            let adapter = owner.adapter_for(id)?;
++            // Arm first, then validate. A physical loss during the check
++            // is latched even if it precedes the task's first await.
++            let loss = adapter.replacement_route_loss(id);
++            if !adapter.is_connection_live(id) {
++                return Err(ParticipantControlError::Cancelled);
++            }
++            losses.push(loss.ok_or(ParticipantControlError::Unsupported)?);
++        }
++        Ok(Self { losses, reserved })
++    }
++
++    /// Only allocation requires re-arming. Every other wake is terminal.
++    async fn allocated(
++        self,
++        cancel: &CancellationToken,
++        shutdown: &CancellationToken,
++        deadline: tokio::time::Instant,
++    ) -> bool {
++        let Self {
++            mut losses,
++            reserved,
++        } = self;
++        tokio::select! {
++            biased;
++            _ = cancel.cancelled() => false,
++            _ = shutdown.cancelled() => false,
++            _ = tokio::time::sleep_until(deadline) => false,
++            _ = std::future::poll_fn(|cx| {
++                if losses.iter_mut().any(|loss| loss.as_mut().poll(cx).is_ready()) {
++                    Poll::Ready(())
++                } else {
++                    Poll::Pending
++                }
++            }) => false,
++            _ = async {
++                if let Some(change) = &reserved {
++                    change.cancelled().await;
++                }
++            }, if reserved.is_some() => true,
++        }
++    }
++}
++
++pub(super) fn watch(
++    owner: &Orchestrator,
++    prepared: &Arc<DeviceReplacementPreparation>,
++) -> ControlResult<()> {
++    let armed = Armed::arm(owner, prepared)?;
++    let weak = Arc::downgrade(prepared);
++    let cancel = prepared.cancellation.clone();
++    let shutdown = owner.connection_lifecycle_tasks.shutdown_signal();
++    let deadline = prepared.deadline;
++    // Drain must deliver shutdown before joining this task. Ordinary
++    // side-effect tasks are aborted immediately and could lose cleanup.
++    if !owner
++        .connection_lifecycle_tasks
++        .spawn_normalizer(async move {
++            if armed.allocated(&cancel, &shutdown, deadline).await {
++                let next = weak.upgrade().and_then(|p| {
++                    if p.is_committed() {
++                        return None;
++                    }
++                    let owner = p.owner.upgrade()?;
++                    Armed::arm(&owner, &p).ok()
++                });
++                if let Some(active) = next.filter(|watch| watch.reserved.is_none()) {
++                    active.allocated(&cancel, &shutdown, deadline).await;
++                }
++            }
++            if let Some(p) = weak.upgrade().filter(|p| !p.is_committed()) {
++                // cancel() serializes with the actual cut and preserves a
++                // committed successor even when an earlier loss races it.
++                p.cancel();
++            }
++        })
++    {
++        return Err(ParticipantTransitionError::Capacity.into());
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[tokio::test]
++    async fn allocation_latches_and_a_concurrent_loss_wins_before_first_wait() {
++        let cancel = CancellationToken::new();
++        let shutdown = CancellationToken::new();
++        let reservation = CancellationToken::new();
++        let loss = CancellationToken::new();
++        let arm = || Armed {
++            losses: vec![Box::pin(loss.clone().cancelled_owned())],
++            reserved: Some(reservation.clone()),
++        };
++        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
++        let initial = arm();
++        reservation.cancel();
++        assert!(initial.allocated(&cancel, &shutdown, deadline).await);
++        let concurrent = arm();
++        loss.cancel();
++        assert!(!concurrent.allocated(&cancel, &shutdown, deadline).await);
++    }
++
++    #[tokio::test]
++    async fn shutdown_and_expiry_end_an_unallocated_reservation() {
++        let cancel = CancellationToken::new();
++        let shutdown = CancellationToken::new();
++        let arm = || Armed {
++            losses: vec![],
++            reserved: Some(CancellationToken::new()),
++        };
++        let now = tokio::time::Instant::now();
++        assert!(!arm().allocated(&cancel, &shutdown, now).await);
++        shutdown.cancel();
++        assert!(
++            !arm()
++                .allocated(&cancel, &shutdown, now + Duration::from_secs(30))
++                .await
++        );
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+index b244fbb..ffdcecd 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+@@ -17,6 +17,7 @@ use crate::staged_streams::{
+ };
+ use std::collections::BTreeSet;
+ use std::sync::atomic::{AtomicU8, Ordering};
++mod loss;
+ pub(crate) mod metadata_retry;
+ pub(super) mod publication;
+ mod old_video_freeze;
+@@ -457,8 +458,7 @@ impl DeviceReplacementPreparation {
+                     .unwrap_or_else(|p| p.into_inner());
+                 if state.replacement_reservation == Some(self.nonce) {
+                     state.replacement_reservation = None;
+-                    state.retired = true;
+-                    state.active = false;
++                    state.retire();
+                     state.generation = state.generation.saturating_add(1);
+                 }
+             }
+@@ -641,6 +641,7 @@ impl Orchestrator {
+             }
+             let nonce = uuid::Uuid::new_v4().as_u128();
+             let life = Arc::new(crate::staged_streams::metadata_release::ReleaseMutex::new(ConnectionLifecycleState {
++                replacement_change: None,
+                 dtmf_sequence: std::sync::OnceLock::new(),
+                 replacement_reservation: Some(nonce),
+                 peer_admission: None,
+@@ -698,57 +699,7 @@ impl Orchestrator {
+                 flight: Arc::new(Semaphore::new(1)),
+             })
+         };
+-        let weak = Arc::downgrade(&prepared);
+-        let cancel = prepared.cancellation.clone();
+-        let _ = self.connection_lifecycle_tasks.spawn(async move {
+-            let mut tick = tokio::time::interval(Duration::from_millis(20));
+-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+-            loop {
+-                let terminal = tokio::select! {
+-                    _ = cancel.cancelled() => true,
+-                    _ = tokio::time::sleep_until(deadline) => true,
+-                    _ = tick.tick() => false,
+-                };
+-                let Some(p) = weak.upgrade() else {
+-                    break;
+-                };
+-                if p.is_committed() {
+-                    break;
+-                }
+-                let current = p.owner.upgrade().is_some_and(|owner| {
+-                    owner
+-                        .validate_connection_lifecycles(&p.source_lifecycles)
+-                        .is_ok()
+-                        && p.source_lifecycles.iter().all(|t| {
+-                            owner
+-                                .adapter_for(&t.connection_id)
+-                                .is_ok_and(|a| a.is_connection_live(&t.connection_id))
+-                        })
+-                });
+-                let candidate_bad = p.owner.upgrade().is_none_or(|owner| {
+-                    // Serialize with allocation: an active lifecycle and its
+-                    // adapter route become visible as one reserved-ID action.
+-                    let _registry = owner
+-                        .connection_registry_lock
+-                        .lock()
+-                        .unwrap_or_else(|v| v.into_inner());
+-                    let life = p.candidate.state.lock().unwrap_or_else(|v| v.into_inner());
+-                    life.retired
+-                        || life
+-                            .peer_admission
+-                            .as_ref()
+-                            .is_some_and(|r| r.peer.is_closed())
+-                        || (life.active
+-                            && !owner
+-                                .adapter_for(&p.intent.replacement)
+-                                .is_ok_and(|a| a.is_connection_live(&p.intent.replacement)))
+-                });
+-                if terminal || !current || candidate_bad {
+-                    p.cancel();
+-                    break;
+-                }
+-            }
+-        });
++        loss::watch(self, &prepared)?;
+         Ok(prepared)
+     }
+     /// Native allocation consumes the exact Core reservation, not a caller ID
+@@ -1561,8 +1512,7 @@ impl ManagedReplacementGuard<'_> {
+                 },
+             );
+         }
+-        old.active = false;
+-        old.retired = true;
++        old.retire();
+         if let Some(permit) = &old.peer_admission {
+             permit.retire_delivery();
+         }
+@@ -2097,6 +2047,7 @@ impl Orchestrator {
+             }
+             // Publish only internal physical ownership. The main Session and
+             // ParticipantSession continue to contain only the original route.
++            life.signal_replacement_change();
+             life.active = true;
+             self.connections.insert(
+                 p.intent.replacement.clone(),
+@@ -2133,6 +2084,7 @@ impl Orchestrator {
+                     || c.direction != Direction::Outbound
+                     || c.state != crate::connection::ConnectionState::Connecting
+                     || !c.streams.is_empty()
++                    || adapter.replacement_route_loss(&p.intent.replacement).is_none()
+                     || !adapter.is_connection_live(&p.intent.replacement)
+                     || route.principal.is_expired()
+                     || route.principal.method == crate::identity::AuthenticationMethod::Anonymous
+@@ -2487,7 +2439,7 @@ impl super::ManagedAudiencePublication for PreparedReplacementGuard<'_, '_, '_>
+         *self.removed_original=self.state.routes.remove(&observation.replaced);
+         self.removed_original.as_mut().expect("validated original route").publication.retire_held(routes);
+         #[cfg(test)] if matches!(self.model_panic,Some(super::managed_cut::ManagedModelPanicPoint::AfterOriginalRemoval)){panic!("controlled original route retained outside final guards");}
+-        let old=&mut self.lifecycles[self.old_index];old.active=false;old.retired=true;
++        let old=&mut self.lifecycles[self.old_index];old.retire();
+         // A negotiated drain starts at this actual cut. The incumbent is no
+         // longer a source, but its delivery stays open for the bounded drain.
+         if let Some(drain)=self.plan.media.receive_drain() {
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+index d025c80..70c4e3b 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -2344,8 +2344,7 @@ impl Orchestrator {
+                         .state
+                         .lock()
+                         .unwrap_or_else(|p| p.into_inner());
+-                    lifecycle.active = false;
+-                    lifecycle.retired = true;
++                    lifecycle.retire();
+                     if let Some(permit) = &lifecycle.peer_admission {
+                         permit.retire_delivery();
+                     }
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
+index e6d7283..3fe3dea 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
+@@ -478,6 +478,7 @@ impl Orchestrator {
+                 peer.incarnation(),
+             )?;
+             let next = ConnectionLifecycleState {
++                replacement_change: None,
+                 dtmf_sequence: std::sync::OnceLock::new(),
+                 replacement_reservation: None,
+                 peer_admission: Some(permit),
+@@ -491,7 +492,10 @@ impl Orchestrator {
+             };
+             let state = match reserved {
+                 Some(state) => {
+-                    *state.lock().unwrap_or_else(|p| p.into_inner()) = next;
++                    let mut reserved = state.lock().unwrap_or_else(|p| p.into_inner());
++                    reserved.signal_replacement_change();
++                    *reserved = next;
++                    drop(reserved);
+                     state
+                 }
+                 None => Arc::new(crate::staged_streams::metadata_release::ReleaseMutex::new(next)),
+@@ -556,6 +560,8 @@ impl Orchestrator {
+                         || c.direction != Direction::Inbound
+                         || c.state != ConnectionState::Connecting
+                         || !c.streams.is_empty()
++                        || (replacement_nonce.is_some()
++                            && adapter.replacement_route_loss(&intent.connection).is_none())
+                         || !(if webrtc {
+                             adapter.is_peer_webrtc_preparation_current(&intent.connection, &peer)
+                         } else {
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+index 9d641c1..c88dcfb 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -364,6 +364,7 @@ enum AtomicPublishedDuplicateDecision {
+ 
+ #[derive(Debug)]
+ struct ConnectionLifecycleState {
++    replacement_change: Option<CancellationToken>,
+     dtmf_sequence: OnceLock<Arc<Semaphore>>,
+     replacement_reservation: Option<u128>,
+     peer_admission: Option<Arc<crate::peer_admission::PeerRoutePermit>>,
+@@ -376,6 +377,20 @@ struct ConnectionLifecycleState {
+     operational_connected_emitted: bool,
+ }
+ 
++impl ConnectionLifecycleState {
++    fn signal_replacement_change(&mut self) {
++        if let Some(change) = self.replacement_change.take() {
++            change.cancel();
++        }
++    }
++
++    fn retire(&mut self) {
++        self.active = false;
++        self.retired = true;
++        self.signal_replacement_change();
++    }
++}
++
+ #[derive(Clone)]
+ struct ConnectionLifecycleTicket {
+     connection_id: ConnectionId,
+@@ -4277,6 +4292,7 @@ impl Orchestrator {
+             .connection_lifecycles
+             .with_entry(connection_id.clone(), |entry| entry.or_insert_with(|| {
+                 Arc::new(crate::staged_streams::metadata_release::ReleaseMutex::new(ConnectionLifecycleState {
++                    replacement_change: None,
+                     dtmf_sequence: OnceLock::new(),
+                     replacement_reservation: None,
+                     generation: 1,
+@@ -4311,6 +4327,7 @@ impl Orchestrator {
+         self.connection_lifecycles.insert(
+             connection_id.clone(),
+             Arc::new(crate::staged_streams::metadata_release::ReleaseMutex::new(ConnectionLifecycleState {
++                replacement_change: None,
+                 dtmf_sequence: OnceLock::new(),
+                 replacement_reservation: None,
+                 generation: 1,
+@@ -4405,6 +4422,7 @@ impl Orchestrator {
+                 return None;
+             }
+             let lifecycle = Arc::new(crate::staged_streams::metadata_release::ReleaseMutex::new(ConnectionLifecycleState {
++                replacement_change: None,
+                 dtmf_sequence: OnceLock::new(),
+                 replacement_reservation: None,
+                 generation: 1,
+@@ -4475,6 +4493,7 @@ impl Orchestrator {
+             ));
+         }
+         let state = Arc::new(crate::staged_streams::metadata_release::ReleaseMutex::new(ConnectionLifecycleState {
++            replacement_change: None,
+             dtmf_sequence: OnceLock::new(),
+             replacement_reservation: None,
+             generation: 1,
+@@ -4750,8 +4769,7 @@ impl Orchestrator {
+                 );
+             }
+             let removed = self.connections.remove(&ticket.connection_id)?;
+-            lifecycle.active = false;
+-            lifecycle.retired = true;
++            lifecycle.retire();
+             lifecycle.peer_preparation = None;
+             if let Some(permit) = &lifecycle.peer_admission {
+                 permit.retire_delivery();
+@@ -5598,8 +5616,7 @@ impl Orchestrator {
+                     .lock()
+                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+                 let lifecycle_generation = state.generation;
+-                state.active = false;
+-                state.retired = true;
++                state.retire();
+                 state.peer_preparation = None;
+                 if let Some(permit) = &state.peer_admission {
+                     permit.retire_delivery();
+@@ -5622,6 +5639,7 @@ impl Orchestrator {
+                 self.connection_lifecycles.insert(
+                     conn.clone(),
+                     Arc::new(crate::staged_streams::metadata_release::ReleaseMutex::new(ConnectionLifecycleState {
++                        replacement_change: None,
+                         dtmf_sequence: OnceLock::new(),
+                         replacement_reservation: None,
+                         generation: 1,
+@@ -5699,8 +5717,7 @@ impl Orchestrator {
+                     entry.inbound_publication
+                         == InboundPublicationState::Rejecting(claimed.lifecycle.generation)
+                 })?;
+-            lifecycle.active = false;
+-            lifecycle.retired = true;
++            lifecycle.retire();
+             lifecycle.peer_preparation = None;
+             if let Some(permit) = &lifecycle.peer_admission {
+                 permit.retire_delivery();
+@@ -14092,8 +14109,7 @@ mod cross_crate_publisher_tests {
+                 .lock()
+                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+             state.generation += 1;
+-            state.active = false;
+-            state.retired = true;
++            state.retire();
+             if let Some(permit) = &state.peer_admission {
+                 permit.retire_delivery();
+             }
+@@ -14114,6 +14130,7 @@ mod cross_crate_publisher_tests {
+         orchestrator.connection_lifecycles.insert(
+             connection_id,
+             Arc::new(crate::staged_streams::metadata_release::ReleaseMutex::new(ConnectionLifecycleState {
++                replacement_change: None,
+                 dtmf_sequence: OnceLock::new(),
+                 replacement_reservation: None,
+                 generation: lifecycle.generation + 1,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+index b3546d1..b608f4f 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+@@ -24,6 +24,7 @@ struct PreparedAdapter {
+     context: Arc<SignalContext>,
+ }
+ struct ManagedRoute {
++    losses: Mutex<HashMap<ConnectionId, tokio_util::sync::CancellationToken>>,
+     live: Mutex<HashSet<ConnectionId>>,
+     prepared: Mutex<HashMap<ConnectionId, PreparedAdapter>>,
+     activated: Mutex<HashSet<ConnectionId>>,
+@@ -39,6 +40,7 @@ impl ManagedRoute {
+     fn new() -> Arc<Self> {
+         let (events, receiver) = mpsc::channel(32);
+         Arc::new(Self {
++            losses: Mutex::new(HashMap::new()),
+             live: Mutex::new(HashSet::new()),
+             prepared: Mutex::new(HashMap::new()),
+             activated: Mutex::new(HashSet::new()),
+@@ -119,6 +121,22 @@ impl ConnectionAdapter for ManagedRoute {
+             .install(sink)
+             .map_err(|_| RvoipError::InvalidState("fixture duplicate lifecycle"))
+     }
++    fn replacement_route_loss(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<crate::adapter::ReplacementRouteLoss> {
++        let mut losses = self.losses.lock().unwrap();
++        if !self.is_connection_live(id) {
++            return None;
++        }
++        Some(Box::pin(
++            losses
++                .entry(id.clone())
++                .or_default()
++                .clone()
++                .cancelled_owned(),
++        ))
++    }
+     fn is_connection_live(&self, id: &ConnectionId) -> bool {
+         self.live.lock().unwrap().contains(id)
+     }
+@@ -162,6 +180,9 @@ impl ConnectionAdapter for ManagedRoute {
+     }
+     async fn end(&self, id: ConnectionId, _: EndReason) -> crate::Result<()> {
+         if self.live.lock().unwrap().remove(&id) {
++            if let Some(signal) = self.losses.lock().unwrap().remove(&id) {
++                signal.cancel();
++            }
+             self.ends.fetch_add(1, Ordering::SeqCst);
+         }
+         let controller = self.controllers.lock().unwrap().remove(&id);
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+index 6f0e811..80d73b5 100644
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -163,6 +163,7 @@ struct SipSessionBinding {
+ 
+ #[derive(Clone)]
+ struct SipConnectionBinding {
++    removed: OnceLock<watch::Sender<bool>>,
+     session_id: SessionId,
+     owner: SipRouteBindingOwner,
+ }
+@@ -2062,6 +2063,7 @@ impl SipAdapter {
+                 self.by_connection.insert(
+                     epoch.connection_id.clone(),
+                     SipConnectionBinding {
++                        removed: OnceLock::new(),
+                         session_id: epoch.session_id.clone(),
+                         owner,
+                     },
+@@ -2158,6 +2160,7 @@ impl SipAdapter {
+         self.by_connection.insert(
+             connection_id.clone(),
+             SipConnectionBinding {
++                removed: OnceLock::new(),
+                 session_id: session_id.clone(),
+                 owner,
+             },
+@@ -2203,6 +2206,7 @@ impl SipAdapter {
+         self.by_connection.insert(
+             route.connection_id.clone(),
+             SipConnectionBinding {
++                removed: OnceLock::new(),
+                 session_id: route.session_id.clone(),
+                 owner,
+             },
+@@ -2317,7 +2321,11 @@ impl SipAdapter {
+         if let Some(route)=self.outbound_routes.get(&epoch.connection_id).filter(|r|epoch.matches_route(r.value())) {
+             route.cancel_route();
+         }
+-        self.by_connection.remove(&epoch.connection_id);
++        if let Some((_, binding)) = self.by_connection.remove(&epoch.connection_id) {
++            if let Some(removed) = binding.removed.get() {
++                removed.send_replace(true);
++            }
++        }
+         self.by_session.remove(&epoch.session_id);
+         let owns_outbound_route = self
+             .outbound_routes
+@@ -4265,6 +4273,24 @@ impl ConnectionAdapter for SipAdapter {
+             .map_err(|_| RvoipError::InvalidState("SIP lifecycle sink already installed"))
+     }
+ 
++    fn replacement_route_loss(
++        &self,
++        conn: &ConnectionId,
++    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
++        let _mapping = self.mapping_lock.lock().unwrap_or_else(|p| p.into_inner());
++        let binding = self.by_connection.get(conn)?;
++        if let Some(route) = self.outbound_routes.get(conn) {
++            // Prepared -> admitted retains the same outbound route.
++            return Some(Box::pin(route.ended()));
++        }
++        let mut removed = binding
++            .removed
++            .get_or_init(|| watch::channel(false).0)
++            .subscribe();
++        Some(Box::pin(async move {
++            wait_for_route_cancel(&mut removed).await
++        }))
++    }
+     fn is_connection_live(&self, conn: &ConnectionId) -> bool {
+         let _mapping = self
+             .mapping_lock
+diff --git a/crates/sip/rvoip-sip/src/profiled_adapter.rs b/crates/sip/rvoip-sip/src/profiled_adapter.rs
+index 26e69ae..e1de7c9 100644
+--- a/crates/sip/rvoip-sip/src/profiled_adapter.rs
++++ b/crates/sip/rvoip-sip/src/profiled_adapter.rs
+@@ -691,6 +691,15 @@ impl ConnectionAdapter for ProfiledSipAdapter {
+             .map_err(|_| RvoipError::InvalidState("profiled SIP lifecycle sink already installed"))
+     }
+ 
++    fn replacement_route_loss(
++        &self,
++        connection_id: &ConnectionId,
++    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
++        self.owner(connection_id)
++            .ok()?
++            .adapter()
++            .replacement_route_loss(connection_id)
++    }
+     fn is_connection_live(&self, connection_id: &ConnectionId) -> bool {
+         self.owner(connection_id)
+             .is_ok_and(|owner| owner.adapter().is_connection_live(connection_id))
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native.rs b/crates/uctp/rvoip-uctp/src/v2/native.rs
+index d8b9849..7301ee0 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native.rs
+@@ -2629,6 +2629,12 @@ impl ConnectionAdapter for CanonicalNativeAdapter {
+     fn staged_controller(&self, id: &ConnectionId) -> Option<Arc<StreamController>> {
+         self.media_controller(id).ok()
+     }
++    fn replacement_route_loss(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
++        Some(Box::pin(self.route_removal(id)?))
++    }
+     fn is_connection_live(&self, id: &ConnectionId) -> bool {
+         self.routes.contains_key(id)
+     }
+diff --git a/crates/uctp/rvoip-uctp/tests/support/canonical_media/guarded_mixer/replacement/adapter.rs b/crates/uctp/rvoip-uctp/tests/support/canonical_media/guarded_mixer/replacement/adapter.rs
+index f2e4749..5da4ef0 100644
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/guarded_mixer/replacement/adapter.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/guarded_mixer/replacement/adapter.rs
+@@ -25,7 +25,7 @@ struct Adapter {
+     context: Arc<RouteContext>,
+     id: Mutex<Option<ConnectionId>>,
+     lifetime: Mutex<CancellationToken>,
+-    live: AtomicBool,
++    live: tokio::sync::watch::Sender<bool>,
+     activated: AtomicBool,
+     lose_receipt: AtomicBool,
+     supported: AtomicBool,
+@@ -45,7 +45,7 @@ impl Adapter {
+             }),
+             id: Default::default(),
+             lifetime: Mutex::new(CancellationToken::new()),
+-            live: AtomicBool::new(false),
++            live: tokio::sync::watch::channel(false).0,
+             activated: AtomicBool::new(false),
+             lose_receipt: AtomicBool::new(true),
+             supported: AtomicBool::new(false),
+@@ -72,7 +72,7 @@ impl Adapter {
+     }
+     fn current(&self, id: &ConnectionId) -> bool {
+         self.id.lock().unwrap().as_ref() == Some(id)
+-            && self.live.load(Ordering::Acquire)
++            && *self.live.borrow()
+             && !self.lifetime.lock().unwrap().is_cancelled()
+     }
+ }
+@@ -134,7 +134,7 @@ impl ConnectionAdapter for Adapter {
+         let id = r.pending().intent().replacement.clone();
+         *self.id.lock().unwrap() = Some(id.clone());
+         *self.lifetime.lock().unwrap() = r.resource_lifetime();
+-        self.live.store(true, Ordering::Release);
++        self.live.send_replace(true);
+         Ok(DeviceReplacementAdapterRoute {
+             principal: context.principal.clone(),
+             handle: ConnectionHandle::new(Connection {
+@@ -165,6 +165,22 @@ impl ConnectionAdapter for Adapter {
+         }
+         Some(context.principal.clone())
+     }
++    fn replacement_route_loss(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
++        if self.id.lock().unwrap().as_ref() != Some(id) {
++            return None;
++        }
++        let mut live = self.live.subscribe();
++        let lifetime = self.lifetime.lock().unwrap().clone();
++        Some(Box::pin(async move {
++            tokio::select! {
++                _ = live.wait_for(|current| !*current) => {}
++                _ = lifetime.cancelled() => {}
++            }
++        }))
++    }
+     fn is_connection_live(&self, id: &ConnectionId) -> bool {
+         self.current(id)
+     }
+@@ -205,7 +221,7 @@ impl ConnectionAdapter for Adapter {
+     }
+     async fn end(&self, id: ConnectionId, _: EndReason) -> CoreResult<()> {
+         if self.id.lock().unwrap().as_ref() == Some(&id) {
+-            self.live.store(false, Ordering::Release);
++            self.live.send_replace(false);
+             self.lifetime.lock().unwrap().cancel();
+         }
+         Ok(())
+@@ -354,7 +370,7 @@ impl Candidate {
+             ),
+             Err(ParticipantControlError::Unsupported)
+         ));
+-        assert!(!adapter.live.load(Ordering::Acquire));
++        assert!(!*adapter.live.borrow());
+         adapter.supported.store(true, Ordering::Release);
+         assert_eq!(
+             s.core
+@@ -702,7 +718,7 @@ async fn controlled_browser_and_telephone_no_answer_voicemail_and_silent_resourc
+             if mode == "lost-adapter" {
+                 // No event hint is sent: bounded ownership observes actual
+                 // adapter liveness and releases only the candidate resources.
+-                c.adapter.live.store(false, Ordering::Release);
++                c.adapter.live.send_replace(false);
+             } else {
+                 assert!(c.pending.cancel());
+             }
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/cleanup_tests.rs b/crates/webrtc/rvoip-webrtc/src/canonical/cleanup_tests.rs
+index f020d95..70d85ba 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/cleanup_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/cleanup_tests.rs
+@@ -173,6 +173,7 @@ async fn same_adapter_same_id_different_binding_cannot_close_current_route() {
+     // Exercise the exact-binding check independently of the adapter identity
+     // check, including a failed/conflicting reservation's bound context.
+     let route = Arc::new(Route {
++        removed: std::sync::OnceLock::new(),
+         frame_realm: None,
+         session: SessionId::new(),
+         member,
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
+index be36a48..0d2e459 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
+@@ -667,6 +667,7 @@ impl Harness {
+         .unwrap();
+         self.controllers.push(controller.clone());
+         let route = Arc::new(Route {
++            removed: std::sync::OnceLock::new(),
+             frame_realm: None,
+             session: self.session.clone(),
+             member: facts.member,
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical.rs b/crates/webrtc/rvoip-webrtc/src/canonical.rs
+index 728571d..f56a264 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical.rs
+@@ -389,6 +389,7 @@ struct Route {
+     installation: Mutex<Option<Installation>>,
+     binding: Arc<WebRtcPhysicalBinding>,
+     peer: Weak<PeerAdmission>,
++    removed: std::sync::OnceLock<CancellationToken>,
+     cancel: CancellationToken,
+ }
+ impl Drop for Route {
+@@ -595,6 +596,9 @@ impl CanonicalWebRtcAdapter {
+                         "Original WebRTC route ownership changed",
+                     ));
+                 }
++                if let Some(removed) = route.removed.get() {
++                    removed.cancel();
++                }
+                 self.capacity_release(&route.binding);
+                 prepared
+                     .activate()
+@@ -823,6 +827,7 @@ impl ConnectionAdapter for CanonicalWebRtcAdapter {
+             installation: Mutex::new(None),
+             binding,
+             peer: Arc::downgrade(request.peer()),
++            removed: std::sync::OnceLock::new(),
+             cancel: request.cancellation(),
+         });
+         match self.routes.entry(id.clone()) {
+@@ -877,6 +882,16 @@ impl ConnectionAdapter for CanonicalWebRtcAdapter {
+             .as_ref()
+             .map(|i| i.backend.clone() as Arc<dyn StagedMediaAdapter>)
+     }
++    fn replacement_route_loss(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
++        // A failed controller drain keeps the mapping. Wake only for
++        // removal of this exact route, even if another Arc survives.
++        let route = self.routes.get(id)?;
++        let removed = route.removed.get_or_init(CancellationToken::new);
++        Some(Box::pin(removed.clone().cancelled_owned()))
++    }
+     fn is_connection_live(&self, id: &ConnectionId) -> bool {
+         self.routes.contains_key(id)
+     }

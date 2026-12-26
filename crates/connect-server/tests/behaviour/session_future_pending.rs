@@ -2,20 +2,30 @@
 //! cannot provide a publisher grant to a retained participant selector.
 use super::*;
 
-fn children(f: &Fixture, target: &sdk::Connection) -> (i64, i64) {
+/// The controls the journal holds for this Connection at one stream revision
+/// (subject kind 13), and their committed attempts (kind 4) at an effect.
+fn controls(f: &Fixture, target: &sdk::Connection, expected: i64) -> (i64, i64) {
     let db = rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
     db.query_row(
-        "SELECT count(DISTINCT o.op_k),count(e.effect_k)
-         FROM durable_operations o LEFT JOIN durable_external_effects e USING(op_k)
-         WHERE o.connection_id=?1 AND o.session_id=?2 AND o.expected_revision=2",
-        [target.id().as_str(), target.session_id().as_str()],
+        "WITH originals AS (
+             SELECT seq,json_extract(CAST(body AS TEXT),'$.change.Device.Accept.seed') AS seed
+             FROM durable_journal_facts WHERE subject_kind=13 AND original_seq=seq)
+         SELECT count(DISTINCT o.seq),count(a.seq)
+         FROM originals o LEFT JOIN durable_journal_facts a ON a.original_seq=o.seq AND a.kind=4
+         WHERE json_extract(o.seed,'$.connection')=?1 AND json_extract(o.seed,'$.session')=?2
+           AND json_extract(o.seed,'$.revision')=?3",
+        rusqlite::params![target.id().as_str(), target.session_id().as_str(), expected],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .unwrap()
+}
+
+fn children(f: &Fixture, target: &sdk::Connection) -> (i64, i64) {
+    controls(f, target, 2)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -39,6 +49,8 @@ async fn a_core_visible_camera_must_publish_before_one_automatic_offer() {
         .unwrap();
     assert_eq!(selector.value.stream_revision, revision(2));
     assert!(selector.snapshot.record_id.is_some());
+    // The same query finds the selector itself, so an empty answer means none.
+    assert_eq!(controls(&f, &target, 1), (1, 1));
     assert_eq!(children(&f, &target), (0, 0));
     let gate = f
         .server

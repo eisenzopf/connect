@@ -7,6 +7,8 @@ pub(super) fn extend(frame: &mut Value) {
         "connection.ready" | "connection.quality" => "/payload/streams/0",
         "session.participant.joined" => "/payload/participant",
         "session.started" => "/payload/active_connections/0",
+        "session.participant.left" | "session.ended" => "/payload",
+        "recording.vcon-ready" => "/payload/vcon_handle",
         "capability.advertise" => "/payload/capabilities",
         _ => unreachable!(),
     };

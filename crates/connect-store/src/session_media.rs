@@ -115,6 +115,11 @@ pub trait RuntimeSessionMedia: Send + Sync {
     fn connected(&self, sid: &str, flow: RuntimeTelephoneFlow) -> Result<()>;
     fn retired(&self, sid: &str, runtime_connection_id: &str, generation: u64);
     fn joined(&self, sid: &str, pid: &str, epoch: u64) -> bool;
+    /// Everybody whom the live Session connects in public, with their
+    /// membership epoch. The Session answers from its own state each time.
+    fn connected_in_public(&self, _sid: &str) -> Vec<(String, u64)> {
+        Vec::new()
+    }
 }
 
 impl Store {
@@ -211,15 +216,35 @@ impl Store {
         &self,
         route: Arc<dyn RuntimeReplacementAdmission>,
     ) -> Result<()> {
+        self.install_replacement_route(route, || {})
+    }
+
+    pub(crate) fn install_replacement_route(
+        &self,
+        route: Arc<dyn RuntimeReplacementAdmission>,
+        on_contention: impl FnOnce(),
+    ) -> Result<()> {
         let owner = self.require_runtime_owner()?;
-        let _activation = owner
-            .session_activation
-            .lock()
-            .map_err(|_| Error::storage())?;
+        let _activation = match owner.session_activation.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                on_contention();
+                owner
+                    .session_activation
+                    .lock()
+                    .map_err(|_| Error::storage())?
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(Error::storage()),
+        };
+        if !owner.current() {
+            return Err(Error::forbidden());
+        }
         owner
             .replacement_admission
             .set(route)
-            .map_err(|_| Error::forbidden())
+            .map_err(|_| Error::forbidden())?;
+        self.media_authorization_registry().owner_changed();
+        Ok(())
     }
     pub(crate) fn replacement_route(&self) -> Result<Option<Arc<dyn RuntimeReplacementAdmission>>> {
         let Some(owner) = self.runtime_ownership.permit(&self.path)? else {

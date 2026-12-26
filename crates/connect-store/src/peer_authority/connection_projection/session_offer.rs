@@ -1,6 +1,8 @@
-//! Fresh ordinary offers consume the final signed grant. No caller-supplied
+//! Fresh public and isolated offers consume the final signed grant. No caller-supplied
 //! metadata or separate preparation receipt chooses the journal address.
 use super::*;
+use crate::connection_control::private_consultation::session::{self, Audience};
+use crate::peer_authority::connection_media::session_owned;
 use crate::{Actor, VerifiedEndpoint};
 use connect_protocol::connection_control::OfferIntent;
 
@@ -35,7 +37,7 @@ fn ordinary(intent: &OfferIntent) -> bool {
 }
 
 impl PeerAuthorityGuard {
-    /// Whether the signed dispatcher chose the ordinary Session offer path.
+    /// Whether a public or isolated offer was admitted by the Session owner.
     /// This is classification only. The exact command and current grant
     /// remain mandatory for planning, dispatch and replay.
     pub fn admitted_session_offer(&self) -> bool {
@@ -50,9 +52,10 @@ impl Issuer {
         store: &Store,
         intent: &OfferIntent,
     ) -> Result<bool> {
-        use connect_protocol::provisioning::EndpointTransport::{Quic, Webtransport};
-        Ok(ordinary(intent)
-            && matches!(intent.endpoint_transport(), Ok(Quic | Webtransport))
+        Ok(intent.offer.get("replacement_preparation").is_none()
+            && intent
+                .endpoint_transport()
+                .is_ok_and(|transport| session_owned(&transport))
             && store
                 .require_runtime_owner()?
                 .session_writer
@@ -69,25 +72,26 @@ impl Issuer {
         let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
             return None;
         };
-        ordinary(intent).then(|| {
-            Box::new(Self {
-                session,
-                actor: metadata.actor.clone(),
-                tenant: metadata.tenant_id.clone(),
-                keys: metadata.durable_keys,
-                public_key: key.public_key.clone(),
-                direct: (request.credentials.len() == 1
-                    && metadata.enrollment.is_none()
-                    && metadata.user_authorization.is_none())
-                .then(|| DirectSignature {
-                    installation: metadata.installation_id.clone(),
-                    issued: metadata.issued_at,
-                    algorithm: key.algorithm,
-                    not_before: key.not_before,
-                    expires: key.expires_at,
-                }),
+        (ordinary(intent) || (session && intent.offer.get("replacement_preparation").is_none()))
+            .then(|| {
+                Box::new(Self {
+                    session,
+                    actor: metadata.actor.clone(),
+                    tenant: metadata.tenant_id.clone(),
+                    keys: metadata.durable_keys,
+                    public_key: key.public_key.clone(),
+                    direct: (request.credentials.len() == 1
+                        && metadata.enrollment.is_none()
+                        && metadata.user_authorization.is_none())
+                    .then(|| DirectSignature {
+                        installation: metadata.installation_id.clone(),
+                        issued: metadata.issued_at,
+                        algorithm: key.algorithm,
+                        not_before: key.not_before,
+                        expires: key.expires_at,
+                    }),
+                })
             })
-        })
     }
 }
 
@@ -95,9 +99,11 @@ pub(crate) struct Plan {
     pub(in crate::peer_authority) presence: Arc<crate::runtime_membership::Presence>,
     pub(in crate::peer_authority) endpoint: Arc<VerifiedEndpoint>,
     pub(in crate::peer_authority) credentials: RuntimeCredentialWitness,
+    pub(in crate::peer_authority) controller: Option<RuntimeCredentialWitness>,
     pub(in crate::peer_authority) generation: crate::runtime_membership::Generation,
     pub(in crate::peer_authority) public_key: Vec<u8>,
     pub(super) memberships: Arc<[(String, u64)]>,
+    pub(super) once_public: Arc<[(String, u64)]>,
     pub(super) reconnect_deadline: Option<i64>,
 }
 
@@ -121,6 +127,10 @@ impl PreparedOffer {
             || !plan.credentials.same_admission(&current)
             || !plan.generation.current()
             || !plan.credentials.current()
+            || plan
+                .controller
+                .as_ref()
+                .is_some_and(|pin| !pin.current_in(store))
             || proof.expires_at() < self.expires_at
             || !self.installation.ptr_eq(&Arc::downgrade(&proof._owner))
             || !matches!(&proof.request.command,PeerCommand::NativeConnectionOffer(intent) if intent == &self.intent)
@@ -168,7 +178,8 @@ impl Store {
             || !credentials.current_in(self)
             || proof.request.credentials.last().map(String::as_str) != Some(credential)
             || issuer.keys.is_none()
-            || !ordinary(wire)
+            || (!issuer.session && !ordinary(wire))
+            || wire.offer.get("replacement_preparation").is_some()
         {
             return Err(Error::forbidden());
         }
@@ -181,11 +192,25 @@ impl Store {
             ));
         }
         let (pid, epoch) = proof.native_member().ok_or_else(Error::forbidden)?;
-        let member =
-            owner
-                .memberships
-                .prepare_offer(&issuer.actor, &issuer.tenant, &intent, pid, epoch)?;
         let device = &proof.request.device;
+        let audience = if issuer.session {
+            session::audience(self, &issuer.actor, &issuer.tenant, &device.id, &intent)?
+        } else {
+            Audience::Public
+        };
+        let member = owner.memberships.prepare_scoped_offer(
+            &issuer.actor,
+            &issuer.tenant,
+            &intent,
+            pid,
+            epoch,
+            &audience,
+        )?;
+        let (private_consultation, handoff_preparation, controller) = match audience {
+            Audience::Public => (None, false, None),
+            Audience::Private(ctx, pin) => (Some(ctx.record), false, Some(pin)),
+            Audience::Target => (None, true, None),
+        };
         let transport = intent.endpoint_transport()?;
         let endpoint = self.endpoint_directory()?.native(
             &issuer.tenant,
@@ -202,6 +227,10 @@ impl Store {
             &endpoint.capabilities,
             &member.accepted,
         )?;
+        let mut endpoint_capabilities = endpoint.capabilities.clone();
+        if private_consultation.is_some() || handoff_preparation {
+            endpoint_capabilities.retain(|cap| cap == "audio");
+        }
         let view = PeerConnectionProjection {
             session_lifetime: Default::default(),
             connection: PreparedConnection {
@@ -220,21 +249,23 @@ impl Store {
             device_id: device.id.clone(),
             endpoint_address: endpoint.address.clone(),
             endpoint_transport: transport,
-            endpoint_capabilities: endpoint.capabilities.clone(),
+            endpoint_capabilities,
             accepted_capabilities: member.accepted.as_ref().clone(),
             presence_role: member.presence_role,
             offer: intent.offer.clone(),
-            private_consultation: None,
-            handoff_preparation: false,
+            private_consultation,
+            handoff_preparation,
             publication_suspended: false,
         };
         let prepared = PreparedOffer {
             preparation: PreparedSource::Session(Box::new(Plan {
                 endpoint,
                 credentials,
+                controller,
                 generation: member.generation,
                 presence: member.presence,
                 memberships: member.memberships,
+                once_public: member.once_public,
                 reconnect_deadline: member.reconnect_deadline,
                 public_key: issuer.public_key.clone(),
             })),

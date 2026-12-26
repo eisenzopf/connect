@@ -26,6 +26,22 @@ impl media::Policy {
             && self.physical_current()
     }
 
+    /// Wait on this actual route, never a replacement using the same number.
+    pub(crate) async fn established_signal_retired(&self) {
+        let Some(origin) = self.established_origin() else {
+            return;
+        };
+        let Some(context) = self.leg.upgrade().map(|leg| leg.context.clone()) else {
+            return;
+        };
+        let id = rvoip_core::ids::ConnectionId::from_string(
+            origin.snapshot().runtime_connection_id.clone(),
+        );
+        context
+            .route_retired(&id, origin.snapshot().generation)
+            .await;
+    }
+
     pub(crate) fn established_origin(&self) -> Option<Arc<TelephoneMediaOrigin>> {
         self.established.get().map(|e| e.origin.clone())
     }

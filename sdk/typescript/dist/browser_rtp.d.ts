@@ -89,6 +89,9 @@ export declare class Vp8Assembler {
     private readonly recovered;
     private fragments;
     private remove;
+    /** Only incomplete frames need a wake. The bounded duplicate history
+     * is checked and aged on the next packet, with no decoder work due. */
+    get nextExpiry(): number;
     expire(now?: number): number;
     get queuedFrames(): number;
     get queuedFragments(): number;

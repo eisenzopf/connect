@@ -52,13 +52,50 @@ impl PreparedControl {
     }
 }
 
+impl Active {
+    /// A current grant cannot admit a later incarnation of a named member.
+    pub(in crate::peer_authority::connection_media) fn admits_descriptor_peer(
+        &self,
+        member: &connect_protocol::membership::MemberView,
+    ) -> bool {
+        self.data_ready() && self.audience.addressed_to(member)
+    }
+}
+
 impl NativeMediaOrigin {
+    fn require_descriptor_peers(&self, target: &Self) -> Result<()> {
+        let receiver = target.session_active().ok_or_else(Error::forbidden)?;
+        let sender = self.session_active().ok_or_else(Error::forbidden)?;
+        sender.actor.require("capability.advertise")?;
+        if Arc::ptr_eq(receiver, sender)
+            || !sender.admits_descriptor_peer(&receiver.view.session.actor)
+            || !receiver.admits_descriptor_peer(&sender.view.session.actor)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
+    /// Reject an ineligible destination before its queue can retain a private
+    /// descriptor. This passive filter supplies no grant for a later send.
+    pub fn session_descriptor_candidate(&self, target: &Self) -> bool {
+        self.owner.ptr_eq(&target.owner)
+            && self.session_id() == target.session_id()
+            && self.conversation_id() == target.conversation_id()
+            && self.credential_matches()
+            && target.credential_matches()
+            && self.require_descriptor_peers(target).is_ok()
+            && self.owner.upgrade().is_some_and(|owner| {
+                owner.current() && require_private_scope(&owner, target, self).is_ok()
+            })
+    }
+
     /// None means this is not a Session-issued source.
     pub fn session_advertisement_current(&self, record: &str, payload: &Value) -> Option<bool> {
         let source = self.session_active()?;
         Some(
-            source.current()
-                && source.phase.load(Ordering::Acquire) == READY
+            self.credential_matches()
+                && source.data_ready()
                 && source
                     .catalog
                     .load()
@@ -76,15 +113,7 @@ impl Store {
         record: &str,
         payload: &Value,
     ) -> Result<NativeMediaRead> {
-        let receiver = target.session_active().ok_or_else(Error::forbidden)?;
-        let sender = source.session_active().ok_or_else(Error::forbidden)?;
-        sender.actor.require("capability.advertise")?;
-        if Arc::ptr_eq(receiver, sender)
-            || !sender.audience.addressed_to(&receiver.view.session.actor)
-            || !receiver.audience.addressed_to(&sender.view.session.actor)
-        {
-            return Err(Error::forbidden());
-        }
+        source.require_descriptor_peers(target)?;
         let read = self.session_media_read(target, Some(source), None)?;
         if !read.current()
             || read.target().connection.state != "ready"

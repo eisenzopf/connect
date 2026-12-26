@@ -9,9 +9,7 @@ use crate::{
     session_runtime::replace_submit,
 };
 use connect_protocol::connection_control::OfferIntent;
-use connect_store::{
-    RuntimeCredentialWitness, RuntimeSessionWitness, RuntimeTarget, VerifiedEndpoint,
-};
+use connect_store::{RuntimeCredentialWitness, RuntimeTarget, VerifiedEndpoint};
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
@@ -80,10 +78,9 @@ impl NativeMove {
 }
 
 pub(crate) struct ReadyReceipt {
-    physical: Weak<Physical>,
-    installed: Weak<Connection>,
+    physical: crate::back_reference::BackRef<Physical>,
+    installed: crate::back_reference::BackRef<Connection>,
     endpoint: Arc<VerifiedEndpoint>,
-    session: RuntimeSessionWitness,
     credentials: RuntimeCredentialWitness,
     controller: RuntimeCredentialWitness,
     operator: String,
@@ -104,9 +101,8 @@ impl ReadyReceipt {
         }
         Some(Self {
             physical: allocation.physical.clone(),
-            installed: Arc::downgrade(entry),
+            installed: Arc::downgrade(entry).into(),
             endpoint: root.endpoint.clone(),
-            session: allocation.session.clone(),
             credentials: allocation.credentials.clone(),
             controller: root.controller.clone(),
             operator: root.credential.credential_id().to_owned(),
@@ -116,11 +112,13 @@ impl ReadyReceipt {
         })
     }
 
+    /// The move itself published a newer generation of the Session, so the
+    /// one it was allocated under is over. Each repeat is admitted against
+    /// the current membership, and the live attachment must be of its epoch.
     fn current(&self, intent: &OfferIntent) -> Result<Arc<Connection>> {
         if Instant::now() >= self.deadline
             || !self.credentials.current()
             || !self.controller.current()
-            || !self.session.current()
             || self.endpoint.withdrawn()
             || self
                 .physical
@@ -182,7 +180,7 @@ impl Runtime {
             .authority::<StoreInvocationAuthority>()
             .ok_or_else(Error::forbidden)?;
         physical.validate(command, authority)?;
-        if !Weak::ptr_eq(&receipt.physical, &Arc::downgrade(physical))
+        if !receipt.physical.is(physical)
             || !receipt.signer.matches(authority)
             || command.invocation_cancellation().is_cancelled()
             || authority.peer_guard().and_then(|g| g.replacement_record()) != Some(record)
@@ -191,11 +189,7 @@ impl Runtime {
         }
         let entry = receipt.current(intent)?;
         let id = ConnectionId::from_string(entry.origin.runtime_connection_id());
-        let (slot, generation) = entry
-            .owner_attachment
-            .get()
-            .copied()
-            .ok_or_else(Error::forbidden)?;
+        let (slot, generation) = entry.session_attachment().ok_or_else(Error::forbidden)?;
         let attachment = connect_session_runtime::ConnectionId::new(id.as_str())
             .map_err(|_| Error::forbidden())?;
         let owner = self.session_owner.get().ok_or_else(Error::forbidden)?;

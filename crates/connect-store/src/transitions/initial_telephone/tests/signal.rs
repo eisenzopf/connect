@@ -1,10 +1,16 @@
 //! Controlled Store boundaries only; no SIP/native delivery is inferred.
 use super::*;
+use crate::changed_rows::Changed as _;
 use InitialTelephoneSignalDirection::{FromTelephone, ToTelephone};
 mod audience_origin;
 
 fn answered(f: &Fixture) -> Arc<InitialTelephoneMediaOrigin> {
-    let signal = Arc::new(f.signal());
+    answer(f, &Arc::new(f.signal()))
+}
+fn answer(
+    f: &Fixture,
+    signal: &Arc<InitialTelephoneSignaling>,
+) -> Arc<InitialTelephoneMediaOrigin> {
     f.store
         .record_initial_telephone_answer(
             &signal.capture_answer(signal.sip_call_id(), "pcmu").unwrap(),
@@ -14,7 +20,13 @@ fn answered(f: &Fixture) -> Arc<InitialTelephoneMediaOrigin> {
         .unwrap()
 }
 fn connected(f: &Fixture) -> Arc<InitialTelephoneMediaOrigin> {
-    let origin = answered(f);
+    connect(f, &Arc::new(f.signal()))
+}
+fn connect(
+    f: &Fixture,
+    signal: &Arc<InitialTelephoneSignaling>,
+) -> Arc<InitialTelephoneMediaOrigin> {
+    let origin = answer(f, signal);
     f.store
         .record_initial_telephone_connected(
             origin.clone(),
@@ -33,12 +45,8 @@ fn connected(f: &Fixture) -> Arc<InitialTelephoneMediaOrigin> {
     origin
 }
 fn permissions(f: &Fixture, names: &[&str]) {
-    change_connection(f, &[1], false)
-        .execute(
-            "UPDATE credentials SET operations=?2 WHERE id=?1",
-            params![f.keys[1], serde_json::to_string(names).unwrap()],
-        )
-        .unwrap();
+    let names = names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    narrow(f, &f.keys[1], &names);
 }
 
 #[test]
@@ -92,10 +100,7 @@ fn initial_signal_codec_change_does_not_supply_or_remove_named_signal_permission
     let origin = connected(&f);
     // Changing current audio preferences can invalidate the old media codec.
     // It neither grants nor revokes this existing call's independent signal.
-    change_connection(&f, &[], true).execute(
-        "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
-        params![f.request.session_id, f.parts[1], json!({"audio":["g.711-a"]}).to_string()],
-    ).unwrap();
+    f.publish_phone(|member| member.accepted = Some(json!({"audio":["g.711-a"]})));
     assert!(f
         .store
         .try_initial_telephone_media_read(origin.clone())
@@ -300,55 +305,57 @@ fn initial_sip_audience_captured_revision_never_revives_retired_or_overwrites_ne
             }),
         )
         .unwrap();
-    let c = change_connection(&f, &[], true);
     let (_, snapshot, _) = f
         .store
-        .initial_telephone_audience_facts(&c, &origin)
+        .initial_telephone_audience_facts(&f.store.connection().unwrap(), &origin)
         .unwrap();
-    let revision = || {
-        c.query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
-            [origin.connection_id()],
-            |r| r.get::<_, u64>(0),
+    // Every consult, handoff and return records an outside phone's new
+    // revision through this capture. `None` leaves the phone as it is.
+    let capture = |binding: &serde_json::Value, runtime: &str, previous, next| {
+        crate::runtime_membership::topology::attempts::media::capture(
+            &f.store.connection().unwrap(),
+            "session",
+            binding,
+            runtime,
+            previous,
+            next,
+            &[],
         )
-        .unwrap()
+        .map(|shift| shift.is_some())
     };
-    f.store
-        .record_initial_telephone_audience_revision(&c, &snapshot, f.store.runtime_epoch(), 1, 2)
-        .unwrap();
-    assert_eq!(revision(), 2);
-    f.store
-        .record_initial_telephone_audience_revision(&c, &snapshot, f.store.runtime_epoch(), 1, 2)
-        .unwrap();
-    assert_eq!(revision(), 2);
-    f.store
-        .record_initial_telephone_audience_revision(&c, &snapshot, "foreign-runtime", 2, 3)
-        .unwrap();
-    assert_eq!(revision(), 2);
+    let own = f.store.runtime_epoch().to_owned();
+    assert!(capture(&snapshot, &own, 1, 2).unwrap());
+    assert!(!capture(&snapshot, "foreign-runtime", 1, 2).unwrap());
     let mut native = snapshot.clone();
     native["source_kind"] = json!("native");
-    assert!(f
-        .store
-        .record_initial_telephone_audience_revision(&c, &native, f.store.runtime_epoch(), 2, 3)
-        .is_err());
-    assert!(f
-        .store
-        .record_initial_telephone_audience_revision(&c, &snapshot, f.store.runtime_epoch(), 2, 4)
-        .is_err());
-    c.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',5) WHERE id=?1",[origin.connection_id()]).unwrap();
+    assert!(!capture(&native, &own, 1, 2).unwrap());
+    assert!(capture(&snapshot, &own, 1, 3).is_err());
+    // A later observation of the same phone wins over the captured one.
     f.store
-        .record_initial_telephone_audience_revision(&c, &snapshot, f.store.runtime_epoch(), 2, 3)
+        .record_initial_telephone_receive_projection(
+            origin.clone(),
+            &f.parts[0],
+            1,
+            &ReadyFixture(InitialTelephoneReadyObservation {
+                runtime_connection_id: origin.runtime_connection_id().into(),
+                call_id: origin.sip_call_id().into(),
+                participant_id: f.parts[1].clone(),
+                membership_epoch: origin.source().target.membership_epoch,
+                generation: 1,
+                stream_revision: 2,
+                participant_revision: 1,
+                streams: vec!["telephone-audio".into()],
+            }),
+        )
         .unwrap();
-    assert_eq!(revision(), 5);
-    drop(c);
+    assert!(!capture(&snapshot, &own, 1, 2).unwrap());
+    assert!(capture(&snapshot, &own, 2, 3).unwrap());
     f.store
         .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
         .unwrap();
+    assert!(!capture(&snapshot, &own, 2, 3).unwrap());
     let c = f.store.connection().unwrap();
-    f.store
-        .record_initial_telephone_audience_revision(&c, &snapshot, f.store.runtime_epoch(), 5, 6)
-        .unwrap();
-    let state: (String,u64,Option<String>,Option<String>) = c.query_row("SELECT state,generation,readiness_json,observed_runtime_id FROM connections WHERE id=?1",[origin.connection_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    let state: (String,u64,Option<String>,Option<String>) = c.query_row("SELECT state,generation,readiness_json,observed_runtime_id FROM current_native_connections WHERE id=?1",[origin.connection_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
     assert_eq!(state, ("retired".into(), 2, None, None));
 }
 

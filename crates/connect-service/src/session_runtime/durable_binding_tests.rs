@@ -88,6 +88,10 @@ impl Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_config(crate::session_runtime::durable_open::test_config(1))
+}
+
+fn fixture_with_config(config: durable::Config) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -104,15 +108,27 @@ fn fixture() -> Fixture {
             Some(world.replacement_authority("conn-1")),
         )
     });
-    let durable = Arc::new(
-        durable::Durable::open(&path, crate::session_runtime::durable_open::test_config(1))
-            .unwrap(),
-    );
-    world.provision_owner(&durable, &runtime);
-    world.install_history(&durable, &runtime);
+    let mounted = config.transition_journal.is_some();
+    // Once identity facts exist an unmounted Store cannot issue a cursor.
+    let prior_position = (!mounted).then(|| world.cursor());
+    if !mounted {
+        // The malformed-row fixtures need the same signed identities as
+        // recovery. Provision them before opening the isolated raw writer.
+        // Never bind a Session reader to the temporary writer.
+        let mut setup = config.clone();
+        setup.transition_journal = Some(connect_store::runtime_transition_journal());
+        let bootstrap = durable::Durable::open(&path, setup).unwrap();
+        world.provision_owner(&bootstrap, &runtime);
+        bootstrap.close();
+    }
+    let durable = Arc::new(durable::Durable::open(&path, config).unwrap());
+    if mounted {
+        world.provision_owner(&durable, &runtime);
+        world.install_history(&durable, &runtime);
+    }
     let journal = Arc::new(TestJournal::new(world.store.clone()));
     let sink = DurableBinding::new(durable.clone(), journal.clone(), runtime.handle().clone());
-    let start = world.cursor();
+    let start = prior_position.unwrap_or_else(|| world.cursor());
     Fixture {
         dir,
         _runtime: runtime,
@@ -145,6 +161,28 @@ fn record(operation: &str, digest: &str) -> AcceptRecord {
     }
 }
 
+fn telephone_record(operation: &str) -> AcceptRecord {
+    let mut request = record(operation, DIGEST);
+    let authority = request.authority.as_mut().unwrap();
+    authority.transport = Some(durable::ReplacementTransport::Telephone);
+    authority.candidate_connection_id = None;
+    request
+}
+
+fn accept_telephone(f: &Fixture, operation: &str) -> AcceptedRef {
+    let Accept::New(accepted) = f.sink.accept(&telephone_record(operation)).unwrap() else {
+        panic!("expected a new telephone replacement")
+    };
+    accepted
+}
+
+fn prepared_native(f: &Fixture, operation: &str) -> AcceptedRef {
+    let accepted = accept(&f.sink, operation);
+    f.sink
+        .confirm_native_setup_for_test(f._runtime.handle(), &accepted, "conn-target", DIGEST);
+    accepted
+}
+
 fn accept(sink: &DurableBinding, operation: &str) -> AcceptedRef {
     match sink.accept(&record(operation, DIGEST)).unwrap() {
         Accept::New(accepted) => accepted,
@@ -173,9 +211,52 @@ fn stored(f: &Fixture, operation: &str) -> durable::OperationRecord {
     crate::session_runtime::durable_open::test_stored(&f.durable, &f._runtime, operation)
 }
 
-/// Integrator ruling 1: accept takes the keys the credential binding
-/// carries and writes the operation row: exactly one statement, no lookup,
-/// no provisioning. A replay is the only path that reads (the existing row).
+/// OPS-001/009. A held transaction on this same writer must not
+/// serialize an installed operation lookup behind the job.
+#[test]
+fn committed_status_and_absence_do_not_queue_behind_an_open_writer() {
+    use std::{sync::mpsc, time::Duration};
+
+    let f = fixture();
+    let accepted = accept(&f.sink, "committed-lookup");
+    let missing = record("absent-lookup", DIGEST).key;
+    let (entered, started) = mpsc::sync_channel(1);
+    let (release, resume) = mpsc::sync_channel(1);
+    let pending = f
+        .durable
+        .try_write(move |_tx| {
+            entered.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    let before = f.sink.spent();
+    let (reply, response) = mpsc::sync_channel(1);
+    let observed = std::thread::scope(|scope| {
+        let sink = &f.sink;
+        let key = accepted.key.clone();
+        scope.spawn(move || {
+            reply
+                .send((sink.stored(&key), sink.stored(&missing)))
+                .unwrap();
+        });
+        let observed = response.recv_timeout(Duration::from_secs(3));
+        release.send(()).unwrap();
+        observed
+    });
+    f._runtime.block_on(pending.wait()).unwrap();
+    let (found, absent) = observed.expect("the journal worker blocked an in-memory read");
+    let row = found.unwrap().unwrap();
+    assert_eq!(row.accepted, accepted);
+    assert_eq!(row.state, DurableState::Accepted);
+    assert!(absent.unwrap().is_none());
+    assert_eq!(before.statements, f.sink.spent().statements);
+    assert_eq!(before.vm_steps, f.sink.spent().vm_steps);
+}
+
+/// Accept uses the credential's assigned keys for one journal append.
+/// Duplicate detection uses the resident ledger.
 #[test]
 fn accept_is_one_statement_and_reads_nothing() {
     let f = fixture();
@@ -212,7 +293,7 @@ fn accept_is_one_statement_and_reads_nothing() {
 #[test]
 fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_statements() {
     let f = fixture();
-    let accepted = accept(&f.sink, "op-1");
+    let accepted = prepared_native(&f, "op-1");
     assert_eq!(stored(&f, "op-1").state, durable::OperationState::Accepted);
     f.sink.begin_external(&accepted, &takeover("op-1")).unwrap();
     // Re-recording the same attempt is idempotent and keeps Committing.
@@ -221,14 +302,22 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
         stored(&f, "op-1").state,
         durable::OperationState::Committing
     );
-    let before = f.sink.spent();
     let done = Finish::Completed {
         result_json: r#"{"generation":2}"#.into(),
     };
-    let record = f
+    // One movement has exactly one addressed projection. A duplicated
+    // delivery must fail atomically and leave the attempt open.
+    assert!(f
         .sink
         .finish(&accepted, &done, &[note(&owner()), note(&owner())])
-        .unwrap();
+        .is_err());
+    assert_eq!(
+        stored(&f, "op-1").state,
+        durable::OperationState::Committing
+    );
+    assert!(f.entries().is_empty());
+    let before = f.sink.spent();
+    let record = f.sink.finish(&accepted, &done, &[note(&owner())]).unwrap();
     assert_eq!(record.state, DurableState::Completed);
     assert_eq!(record.outcome, Some(done.clone()));
     assert_eq!(
@@ -247,19 +336,15 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
         vm_steps: finish.vm_steps - before.vm_steps,
     };
     println!(
-        "budget runtime finish (2 entries): data_statements={} control_statements={} vm_steps={}",
+        "budget runtime finish (one movement and delivery): data_statements={} control_statements={} vm_steps={}",
         cost.data_statements(),
         cost.control_statements,
         cost.vm_steps
     );
-    // One transaction: the UPDATE, the outcome row (the result has a
-    // payload) and connect-store's one journal INSERT for both entries plus the attempt settlement
-    // (boundary entry 6), never durable_journal. Nothing is owed, so
-    // nothing is cleared afterwards.
     assert_eq!(
         cost.data_statements(),
-        FINISH_STATEMENTS,
-        "finish statements"
+        2,
+        "one fact and one delivery INSERT"
     );
     assert_eq!(cost.control_statements, 2, "one transaction");
     // Finishing again with the same outcome answers from the record.
@@ -281,7 +366,7 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
         "durable_journal stays unused"
     );
     let journal = f.entries();
-    assert_eq!(journal.len(), 2, "{journal:?}");
+    assert_eq!(journal.len(), 1);
     let finished = stored(&f, "op-1");
     for (n, entry) in journal.iter().enumerate() {
         assert_eq!(
@@ -304,16 +389,6 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
     }
 }
 
-/// The finish's data statements as SQLite's trace hook counts them: the
-/// operation UPDATE, effect UPDATE, outcome row and journal INSERT, plus the
-/// journal's three insert trigger programs (`journal_append_derived`,
-/// `freeze_session_terminal_fact`, `freeze_conversation_closure`), which the
-/// hook reports once per inserted row each.
-const FINISH_STATEMENTS: u64 = 4 + 2 * JOURNAL_TRIGGERS_PER_ENTRY;
-
-/// Trigger programs the trace hook reports for each journal row inserted.
-const JOURNAL_TRIGGERS_PER_ENTRY: u64 = 3;
-
 #[test]
 fn a_replay_answers_from_the_record_and_another_digest_conflicts() {
     let f = fixture();
@@ -335,11 +410,17 @@ fn a_replay_answers_from_the_record_and_another_digest_conflicts() {
 fn a_deadline_finishes_failed_expired_and_a_cancel_cancelled() {
     let f = fixture();
     let expired = accept(&f.sink, "op-3");
-    let record = f.sink.finish(&expired, &Finish::expired(), &[]).unwrap();
+    let record = f
+        .sink
+        .finish(&expired, &Finish::expired(), &[note(&owner())])
+        .unwrap();
     assert_eq!(record.state, DurableState::Failed);
     assert_eq!(stored(&f, "op-3").code, Some(durable::FailureCode::Expired));
     let cancelled = accept(&f.sink, "op-4");
-    let record = f.sink.finish(&cancelled, &Finish::Cancelled, &[]).unwrap();
+    let record = f
+        .sink
+        .finish(&cancelled, &Finish::Cancelled, &[note(&owner())])
+        .unwrap();
     assert_eq!(record.state, DurableState::Cancelled);
     assert_eq!(stored(&f, "op-4").state, durable::OperationState::Cancelled);
 }
@@ -347,9 +428,12 @@ fn a_deadline_finishes_failed_expired_and_a_cancel_cancelled() {
 #[test]
 fn an_unknown_result_after_an_attempt_is_unknown_and_unfinished() {
     let f = fixture();
-    let accepted = accept(&f.sink, "op-5");
+    let accepted = prepared_native(&f, "op-5");
     f.sink.begin_external(&accepted, &takeover("op-5")).unwrap();
-    let record = f.sink.finish(&accepted, &Finish::Unknown, &[]).unwrap();
+    let record = f
+        .sink
+        .finish(&accepted, &Finish::Unknown, &[note(&owner())])
+        .unwrap();
     assert_eq!(record.state, DurableState::Unknown);
     let unfinished = f
         ._runtime
@@ -382,7 +466,8 @@ fn only_the_accepting_process_finishes_an_operation() {
 #[test]
 fn a_failed_finish_keeps_the_handle_and_the_retry_finishes_once() {
     let f = fixture();
-    let accepted = accept(&f.sink, "op-7");
+    let accepted = prepared_native(&f, "op-7");
+    f.sink.begin_external(&accepted, &takeover("op-7")).unwrap();
     let blocker = Arc::new(
         durable::Durable::open(
             &f.dir.path().join("state.sqlite"),
@@ -413,7 +498,10 @@ fn a_failed_finish_keeps_the_handle_and_the_retry_finishes_once() {
         matches!(failed, Err(DurableError::Unknown | DurableError::Refused)),
         "{failed:?}"
     );
-    assert_eq!(stored(&f, "op-7").state, durable::OperationState::Accepted);
+    assert_eq!(
+        stored(&f, "op-7").state,
+        durable::OperationState::Committing
+    );
     release.send(()).unwrap();
     f._runtime.block_on(held).unwrap().unwrap();
     // Read once the other writer let go (a client read takes the Store's
@@ -477,16 +565,19 @@ fn finishes_use_the_one_typed_mapping() {
     use connect_media::replace::FinishProblem;
     let f = fixture();
     // A plain deadline after an attempt was sent stays Unknown.
-    let late = accept(&f.sink, "op-g1");
+    let late = prepared_native(&f, "op-g1");
     f.sink.begin_external(&late, &takeover("op-g1")).unwrap();
-    let record = f.sink.finish(&late, &Finish::expired(), &[]).unwrap();
+    let record = f
+        .sink
+        .finish(&late, &Finish::expired(), &[note(&owner())])
+        .unwrap();
     assert_eq!(record.state, DurableState::Unknown);
     // After a proven teardown (C4) it is Failed/expired.
-    let torn = accept(&f.sink, "op-g4");
+    let torn = prepared_native(&f, "op-g4");
     f.sink.begin_external(&torn, &takeover("op-g4")).unwrap();
     let record = f
         .sink
-        .finish(&torn, &Finish::ExpiredAfterTeardown, &[])
+        .finish(&torn, &Finish::ExpiredAfterTeardown, &[note(&owner())])
         .unwrap();
     assert_eq!(record.state, DurableState::Failed);
     assert_eq!(
@@ -498,7 +589,7 @@ fn finishes_use_the_one_typed_mapping() {
     let finish = Finish::Failed {
         problem: FinishProblem::CredentialRevoked,
     };
-    f.sink.finish(&revoked, &finish, &[]).unwrap();
+    f.sink.finish(&revoked, &finish, &[note(&owner())]).unwrap();
     assert_eq!(
         stored(&f, "op-g2").code,
         Some(durable::FailureCode::Forbidden)
@@ -512,7 +603,10 @@ fn finishes_use_the_one_typed_mapping() {
 
     // Unknown with nothing sent is a definite failure, never Interrupted.
     let unsent = accept(&f.sink, "op-g3");
-    let record = f.sink.finish(&unsent, &Finish::Unknown, &[]).unwrap();
+    let record = f
+        .sink
+        .finish(&unsent, &Finish::Unknown, &[note(&owner())])
+        .unwrap();
     assert_eq!(record.state, DurableState::Failed);
     assert_ne!(
         stored(&f, "op-g3").code,
@@ -527,7 +621,10 @@ fn finishes_use_the_one_typed_mapping() {
 fn a_same_id_retry_after_an_interruption_is_accepted() {
     let f = fixture();
     let first = accept(&f.sink, "op-int");
-    let record = f.sink.finish(&first, &Finish::Interrupted, &[]).unwrap();
+    let record = f
+        .sink
+        .finish(&first, &Finish::Interrupted, &[note(&owner())])
+        .unwrap();
     assert_eq!(record.state, DurableState::Failed);
     assert_eq!(
         stored(&f, "op-int").code,
@@ -541,7 +638,8 @@ fn a_same_id_retry_after_an_interruption_is_accepted() {
         Err(DurableError::NotOpen)
     );
     assert_eq!(
-        f.sink.finish(&first, &Finish::Interrupted, &[]),
+        f.sink
+            .finish(&first, &Finish::Interrupted, &[note(&owner())]),
         Err(DurableError::NotOpen)
     );
     assert_eq!(
@@ -549,80 +647,59 @@ fn a_same_id_retry_after_an_interruption_is_accepted() {
         durable::OperationState::Accepted
     );
     // Same row ID (the operation index), a new open attempt: it finishes.
-    let record = f.sink.finish(&retry, &Finish::Cancelled, &[]).unwrap();
+    let record = f
+        .sink
+        .finish(&retry, &Finish::Cancelled, &[note(&owner())])
+        .unwrap();
     assert_eq!(record.state, DurableState::Cancelled);
     // After an attempt was sent, an interruption is Unknown, never retryable.
-    let sent = accept(&f.sink, "op-int2");
+    let sent = prepared_native(&f, "op-int2");
     f.sink.begin_external(&sent, &takeover("op-int2")).unwrap();
-    let record = f.sink.finish(&sent, &Finish::Interrupted, &[]).unwrap();
+    let record = f
+        .sink
+        .finish(&sent, &Finish::Interrupted, &[note(&owner())])
+        .unwrap();
     assert_eq!(record.state, DurableState::Unknown);
 }
 
-/// Validator 02 finding 1, cost: a runtime finish with one journal entry is
-/// one transaction of two issued data statements (the UPDATE and
-/// connect-store's journal INSERT, whose trigger programs the trace hook
-/// also counts); before, it was the UPDATE plus an owed-row INSERT, then
-/// the Store's append in its own transaction, then a DELETE in a third.
+/// Each replacement finish commits one fact and one delivery. Missing
+/// delivery authority cannot leave an unaddressed terminal in the journal.
 #[test]
 fn a_finish_with_its_entry_is_one_transaction_of_two_statements() {
     let f = fixture();
-    let mut measured = (durable::Cost::default(), durable::Cost::default());
     for round in 0..3 {
-        let bare = accept(&f.sink, &format!("op-bare-{round}"));
-        let before = f.sink.spent();
-        f.sink.finish(&bare, &Finish::Cancelled, &[]).unwrap();
-        let without = f.sink.spent();
-        let noted = accept(&f.sink, &format!("op-noted-{round}"));
-        let between = f.sink.spent();
-        f.sink
-            .finish(&noted, &Finish::Cancelled, &[note(&owner())])
-            .unwrap();
-        let with = f.sink.spent();
-        let delta = |a: durable::Cost, b: durable::Cost| durable::Cost {
-            statements: b.statements - a.statements,
-            control_statements: b.control_statements - a.control_statements,
-            vm_steps: b.vm_steps - a.vm_steps,
-        };
-        measured = (delta(before, without), delta(between, with));
-    }
-    for (name, cost) in [
-        ("finish (no entry)", measured.0),
-        ("finish (1 entry)", measured.1),
-    ] {
-        println!(
-            "budget runtime {name}: data_statements={} control_statements={} vm_steps={}",
-            cost.data_statements(),
-            cost.control_statements,
-            cost.vm_steps
+        let accepted = accept(&f.sink, &format!("op-noted-{round}"));
+        assert!(f.sink.finish(&accepted, &Finish::Cancelled, &[]).is_err());
+        assert_eq!(
+            stored(&f, &accepted.key.operation).state,
+            durable::OperationState::Accepted
         );
+        let before = f.sink.spent();
+        f.sink
+            .finish(&accepted, &Finish::Cancelled, &[note(&owner())])
+            .unwrap();
+        let after = f.sink.spent();
+        assert_eq!(after.data_statements() - before.data_statements(), 2);
+        assert_eq!(after.control_statements - before.control_statements, 2);
+        assert!(after.vm_steps > before.vm_steps);
     }
-    assert_eq!(measured.0.data_statements(), 1);
-    // Issued: the UPDATE and the journal INSERT; traced: plus the INSERT's
-    // trigger programs.
-    assert_eq!(measured.1.data_statements(), 2 + JOURNAL_TRIGGERS_PER_ENTRY);
-    assert_eq!(measured.1.control_statements, 2, "one transaction");
     assert_eq!(f.entries().len(), 3);
 }
 
-/// Integrator ruling (foreign keys): the durable write connection enforces
-/// the Store's foreign keys, so a finish whose journal entry names a
-/// conversation the Store does not have is refused, and the finish rolls
-/// back with it. Counter: the same finish for the real conversation lands.
+/// Reject an inconsistent journal address at admission, before any external
+/// attempt. The denied original must be reusable with the correct binding.
 #[test]
 fn a_journal_append_to_a_missing_conversation_is_refused() {
     let f = fixture();
     let mut missing = record("op-fk", DIGEST);
     missing.conversation = "conv_missing".into();
-    let Accept::New(accepted) = f.sink.accept(&missing).unwrap() else {
-        panic!("new accept")
-    };
-    assert!(f
-        .sink
-        .finish(&accepted, &Finish::Cancelled, &[note(&owner())])
-        .is_err());
-    assert_eq!(stored(&f, "op-fk").state, durable::OperationState::Accepted);
+    assert!(matches!(
+        f.sink.accept(&missing),
+        Err(DurableError::Refused)
+    ));
+    assert!(f.sink.stored(&missing.key).unwrap().is_none());
     assert!(f.entries().is_empty());
-    let real = accept(&f.sink, "op-fk-real");
+    let real = accept(&f.sink, "op-fk");
     f.sink
         .finish(&real, &Finish::Cancelled, &[note(&owner())])
         .unwrap();

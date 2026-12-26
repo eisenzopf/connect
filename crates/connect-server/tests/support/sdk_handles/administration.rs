@@ -320,6 +320,8 @@ async fn administration_case(algorithm: &'static str) {
     assert_eq!(recovered.value["revoked"], true);
     let (replayed, _) = apply(&reopened, original).await;
     assert_eq!(replayed["identity_id"], target);
+    assert_eq!(replayed["revoked"], true);
+    assert_eq!(replayed["revision"], recovered.value["revision"]);
     let changed = reopened
         .validate_provisioning(
             serde_json::to_value(identity("sdk-admin-identity", "changed-admin-alias")).unwrap(),
@@ -335,20 +337,7 @@ async fn administration_case(algorithm: &'static str) {
         .unwrap();
     assert_eq!(refused.kind, sdk::ErrorKind::Conflict);
     assert_eq!(refused.certainty, sdk::Certainty::Refused);
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let count: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='sdk-admin-identity'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 1);
-    drop(db);
+    super::journal::identity(&f, "sdk-admin-identity", "sdk-admin-target", &target);
     reopened.close(options()).await.unwrap();
     if node::enabled() {
         node::drained(&f).await;
@@ -486,22 +475,14 @@ async fn authority_case(algorithm: &'static str) {
             .value["identity_id"],
         value["identity_id"]
     );
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let count:i64=db.query_row("SELECT COUNT(*) FROM operations WHERE operation_id IN ('sdk-admin-forbidden','sdk-admin-after-revoke')",[],|r|r.get(0)).unwrap();
-    assert_eq!(count, 0);
-    let original_count: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='sdk-admin-owned'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(original_count, 1);
-    drop(db);
+    super::journal::absent(&f, "sdk-admin-forbidden", None);
+    super::journal::absent(&f, "sdk-admin-after-revoke", None);
+    super::journal::identity(
+        &f,
+        "sdk-admin-owned",
+        "sdk-admin-owned-target",
+        value["identity_id"].as_str().unwrap(),
+    );
     ordinary.close(options()).await.unwrap();
     manager.close(options()).await.unwrap();
     revoker.close(options()).await.unwrap();
@@ -658,16 +639,15 @@ async fn uncertainty_case(algorithm: &'static str) {
     // refusal is not a fabricated unknown/absent observation; independent
     // evidence below proves that this fixture's queued work never wrote.
     assert!(
-        matches!(admin.restore(saved("sdk-admin-never-written")).unwrap().status(options()).await,Err(e) if e.kind==sdk::ErrorKind::Authentication && e.certainty==sdk::Certainty::Refused)
+        matches!(admin.restore(saved("sdk-admin-never-written")).unwrap().status(options()).await,Err(e) if e.kind==sdk::ErrorKind::Authentication && e.certainty==sdk::Certainty::ReadOnly)
     );
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let count:i64=db.query_row("SELECT COUNT(*) FROM operations WHERE operation_id IN ('sdk-admin-uncertain','sdk-admin-never-written')",[],|r|r.get(0)).unwrap();
-    assert_eq!(count, 1);
-    drop(db);
+    super::journal::identity(
+        &f,
+        "sdk-admin-uncertain",
+        "sdk-admin-uncertain-target",
+        recovered.value["identity_id"].as_str().unwrap(),
+    );
+    super::journal::absent(&f, "sdk-admin-never-written", None);
     admin.close(options()).await.unwrap();
     f.server.shutdown().await.unwrap();
     eprintln!("SDK administrative uncertainty {algorithm}: actual backend commit with held HTTP response, cancelled local waits retain original key, live independent signed recovery, one receipt and zero queued effect/no hidden resubmission, joined cleanup");

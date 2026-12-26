@@ -33,8 +33,10 @@ pub(crate) mod preparation;
 pub(crate) mod preparation_custody_fixture;
 pub(crate) mod public_continuation;
 #[cfg(feature = "test-support")]
-mod publication_fixture;
+pub(crate) mod publication_fixture;
 pub(crate) mod reconciliation;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod registry_probe;
 pub(crate) mod replacement;
 pub(crate) use owner_webrtc::ReadyReceipt;
 mod owner_adoption;
@@ -44,7 +46,9 @@ mod owner_custody;
 mod owner_cut;
 mod owner_execution;
 mod owner_final_current;
+mod owner_members;
 mod owner_observation;
+mod owner_others;
 mod owner_packets;
 mod owner_program;
 mod owner_ready;
@@ -59,6 +63,8 @@ pub(crate) mod route_enrollment_fixture;
 pub(crate) mod sip_installed;
 pub(crate) mod source_binding_witness;
 mod sources;
+#[cfg(feature = "test-support")]
+pub mod switch_faults;
 #[cfg(feature = "test-support")]
 pub(crate) mod video_preparation_fixture;
 pub(crate) mod weak_identity;
@@ -135,7 +141,7 @@ pub(crate) struct Connection {
     pub(crate) owner_view: std::sync::OnceLock<Arc<connect_session_runtime::RouteView>>,
     /// The exact live attachment installed by this physical activation.
     routes: Arc<owner_program::Routes>,
-    owner_attachment: std::sync::OnceLock<(connect_session_runtime::SlotRef, u64)>,
+    owner_attachment: std::sync::OnceLock<Arc<crate::session_runtime::NativeAttachment>>,
 }
 pub(crate) struct Policy {
     pub store: Arc<Store>,
@@ -155,7 +161,12 @@ pub(crate) struct Policy {
     /// Wakes what would otherwise read current state on a timer.
     commits: crate::store_commits::StoreCommits,
     /// RT-6 shadow projection of registered attachments into the Session owner.
-    pub(crate) session_owner: std::sync::OnceLock<Weak<crate::session_runtime::SessionRuntime>>,
+    pub(crate) session_owner:
+        std::sync::OnceLock<crate::back_reference::BackRef<crate::session_runtime::SessionRuntime>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) switch_faults: Arc<switch_faults::SwitchFaults>,
+    #[cfg(feature = "test-support")]
+    busy_first_routes: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(feature = "test-support")]
     route_enrollment_pauses: Mutex<
         BTreeMap<
@@ -174,7 +185,7 @@ pub(crate) struct Policy {
     #[cfg(feature = "test-support")]
     held_registry_probes: Mutex<BTreeMap<String, Arc<std::sync::atomic::AtomicUsize>>>,
     #[cfg(feature = "test-support")]
-    preparation_registry_probes: Mutex<BTreeMap<String, Arc<std::sync::atomic::AtomicUsize>>>,
+    preparation_registry_probes: Mutex<BTreeMap<String, Arc<registry_probe::RegistryProbe>>>,
     #[cfg(feature = "test-support")]
     replacement_adoption_refusals: Mutex<BTreeMap<String, Arc<std::sync::atomic::AtomicBool>>>,
     #[cfg(feature = "test-support")]
@@ -850,6 +861,10 @@ impl Policy {
             commits: Default::default(),
             session_owner: std::sync::OnceLock::new(),
             #[cfg(feature = "test-support")]
+            switch_faults: Default::default(),
+            #[cfg(feature = "test-support")]
+            busy_first_routes: Default::default(),
+            #[cfg(feature = "test-support")]
             route_enrollment_pauses: Default::default(),
             #[cfg(feature = "test-support")]
             route_enrollment_observations: Default::default(),
@@ -933,9 +948,22 @@ impl Policy {
             routes: Default::default(),
             owner_attachment: Default::default(),
         });
-        connection
-            .prepare_snapshot_route(&self.store, None)
-            .map_err(packet_authority_error)?;
+        // Really hold this Connection's own route map through its first
+        // registration, which then reports the contention itself.
+        #[cfg(feature = "test-support")]
+        let held = self
+            .busy_first_routes
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |left| left.checked_sub(1),
+            )
+            .ok()
+            .map(|_| connection.snapshots.lock());
+        let prepared = connection.prepare_snapshot_route(&self.store, None);
+        #[cfg(feature = "test-support")]
+        drop(held);
+        prepared.map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
         drop(entries);
         self.project_attach(&connection, read.target());
@@ -945,7 +973,11 @@ impl Policy {
     fn project_attach(&self, connection: &Connection, view: &PeerConnectionProjection) {
         let role = &view.presence_role;
         let topology_revision = view.session.session.topology_revision;
-        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+        let Some(owner) = self
+            .session_owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
             return;
         };
         let origin = &connection.origin;
@@ -959,19 +991,21 @@ impl Policy {
         ) else {
             return;
         };
-        match owner.project_attachment(crate::session_runtime::Attachment {
-            key,
-            connection: id.clone(),
-            participant,
-            membership_epoch: origin.membership_epoch(),
-            public: origin.connection_id(),
-            conversation: origin.conversation_id(),
-            topology_revision,
-            identity: &connection.principal.subject,
-            role,
-        }) {
-            Ok((slot, generation)) => {
-                let _ = connection.owner_attachment.set((slot, generation));
+        match owner.project_bound_attachment(
+            crate::session_runtime::Attachment {
+                key,
+                connection: id.clone(),
+                participant,
+                membership_epoch: origin.membership_epoch(),
+                public: origin.connection_id(),
+                conversation: origin.conversation_id(),
+                topology_revision,
+                identity: &connection.principal.subject,
+                role,
+            },
+            Some(&connection.owner_attachment),
+        ) {
+            Ok((slot, _)) => {
                 // Removal can win between registry publication and this
                 // owner turn. Undo only this exact physical admission.
                 let runtime_id = ConnectionId::from_string(origin.runtime_connection_id());
@@ -996,6 +1030,14 @@ impl Policy {
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }
+                // A device that is still taking over is named once it did.
+                if view.private_consultation.is_none()
+                    && view.offer.get("replacement_preparation").is_none()
+                {
+                    if let Some(writer) = owner.membership.get() {
+                        writer.delivery.attached(origin);
+                    }
+                }
             }
             Err(crate::session_runtime::ProjectError::Refused(error)) => {
                 tracing::warn!(target: "connect_service::session_runtime", ?error,
@@ -1014,18 +1056,23 @@ impl Policy {
         connection: &Connection,
         expires: i64,
         fact: connect_store::NativeConnectionFlowFact,
-    ) {
-        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
-            return;
+    ) -> bool {
+        let Some(owner) = self
+            .session_owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
+            return false;
         };
         let origin = &connection.origin;
-        let (Some(&(slot, generation)), Ok(id), Ok(participant)) = (
+        let (Some(bound), Ok(id), Ok(participant)) = (
             connection.owner_attachment.get(),
             connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
             connect_session_runtime::ParticipantId::new(origin.participant_id()),
         ) else {
-            return;
+            return false;
         };
+        let (slot, generation) = bound.snapshot();
         // Only the physical binding identifies the predecessor. Prepared
         // metadata alone cannot prove that a replacement happened.
         let replaces = connection.binding.snapshot().ok().and_then(|slot| {
@@ -1034,7 +1081,7 @@ impl Policy {
                 .replaces()
                 .map(|old| old.as_str().to_owned())
         });
-        if !matches!(
+        let projected = matches!(
             owner.turn(slot, |s| {
                 let result = if s.conversation() != Some(origin.conversation_id())
                     || expires <= chrono::Utc::now().timestamp()
@@ -1048,8 +1095,11 @@ impl Policy {
                         && owner.membership.get().is_some_and(|writer| {
                             writer.delivery.observed(
                                 origin,
-                                generation,
-                                connection.original_view.endpoint_transport.as_str(),
+                                bound.registered,
+                                connection
+                                    .original_view
+                                    .endpoint_transport
+                                    .event_substrate(),
                                 replaces,
                                 expires,
                                 fact,
@@ -1063,25 +1113,58 @@ impl Policy {
                 (result, vec![])
             }),
             Ok(true)
-        ) {
+        );
+        if !projected {
             tracing::debug!(target:"connect_service::session_runtime","Stale public readiness projection refused");
+        }
+        projected
+    }
+    /// The finished record names every Connection that carried audio, private
+    /// ones too. Called once their private audience was applied and recorded.
+    pub(crate) fn keep_private_lineage<'a>(&self, receivers: impl IntoIterator<Item = &'a String>) {
+        let Some(owner) = self
+            .session_owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
+            return;
+        };
+        let Some(writer) = owner.membership.get() else {
+            return;
+        };
+        for id in receivers {
+            let id = ConnectionId::from_string(id.clone());
+            if let Ok(entry) = self.entry(&id) {
+                if entry.original_view.private_consultation.is_some() {
+                    writer.delivery.consulted(&entry.origin);
+                }
+            } else if let Ok(Some(call)) = self.initial_target(&id) {
+                let origin = call.signal.origin();
+                if origin.source().is_private_candidate() {
+                    writer.delivery.consulted_phone(origin);
+                }
+            }
         }
     }
     fn project_detach(&self, connection: &Connection) {
-        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+        let Some(owner) = self
+            .session_owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
             return;
         };
-        let (Some(&(slot, generation)), Ok(id)) = (
+        let (Some(bound), Ok(id)) = (
             connection.owner_attachment.get(),
             connect_session_runtime::ConnectionId::new(connection.origin.runtime_connection_id()),
         ) else {
             return;
         };
-        if owner.project_disconnect(slot, &id, generation).is_ok() {
+        if owner.disconnect_native(&id, bound).is_ok() {
             if let Some(writer) = owner.membership.get() {
                 writer
                     .delivery
-                    .disconnected(connection.origin.session_id(), &id, generation);
+                    .disconnected(connection.origin.session_id(), &id, bound.registered);
             }
         }
     }
@@ -1400,13 +1483,17 @@ impl MediaPolicy for Policy {
         {
             return Err(StreamControlError::Authority);
         }
+        #[cfg(feature = "test-support")]
+        self.switch_faults.inside()?;
         Ok(matches!(
             invocation.read,
-            consultation::AudienceRead::Consult(_, Some(_))
+            consultation::AudienceRead::Consult(..)
         ))
     }
 
     fn needs_private_restore_rtp(&self, held: &(dyn Any + Send + Sync)) -> ControlResult<bool> {
+        #[cfg(feature = "test-support")]
+        self.switch_faults.inside()?;
         self.needs_restored_rtp(held)
     }
 
@@ -1435,14 +1522,59 @@ impl MediaPolicy for Policy {
         transport: Transport,
         binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        // The established fast path returns before packet_current. Trace
+        // the actual policy invocation while the joint fixture is armed.
+        #[cfg(feature = "test-support")]
+        let _probe = self.store.observe_packet_policy_for_test();
+        // This unchanged SIP receiver remains on its original adapter. Consult
+        // the newly selected publisher's exact programme at the same Core cut.
+        if let (Transport::Sip, MediaPurpose::Receive { source }) = (transport, &scope.purpose) {
+            match self.staged_targets.active(&source.connection) {
+                Ok(Some(staged)) => {
+                    if let Some(admit) = staged.routes().retained_sip(scope, transport, binding) {
+                        return Some(admit);
+                    }
+                }
+                Err(error) => return Some(Err(error)),
+                Ok(None) => {
+                    if let Ok(entry) = self.entry(&source.connection) {
+                        if let Some(admit) = entry.routes.retained_sip(scope, transport, binding) {
+                            return Some(admit);
+                        }
+                    }
+                }
+            }
+        }
         match self.staged_targets.active(scope.connection) {
             Ok(Some(staged)) => return staged.routes().admit(scope, transport, binding),
             Err(error) => return Some(Err(error)),
             Ok(None) => {}
         }
         if let Ok(target) = self.entry(scope.connection) {
-            if let Some(result) = target.routes.admit(scope, transport, binding) {
+            if let Some(result) = target
+                .routes
+                .admit_installed(scope, transport, binding, || {
+                    self.current_native_quic_packet(scope, transport, binding, Some(&target))
+                        .unwrap_or(Err(StreamControlError::Authority))
+                })
+            {
                 return Some(result);
+            }
+        }
+        if let (Transport::Quic | Transport::WebTransport, MediaPurpose::Receive { source }) =
+            (transport, &scope.purpose)
+        {
+            let carried = match self.staged_targets.active(&source.connection) {
+                Ok(Some(staged)) => staged
+                    .routes()
+                    .admit_other(scope, source, transport, binding),
+                Ok(None) => self.entry(&source.connection).ok().and_then(|entry| {
+                    entry.routes.admit_other(scope, source, transport, binding)
+                }),
+                Err(error) => return Some(Err(error)),
+            };
+            if carried.is_some() {
+                return carried;
             }
         }
         self.current_private_rtp_packet(scope, transport, binding)
@@ -1450,7 +1582,7 @@ impl MediaPolicy for Policy {
                 if transport == Transport::Sip {
                     return self.current_sip_rtp_packet(scope, transport, binding);
                 }
-                self.current_native_quic_packet(scope, transport, binding)
+                self.current_native_quic_packet(scope, transport, binding, None)
                     .or_else(|| self.current_sip_rtp_packet(scope, transport, binding))
             })
     }
@@ -1737,16 +1869,7 @@ impl MediaPolicy for Policy {
             return i.media_control(scope, intent);
         }
         if let Some(i) = held.downcast_ref::<handoff::HandoffInvocation>() {
-            return self.consultation_control(
-                scope,
-                intent,
-                &consultation::AudienceInvocation {
-                    policy: i.policy.clone(),
-                    plan: i.plan.media().audience().clone(),
-                    read: consultation::AudienceRead::Handoff(i.read.clone()),
-                    cancel: i.cancel.clone(),
-                },
-            );
+            return self.consultation_control(scope, intent, &i.audience());
         }
         if let Some(i) = held.downcast_ref::<consultation::AudienceInvocation>() {
             return self.consultation_control(scope, intent, i);

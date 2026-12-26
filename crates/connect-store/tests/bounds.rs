@@ -6,7 +6,7 @@ use std::sync::Arc;
 #[test]
 fn cursor_pagination_utf8_bounds_and_participant_normalization() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::initialize(
+    let store = Store::initialize_owned_for_test(
         &temp.path().join("state.sqlite3"),
         Limits {
             message_bytes: 5,
@@ -182,7 +182,7 @@ fn cursor_pagination_utf8_bounds_and_participant_normalization() {
 fn concurrent_admission_cannot_overshoot_journal_capacity() {
     let temp = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        Store::initialize(
+        Store::initialize_owned_for_test(
             &temp.path().join("state.sqlite3"),
             Limits {
                 journal_events: 6,
@@ -255,7 +255,9 @@ fn concurrent_admission_cannot_overshoot_journal_capacity() {
 #[test]
 fn current_authority_filters_inbox_without_hiding_storage_failure() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&temp.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&temp.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     let app = store.create_identity("app").unwrap();
     let agent = store.create_identity("agent").unwrap();
     let outsider = store.create_identity("outsider").unwrap();

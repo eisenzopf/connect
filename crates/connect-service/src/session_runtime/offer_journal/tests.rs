@@ -49,6 +49,8 @@ fn setup(world: &TestStore) -> Admission {
 /// Component tests own a metered writer or deliberately restart it. Use that
 /// same writer for the real invite and join the owner before returning it.
 async fn setup_on_writer(world: &TestStore, db: &Arc<durable::Durable>) -> Admission {
+    // A snapshot needs the same installation order as its Session receipts.
+    world.store.bind_session_writer(db).unwrap();
     setup_with_reply(world, db, None).await
 }
 
@@ -92,6 +94,7 @@ pub(in crate::session_runtime) async fn setup_with_reply(
         db.clone(),
         replace_wiring::recovered_capacity(Vec::new()).unwrap(),
         Arc::new(membership_journal::Catalog::load(db).await.unwrap()),
+        Default::default(),
         Default::default(),
         Default::default(),
     );
@@ -139,19 +142,62 @@ pub(in crate::session_runtime) async fn setup_with_reply(
     offer
 }
 
+/// Retire the Store and its writer together before binding the successor.
+/// A server-owned installation can have outstanding handles to its borrowed
+/// Store. A reader-only restart instead releases the installation on reopen.
+fn next_writer(
+    world: TestStore,
+    previous: Arc<durable::Durable>,
+    installation: Option<Arc<connect_store::InstallationOwnership>>,
+) -> (TestStore, Arc<durable::Durable>) {
+    let epoch = previous.owner_epoch();
+    world.release_view();
+    Arc::try_unwrap(previous).ok().unwrap().close();
+    drop(installation);
+    let world = world.reopen();
+    let db = Arc::new(
+        durable::Durable::open(world.store.path(), durable_open::test_config(epoch + 1)).unwrap(),
+    );
+    assert_ne!(db.owner_epoch(), epoch);
+    world.store.load_runtime_memberships().unwrap();
+    world.store.bind_session_writer(&db).unwrap();
+    assert_eq!(
+        world
+            .store
+            .recovery_conversation(world.conversation_k)
+            .unwrap()
+            .as_deref(),
+        Some(world.conversation.as_str())
+    );
+    (world, db)
+}
+
 /// A released observer cannot grant a post-restart cursor. Recover the
 /// Session from its own persisted grants on the successor installation.
-async fn restored_reader(world: TestStore, db: &Arc<durable::Durable>) -> TestStore {
+async fn restored_reader(
+    world: TestStore,
+    previous: Arc<durable::Durable>,
+    expected_holds: Vec<connect_session_runtime::recovery::Rehold>,
+) -> (TestStore, Arc<durable::Durable>) {
     use crate::session_runtime::{membership_journal, replace_wiring};
-    let world = world.reopen();
-    world.store.prepare_runtime_identities(db).unwrap();
-    world.store.load_runtime_memberships().unwrap();
+    let (world, db) = next_writer(world, previous, None);
+    let recovered = recover_unfinished(
+        &db,
+        world.store.clone(),
+        chrono::Utc::now().timestamp_millis() as u64,
+    )
+    .await
+    .unwrap();
+    assert!(recovered.closed.is_empty());
+    assert_eq!(recovered.effects, 0);
+    assert_eq!(recovered.rehold, expected_holds);
     let (owner, _replacer) = replace_wiring::start_owner(
         crate::RuntimeModel::compiled(),
         world.store.clone(),
         db.clone(),
-        replace_wiring::recovered_capacity(Vec::new()).unwrap(),
-        Arc::new(membership_journal::Catalog::load(db).await.unwrap()),
+        replace_wiring::recovered_capacity(recovered.rehold).unwrap(),
+        Arc::new(membership_journal::Catalog::load(&db).await.unwrap()),
+        Default::default(),
         Default::default(),
         Default::default(),
     );
@@ -186,7 +232,7 @@ async fn restored_reader(world: TestStore, db: &Arc<durable::Durable>) -> TestSt
             .await
     );
     *world.session_view.lock().unwrap() = Some(observer);
-    world
+    (world, db)
 }
 
 fn inputs(world: &TestStore) -> (Admission, Request) {
@@ -334,6 +380,31 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         assert!(!notice.progress);
     };
     check_notice("committing");
+    // What the live record lists is what the saved row of the same moment
+    // gives: the one signal, sent and not yet answered.
+    let listed = || {
+        let view = active
+            .status(&connect_store::PeerOperationClaim {
+                action: connect_protocol::transitions::OperationAction::Get {
+                    operation_id: request.operation.clone(),
+                },
+                conversation_id: Some(request.source.conversation_id.clone()),
+                session_id: Some(request.source.session_id.clone()),
+                connection_id: request.source.connection_id.clone(),
+            })
+            .unwrap();
+        let saved =
+            crate::session_runtime::effect_entry::entries(db.ids(), &view.record_id, &stored())
+                .unwrap();
+        assert_eq!(view.effects, saved, "live and saved effects differ");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].provider, "native-offer");
+        assert_eq!(saved[0].correlation_key, view.record_id);
+        (saved[0].id.clone(), saved[0].state)
+    };
+    use connect_protocol::transitions::EffectState;
+    let (sent, state) = listed();
+    assert_eq!(state, EffectState::Submitting);
     let finish = |journal: Arc<dyn JournalWriter>| {
         rt.block_on(
             open.ready(
@@ -348,6 +419,7 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
     assert!(matches!(finish(refused), Err(durable::Error::Storage)));
     assert!(notices.try_recv().is_err());
     assert_eq!(stored().status().unwrap(), durable::Status::Committing);
+    assert_eq!(listed(), (sent.clone(), EffectState::Submitting));
     assert_eq!(world.operation_events(&start).len(), 1);
     let done = finish(world.store.clone()).unwrap();
     assert_eq!(done.value.op, open.op());
@@ -360,8 +432,12 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         notices.try_recv().is_err(),
         "commit preceded live publication"
     );
+    // The row the finishing job returned already carries the confirmed
+    // attempt, so the first reply cannot differ from a later read.
+    assert_eq!(done.value.attempts, stored().attempts);
     active.publish(done.value.clone()).unwrap();
     check_notice("completed");
+    assert_eq!(listed(), (sent, EffectState::Confirmed));
     let Reservation::Replay(replay) = write(world.store.clone()).unwrap().value else {
         panic!("duplicate dispatch")
     };
@@ -394,7 +470,7 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
 fn restart_closes_once_and_retry_preserves_the_original_scope() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite");
-    let world = TestStore::create(&path);
+    let (world, installation) = TestStore::create_for_restart(&path);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -410,9 +486,7 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
     else {
         panic!()
     };
-    world.release_view();
-    Arc::try_unwrap(first).ok().unwrap().close();
-    let db = Arc::new(durable::Durable::open(&path, durable_open::test_config(2)).unwrap());
+    let (world, db) = next_writer(world, first, Some(installation));
     let recover = || {
         rt.block_on(recover_unfinished(
             &db,
@@ -481,7 +555,7 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
     assert_eq!(interrupted.fact.phase, Phase::Observation { original_seq });
     assert_eq!(retry.fact.phase, Phase::Observation { original_seq });
     assert_eq!(cancelled.fact.phase, Phase::Final { original_seq });
-    let world = rt.block_on(restored_reader(world, &db));
+    let (world, db) = rt.block_on(restored_reader(world, db, result.rehold));
     let events = world.operation_events(&start);
     let states: Vec<_> = events
         .iter()

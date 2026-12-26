@@ -54,6 +54,13 @@ pub(super) struct Row {
     pub peer: String,
     pub audience: Vec<Member>,
     pub end: Option<Intent>,
+    pub installation_copy: Option<String>,
+    /// Nothing is held for this leg. Either it was still queued when this state
+    /// was copied, so this copy never sent it, or a person released it. What
+    /// the original did with it is unknown.
+    pub released: bool,
+    /// When a server took the dial from the queue. The phone rang no earlier.
+    pub dialled_at: Option<i64>,
     // Never reconstructed from a journal claim. Only this installation may dispatch.
     pub claimed_here: bool,
     pub order: i64,
@@ -64,8 +71,40 @@ impl Row {
     pub fn terminal(&self) -> bool {
         matches!(self.leg.state.as_str(), "ended" | "failed" | "cancelled")
     }
+    /// What a release of this leg is decided on.
+    pub fn copied(&self) -> connect_call_settlement::CopiedCall<'_> {
+        connect_call_settlement::CopiedCall {
+            accepted_by: self.installation_copy.as_deref(),
+            uncertain: self.leg.state == "uncertain",
+            released: self.released,
+        }
+    }
+    /// The same for a leg that this copy accepted. A leg that this process
+    /// worked on may still report its end, so only one that the start found in
+    /// the journal belongs to an ended runtime.
+    pub fn own(&self) -> connect_call_settlement::OwnLeg {
+        connect_call_settlement::OwnLeg {
+            ended_runtime: !self.claimed_here,
+            uncertain: self.leg.state == "uncertain",
+            sent_at: self.dialled_at.and_then(|at| u64::try_from(at).ok()),
+            released: self.released,
+        }
+    }
+    pub fn foreign(&self, copy: &str) -> bool {
+        self.installation_copy.as_deref() != Some(copy)
+    }
+    pub fn custody(&self) -> Option<connect_protocol::transitions::CallCustody> {
+        crate::copied_calls::shown(self.leg.state == "uncertain", self.holds_conversation())
+    }
+    fn holds_conversation(&self) -> bool {
+        !self.terminal() && !self.released
+    }
     pub fn ready(&self) -> bool {
         self.leg.state == "pending" || (self.leg.state == "active" && self.leg.end_requested)
+    }
+    /// The issuer and the other side of the Session may end or release a leg.
+    pub fn may_end(&self, identity: &str) -> bool {
+        identity == self.scope.actor || identity == self.peer
     }
     pub fn generation(&self) -> Option<&str> {
         match self.leg.state.as_str() {
@@ -118,8 +157,26 @@ pub(super) struct Command {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) enum Mutation {
-    Dial { audience: Vec<Member>, peer: String },
-    End { generation: String, cancel: bool },
+    Dial {
+        audience: Vec<Member>,
+        peer: String,
+        /// The installation copy that accepted this dial. Absent means
+        /// unknown, so not this copy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        installation_copy: Option<String>,
+    },
+    End {
+        generation: String,
+        cancel: bool,
+    },
+    /// A person ended the hold. The command carries what they stated.
+    Release {
+        decided_by: crate::copied_calls::Decider,
+        /// The leg is this copy's own, from a runtime that ended. Otherwise
+        /// another copy accepted it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ended_runtime: bool,
+    },
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -135,6 +192,8 @@ pub(super) enum Change {
         reason: Option<String>,
     },
     Interrupted,
+    /// Another copy accepted the dial, so this one can only leave it unknown.
+    RestoredCopy,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -184,6 +243,10 @@ impl Decision {
 
 #[derive(Default)]
 pub(super) struct Rows {
+    /// This installation copy, from the Store's authority manager.
+    pub copy: String,
+    /// An operator told this copy to take over from the original.
+    pub takes_over: bool,
     pub legs: HashMap<String, Row>,
     pub connections: HashMap<String, String>,
     pub prepared: HashMap<String, String>,
@@ -196,12 +259,17 @@ pub(super) struct Rows {
     effects: HashMap<(String, String), EffectState>,
     active: HashMap<String, usize>,
 }
-#[derive(Default)]
 pub(crate) struct Index {
     rows: RwLock<Rows>,
     pub(super) work: tokio::sync::Notify,
 }
 impl Rows {
+    pub fn decider(&self) -> crate::copied_calls::Decider {
+        crate::copied_calls::Decider {
+            copy: self.copy.clone(),
+            taken_over: self.takes_over,
+        }
+    }
     fn plan(&self, d: &Decision) -> Result<Option<Row>> {
         let old = self.legs.get(&d.id);
         if d.previous != old.map(|r| r.digest)
@@ -231,7 +299,12 @@ impl Rows {
             if cmd.credential.is_empty()
                 || cmd.participant.1 == 0
                 || cmd.op.conversation_id() != Some(d.scope.cid.as_str())
-                || !matches!(cmd.op, Operation::SipDial { .. } | Operation::SipEnd { .. })
+                || !matches!(
+                    cmd.op,
+                    Operation::SipDial { .. }
+                        | Operation::SipEnd { .. }
+                        | Operation::SipRelease { .. }
+                )
                 || self
                     .requests
                     .contains_key(&(d.scope.actor.clone(), request.into()))
@@ -248,6 +321,7 @@ impl Rows {
         match &d.change {
             Change::Claim if row.ready() => {
                 row.leg.state = if state == "pending" {
+                    row.dialled_at = Some(d.at);
                     "starting"
                 } else {
                     "ending"
@@ -278,6 +352,11 @@ impl Rows {
                 }
                 .into();
                 row.leg.ended_reason = Some("server-restarted".into());
+                row.leg.end_requested = false;
+            }
+            Change::RestoredCopy if state != "uncertain" => {
+                row.released = state == "pending";
+                row.leg.state = "uncertain".into();
                 row.leg.end_requested = false;
             }
             Change::Observe {
@@ -333,7 +412,7 @@ impl Rows {
                         .insert((d.id.clone(), intent.request.clone()), EffectState::Failed);
                 }
             }
-            if !old.terminal() && row.terminal() {
+            if old.holds_conversation() && !row.holds_conversation() {
                 let count = self
                     .active
                     .get_mut(&row.scope.cid)
@@ -398,6 +477,16 @@ pub(super) struct Candidate {
     pub row: Option<Row>,
 }
 impl Index {
+    pub(crate) fn new(copy: &str, takes_over: bool) -> Self {
+        Self {
+            rows: RwLock::new(Rows {
+                copy: copy.into(),
+                takes_over,
+                ..Default::default()
+            }),
+            work: Default::default(),
+        }
+    }
     pub(super) fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, Rows>> {
         self.rows.read().map_err(err)
     }
@@ -410,6 +499,14 @@ impl Index {
             .get(id)
             .cloned()
             .ok_or_else(Error::forbidden)
+    }
+    pub(crate) fn unfinished_elsewhere(&self) -> Result<usize> {
+        let rows = self.read()?;
+        Ok(rows
+            .legs
+            .values()
+            .filter(|row| !row.terminal() && row.foreign(&rows.copy))
+            .count())
     }
     pub(crate) fn busy(&self, cid: &str) -> Result<bool> {
         Ok(self.read()?.active.get(cid).copied().unwrap_or(0) > 0)

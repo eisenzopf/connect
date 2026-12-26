@@ -14,42 +14,48 @@ pub(super) fn roster(c: &Connection, cid: &str) -> Result<Vec<Address>> {
         .collect())
 }
 pub(super) fn appearance(c: &Connection, cid: &str, pid: &str) -> Result<Appearance> {
-    if let Some(index) = index(c) {
-        let (who, joined) = {
-            let state = index.0.read().map_err(storage)?;
-            let (_, who) = state
-                .participants
-                .get(pid)
-                .filter(|(id, _)| id == cid)
-                .ok_or_else(Error::forbidden)?;
-            let member = state
-                .rooms
-                .get(cid)
-                .and_then(|r| r.members.get(who))
-                .ok_or_else(Error::forbidden)?;
-            (who.clone(), member.joined)
-        };
-        return Ok(Appearance {
-            member: audience::member(c, &who, cid, true)?,
-            joined,
-            removed: None,
-        });
+    let index = index(c).ok_or_else(Error::storage)?;
+    let (appearance, tenant) = {
+        let state = index.0.read().map_err(storage)?;
+        let (_, who) = state
+            .participants
+            .get(pid)
+            .filter(|(id, _)| id == cid)
+            .ok_or_else(Error::forbidden)?;
+        let room = state.rooms.get(cid).ok_or_else(Error::forbidden)?;
+        let member = room
+            .members
+            .get(who)
+            .filter(|v| v.member.active)
+            .ok_or_else(Error::forbidden)?;
+        (
+            member.clone(),
+            room.parent
+                .as_ref()
+                .ok_or_else(Error::storage)?
+                .tenant
+                .clone(),
+        )
+    };
+    let person = crate::identity::directory::lookup(c, &appearance.member.identity_id)?;
+    if person.revoked || person.tenant_id != tenant {
+        return Err(Error::forbidden());
     }
-    let (identity,joined):(String,i64)=c.query_row(
-        "SELECT identity_id,joined_at FROM participants WHERE conversation_id=?1 AND participant_id=?2 AND active=1",
-        params![cid,pid],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(storage)?.ok_or_else(Error::forbidden)?;
-    Ok(Appearance {
-        member: audience::member(c, &identity, cid, true)?,
-        joined,
-        removed: None,
-    })
+    Ok(appearance)
 }
 pub(super) fn invites(c: &Connection, cid: &str, who: &str, issuer: bool) -> Result<Vec<Invite>> {
-    crate::authority_facts::all(c,"SELECT sequence,id,identity_id,inviter_id,kind,role,expires_at,created_at,state,joined_epoch
-        FROM membership_invitations WHERE conversation_id=?1 AND state='pending'
-        AND CASE WHEN ?3 THEN inviter_id=?2 ELSE identity_id=?2 END ORDER BY sequence",params![cid,who,issuer],
-        |r|Ok(Invite{sequence:r.get(0)?,id:r.get(1)?,identity:r.get(2)?,inviter:r.get(3)?,kind:r.get(4)?,
-            role:r.get(5)?,expires:r.get(6)?,created:r.get(7)?,state:r.get(8)?,joined:r.get(9)?}))
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    let room = state.rooms.get(cid).ok_or_else(Error::forbidden)?;
+    let mut result = Vec::new();
+    for id in room.pending.values() {
+        let inv = room.invites.get(id).ok_or_else(Error::storage)?;
+        let identity = if issuer { &inv.inviter } else { &inv.identity };
+        if identity == who {
+            result.push(inv.clone());
+        }
+    }
+    Ok(result)
 }
 fn admit(
     c: &Connection,
@@ -133,10 +139,17 @@ fn decide(
     index: &Index,
     actor: &Actor,
     r: &MembershipRequest,
+    info: &RoomInfo,
     at: i64,
 ) -> Result<(MembershipOutcome, Delta, Vec<Address>)> {
     let cid = r.conversation_id.as_str();
-    let expected = crate::membership::revision(c, cid)?;
+    let close = crate::session_media::conversation_close(c, cid)?;
+    let expected = match &close {
+        Some(crate::RuntimeConversationClose::Closed { revision, .. }) => {
+            crate::session_media::closed_revision(info.revision, *revision)?
+        }
+        _ => info.revision,
+    };
     if r.expected_revision != expected {
         return Err(conflict());
     }
@@ -144,8 +157,7 @@ fn decide(
         .checked_add(1)
         .filter(|n| *n <= 9_007_199_254_740_991)
         .ok_or_else(conflict)?;
-    let closed = room(c, cid)?.closed;
-    if (closed || crate::session_media::conversation_close(c, cid)?.is_some())
+    if (info.closed || close.is_some())
         && !matches!(
             &r.change,
             MembershipAction::Leave {}
@@ -295,14 +307,24 @@ fn decide(
             if !actor.permits_recipient(&m.identity_id) {
                 return Err(Error::forbidden());
             }
-            if let MembershipAction::UpdateRole { role, .. } = &r.change {
-                m.role.clone_from(role);
-            } else {
-                addresses.retain(|a| !a.matches(m));
+            // An invitation rests on its sender's authority. It ends when the
+            // sender departs or stops managing.
+            let withdraws = match &r.change {
+                MembershipAction::UpdateRole { role, .. } => {
+                    roles::stands_down(info.creator.as_ref(), m, role)
+                }
+                _ => true,
+            };
+            if withdraws {
                 delta.invites = invites(c, cid, &m.identity_id, true)?;
                 for old in &mut delta.invites {
                     old.state = "cancelled".into();
                 }
+            }
+            if let MembershipAction::UpdateRole { role, .. } = &r.change {
+                m.role.clone_from(role);
+            } else {
+                addresses.retain(|a| !a.matches(m));
                 m.active = false;
                 m.removal_reason = match &r.change {
                     MembershipAction::Remove { reason, .. } => reason.clone(),
@@ -324,6 +346,16 @@ fn decide(
             provenance,
         } => {
             let sources = mutations::shared_sources(c, cid, resources)?;
+            for source in sources.iter().filter(|s| s.kind == ContentKind::Artifact) {
+                let file = crate::artifacts::metadata(c, cid, &source.id)?;
+                let ready = file.state == "ready" && file.expires_at.is_none_or(|t| at < t);
+                crate::artifacts::rules::sharing(
+                    ready,
+                    at < actor.expires_at,
+                    r.expected_revision,
+                    expected,
+                )?;
+            }
             let targets = participants
                 .iter()
                 .map(|p| {
@@ -342,6 +374,10 @@ fn decide(
                 created: at,
                 revoked: None,
                 targets,
+                versions: sources
+                    .iter()
+                    .map(|s| events::source_revision(c, cid, s, next))
+                    .collect::<Result<_>>()?,
                 sources,
             });
             MembershipOutcome::Sharing {
@@ -353,39 +389,37 @@ fn decide(
             }
         }
         MembershipAction::RevokeHistoryShare { sharing_id } => {
-            let current = index
+            let mut share = index
                 .0
                 .read()
                 .map_err(storage)?
                 .rooms
                 .get(cid)
-                .and_then(|room| room.shares.get(sharing_id))
-                .cloned();
-            let mut share = match current {
-                Some(share) => share,
-                None => c
-                    .query_row(
-                        "SELECT owner_id,provenance,created_at FROM main.history_shares
-                    WHERE id=?1 AND conversation_id=?2",
-                        params![sharing_id, cid],
-                        |row| {
-                            Ok(Share {
-                                id: sharing_id.clone(),
-                                owner: row.get(0)?,
-                                provenance: row.get(1)?,
-                                created: row.get(2)?,
-                                revoked: None,
-                                targets: vec![],
-                                sources: vec![],
-                            })
-                        },
-                    )
-                    .optional()
-                    .map_err(storage)?
-                    .ok_or_else(Error::forbidden)?,
-            };
+                .ok_or_else(Error::forbidden)?
+                .share_record(sharing_id)?
+                .clone();
             if share.owner != own && !actor.permits("admin") {
                 return Err(Error::forbidden());
+            }
+            if share.revoked.is_some() {
+                return Err(conflict());
+            }
+            // A retired file cannot gain access. Its historical share must
+            // still be revocable with the other entries in the same group.
+            for source in share
+                .sources
+                .iter()
+                .filter(|s| s.kind == ContentKind::Artifact)
+            {
+                let file = crate::artifacts::metadata(c, cid, &source.id)?;
+                if file.state == "ready" && file.expires_at.is_none_or(|t| at < t) {
+                    crate::artifacts::rules::sharing(
+                        true,
+                        at < actor.expires_at,
+                        r.expected_revision,
+                        expected,
+                    )?;
+                }
             }
             share.revoked = Some(own.into());
             delta.share = Some(share);
@@ -421,10 +455,10 @@ pub(crate) fn stage(
         .ok_or_else(Error::storage)?;
     let at = now();
     let info = room(c, &r.conversation_id)?;
-    let tenant_id = info.tenant;
+    let tenant_id = &info.tenant;
     let conversation = info.key;
-    let (tenant, principal) = crate::identity::directory::keys(c, &actor.identity_id, &tenant_id)?;
-    let (result, delta, addresses) = match decide(c, store, &index, actor, r, at) {
+    let (tenant, principal) = crate::identity::directory::keys(c, &actor.identity_id, tenant_id)?;
+    let (result, delta, addresses) = match decide(c, store, &index, actor, r, &info, at) {
         Ok((mut answer, delta, addresses)) => {
             if context.is_none() {
                 answer.set_receipt(Some(
@@ -456,7 +490,7 @@ pub(crate) fn stage(
     };
     let decision = Decision {
         tenant,
-        tenant_id,
+        tenant_id: info.tenant,
         principal,
         conversation,
         issuer: actor.identity_id.clone(),
@@ -484,7 +518,19 @@ pub(crate) fn stage(
     let fact = env
         .decision
         .fact(serde_json::to_vec(&env).map_err(storage)?)?;
-    if result.is_ok() {
+    let history = history_rule::admit(
+        c,
+        &index,
+        actor,
+        &env,
+        &fact,
+        owner.current() && at < actor.expires_at,
+    )?;
+    if result.is_ok() && env.decision.delta.share.is_some() {
+        store
+            .authority_writer_boundary
+            .stage_history_access(&r.conversation_id)?;
+    } else if result.is_ok() {
         let affected = env
             .decision
             .delta
@@ -511,7 +557,10 @@ pub(crate) fn stage(
         .ok_or_else(Error::storage)?
         .originals
         .clone();
-    store.stage_application(fact, deadline, move |_| {
+    store.stage_application(fact, deadline, move |seq| {
+        if let Some(history) = history {
+            history.commit(&env, seq)?;
+        }
         index
             .0
             .write()

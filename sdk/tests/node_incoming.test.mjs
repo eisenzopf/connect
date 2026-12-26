@@ -67,3 +67,12 @@ test('approved for-await iteration releases the reader on break and application 
   assert.deepEqual(await incoming.next(),{done:true,value:undefined});assert.equal((await calls(dir)).filter(v=>v.request.action.type==='incoming_close').length,1);await incoming.close();assert.equal((await client.capabilities.refresh(opts)).runtimeRole,'node');
  });
 });
+test('caller cancellation ends the exact parked invitation wait by reader ID and keeps control',async()=>{
+ await fixture({incomingDelayMs:1200},async(client,dir)=>{
+  const abort=new AbortController(),incoming=client.incomingInvitations({...opts,signal:abort.signal}),next=incoming.next();await sent(dir,'incoming_poll');abort.abort();await assert.rejects(next,error('cancelled'));
+  await sent(dir,'incoming_cancel');
+  const actions=(await calls(dir)).map(v=>v.request.action),poll=actions.find(v=>v.type==='incoming_poll'),cancel=actions.find(v=>v.type==='incoming_cancel');
+  assert.deepEqual(cancel,{type:'incoming_cancel',reader_id:poll.reader_id});
+  await client.capabilities.refresh(opts);await incoming.close();
+ });
+});

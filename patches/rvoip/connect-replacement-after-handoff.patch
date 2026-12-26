@@ -1,0 +1,180 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+@@ -503,6 +503,15 @@
+     preparation: Arc<DeviceReplacementPreparation>,
+ }
+ impl ManagedAudioDeviceReplacementPlan {
++    /// Preserve the committed pair's routing restrictions while capturing
++    /// the native activation boundary for a move after public handoff.
++    pub fn with_public_handoff(
++        mut self,
++        original: &crate::staged_streams::handoff::AudioHandoffHandle,
++    ) -> ControlResult<Self> {
++        self.media = self.media.with_public_handoff(original)?;
++        Ok(self)
++    }
+     pub fn with_private_consultation(
+         mut self,
+         original: &crate::staged_streams::consultation::PrivateConsultationHandle,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs b/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
+@@ -40,6 +40,9 @@
+     pub(super) video: Option<video::VideoPlan>,
+     pub(super) pending: PreparedParticipantReplacement,
+     pub(super) restoration: Option<super::consultation::PrivateConsultationHandle>,
++    // Only the exact completed handoff may authorize a public sequence
++    // boundary inside a closed pair. Never widen its receiver programme.
++    public_handoff: bool,
+     pub(super) video_freeze: Arc<super::old_video_freeze::OldVideoFreezeSlot>,
+     // The incumbent's saved receive programme, captured with the plan. Only a
+     // negotiated bounded drain may keep it after the cut.
+@@ -117,6 +120,10 @@
+         Ok(())
+     }
+ 
++    pub(super) fn public_native_boundary(&self, group: &ClosedAudience) -> bool {
++        self.restoration.is_none() && (group.origins.is_empty() || self.public_handoff)
++    }
++
+     pub(super) fn private_consultation_parent(&self) -> Option<&str> {
+         self.restoration
+             .as_ref()
+@@ -240,6 +247,41 @@
+             .first()
+             .map(|group| group.operation.as_str())
+     }
++    pub(crate) fn with_public_handoff(
++        mut self,
++        original: &super::handoff::AudioHandoffHandle,
++    ) -> ControlResult<Self> {
++        let prior = original.audience();
++        let plan = &mut self.audience;
++        let intent = plan.replacement.as_mut().ok_or(StreamControlError::Authority)?;
++        if plan.scene != prior.scene
++            || !matches!(plan.replaced_audiences.as_slice(), [group] if Arc::ptr_eq(group, &prior.group))
++            || intent.restoration.is_some()
++            || intent.public_handoff
++            || intent.video.is_some()
++            || !intent.old_speaks
++            || plan.controllers.len() != 3
++            || original.outgoing_connections().any(|id| plan.controllers.contains_key(id))
++        {
++            return Err(StreamControlError::Authority);
++        }
++        let source = intent.origins[&intent.request.source]
++            .controller
++            .upgrade()
++            .ok_or(StreamControlError::NotReady)?;
++        let retained = intent.origins[&intent.request.retained]
++            .controller
++            .upgrade()
++            .ok_or(StreamControlError::NotReady)?;
++        if !original.continues_pair(&source, &retained) {
++            return Err(StreamControlError::Authority);
++        }
++        // Leave the group's exact Arc, current controller set, authorization
++        // and replacement plan intact for Core's final publication checks.
++        Arc::make_mut(intent).public_handoff = true;
++        Ok(self)
++    }
++
+     pub fn with_private_consultation(
+         mut self,
+         original: &super::consultation::PrivateConsultationHandle,
+@@ -259,7 +301,7 @@
+             .as_mut()
+             .ok_or(StreamControlError::Authority)?;
+         let intent = Arc::make_mut(intent);
+-        if intent.restoration.is_some() {
++        if intent.restoration.is_some() || intent.public_handoff {
+             return Err(StreamControlError::Authority);
+         }
+         let old = intent.origins[&intent.request.source]
+@@ -681,6 +723,7 @@
+             video,
+             pending: pending.clone(),
+             restoration: None,
++            public_handoff: false,
+             video_freeze: Arc::new(super::old_video_freeze::OldVideoFreezeSlot::default()),
+             source_program: original,
+             receive_drain: None,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1709,7 +1709,7 @@
+             turn.reads.check_sources(grant,&final_intent)?;
+             failure_boundary = "native-activation-receipt";
+             let native_fences = if let Some(replacement) = plan.replacement.as_ref().filter(|r|
+-                r.private_consultation_parent().is_none() && plan.group.origins.is_empty()
++                r.public_native_boundary(&plan.group)
+                 && turn.native_capabilities.get(&r.request.admitted).copied().unwrap_or(false)) {
+                 let index = prepared.targets.iter().position(|t| t.controller.connection == replacement.request.admitted)
+                     .ok_or(StreamControlError::Authority)?;
+@@ -1720,7 +1720,7 @@
+             cursor_cut.try_quiesce(&native_fences).map_err(peer_guard_error)?;
+             let replacement_activation=plan.replacement.as_ref().map(|replacement| {
+                 let index=prepared.targets.iter().position(|target|target.controller.connection==replacement.request.admitted).ok_or(StreamControlError::Authority)?;
+-                native_activation::capture_cut(replacement,&prepared.targets[index].controller,&states[index],!plan.group.origins.is_empty(),&prepared.targets[index].inherited_gates,revisions[&replacement.request.admitted],turn.native_capabilities[&prepared.targets[index].controller.connection],&ports)
++                native_activation::capture_cut(replacement,&prepared.targets[index].controller,&states[index],!replacement.public_native_boundary(&plan.group),&prepared.targets[index].inherited_gates,revisions[&replacement.request.admitted],turn.native_capabilities[&prepared.targets[index].controller.connection],&ports)
+             }).transpose()?;
+             failure_boundary = "successor-audio-ingress";
+             let successor_index = prepared.successor_ingress.as_ref().map(|_| {
+@@ -3202,7 +3202,7 @@
+             // Reserve immutable metadata before the first infallible publication;
+             // muted streams need no later IO to complete this historical receipt.
+             let native_fences = if let Some(replacement) = plan.replacement.as_ref()
+-                .filter(|r| r.private_consultation_parent().is_none() && plan.group.origins.is_empty()) {
++                .filter(|r| r.public_native_boundary(&plan.group)) {
+                 let index = targets.iter().position(|t| t.controller.connection == replacement.request.admitted)
+                     .ok_or(StreamControlError::Authority)?;
+                 if targets[index].controller.adapter.native_sequence_cursors() {
+@@ -3226,7 +3226,7 @@
+                         replacement,
+                         &targets[index].controller,
+                         &states[index],
+-                        !plan.group.origins.is_empty(),
++                        !replacement.public_native_boundary(&plan.group),
+                         &targets[index].inherited_gates,
+                         revisions[&replacement.request.admitted],
+                     )
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/private_successor.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/private_successor.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/private_successor.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/private_successor.rs
+@@ -6,6 +6,35 @@
+         assert_eq!(node.controller.shutdown(deadline()).await, 0);
+     }
+     drop(f);
++}
++
++#[tokio::test]
++async fn unrelated_handoff_cannot_open_a_consultation_or_retire_its_incumbent() {
++    let mut other = Room::new().await;
++    let context = other.handoff_ready().await;
++    let handoff = other.scene.plan_audio_handoff(
++        context.audience(),
++        other.handoff_request(OldHandoffDisposition::Observer),
++    ).unwrap();
++    let (_, handle) = other.handoff(handoff).await.unwrap();
++    let mut f = Move::private_primary().await;
++    f.io().await;
++    f.confirm().await;
++    let plan = f.plan().unwrap();
++    assert!(matches!(
++        plan.clone().with_public_handoff(&handle),
++        Err(StreamControlError::Authority)
++    ));
++    let original = f.consultation.as_ref().unwrap();
++    assert!(plan.with_private_consultation(original).is_ok());
++    f.room.publish("alice", 800).unwrap();
++    f.room.tick();
++    f.room.heard("consult", 800).await;
++    f.room.silent(&["bob", "public", "other", "device"]);
++    close(f).await;
++    for node in other.nodes.values() {
++        assert_eq!(node.controller.shutdown(deadline()).await, 0);
++    }
+ }
+ 
+ #[tokio::test]

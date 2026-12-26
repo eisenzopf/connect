@@ -110,6 +110,7 @@ async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
         connection_id: Some("conn".into()),
         expected_revision: Some(25),
         authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+            private_consultation: None,
             transport: Some(ReplacementTransport::Native),
             actor_participant_id: "part-owner".into(),
             actor_epoch: 5,
@@ -313,6 +314,7 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
         connection_id: Some("source".into()),
         expected_revision: Some(7),
         authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+            private_consultation: None,
             transport: Some(ReplacementTransport::Native),
             actor_participant_id: "participant".into(),
             actor_epoch: 4,

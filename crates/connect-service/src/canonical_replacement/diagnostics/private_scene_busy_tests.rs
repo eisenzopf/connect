@@ -114,7 +114,7 @@ fn private_scene_busy_known_store_messages_keep_closed_subtypes_and_original_map
         assert!(matches!(result, Err(StreamControlError::NotReady)));
         assert_eq!(detail, Some(expected));
     }
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 16);
     let mut detail = None;
     assert_eq!(private_scene_result(Ok(41), &mut detail).unwrap(), 41);
     assert_eq!(

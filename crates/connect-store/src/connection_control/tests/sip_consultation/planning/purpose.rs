@@ -9,10 +9,7 @@ fn current(s: &Scene, purpose: Purpose) -> Result<context::Context> {
 fn established() -> Scene {
     let s = Scene::with_controller(Some("purpose-controller"));
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     s
 }
 fn without_media(s: &Scene, key: &str) {
@@ -23,12 +20,7 @@ fn without_media(s: &Scene, key: &str) {
         .into_iter()
         .filter(|p| p != "connection.offer" && p != "stream.subscribe")
         .collect();
-    s.change_fixture()
-        .execute(
-            "UPDATE credentials SET operations=?2 WHERE id=?1",
-            params![key, serde_json::to_string(&operations).unwrap()],
-        )
-        .unwrap();
+    s.f.set_operations(key, &operations);
 }
 
 #[test]
@@ -60,17 +52,9 @@ fn private_sip_signal_context_requires_captured_application_and_current_pending_
     assert!(current(&s, Purpose::Presence).is_ok());
     let receipt = s.captured();
     assert!(current(&s, Purpose::Signal).is_ok());
-    s.change_fixture()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&s.root.credential],
-        )
-        .unwrap();
+    s.f.revoke_key(&s.root.credential);
     assert!(current(&s, Purpose::Signal).is_err());
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     for purpose in [Purpose::Signal, Purpose::Presence, Purpose::Media] {
         assert!(current(&s, purpose).is_ok());
     }
@@ -87,67 +71,22 @@ fn private_sip_signal_context_requires_captured_application_and_current_pending_
 fn private_sip_signal_context_preserves_physical_epoch_partner_and_recipient_fences() {
     for fault in 0..14 {
         let s = established();
-        let c = s.change_fixture();
-        let (sql, id) = match fault {
-            0 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.policy.endpoint_credential_id.as_str(),
-            ),
-            1 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-            2 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.policy.endpoint_credential_id.as_str(),
-            ),
-            3 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-            4 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.f.keys[0].as_str(),
-            ),
-            5 => (
-                "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                s.phone.connection_id(),
-            ),
-            6 => (
-                "UPDATE connections SET observed_runtime_id='foreign' WHERE id=?1",
-                s.phone.connection_id(),
-            ),
-            7 => (
-                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                s.policy.endpoint_id.as_str(),
-            ),
-            8 => (
-                "UPDATE devices SET revoked=1 WHERE id=?1",
-                "private-sip-device",
-            ),
-            9 => (
-                "UPDATE participants SET active=0 WHERE participant_id=?1",
-                s.f.pids[2].as_str(),
-            ),
-            10 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.f.keys[0].as_str(),
-            ),
-            11 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.f.keys[1].as_str(),
-            ),
-            12 => (
-                "UPDATE session_participants SET state='left' WHERE participant_id=?1",
-                s.f.pids[2].as_str(),
-            ),
-            _ => (
-                "UPDATE credentials SET operations='[]' WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-        };
-        c.execute(sql, [id]).unwrap();
-        drop(c);
+        match fault {
+            0 => s.f.revoke_key(&s.policy.endpoint_credential_id),
+            1 => s.f.revoke_key(&s.policy.route_credential_id),
+            2 => s.restrict(&s.policy.endpoint_credential_id, false),
+            3 => s.restrict(&s.policy.route_credential_id, false),
+            4 => s.restrict(&s.f.keys[0], false),
+            5 => s.invalidate_phone("generation"),
+            6 => s.invalidate_phone("runtime"),
+            7 => faults::endpoint(&s.f, &s.policy),
+            8 => s.revoke_device(),
+            9 => faults::remove(&s.f, 2),
+            10 => s.f.revoke_key(&s.f.keys[0]),
+            11 => s.f.revoke_key(&s.f.keys[1]),
+            12 => faults::leave(&s.f, 2),
+            _ => s.f.set_operations(&s.policy.route_credential_id, &[]),
+        }
         for purpose in [Purpose::Signal, Purpose::Presence, Purpose::Media] {
             assert!(current(&s, purpose).is_err(), "fault {fault}");
         }
@@ -156,18 +95,14 @@ fn private_sip_signal_context_preserves_physical_epoch_partner_and_recipient_fen
 
 #[test]
 fn native_primary_signal_read_owns_external_private_route_interval_and_releases_it() {
-    let s = established();
+    // Use a route owner outside the Conversation from the start. Removing a
+    // member after admission would invalidate the captured Session topology.
+    let s = Scene::with_route(Some("purpose-controller"), false, true, true);
+    let receipt = s.captured();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     without_media(&s, &s.f.keys[0]);
     without_media(&s, &s.policy.endpoint_credential_id);
     without_media(&s, &s.policy.route_credential_id);
-    // Ordinary native reads already fence every current Conversation member.
-    // Remove this route owner from membership to test its independent scope.
-    s.change_fixture()
-        .execute(
-            "UPDATE participants SET active=0 WHERE participant_id=?1",
-            [&s.f.pids[3]],
-        )
-        .unwrap();
     let route =
         s.f.store
             .revalidate(&s.policy.route_credential_id)

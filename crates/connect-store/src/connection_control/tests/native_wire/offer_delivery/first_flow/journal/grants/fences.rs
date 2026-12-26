@@ -60,6 +60,13 @@ async fn an_observation_cannot_hide_competing_authority_loss_or_revive_it_after_
     owner
         .memberships
         .settle(&f.store.connection().unwrap(), late, true);
+    // The settled writer cannot restore the appearance. Its owner publishes
+    // the roster again, which issues a new generation.
+    assert_eq!(
+        generation(&f, &leases, epoch).err().unwrap().code,
+        "forbidden"
+    );
+    f.republish_session();
     assert!(generation(&f, &leases, epoch).unwrap().current());
     assert!(!issued.current() && !held.current());
 }
@@ -128,6 +135,11 @@ async fn failed_projection_read_withdraws_every_preserved_control() {
     let _watch = f.store.start_media_authorization_watcher().unwrap();
     let (_db, leases, request) = observed_roster(&mut f, false).await;
     let held = admit(&f, &request);
+    let route = f
+        .store
+        .try_install_native_established_media(leases[1].origin(), None, |_| Ok(()))
+        .unwrap();
+    assert!(route.admit().is_ok());
     let owner = f.store.require_runtime_owner().unwrap();
     let mut ticket = Suspended::new();
     owner
@@ -142,5 +154,16 @@ async fn failed_projection_read_withdraws_every_preserved_control() {
         .memberships
         .settle(&f.store.connection().unwrap(), ticket, false);
     assert!(!held.current());
-    assert!(!leases[0].current());
+    // The devices stay attached, but none may use media until the owner has
+    // published its roster again.
+    assert!(route.admit().is_err());
+    for lease in &leases {
+        assert!(f.store.try_native_media_read(lease.origin(), None).is_err());
+    }
+    f.republish_session();
+    assert!(!held.current());
+    assert!(f
+        .store
+        .try_native_media_read(leases[0].origin(), None)
+        .is_ok());
 }

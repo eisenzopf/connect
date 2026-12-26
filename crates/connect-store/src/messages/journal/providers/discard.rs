@@ -56,8 +56,11 @@ pub(crate) fn discard(store: &Store, operator: &Actor, id: &str) -> Result<bool>
     {
         return Err(Error::forbidden());
     }
-    let principal=tx.query_row("SELECT durable_principal_k FROM identities WHERE id=?1 AND durable_tenant_k=?2 AND revoked=0",
-        params![actor.identity_id,j.tenant],|r|r.get(0)).optional().map_err(storage)?.ok_or_else(Error::forbidden)?;
+    let person = crate::identity::directory::lookup(&tx, &actor.identity_id)?;
+    let (tenant, principal) = person.keys.ok_or_else(Error::forbidden)?;
+    if person.revoked || tenant != j.tenant {
+        return Err(Error::forbidden());
+    }
     let roster = crate::membership::journal::active(&tx, &j.cid)?.ok_or_else(Error::storage)?;
     if roster.is_empty()
         || roster

@@ -1,18 +1,46 @@
-//! Fresh current control for the original RTC offer after its SDP handler exits.
+//! Fresh current control for an original prepared offer after its handler exits.
 use super::*;
+
+/// Keeps the original Write interval private until both the lease and the
+/// packet view have been observed. Busy readers can resume only this attempt.
+pub struct PendingOfferActivation {
+    proof: Arc<PeerAuthorityGuard>,
+    origin: Arc<NativeMediaOrigin>,
+    attempt: Arc<crate::NativeOfferLease>,
+}
+
+impl PendingOfferActivation {
+    pub fn observe(&self, store: &Store) -> Result<(Arc<PeerAuthorityGuard>, NativeMediaRead)> {
+        let credential = self
+            .origin
+            .binding
+            .credentials
+            .last()
+            .ok_or_else(Error::forbidden)?;
+        let read =
+            store.observe_original_offer(credential, &self.origin, &self.attempt, &self.proof)?;
+        Ok((self.proof.clone(), read))
+    }
+}
+
 impl Store {
-    /// Fresh bounded control for the exact original WebRTC offer after its SDP
-    /// handler has released all readers. This creates neither an attempt nor
-    /// an effect. The Store-issued origin is attribution, never a saved grant.
-    pub fn resume_webrtc_offer_authority(
+    /// Acquire once before any fallible post-admission observation. Keep the
+    /// same interval across a captured release, bounded by the original expiry.
+    pub fn begin_offer_activation(
         &self,
         credential: &str,
-        origin: &NativeMediaOrigin,
-        attempt: &crate::NativeOfferLease,
+        origin: Arc<NativeMediaOrigin>,
+        attempt: Arc<crate::NativeOfferLease>,
         wait: &AuthorityWait,
-    ) -> Result<PeerAuthorityGuard> {
-        self.resume_original_offer_authority(credential, origin, attempt, wait, false)
+    ) -> Result<PendingOfferActivation> {
+        let proof = self.acquire_original_offer(credential, &origin, &attempt, wait)?;
+        Ok(PendingOfferActivation {
+            proof: Arc::new(proof),
+            origin,
+            attempt,
+        })
     }
+
     /// One fresh current mutation interval after quarantined transport/codec
     /// preparation. Callers release every earlier reader before this boundary
     /// and retain this exact writer through Core activation and Store completion.
@@ -23,20 +51,20 @@ impl Store {
         attempt: &crate::NativeOfferLease,
         wait: &AuthorityWait,
     ) -> Result<PeerAuthorityGuard> {
-        self.resume_original_offer_authority(credential, origin, attempt, wait, true)
+        let proof = self.acquire_original_offer(credential, origin, attempt, wait)?;
+        self.observe_original_offer(credential, origin, attempt, &proof)?;
+        Ok(proof)
     }
-    fn resume_original_offer_authority(
+    fn acquire_original_offer(
         &self,
         credential: &str,
         origin: &NativeMediaOrigin,
         attempt: &crate::NativeOfferLease,
         wait: &AuthorityWait,
-        mutation: bool,
     ) -> Result<PeerAuthorityGuard> {
         current_owner(self, origin)?;
         let transport = origin.intent.endpoint_transport()?;
-        if !matches!(&origin.attempt, NativeMediaAdmission::Offer(_))
-            || (!mutation && transport != connect_protocol::provisioning::EndpointTransport::Webrtc)
+        if !origin.matches_original_offer(attempt)
             || !matches!(
                 transport,
                 connect_protocol::provisioning::EndpointTransport::Quic
@@ -44,9 +72,6 @@ impl Store {
                     | connect_protocol::provisioning::EndpointTransport::Webrtc
             )
             || origin.binding.credentials.last().map(String::as_str) != Some(credential)
-            || origin.offer_record_id() != attempt.record_id()
-            || origin.connection_id() != attempt.connection_id()
-            || origin.runtime_connection_id() != attempt.runtime_connection_id()
             || origin.generation() != attempt.generation()
             || origin.intent.operation_id != attempt.operation_id()
             || crate::now()
@@ -67,14 +92,20 @@ impl Store {
         let wait = wait.bounded(remaining);
         let mut request = origin.binding.clone();
         request.command = PeerCommand::NativeConnectionOffer(origin.intent.clone());
-        let mode = if mutation {
-            PeerAdmissionMode::NativeOfferActivation
-        } else {
-            PeerAdmissionMode::Read
-        };
+        let mode = PeerAdmissionMode::NativeOfferActivation;
         let mut proof = self.admit_peer_authority_scoped(&request, &wait, mode)?;
         proof.limit_expiry(expires_at)?;
-        self.validate_native_offer_attempt(credential, attempt, &proof)?;
+        Ok(proof)
+    }
+
+    fn observe_original_offer(
+        &self,
+        credential: &str,
+        origin: &NativeMediaOrigin,
+        attempt: &crate::NativeOfferLease,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<NativeMediaRead> {
+        current_owner(self, origin)?;
         if proof.key.public_key != origin.public_key
             || proof.native_member.as_ref()
                 != Some(&(origin.participant_id.clone(), origin.membership_epoch))
@@ -82,9 +113,11 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        let transport = origin.intent.endpoint_transport()?;
+        self.validate_native_offer_attempt(credential, attempt, proof)?;
         // This derives the current original endpoint/acceptance/membership/key
         // under this SAME newly acquired proof, without reader reentry.
-        let read = self.native_media_read_with_peer(origin, None, &proof)?;
+        let read = self.native_media_read_with_peer(origin, None, proof)?;
         let view = read.target();
         if !read.current()
             || view.endpoint_transport != transport
@@ -96,8 +129,10 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        drop(read);
         current_owner(self, origin)?;
-        Ok(proof)
+        if !proof.current() || !read.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(read)
     }
 }

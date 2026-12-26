@@ -3,6 +3,23 @@ use super::*;
 use connect_protocol::events::{EventQuery, JournalData, SnapshotQuery};
 use connect_protocol::native_data::WriteDisposition as D;
 
+/// The signed result of each recorded write fact. A reservation has none.
+fn write_results(store: &Store) -> Vec<Value> {
+    store
+        .connection()
+        .unwrap()
+        .prepare("SELECT body FROM durable_journal_facts WHERE subject_kind=?1 ORDER BY seq")
+        .unwrap()
+        .query_map(
+            [connect_durable::session_journal::SUBJECT_NATIVE_DATA_WRITE],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .unwrap()
+        .map(|body| {
+            serde_json::from_slice::<Value>(&body.unwrap()).unwrap()["write"]["result"].clone()
+        })
+        .collect()
+}
 fn fixture_for(
     actor: usize,
 ) -> (
@@ -17,43 +34,12 @@ fn fixture_for(
         panic!()
     };
     offer.offer = json!({"substrate":"quic","capabilities":{"data_protocols":["json"],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_offered":[{"id":"application-in","kind":"data","direction":"recvonly","codec_preferences":["json"]}]});
-    let proof = f.admit(&target);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (target_lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &target_lease)
-        .unwrap();
+    let grant = f.offer_writer(&target);
+    let (target_lease, origin) = f.begin_offer(actor, &grant);
     let writer = f.store.native_data_writer(&origin).unwrap();
-    // Preparation owns an actual Read. Release it before independent
-    // controlled readiness setup; retained origins/writer tokens are metadata.
-    drop(proof);
-    {
-        let setup_writer = f.controlled_conversation_writer(actor);
-        let c = f.store.connection_with_authority(&setup_writer).unwrap();
-        c.execute(
-            "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-            [target_lease.effect_id()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE operations SET state='completed',revision=revision+1 WHERE record_id=?1",
-            [target_lease.record_id()],
-        )
-        .unwrap();
-        c.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,readiness_json=?3 WHERE id=?1",params![origin.connection_id(),f.store.runtime_epoch(),json!({"streams":["application-in"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-        c.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![target_lease.record_id(),origin.connection_id(),f.store.runtime_epoch(),origin.generation()]).unwrap();
-    }
+    f.ready_offer(actor, &grant, &target_lease, &origin);
+    drop(grant);
+    f.offers.lock().unwrap().push(target_lease);
     let proof = admit(&f, &request).unwrap();
     f.store
         .accept_native_stream_with_peer(&f.keys[0], &proof)
@@ -165,7 +151,7 @@ fn native_data_writer_reserves_before_io_and_records_one_typed_local_fact_withou
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT state FROM operations WHERE record_id=?1",
+            "SELECT state FROM current_native_operations WHERE record_id=?1",
             [lease.record_id()],
             |r| r.get::<_, String>(0)
         )
@@ -194,80 +180,66 @@ fn native_data_writer_historical_fact_survives_cancel_revocation_and_retired_tar
             },
         )
         .unwrap();
-    {
-        let c = f.change_fixture();
-        c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[1]])
-            .unwrap();
-        c.execute(
-            "UPDATE participants SET active=0 WHERE participant_id=?1",
-            [&f.pids[1]],
-        )
-        .unwrap();
-        c.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=(SELECT connection_id FROM connection_offers WHERE runtime_connection_id=?1)",[&target]).unwrap();
-        c.execute("UPDATE connections SET state='retired',generation=generation+1,observed_runtime_id=NULL,readiness_json=NULL WHERE id=(SELECT connection_id FROM connection_offers WHERE runtime_connection_id=?1)",[&target]).unwrap();
-        c.execute(
-            "UPDATE participants SET active=0 WHERE participant_id=?1",
-            [&f.pids[0]],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",
-            [&f.pids[0]],
-        )
-        .unwrap();
-    }
+    f.revoke_key(&f.keys[1]);
+    f.retire_connection("connection-writer-target");
+    f.remove_member(1);
+    let member = f.remove_member(0);
+    f.readmit_member(member);
     record(&f, &w, &lease, &target, D::SubmissionUnknown).unwrap();
     let c = f.store.connection().unwrap();
-    assert_eq!(c.query_row("SELECT recipient_participant_id,recipient_epoch FROM journal WHERE kind='native_data_write'",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?))).unwrap(),(f.pids[0].clone(),1));
+    // The publisher's original appearance, not its readmission, hears it.
+    let heard: Vec<(i64, i64)> = c
+        .prepare(
+            "SELECT d.recipient_k,d.membership_epoch FROM durable_journal_deliveries d
+             JOIN durable_journal_facts f ON f.seq=d.seq WHERE f.subject_kind=?1",
+        )
+        .unwrap()
+        .query_map(
+            [connect_durable::session_journal::SUBJECT_NATIVE_DATA_WRITE],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let publisher = c
+        .query_row(
+            "SELECT DISTINCT actor_k FROM durable_journal_facts WHERE subject_kind=?1",
+            [connect_durable::session_journal::SUBJECT_NATIVE_DATA_WRITE],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    assert_eq!(heard, [(publisher, 1)]);
     assert_eq!(
         c.query_row(
-            "SELECT state FROM operations WHERE record_id=?1",
+            "SELECT state FROM current_native_operations WHERE record_id=?1",
             [lease.record_id()],
             |r| r.get::<_, String>(0)
         )
         .unwrap(),
         "unknown"
     );
-    assert_eq!(c.query_row("SELECT state FROM connections WHERE id=(SELECT connection_id FROM connection_offers WHERE runtime_connection_id=?1)",[&target],|r|r.get::<_,String>(0)).unwrap(),"retired");
+    assert_eq!(c.query_row("SELECT state FROM current_native_connections WHERE id=(SELECT connection_id FROM current_native_offers WHERE runtime_connection_id=?1)",[&target],|r|r.get::<_,String>(0)).unwrap(),"retired");
 }
 #[test]
 fn native_data_writer_storage_failure_retains_original_reservation_and_same_callback_recovers() {
     let (f, w, lease, target) = fixture();
     reserve(&f, &w, &lease);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER writer_fault BEFORE INSERT ON journal WHEN NEW.kind='native_data_write' BEGIN SELECT RAISE(ABORT,'controlled writer fault'); END;").unwrap();
+    f.fail_native_facts();
     assert_eq!(
         record(&f, &w, &lease, &target, D::LocalWritten)
             .unwrap_err()
             .code,
         "storage-unavailable"
     );
-    assert!(f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT disposition IS NULL FROM native_data_writes",
-            [],
-            |r| r.get::<_, bool>(0)
-        )
-        .unwrap());
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER writer_fault;")
-        .unwrap();
+    assert_eq!(write_results(&f.store), [Value::Null]);
+    f.restore_native_facts();
     record(&f, &w, &lease, &target, D::LocalWritten).unwrap();
     assert_eq!(f.count("native_data_writes"), 1);
 }
 #[test]
 fn native_data_writer_capacity_is_reserved_before_write_and_exchanged_for_exactly_one_fact() {
     let (mut f, w, lease, target) = fixture();
-    let c = f.store.connection().unwrap();
-    let used: f64 = c
-        .query_row("SELECT COUNT(*) FROM journal", [], |r| r.get(0))
-        .unwrap();
-    drop(c);
-    f.store.limits.journal_events = used as u64;
+    f.store.limits.journal_events = f.count("journal");
     assert_eq!(
         f.store
             .try_reserve_native_data_write(
@@ -295,13 +267,9 @@ fn native_data_writer_capacity_is_reserved_before_write_and_exchanged_for_exactl
     {
         f.store.limits.journal_events += 1;
     }
-    assert!(
-        !crate::conversations::capacity(&f.store.connection().unwrap(), 1, 0, &f.store).unwrap()
-    );
+    assert!(!crate::conversations::writer_capacity(&f.store, 1));
     record(&f, &w, &lease, &target, D::LocalWritten).unwrap();
-    assert!(
-        !crate::conversations::capacity(&f.store.connection().unwrap(), 1, 0, &f.store).unwrap()
-    );
+    assert!(!crate::conversations::writer_capacity(&f.store, 1));
 }
 #[test]
 fn native_data_writer_refusal_before_admission_is_recorded_but_cannot_become_written() {
@@ -397,8 +365,12 @@ fn native_data_writer_successor_marks_only_pending_original_writes_unknown_and_r
     let path = f.store.path.clone();
     let before = f.count("journal");
     assert_eq!(f.store.recover_native_data_writes(256).unwrap(), 0);
+    // A lease keeps its acceptance witness, and so its installation.
+    drop(f.offers);
     drop(f.store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    // The test Session host's reader also holds this installation.
+    drop(f._session_host.unwrap().stop_for_restart());
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert_eq!(
         successor
             .try_record_native_data_write(
@@ -415,21 +387,14 @@ fn native_data_writer_successor_marks_only_pending_original_writes_unknown_and_r
     );
     assert_eq!(successor.recover_native_data_writes(1).unwrap(), 1);
     assert_eq!(successor.recover_native_data_writes(1).unwrap(), 0);
-    let c = successor.connection().unwrap();
     assert_eq!(
-        c.query_row(
-            "SELECT disposition,provenance FROM native_data_writes",
-            [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        )
-        .unwrap(),
-        ("submission_unknown".into(), "runtime_recovery".into())
+        write_results(&successor),
+        [
+            Value::Null,
+            json!(["submission_unknown", "runtime_recovery"])
+        ]
     );
-    assert_eq!(
-        c.query_row("SELECT COUNT(*) FROM journal", [], |r| r.get::<_, u64>(0))
-            .unwrap(),
-        before + 1
-    );
+    assert_eq!(stored(&successor, "journal"), before + 1);
 }
 
 #[test]
@@ -474,15 +439,6 @@ fn native_data_writer_sqlite_writer_contention_never_waits_and_preserves_pending
     );
     assert!(start.elapsed() < Duration::from_millis(100));
     other.execute_batch("ROLLBACK").unwrap();
-    assert!(f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT disposition IS NULL FROM native_data_writes",
-            [],
-            |r| r.get::<_, bool>(0)
-        )
-        .unwrap());
+    assert_eq!(write_results(&f.store), [Value::Null]);
     record(&f, &w, &lease, &target, D::LocalWritten).unwrap();
 }

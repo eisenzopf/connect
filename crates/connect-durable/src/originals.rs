@@ -32,6 +32,9 @@ pub(crate) enum Owner {
 }
 
 pub(crate) struct Originals {
+    pub(crate) store:
+        Option<std::sync::Arc<std::sync::Mutex<crate::movement::store_originals::StoreOriginals>>>,
+    pub(crate) pending: Vec<crate::movement::store_originals::Change>,
     names: HashMap<Name, Owner>,
     pub(crate) principals: HashMap<i64, i64>,
     pub(crate) addresses: crate::provisioning::Addresses,
@@ -42,6 +45,8 @@ impl Originals {
     pub(crate) fn new(retired: std::sync::Arc<crate::replacement_expiry::Index>) -> Self {
         Self {
             names: HashMap::new(),
+            store: None,
+            pending: Vec::new(),
             principals: HashMap::new(),
             addresses: Default::default(),
             retired,
@@ -55,8 +60,17 @@ impl Originals {
         Ok(())
     }
 
+    pub(crate) fn occupied(&self, name: Name) -> bool {
+        self.names.contains_key(&name)
+    }
     pub(crate) fn release(&mut self, name: Name) {
         self.names.remove(&name);
+    }
+
+    pub(crate) fn operation_names(&self) -> impl Iterator<Item = Name> + '_ {
+        self.names
+            .iter()
+            .filter_map(|(&name, owner)| matches!(owner, Owner::Operation).then_some(name))
     }
 
     pub(crate) fn holds_operation(&self, name: Name) -> bool {
@@ -119,8 +133,9 @@ impl Tx<'_> {
         if self.live.originals.names.contains_key(&name) {
             return self.poison(Error::Conflict("operation ID already in use"));
         }
+        let operation = matches!(owner, Owner::Operation);
         self.live.originals.names.insert(name, owner);
-        self.undo.push(Undo::Original(name));
+        self.undo.push(Undo::Original(name, operation));
         Ok(())
     }
 }

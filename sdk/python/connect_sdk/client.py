@@ -81,7 +81,9 @@ def _key(value: Any) -> OperationKey:
 
 
 def _snapshot(value: Any, key: OperationKey) -> OperationSnapshot:
-    if (not _object(value, ("key", "state", "revision", "recordId", "cancelRequested", "expiresAt", "problem"))
+    custody = ("custody",) if type(value) is dict and "custody" in value else ()
+    if (not _object(value, ("key", "state", "revision", "recordId", "cancelRequested", "expiresAt", "problem", *custody))
+            or custody and value["custody"] not in ("held", "released")
             or _key(value["key"]) != key or type(value["state"]) is not str or value["state"] not in _STATES
             or not _natural(value["revision"])
             or key.command in ("session.invite", "conversation.close", "message.read") and not identifier(value["recordId"])
@@ -89,7 +91,7 @@ def _snapshot(value: Any, key: OperationKey) -> OperationSnapshot:
             or value["cancelRequested"] is not None and type(value["cancelRequested"]) is not bool
             or value["expiresAt"] is not None and (type(value["expiresAt"]) is not int or not -(2**63) <= value["expiresAt"] < 2**63)):
         return _bad()
-    return OperationSnapshot(key, cast(OperationState, value["state"]), value["revision"], value["recordId"], value["cancelRequested"], value["expiresAt"], freeze(value["problem"]))
+    return OperationSnapshot(key, cast(OperationState, value["state"]), value["revision"], value["recordId"], value["cancelRequested"], value["expiresAt"], freeze(value["problem"]), value.get("custody"))
 
 
 def _mutation(options: MutationOptions) -> dict:
@@ -177,6 +179,11 @@ class Operation(Generic[T]):
                 object.__setattr__(self.reference, "_saved", freeze({**saved, "continuation":context}))
         return snapshot
 
+    def _observe_error(self, value: dict) -> None:
+        if self._record is not None and value.get("recordId") != self._record:
+            _bad()
+        self._observe(value)
+
     async def _run(self, action: dict, options: RequestOptions, decode: Callable[[Any], R],
                    key: OperationKey | None = None, mutation: bool = False) -> R:
         _require_issued(self.reference)
@@ -188,7 +195,8 @@ class Operation(Generic[T]):
                 "participantId":receipt.participant_id, "membershipEpoch":receipt.membership_epoch,
                 "recorded":receipt.recorded,
             }
-        return await self._client._helper.request(request, options, decode, key or self.reference._key, mutation)
+        observe = self._observe_error if action["type"] in ("wait", "wait_until_ready") else None
+        return await self._client._helper.request(request, options, decode, key or self.reference._key, mutation, observe)
 
     async def status(self, options: RequestOptions) -> OperationSnapshot:
         return await self._run({"type":"status"}, options, self._observe)
@@ -241,6 +249,18 @@ class Operation(Generic[T]):
         if type(outcome) is not str or outcome not in ("completed", "cancelled", "failed") or not identifier(evidence_id):
             return _invalid()
         return await self._decide({"type":"reconcile", "outcome":outcome, "evidence_id":evidence_id}, options, self._client.operation_kinds.operation_reconcile)
+
+    async def release_lost_call(self, expected_revision: int, attestation: str, options: MutationOptions, *, without_ring_limit: bool = False) -> Operation[DecisionReceipt]:
+        """End what the server still holds for a telephone call that it lost in a
+        restart. The recorded outcome stays and nothing is sent to the phone."""
+        if self.reference.command == "session.codec-reconcile":
+            raise SdkError("unsupported", "not-submitted")
+        if (type(expected_revision) is not int or not 0 <= expected_revision < 2**53
+                or type(attestation) is not str or not 1 <= len(attestation.encode("utf-8", "replace")) <= 512
+                or re.search(r"[\x00-\x1f\x7f-\x9f]", attestation) or type(without_ring_limit) is not bool):
+            return _invalid()
+        release = {"expected_revision":expected_revision, "attestation":attestation, "without_ring_limit":without_ring_limit}
+        return await self._decide({"type":"release_lost_call", "release":release}, options, self._client.operation_kinds.operation_reconcile)
 
 
 def _decision(value: Any, client: Client, key: OperationKey, saved: Json) -> DecisionReceipt:

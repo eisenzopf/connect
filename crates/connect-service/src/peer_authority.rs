@@ -8,7 +8,7 @@ use connect_store::{
 };
 use rvoip_auth_core::bearer::ValidatedBearer;
 use rvoip_uctp::v2::{
-    auth_dispatch::{AuthorityLease, DispatchError},
+    auth_dispatch::{AuthorityLease, DispatchError, MAX_DISPATCH_WAIT},
     auth_peer::{AuthorityLifetime, PeerAuthority, RetirementReason},
     payloads::{Device, Payload},
     Envelope, Identifier, Scope,
@@ -25,15 +25,21 @@ impl RuntimeRetirementSignal for RuntimeSignal {
         self.0.cancel();
     }
 }
-/// Retry spacing after an unreadable check, and the minimum gap between two
-/// checks while authority keeps changing. An idle runtime does not check.
+/// Minimum gap between two checks while authority keeps changing. It only
+/// delays a check that already has a cause; it never starts one.
 const WATCH_SPACING: Duration = Duration::from_millis(100);
-struct ChangeSignal(Arc<tokio::sync::Notify>);
+struct ChangeSignal {
+    wake: Arc<tokio::sync::Notify>,
+    commits: tokio::sync::watch::Sender<u64>,
+}
 impl StoreChangeSignal for ChangeSignal {
     fn changed(&self, change: &StoreChange) {
         if *change == StoreChange::PeerAuthority {
-            self.0.notify_one();
+            self.wake.notify_one();
         }
+    }
+    fn committed(&self) {
+        self.commits.send_modify(|n| *n = n.wrapping_add(1));
     }
 }
 struct Watch {
@@ -115,7 +121,7 @@ impl StorePeerAuthority {
             capacity,
             record_references,
             Arc::new(Default::default()),
-            Weak::new(),
+            Weak::new().into(),
         )
         .await
     }
@@ -124,7 +130,7 @@ impl StorePeerAuthority {
         capacity: usize,
         record_references: Option<Arc<rvoip_uctp::v2::recording::RecordReferenceRegistry>>,
         assurance: Arc<crate::canonical_assurance::Policy>,
-        runtime: Weak<crate::canonical_runtime::Runtime>,
+        runtime: crate::back_reference::BackRef<crate::canonical_runtime::Runtime>,
     ) -> Result<Arc<Self>, DispatchError> {
         if capacity == 0 || capacity > MAX_BINDINGS {
             return Err(DispatchError::Capacity);
@@ -134,7 +140,11 @@ impl StorePeerAuthority {
         let setup_store = store.clone();
         let setup_signal = signal.clone();
         let wake = Arc::new(tokio::sync::Notify::new());
-        let change_signal: Arc<dyn StoreChangeSignal> = Arc::new(ChangeSignal(wake.clone()));
+        let (commits, mut committed) = tokio::sync::watch::channel(0);
+        let change_signal: Arc<dyn StoreChangeSignal> = Arc::new(ChangeSignal {
+            wake: wake.clone(),
+            commits,
+        });
         let setup_changes = change_signal.clone();
         tokio::task::spawn_blocking(move || {
             setup_store.register_runtime_retirement(&setup_signal)?;
@@ -163,12 +173,13 @@ impl StorePeerAuthority {
         // needs a periodic Store read.
         tokio::spawn(async move {
             let mut last: Option<tokio::time::Instant> = None;
-            let mut deferred = false;
+            let mut unread: Option<lifetime::Unread> = None;
             loop {
+                let pending = unread.take();
                 tokio::select! {biased;
                     _=shutdown.cancelled()=>break,
                     _=wake.notified()=>{},
-                    _=tokio::time::sleep(WATCH_SPACING), if deferred=>{},
+                    _=lifetime::readable(pending, &mut committed)=>{},
                 }
                 if let Some(last) = last {
                     tokio::select! {biased;
@@ -191,14 +202,18 @@ impl StorePeerAuthority {
                 };
                 drop(registry);
                 if watches.is_empty() {
-                    deferred = false;
                     continue;
                 }
+                // A commit during the check stays visible to the next wait.
+                committed.mark_unchanged();
                 let store = observed_store.clone();
                 let command_timings = command_timings.clone();
                 let checks = checks.clone();
                 let check = tokio::task::spawn_blocking(move || {
+                    let notice = store.release_notice();
                     let mut deferred = false;
+                    let mut contended = false;
+                    let mut expires = None;
                     for watch in watches {
                         checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         #[cfg(feature = "test-support")]
@@ -207,17 +222,29 @@ impl StorePeerAuthority {
                         let current =
                             StoreCredentialBinding::from_validated(&store, &watch.credential)
                                 .and_then(|_| store.check_peer_authority(&watch.request));
-                        deferred |= lifetime::observe(&watch.signal, current, &command_timings);
+                        let busy = matches!(&current, Err(e) if e.code == "authority-busy");
+                        if lifetime::observe(&watch.signal, current, &command_timings) {
+                            deferred = true;
+                            contended |= busy;
+                            expires = expires
+                                .into_iter()
+                                .chain(watch.credential.principal.expires_at)
+                                .min();
+                        }
                     }
-                    deferred
+                    deferred.then(|| lifetime::Unread {
+                        released: contended.then(|| notice.busy()),
+                        freed: Box::pin(store.movement_released()),
+                        expires: lifetime::until(expires),
+                    })
                 })
                 .await;
                 last = Some(tokio::time::Instant::now());
-                let Ok(unread) = check else {
+                let Ok(result) = check else {
                     shutdown.cancel();
                     break;
                 };
-                deferred = unread;
+                unread = result;
             }
         });
         Ok(Arc::new(Self {
@@ -502,10 +529,10 @@ impl StorePeerAuthority {
         let invocation_id = e.id().to_owned();
         let command = e.payload().kind();
         let policy = self.id.clone();
-        let mut timing = lifetime::CommandTiming::start(
+        let timing = Arc::new(Mutex::new(lifetime::CommandTiming::start(
             e.payload().kind(),
             self.registry.command_timings.clone(),
-        );
+        )));
         let store = self.store.clone();
         let lifetime = self.stop.clone();
         let wait =
@@ -513,7 +540,7 @@ impl StorePeerAuthority {
         let _cancel = wait.cancel_on_drop();
         let runtime = self.runtime.upgrade();
         let read_trace = lifetime::read_admission_trace(command);
-        let lease = tokio::task::spawn_blocking(move || {
+        let attempt = move || {
             let read_span = read_trace.map(|(observation, queued)| {
                 let span = tracing::debug_span!(target: "connect_store::peer_admission",
                     "peer_read", observation, command);
@@ -530,16 +557,30 @@ impl StorePeerAuthority {
             #[cfg(feature = "test-support")]
             let _sql = connect_store::native_handoff_pilot_for_test::enter(command);
             let reading = match (&runtime, &request.command) {
-                (Some(runtime), PeerCommand::Operation(PeerOperationClaim {
-                    action: connect_protocol::transitions::OperationAction::Get { operation_id }, ..
-                })) => Some(runtime.operation_interests.admitting(credentials.last().ok_or(DispatchError::Authority)?.principal.subject.as_str(), operation_id)),
-                _ => None
+                (
+                    Some(runtime),
+                    PeerCommand::Operation(PeerOperationClaim {
+                        action: connect_protocol::transitions::OperationAction::Get { operation_id },
+                        ..
+                    }),
+                ) => Some(
+                    runtime.operation_interests.admitting(
+                        credentials
+                            .last()
+                            .ok_or(DispatchError::Authority)?
+                            .principal
+                            .subject
+                            .as_str(),
+                        operation_id,
+                    ),
+                ),
+                _ => None,
             };
             let (mut proof, replacement) =
                 replacement::admit(&store, runtime.as_deref(), &request, &credentials, &wait)
                     .map_err(|error| {
                         observe_unavailable("peer-policy", command, "store-admit", &error);
-                        store_error(error)
+                        admission_error(&request.command, error)
                     })?;
             let mut bindings = credentials
                 .iter()
@@ -594,6 +635,7 @@ impl StorePeerAuthority {
             let duration = (end - chrono::Utc::now())
                 .to_std()
                 .map_err(|_| DispatchError::Authority)?;
+            let mut timing = timing.lock().map_err(|_| DispatchError::Authority)?.take();
             if let Some(timing) = &mut timing {
                 timing.admitted();
             }
@@ -616,9 +658,16 @@ impl StorePeerAuthority {
                 tokio::time::Instant::now() + duration,
                 move || current.proof.current() && !lifetime.is_cancelled(),
             ))
+        };
+        let lease = through_storage(&self.store, deadline, &self.stop, || {
+            let attempt = attempt.clone();
+            async move {
+                tokio::task::spawn_blocking(attempt)
+                    .await
+                    .map_err(|_| DispatchError::Authority)?
+            }
         })
-        .await
-        .map_err(|_| DispatchError::Authority)??;
+        .await?;
         if matches!(e.payload(), Payload::RecordingVconFetch(_)) {
             crate::canonical_records::native::authorize(
                 self.store.clone(),
@@ -1005,6 +1054,62 @@ impl PeerAuthority for StorePeerAuthority {
     }
 }
 
+/// Hold one signed command through a failed statement until its deadline. The
+/// read repeats once, then waits for a commit, which shows that storage works
+/// again. A busy lock already waits inside the attempt, and a changed or unsafe
+/// authority file cannot be waited out. The deadline is never extended, and the
+/// temporary refusal is what the peer gets when it passes.
+async fn through_storage<T, F, Fut>(
+    store: &Store,
+    deadline: tokio::time::Instant,
+    stop: &CancellationToken,
+    mut attempt: F,
+) -> Result<T, DispatchError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, DispatchError>>,
+{
+    let mut result = attempt().await;
+    if !matches!(result, Err(DispatchError::StorageUnavailable)) {
+        return result;
+    }
+    // Watch before the repeat, so a commit during it is not missed.
+    let Ok(mut commits) = store.movement_cursor() else {
+        return result;
+    };
+    loop {
+        if stop.is_cancelled() {
+            return Err(DispatchError::Authority);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return result;
+        }
+        commits.begin_scan();
+        result = attempt().await;
+        if !matches!(result, Err(DispatchError::StorageUnavailable)) {
+            return result;
+        }
+        tokio::select! { biased;
+            _ = stop.cancelled() => return Err(DispatchError::Authority),
+            _ = tokio::time::sleep_until(deadline) => return result,
+            _ = commits.changed() => {}
+        }
+    }
+}
+
+/// Clients read `AuthorityUnavailable` as "nothing was recorded". An accepted
+/// command that prepares media repeats this same admission after its own work
+/// has begun and keeps the plain refusal. A subscription records nothing, and
+/// its admission checks the signer's credential, Device, key and current
+/// membership before it reads the history that may be unavailable.
+fn admission_error(command: &PeerCommand, error: connect_protocol::Error) -> DispatchError {
+    match command {
+        PeerCommand::Subscription(_) if error.code == "unavailable" => {
+            DispatchError::AuthorityUnavailable
+        }
+        _ => store_error(error),
+    }
+}
 fn store_error(error: connect_protocol::Error) -> DispatchError {
     match error.code.as_str() {
         "unauthorized" => DispatchError::Authentication,
@@ -1246,5 +1351,130 @@ mod busy_error_tests {
             store_error(Error::storage()),
             DispatchError::StorageUnavailable
         );
+    }
+
+    fn owned() -> (
+        tempfile::TempDir,
+        Arc<Store>,
+        Arc<crate::canonical_runtime::Runtime>,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        let store = Arc::new(Store::initialize(&path, Default::default()).unwrap());
+        let runtime = crate::canonical_runtime::Runtime::new(store.clone()).unwrap();
+        (directory, store, runtime)
+    }
+    /// A device move must not fail because one statement failed. The same
+    /// signed command goes on after the next commit, inside its own deadline.
+    #[tokio::test]
+    async fn a_storage_fault_that_clears_before_the_deadline_admits_the_same_command() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (_directory, store, _runtime) = owned();
+        let identity = store.create_identity("commit").unwrap();
+        let until = chrono::Utc::now().timestamp() + 60;
+        let scope = connect_store::Scope::operator();
+        let key = store.issue(&identity.id, scope, until).unwrap();
+        let actor = store.authenticate(&key.token).unwrap();
+        let (healthy, calls) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let stop = CancellationToken::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut held = std::pin::pin!(through_storage(&store, deadline, &stop, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            if healthy.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(DispatchError::StorageUnavailable)
+            }
+        }));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), held.as_mut())
+                .await
+                .is_err()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "one repeat, then no ticks");
+        healthy.store(true, Ordering::SeqCst);
+        store.revoke(&actor, &key.id).unwrap();
+        let admitted = tokio::time::timeout(Duration::from_secs(5), held).await;
+        assert_eq!(admitted.expect("a commit resumes the command"), Ok(()));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+    #[tokio::test]
+    async fn a_lasting_storage_fault_keeps_its_temporary_refusal_at_the_deadline() {
+        let (_directory, store, _runtime) = owned();
+        let started = tokio::time::Instant::now();
+        let within = Duration::from_millis(300);
+        let mut calls = 0;
+        let refused = through_storage(&store, started + within, &CancellationToken::new(), || {
+            calls += 1;
+            async { Err::<(), _>(DispatchError::StorageUnavailable) }
+        })
+        .await;
+        assert_eq!(refused, Err(DispatchError::StorageUnavailable));
+        assert!(started.elapsed() >= within);
+        assert_eq!(
+            calls, 2,
+            "nothing committed, so nothing may repeat it again"
+        );
+    }
+    #[tokio::test]
+    async fn only_a_storage_fault_is_repeated_and_shutdown_ends_the_wait() {
+        let (_directory, store, _runtime) = owned();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let stop = CancellationToken::new();
+        for error in [
+            DispatchError::Authority,
+            DispatchError::Authentication,
+            DispatchError::AuthorityBusy,
+            DispatchError::AuthorityUnavailable,
+        ] {
+            let mut calls = 0;
+            let refused = through_storage(&store, deadline, &stop, || {
+                calls += 1;
+                async move { Err::<(), _>(error) }
+            })
+            .await;
+            assert_eq!(refused, Err(error));
+            assert_eq!(calls, 1);
+        }
+        stop.cancel();
+        let ended = through_storage(&store, deadline, &stop, || async {
+            Err::<(), _>(DispatchError::StorageUnavailable)
+        })
+        .await;
+        assert_eq!(ended, Err(DispatchError::Authority));
+    }
+
+    #[test]
+    fn only_a_subscription_reports_a_temporary_condition_as_retryable() {
+        let temporary = || Error::new("unavailable", "Session receipt has not been published");
+        let subscription = PeerCommand::Subscription(connect_store::PeerSubscriptionCommand {
+            actor_epoch: None,
+            ceiling: None,
+            conversation_id: "room".into(),
+            query: Default::default(),
+            live: true,
+        });
+        assert_eq!(
+            admission_error(&subscription, temporary()),
+            DispatchError::AuthorityUnavailable
+        );
+        assert_eq!(
+            admission_error(&subscription, Error::forbidden()),
+            DispatchError::Authority
+        );
+        // These may be checked again after the command has recorded something.
+        for other in [
+            PeerCommand::Binding,
+            PeerCommand::Data {
+                conversation_id: "room".into(),
+                command: PeerDataCommand::MessageSend,
+            },
+        ] {
+            assert_eq!(
+                admission_error(&other, temporary()),
+                DispatchError::Authority
+            );
+        }
+        assert_eq!(store_error(temporary()), DispatchError::Authority);
     }
 }

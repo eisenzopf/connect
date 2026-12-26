@@ -2,7 +2,10 @@
 mod actions;
 mod initial_telephone;
 mod telephone_signals;
-pub use telephone_signals::{SipNativeSignalRead, SipSignalOrigin, SipSignalRead};
+pub use telephone_signals::{
+    InstalledTelephone, InstalledTelephoneOrigin, SipNativeSignalRead, SipSignalOrigin,
+    SipSignalRead,
+};
 pub(crate) mod provider_sessions;
 pub use initial_telephone::{
     InitialTelephoneAnswerCapture, InitialTelephoneAnswerRecorded, InitialTelephoneAttempt,
@@ -13,8 +16,11 @@ pub use initial_telephone::{
     InitialTelephoneSignalRead, InitialTelephoneSignaling, InitialTelephoneSource,
     PrivateInitialTelephonePhase, PrivateInitialTelephoneRuntimeObservation,
 };
+pub(crate) mod consultation_owner;
 pub(crate) mod consultation_source;
-pub use consultation_source::{NativeConsultationOrigin, NativeConsultationTarget};
+pub use consultation_source::{
+    NativeConsultationOrigin, NativeConsultationTarget, RuntimeConsultationJoin,
+};
 pub(crate) mod handoff_control;
 pub(crate) mod handoff_model;
 mod handoff_source;
@@ -74,15 +80,15 @@ mod native_offers;
 pub(crate) mod private_execution;
 pub(crate) use native_offers::replay_scopes as native_offer_replay_scopes;
 mod native_returns;
-pub(crate) use native_consultations::settle_after_provider_closed;
+pub(crate) use native_consultations::{settle_after_provider_closed, switched_result};
 pub use native_consultations::{
     NativeConsultationApplied, NativeConsultationAttempt, NativeConsultationLease,
     NativeConsultationPreparation,
 };
 pub(crate) use native_returns::target as owner_consultation_target;
 pub use native_returns::{
-    NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
-    NativeConsultationReturnLease, NativeConsultationReturnOrigin,
+    ConsultationEndApplied, ConsultationEndAttempt, NativeConsultationReturnApplied,
+    NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation,
 };
 mod native_recovery;
@@ -510,8 +516,7 @@ impl Store {
         if let Some(incarnation) = &sources.session_incarnation {
             Self::journal_session_owner_admission(&tx, &record, &actor.identity_id, incarnation)?;
         }
-        let private_execution =
-            native_returns::admitted(&tx, self, &actor, &request, &record, &hash)?;
+        let private_execution = native_returns::admitted(&tx, self, &actor, &request, &record)?;
         for (kind, id, generation) in resources {
             tx.execute("INSERT INTO operation_resources VALUES(?1,?2,?3,?4,?5) ON CONFLICT(tenant_id,resource_kind,resource_id) DO UPDATE SET operation_record_id=excluded.operation_record_id,fencing_generation=excluded.fencing_generation",params![record,tenant,kind,id,generation]).map_err(|_|Error::storage())?;
         }

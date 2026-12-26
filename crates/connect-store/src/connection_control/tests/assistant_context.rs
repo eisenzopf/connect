@@ -1,23 +1,32 @@
 //! Controlled Store origins only; no physical provider/media claim.
 use super::*;
 use std::sync::Arc;
+mod media_route;
 mod observation_sources;
 mod phases;
+/// The first person the Session invited, as the Rust owner publishes it.
+fn first_invitee(f: &Fixture) -> String {
+    let c = f.store.connection().unwrap();
+    let actor = crate::identity::actor_from_connection(&c, &f.keys[0]).unwrap();
+    crate::sessions::authorize_binding(&c, &actor, "session")
+        .unwrap()
+        .participant_id
+}
 fn setup(with_context: bool) -> (Fixture, Arc<crate::NativeMediaOrigin>, String, usize) {
+    let (f, endpoint_id, target_actor) = setup_without_offer(with_context);
+    let request = f.native_request_for(target_actor, 600, &format!("consult-{target_actor}"));
+    let (lease, origin) =
+        native_wire::offer_statements::complete_offer(&f, target_actor, &request, &mut |_| {});
+    f.offers.lock().unwrap().push(lease);
+    (f, origin, endpoint_id, target_actor)
+}
+fn setup_without_offer(with_context: bool) -> (Fixture, String, usize) {
     let mut f = Fixture::with_identity_kinds(
         vec!["audio".into()],
         [IdentityKind::Ai, IdentityKind::Ai, IdentityKind::System],
     );
-    let first: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT participant_id FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // The first invitee comes from the Rust owner's projection.
+    let first = first_invitee(&f);
     let target_actor = if f.store.revalidate(&f.keys[1]).unwrap().identity_id != first {
         1
     } else {
@@ -70,12 +79,7 @@ fn setup(with_context: bool) -> (Fixture, Arc<crate::NativeMediaOrigin>, String,
             },
         )
         .unwrap();
-    // A provider destination requires a committed Ready for its exact
-    // appearance. Updating the controlled Connection row alone is insufficient.
-    let request = f.native_request_for(target_actor, 600, &format!("consult-{target_actor}"));
-    let (_, origin) =
-        native_wire::offer_statements::complete_offer(&f, target_actor, &request, &mut |_| {});
-    (f, origin, endpoint_id, target_actor)
+    (f, endpoint_id, target_actor)
 }
 #[test]
 fn native_assistant_context_uses_exact_ai_incarnation_and_every_current_listener() {
@@ -117,16 +121,8 @@ fn native_assistant_context_uses_exact_ai_incarnation_and_every_current_listener
         f.pids[target_actor]
     );
     assert_eq!(read.audience().len(), 4);
-    let first: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT participant_id FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // The first invitee comes from the Rust owner's projection.
+    let first = first_invitee(&f);
     let ai = f
         .store
         .revalidate(&f.keys[target_actor])
@@ -230,62 +226,102 @@ fn reserve(
         .unwrap();
     f.store.prepare_native_assistant_provider(id, read).unwrap()
 }
+/// The committed provider lifecycle. The journal owns it; SQL has no row.
+fn lifecycle(
+    f: &Fixture,
+    context: &crate::AssistantProviderContext,
+) -> Arc<crate::assistant_lifecycle::Row> {
+    let c = f.store.connection().unwrap();
+    crate::assistant_lifecycle::get(&c, context.delivery_id())
+        .unwrap()
+        .expect("provider lifecycle")
+}
+/// Committed lifecycle facts for every provider request of this Store.
+fn lifecycle_facts(f: &Fixture) -> u64 {
+    f.store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=?1",
+            [connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
 #[test]
 fn assistant_provider_binds_the_destination_readiness_and_rejects_a_later_retirement() {
     let (f, target, endpoint, actor) = setup(true);
     let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
-    let _context = reserve(&f, &target, &endpoint, "provider-ready");
-    {
-        let scope =
-            crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap();
-        let held = f.store.try_acquire_authority(&[scope]).unwrap();
-        let c = f.store.connection_with_authority(&held).unwrap();
-        // The context issuer, its native destination, and other recipients
-        // are distinct. Only the physical peer's original event is evidence.
-        let ready: i64 = c
-            .query_row(
-                "SELECT j.sequence FROM native_assistant_providers a
-                 JOIN journal j ON j.sequence=a.ready_sequence
-                 WHERE a.operation_id='provider-ready' AND a.owner_id!=j.recipient
-                   AND j.recipient=?1 AND j.recipient_participant_id=?2
-                   AND j.recipient_epoch=?3 AND j.kind='connection_ready'",
-                rusqlite::params![identity, target.participant_id(), target.membership_epoch()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(c
-            .execute(
-                "UPDATE native_assistant_providers SET ready_sequence=?1",
-                [ready + 1]
-            )
-            .is_err());
-        // Leave the controlled test origin current to isolate the committed
-        // journal evidence from ordinary physical lease cancellation.
-        let count = crate::journal_append::insert_as_append(
-            &c,
-            "INSERT INTO journal(id,recipient,conversation_id,kind,recipient_participant_id,
-                 recipient_epoch,observed_at,resource_revision,source_json,data_json)
-             SELECT 'assistant-test-retired',recipient,conversation_id,'connection_retired',
-                 recipient_participant_id,recipient_epoch,observed_at,resource_revision+1,source_json,
-                 json_set(data_json,'$.connection.state','retired','$.connection.generation',2,
-                           '$.connection.revision',resource_revision+1)
-             FROM journal WHERE sequence=?1",
-            [ready],
-        ).unwrap();
-        assert_eq!(count, 1);
-    }
+    let context = reserve(&f, &target, &endpoint, "provider-ready");
+    // The context issuer, its native destination, and other recipients are
+    // distinct. Only the physical peer's original Ready fact is evidence.
+    let bound = lifecycle(&f, &context).seed.target.clone();
+    assert_ne!(bound.owner, identity);
+    assert_eq!(bound.delegate, identity);
+    assert_eq!(bound.connection, target.connection_id());
+    assert_eq!(bound.generation, target.generation());
+    assert_eq!(bound.participant, target.participant_id());
+    assert_eq!(bound.epoch, target.membership_epoch());
+    // Only an activated device's own publication is named by its record. This
+    // slot's Ready is the signed media fact of its offer.
+    assert_eq!(bound.ready_record, None);
+    let published = crate::transitions::native_command::media_sequence(
+        &f.store.connection().unwrap(),
+        target.connection_id(),
+    )
+    .unwrap();
+    assert_eq!(published, Some(bound.ready_sequence));
+    let kind: i64 = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT subject_kind FROM durable_journal_facts WHERE seq=?1",
+            [bound.ready_sequence],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kind,
+        connect_durable::session_journal::SUBJECT_NATIVE_COMMAND
+    );
     let read = f
         .store
         .try_native_assistant_context_read(&target, &f.keys[0], &endpoint)
         .unwrap();
-    assert!(matches!(
-        f.store.prepare_native_assistant_provider("after-retirement", read),
-        Err(error) if error.code == "forbidden"
-    ));
+    drop(read);
+    f.retire_offer(&target);
+    // The committed retirement ends the Ready publication for the reserved
+    // request and for every new one. Nothing may prepare against it.
+    for id in ["provider-ready", "after-retirement"] {
+        let refused = f
+            .store
+            .try_native_assistant_context_read(&target, &f.keys[0], &endpoint)
+            .and_then(|read| f.store.prepare_native_assistant_provider(id, read));
+        assert!(refused.is_err());
+    }
+    assert!(f
+        .store
+        .try_native_assistant_provider_read(&context)
+        .is_err());
+    let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let c = f.store.connection().unwrap();
+    assert!(
+        crate::assistant_lifecycle::find(&c, &owner, "after-retirement")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
 fn assistant_provider_preserves_one_creation_original_selection_and_exact_ack() {
+    for unknown_first in [true, false] {
+        one_creation_original_selection_and_exact_ack(unknown_first);
+    }
+}
+/// One admitted end is confirmed at once, or first reported as unknown and
+/// confirmed later. A confirmed end never becomes unknown.
+fn one_creation_original_selection_and_exact_ack(unknown_first: bool) {
     let (f, target, endpoint, _) = setup(true);
     f.store
         .execute(
@@ -398,32 +434,25 @@ fn assistant_provider_preserves_one_creation_original_selection_and_exact_ack() 
         .store
         .try_native_assistant_memory_read(&context, &applied)
         .is_err());
-    f.store.native_assistant_end_uncertain(&end).unwrap();
-    assert!(f.store.begin_native_assistant_end(&created).is_err());
+    if unknown_first {
+        f.store.native_assistant_end_uncertain(&end).unwrap();
+        let before = Store::inspect_snapshot(f.store.path()).unwrap();
+        f.store.native_assistant_end_uncertain(&end).unwrap();
+        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+        assert!(f.store.begin_native_assistant_end(&created).is_err());
+    }
     let closed = end.closed();
     f.store.record_native_assistant_closed(&closed).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     f.store.record_native_assistant_closed(&closed).unwrap();
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    assert!(f
+        .store
+        .try_native_assistant_memory_read(&context, &applied)
+        .is_err());
+    assert!(f.store.begin_native_assistant_end(&created).is_err());
     let original_generation = target.generation();
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::conversation(
-                &f.cid,
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE connections SET generation=generation+1,state='retired' WHERE id=?1",
-                [target.connection_id()],
-            )
-            .unwrap();
-    }
+    f.retire_offer(&target);
     let Outcome::ContextDeliveries(page) = f
         .store
         .execute(
@@ -453,7 +482,7 @@ fn assistant_provider_preserves_one_creation_original_selection_and_exact_ack() 
     let lifecycle = receipt.lifecycle.as_ref().unwrap();
     assert!(lifecycle.creation_confirmed && lifecycle.delivery_confirmed && lifecycle.closed);
     assert_eq!(lifecycle.cleanup_admitted, Some(true));
-    assert_eq!(lifecycle.cleanup_uncertain, Some(true));
+    assert_eq!(lifecycle.cleanup_uncertain, Some(false));
 }
 #[test]
 fn assistant_provider_captured_observation_survives_revocation_but_never_authorizes_more_io() {
@@ -514,6 +543,7 @@ fn assistant_provider_failure_observations_are_visible_and_cannot_be_overwritten
         drop(read);
         let ack = export.acknowledged(&json).unwrap();
         let rejected = export.rejected(problem);
+        let facts = lifecycle_facts(&f);
         f.store.record_native_assistant_rejected(&rejected).unwrap();
         let before = Store::inspect_snapshot(f.store.path()).unwrap();
         f.store.record_native_assistant_rejected(&rejected).unwrap();
@@ -523,11 +553,35 @@ fn assistant_provider_failure_observations_are_visible_and_cannot_be_overwritten
             .store
             .try_native_assistant_provider_read(&context)
             .is_err());
-        let c = f.store.connection().unwrap();
-        let (state,reason,events):(String,String,u64)=c.query_row("SELECT d.state,p.problem,(SELECT COUNT(*) FROM visible_journal j WHERE j.recipient=d.owner_id AND j.kind='context_delivery' AND j.source_id=d.id AND json_extract(j.data_json,'$.problem')=p.problem) FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1",[context.delivery_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-        assert_eq!(state, "failed");
-        assert!(["rejected", "truncated", "incomplete"].contains(&reason.as_str()));
-        assert_eq!(events, 1);
+        assert_eq!(lifecycle_facts(&f), facts + 1);
+        let Outcome::ContextDeliveries(page) = f
+            .store
+            .execute(
+                &f.keys[0],
+                &Operation::ContextDeliveries {
+                    conversation_id: f.cid.clone(),
+                    before: None,
+                    limit: 100,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("receipts")
+        };
+        let receipt = page
+            .deliveries
+            .iter()
+            .find(|d| d.id == context.delivery_id())
+            .unwrap();
+        assert_eq!(receipt.state, "failed");
+        assert!(matches!(
+            receipt.problem,
+            Some(
+                connect_protocol::ContextDeliveryProblem::Rejected
+                    | connect_protocol::ContextDeliveryProblem::Truncated
+                    | connect_protocol::ContextDeliveryProblem::Incomplete
+            )
+        ));
     }
 }
 #[test]
@@ -546,11 +600,13 @@ fn assistant_provider_recovery_never_repeats_possible_effects_or_changes_logical
                 .unwrap();
             drop(read);
         }
-        f.store.connection().unwrap().execute("UPDATE native_assistant_providers SET creation_expires_at=CASE WHEN creation_started=1 THEN 1 ELSE NULL END WHERE delivery_id=?1",[context.delivery_id()]).unwrap();
-        if !started {
-            // Controlled clock boundary; original request identity remains immutable.
-            std::thread::sleep(std::time::Duration::from_secs(5));
-        }
+        // Controlled clock boundary; the committed deadline is immutable.
+        let row = lifecycle(&f, &context);
+        assert_eq!(row.creating.is_some(), started);
+        let expires = row.creating.unwrap_or(row.seed.expires);
+        assert_eq!(f.store.recover_native_assistant_providers(10).unwrap(), 0);
+        let remaining = u64::try_from(expires - crate::now()).unwrap_or(0);
+        std::thread::sleep(std::time::Duration::from_secs(remaining + 1));
         assert_eq!(f.store.recover_native_assistant_providers(10).unwrap(), 1);
         assert_eq!(f.store.recover_native_assistant_providers(10).unwrap(), 0);
         let read = f
@@ -582,33 +638,18 @@ fn assistant_provider_recovery_never_repeats_possible_effects_or_changes_logical
                 .code,
             "conflict"
         );
-        let state: String = f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT state FROM context_deliveries WHERE id=?1",
-                [context.delivery_id()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(state, if started { "uncertain" } else { "failed" });
+        assert_eq!(
+            lifecycle(&f, &context).state(),
+            if started { "uncertain" } else { "failed" }
+        );
     }
 }
 
 #[test]
 fn assistant_provider_cannot_adopt_old_pair_memory_even_when_its_new_selection_is_public() {
     let (f, target, endpoint, _) = setup(true);
-    let first: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT participant_id FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // The first invitee comes from the Rust owner's projection.
+    let first = first_invitee(&f);
     let first_actor = f
         .keys
         .iter()
@@ -840,17 +881,10 @@ fn routed_assistant_creation_rechecks_route_after_preparation_before_possible_pr
             .code,
         "endpoint-unavailable"
     );
-    let started: bool = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT creation_started FROM native_assistant_providers WHERE delivery_id=?1",
-            [context.delivery_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(!started, "a stale route cannot become a provider attempt");
+    assert!(
+        lifecycle(&f, &context).creating.is_none(),
+        "a stale route cannot become a provider attempt"
+    );
     route.enabled = true;
     f.store.configure_voice_route(&f.admin, &route).unwrap();
     let read = f
@@ -956,7 +990,7 @@ fn assistant_historical_receipts_defer_live_read_and_foreign_sql_then_reuse_same
     let delivered = Store::inspect_snapshot(f.store.path()).unwrap();
     f.store.record_native_assistant_delivered(&applied).unwrap();
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), delivered);
-    assert_eq!(f.count("native_assistant_providers"), 1);
+    assert!(lifecycle(&f, &context).creating.is_some());
 }
 
 #[test]
@@ -1063,7 +1097,7 @@ fn assistant_rejection_and_cleanup_defer_live_read_then_preserve_original_captur
             .store
             .try_native_assistant_provider_read(&context)
             .is_err());
-        assert_eq!(f.count("native_assistant_providers"), 1);
+        assert!(lifecycle(&f, &context).creating.is_some());
     }
 }
 
@@ -1150,12 +1184,30 @@ fn context_delivery_begin_and_finish_drain_current_readers_without_provider_io()
         "actual historical delivery completion must drain current readers"
     );
     finished.unwrap();
-    let (state, reference, count): (String, String, u64) = f.store.connection().unwrap().query_row(
-        "SELECT state,provider_ref,(SELECT COUNT(*) FROM context_deliveries WHERE id=?1) FROM context_deliveries WHERE id=?1", [&delivery], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-    ).unwrap();
+    let Outcome::ContextDeliveries(page) = f
+        .store
+        .execute(
+            &f.keys[0],
+            &Operation::ContextDeliveries {
+                conversation_id: f.cid.clone(),
+                before: None,
+                limit: 100,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("receipts")
+    };
     assert_eq!(
-        (state.as_str(), reference.as_str(), count),
-        ("delivered", "original-private-instance", 1)
+        page.deliveries
+            .iter()
+            .map(|d| (d.id.as_str(), d.state.as_str(), d.provider_ref.as_deref()))
+            .collect::<Vec<_>>(),
+        [(
+            delivery.as_str(),
+            "delivered",
+            Some("original-private-instance")
+        )]
     );
     assert_eq!(
         f.store
@@ -1164,4 +1216,131 @@ fn context_delivery_begin_and_finish_drain_current_readers_without_provider_io()
             .code,
         "conflict"
     );
+}
+
+#[tokio::test]
+async fn session_held_preparation_context_is_exported_to_its_target_only() {
+    use connect_protocol::messages::*;
+    use native_wire::session_dispatch as held;
+    for handoff in [false, true] {
+        let (mut f, endpoint, target) = setup_without_offer(true);
+        for (id, audience, text) in [
+            (
+                "all",
+                MessageAudience::All(AllAudience::All),
+                "PUBLIC-CONTEXT-FACT",
+            ),
+            (
+                "pair",
+                MessageAudience::Participants(vec![f.pids[0].clone(), f.pids[target].clone()]),
+                "PAIR-ONLY-SECRET",
+            ),
+        ] {
+            f.store
+                .execute(
+                    &f.keys[0],
+                    &Operation::Send {
+                        request_id: id.into(),
+                        conversation_id: f.cid.clone(),
+                        message: MessageDraft::text(audience, text),
+                    },
+                )
+                .unwrap();
+        }
+        let writer = held::open(&f);
+        let _ = f.store.bind_session_writer(&writer);
+        let _ = f.store.load_runtime_memberships();
+        let _ = f.store.endpoint_directory();
+        let lease = held::session_ready(&mut f, &writer, target, handoff).await;
+        for who in [0, target] {
+            let read =
+                f.store
+                    .try_native_assistant_context_read(lease.origin(), &f.keys[who], &endpoint);
+            println!(
+                "handoff={handoff} context owner is target={} -> {:?}",
+                who == target,
+                read.as_ref()
+                    .map(|r| (
+                        r.audience().len(),
+                        r.context_json().unwrap().contains("PAIR-ONLY-SECRET"),
+                        r.context_json().unwrap().contains("PUBLIC-CONTEXT-FACT")
+                    ))
+                    .map_err(|e| e.code.clone())
+            );
+            match (handoff, who == target) {
+                (false, _) => assert_eq!(read.unwrap().audience().len(), 4),
+                (true, false) => assert_eq!(read.unwrap_err().code, "forbidden"),
+                (true, true) => assert_eq!(read.unwrap().audience().len(), 1),
+            }
+        }
+    }
+}
+
+/// A live connection's own grants cover the Conversation and the members of
+/// its Session. The memory an assistant reads belongs to the whole
+/// Conversation, so its read must also hold off a change to a member who is
+/// not in the Session, until it is dropped.
+#[tokio::test]
+async fn a_session_held_assistant_context_read_excludes_writers_of_the_whole_conversation() {
+    use crate::{AuthorityMode, AuthorityScope};
+    use native_wire::session_dispatch as held;
+    let (mut f, endpoint, target) = setup_without_offer(true);
+    let outsider = f.store.create_identity("outside-the-session").unwrap().id;
+    f.change_member(
+        &f.admin,
+        "add-outside-the-session".into(),
+        connect_protocol::membership::MembershipAction::Add {
+            identity_id: outsider.clone(),
+            kind: IdentityKind::Human,
+            role: "participant".into(),
+        },
+    );
+    f.republish_session();
+    let writer = held::open(&f);
+    let _ = f.store.bind_session_writer(&writer);
+    let _ = f.store.load_runtime_memberships();
+    let _ = f.store.endpoint_directory();
+    let lease = held::session_ready(&mut f, &writer, target, false).await;
+    let identity = |n: usize| f.store.revalidate(&f.keys[n]).unwrap().identity_id;
+    // Neither the context owner (0) nor the assistant (target).
+    let other = identity(3 - target);
+    assert!(![identity(0), identity(target)].contains(&other));
+    let scopes = [
+        (
+            "Conversation",
+            AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap(),
+        ),
+        (
+            "other Session member",
+            AuthorityScope::identity(&other, AuthorityMode::Write).unwrap(),
+        ),
+        (
+            "member outside the Session",
+            AuthorityScope::identity(&outsider, AuthorityMode::Write).unwrap(),
+        ),
+    ];
+    for (name, scope) in &scopes {
+        drop(
+            f.store
+                .try_acquire_authority(std::slice::from_ref(scope))
+                .unwrap_or_else(|e| panic!("{name} is already held: {e:?}")),
+        );
+    }
+    let read = f
+        .store
+        .try_native_assistant_context_read(lease.origin(), &f.keys[0], &endpoint)
+        .unwrap();
+    for (name, scope) in &scopes {
+        let refused = f.store.try_acquire_authority(std::slice::from_ref(scope));
+        assert_eq!(
+            refused.err().map(|e| e.code).as_deref(),
+            Some("authority-busy"),
+            "{name}"
+        );
+    }
+    drop(read);
+    for (name, scope) in &scopes {
+        let free = f.store.try_acquire_authority(std::slice::from_ref(scope));
+        assert!(free.is_ok(), "{name}: {:?}", free.err());
+    }
 }

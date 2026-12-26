@@ -92,7 +92,7 @@ permission, assurance, membership/source/recipient authority and revision rules
 still govern the ordinary cancellation transaction. The reference grants no
 authority. Other correlated families remain observations. Unsigned HTTP rejects
 native wire references and accepts ordinary logical cancellation commands.
-Every unsigned HTTP command excludes `in_reply_to`. A bearer invitation requires `operation_id`. Its replies remain correlated. An initial empty target list admits only the present issuer with accepted capability intent and no outbound invite. Starting media or declaring Active requires later readiness evidence. An additional invitation on an existing Session requires current revision and at least one target. Exact original replay keeps its original receipt after a join.
+Every unsigned HTTP command excludes `in_reply_to`. A bearer invitation requires `operation_id`. Its replies remain correlated. An initial empty target list admits only the present issuer with accepted capability intent and no outbound invite. Starting media or declaring Active requires later readiness evidence. An additional invitation on an existing Session requires current revision and at least one target. Exact original replay keeps its original receipt after a join. An invitation that names one Participant more than once, under any alias, is refused with `invalid-request` (400 `validation/invalid_request`), and one that names its own issuer is refused with `forbidden` (403 `auth/forbidden`); a target outside the issuer's recipient permission is `forbidden` even when another target is repeated under a different alias.
 
 Opaque cursor/page tokens use URI-unreserved ASCII with a separate 1–2048 byte
 bound. They are not resource identifiers. History returns chronological
@@ -146,6 +146,28 @@ Replay-store unavailability is 503 `replay_protection_unavailable`; exhausted
 peer-lifetime capacity is 429 `replay_capacity_exhausted`. The physical peer
 retains consumed envelope IDs across refresh and step-up without eviction.
 
+### Credential renewal during a browser call
+
+`auth.refresh` renews the credential of a physical peer and rebinds its media.
+The owner approved one exception on December 24, 2026: until the migration to the
+Session runtime is finished, a browser peer (`websocket+webrtc`) cannot renew its
+credential during a call.
+
+- The request is refused with 403. The call, the present credential and later
+  commands stay as they were.
+- When the present credential expires, the person's own connection ends as
+  [terminal authentication retirement](#terminal-authentication-retirement)
+  describes. The other people's connections stay. The browser then needs a new
+  credential and a new connection.
+- A browser peer without a media connection of its own renews as any other peer
+  does, whoever else is in a call on that server.
+- QUIC and WebTransport peers renew as before.
+
+An application must therefore give a browser a credential that lasts at least as
+long as the longest expected call. The exception covers WIRE-007 and TX-024 for
+this transport only, permits no work under an expired credential, and ends when
+the browser adapter can rebind a running call.
+
 A failed matching step-up completes the original mutation with 403
 `assurance_not_established` and its response with 401 `step_up_failed`, each
 correlated to its own envelope and the original logical operation scope.
@@ -168,7 +190,9 @@ Installed Store policy admission uses the same bounded refusal distinctions as
 the handler: permission denial is 403 `auth/forbidden`, exhausted capacity is
 429 `capacity/capacity_exceeded`, temporary authority contention is 503
 `authorization/authority_unavailable`, and SQL availability failure is 503
-`storage/storage_unavailable`. No refusal receipt admits a mutation; retry with
+`storage/storage_unavailable`. `conversation.subscribe` also answers 503
+`authorization/authority_unavailable` to a current member while Session history
+is temporarily unavailable. No refusal receipt admits a mutation; retry with
 the same logical operation ID after recovery. This does not qualify availability
 propagation from every authentication backend or cryptographic resolver.
 
@@ -178,8 +202,22 @@ invalid input or cursor, 501 `unsupported/unsupported_feature` for missing featu
 409 `conflict/operation_conflict` for intent or revision conflicts and
 410 `state/operation_gone` after replacement result retirement for authorized exact replay,
 status or a new cancellation. Saved decisions keep their own IDs. Storage failure returns
-503 `storage/storage_unavailable`, capacity refusal 429 `capacity/capacity_exceeded`
-and other refusals 400 `state/operation_rejected`. Replies preserve correlation
+503 `storage/storage_unavailable`, a fenced, reloading or stopping Session owner
+503 `state/session_unavailable` (nothing recorded; retry with the same logical
+operation ID), a request whose deadline passed while it waited for admission
+504 `timeout/deadline_exceeded` (nothing recorded; SDKs raise the Deadline kind),
+capacity refusal 429 `capacity/capacity_exceeded`. Every server error code has
+one public problem in the shared table `PROBLEMS`
+(`crates/connect-protocol/src/canonical_http.rs`), which also maps a received
+problem back to its code: temporary refusals are 503 `state/temporarily_unavailable`
+or `state/operation_pending`; an effect that may have happened is 409
+`state/reconciliation_required`; terminal states are 409 `state/conversation_closed`,
+`state/resource_closed`, `state/operation_cancelled` or `state/resource_expired`;
+an upstream media or provider failure is 502 `provider/upstream_failed`; and an
+unknown or internal code is 500 `internal/internal_error`, never a validation
+refusal. SDKs choose the error kind by the problem's reason first and status
+second, identically, and treat a 5xx other than 501 on a keyed mutation as
+uncertain ([shared table](fixtures/problem-status-kinds.json)). Replies preserve correlation
 and scope. They never echo Store errors, credentials or private payloads.
 
 The schema-34 canonical receipt continuation adds `message.read` through the

@@ -64,7 +64,7 @@ impl SessionMembership {
         let before = session.public_participants();
         let effects = session.detach(connection);
         if before > 0 && session.public_participants() == 0 {
-            self.lost_last(session);
+            self.lost_last(session, true);
         }
         Ok(effects)
     }

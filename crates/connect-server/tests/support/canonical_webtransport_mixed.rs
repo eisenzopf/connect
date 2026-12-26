@@ -16,7 +16,7 @@ fn scope(cid: &str, operation: &str, revision: Option<u64>) -> CommandScope {
         expected_revision: revision,
     }
 }
-async fn next(client: &mut CanonicalClient) -> Envelope {
+pub(super) async fn next(client: &mut CanonicalClient) -> Envelope {
     for _ in 0..128 {
         let frame = client.receive().await.unwrap();
         if !matches!(
@@ -36,7 +36,7 @@ async fn next(client: &mut CanonicalClient) -> Envelope {
     }
     panic!("bounded native control receive count");
 }
-async fn answer(
+pub(super) async fn answer(
     client: &mut CanonicalClient,
     frame: &Envelope,
     root: &CommandScope,
@@ -61,7 +61,7 @@ async fn answer(
     client.answer_connection_offer(frame,serde_json::from_value(json!({"by_participant":p["by_participant"],"substrate":"quic","capabilities":caps(),"streams_answered":streams,"substrate_setup":p["substrate_setup"]})).unwrap(),root).await.unwrap();
     local
 }
-async fn offer(client: &mut CanonicalClient, cid: &str) -> u16 {
+pub(super) async fn offer(client: &mut CanonicalClient, cid: &str) -> u16 {
     let root = scope(cid, "mixed-native-offer", Some(0));
     let id=client.send_value("connection.offer",json!({"substrate":"quic","capabilities":caps(),"streams_offered":[{"id":"mixed-native-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]}),root.clone()).await.unwrap();
     let response = next(client).await;
@@ -90,7 +90,12 @@ async fn offer(client: &mut CanonicalClient, cid: &str) -> u16 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
-async fn subscribe(client: &mut CanonicalClient, cid: &str, source: &str, mut handle: u16) -> u16 {
+pub(super) async fn subscribe(
+    client: &mut CanonicalClient,
+    cid: &str,
+    source: &str,
+    mut handle: u16,
+) -> u16 {
     let operation = "mixed-native-subscribe";
     let root = scope(cid, operation, Some(1));
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -214,10 +219,7 @@ async fn native_to_wt(
     let (_, result) = tokio::join!(send, receive);
     result.unwrap();
 }
-async fn mixed(algorithm: &str, verify_established: bool) {
-    let f = fixture(algorithm).await;
-    super::canonical_webtransport_media::endpoint(&f, &f.client, 0);
-    let other = super::canonical_webtransport_media::other(&f);
+pub(super) fn quic_endpoint(f: &Fixture, other: &CanonicalClientConfig) {
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .server
@@ -254,9 +256,23 @@ async fn mixed(algorithm: &str, verify_established: bool) {
             },
         )
         .unwrap();
+}
+/// One call between an HTTP3 device and a native device that hear each other.
+pub(super) struct Call {
+    pub(super) cid: String,
+    pub(super) initiator: String,
+    pub(super) wt: Http3Peer,
+    pub(super) native: CanonicalClient,
+    a: u16,
+    b: u16,
+}
+pub(super) async fn talking(f: &Fixture) -> Call {
+    super::canonical_webtransport_media::endpoint(f, &f.client, 0);
+    let other = super::canonical_webtransport_media::other(f);
+    quic_endpoint(f, &other);
     let (cid, initiator, recipient) =
-        super::canonical_webtransport_media::accepted(&f, &other).await;
-    let mut wt = Http3Peer::open(&f).await;
+        super::canonical_webtransport_media::accepted(f, &other).await;
+    let mut wt = Http3Peer::open(f).await;
     let mut native = CanonicalClient::open(other).await.unwrap();
     let a = wt.offer(&cid, 0).await;
     let b = offer(&mut native, &cid).await;
@@ -264,6 +280,25 @@ async fn mixed(algorithm: &str, verify_established: bool) {
     let b = subscribe(&mut native, &cid, &initiator, b).await;
     wt_to_native(&wt, &mut native, a, b, 1, 16).await;
     native_to_wt(&native, &wt, b, a, 1001, 32).await;
+    Call {
+        cid,
+        initiator,
+        wt,
+        native,
+        a,
+        b,
+    }
+}
+async fn mixed(algorithm: &str, verify_established: bool) {
+    let f = fixture(algorithm).await;
+    let Call {
+        cid,
+        wt,
+        mut native,
+        a,
+        b,
+        ..
+    } = talking(&f).await;
     let held = if verify_established {
         let until = tokio::time::Instant::now() + Duration::from_secs(6);
         with_matching_media_writer(&f, &cid, until, async {

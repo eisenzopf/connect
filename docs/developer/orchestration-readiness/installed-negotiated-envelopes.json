@@ -1,8 +1,26 @@
 {
   "scope": "Static UCTP v2 registrations and reviewed adapter boundaries on the current source lock. The original audit remains a historical snapshot. Runtime delivery, presentation and permission checks require separate behavioral evidence.",
   "exchange_review": "The pending-offer receipt patch schedules a matching status exchange during an outstanding ordinary offer. The three handoff adapter methods and receipt correlation paths are unchanged. Removing only that patch from an isolated copy of exchange.rs reproduced the prior SHA-256 724a3b5e4b3d1f6c7c5d6b1e1616de09ee8680593ed6c1769a0f548cf5e2b952.",
+  "earlier_exchange_change_reviews": [
+    {
+      "commit": "cb5da9872",
+      "patch": "patches/rvoip/connect-refuse-withdrawn-route-submission.patch",
+      "previous_sha256": "ffcbdf285fc5880fc9e2c892175ed33ed5525eedbd7fde5d3b9fd72913355de0",
+      "behaviour": "Negotiated behaviour changed. A route submission whose authority lease is withdrawn before any IO is now refused with DispatchError::Authority to its submitter, and the peer is kept writing instead of being retired. A submission withdrawn after IO began stays SubmissionUnknown and retires the writer; a stale command reply still retires the peer unsent. The negotiated adapter methods and their dispatch calls are unchanged.",
+      "evidence": "fx-c RTEST-181 fix: 400 passed / 0 failed with the fix against 394 / 6 without it; four mutants caught. Reverse-applying only this patch's exchange.rs hunk reproduces the previous SHA-256.",
+      "independent_review": {"handoff.published (server to original target)": "needs independent review"}
+    }
+  ],
+  "exchange_change_review": {
+    "commit": "241365081",
+    "patch": "patches/rvoip/connect-native-replacement-answer-refusal.patch",
+    "previous_sha256": "24e8a08ef9727fcb732893ed7d8246b92fd7f375b86b8ce0b75c625b67abab7d",
+    "behaviour": "Negotiated handoff behaviour did not change. A connection.answer that refuses the parameters of its own replacement offer now ends that one exchange at once with ReplyMismatch. Before, the request waited for its deadline. This applies only to the original participant, key ID and algorithm, the same scopes, profile and operation record, after signature, replay and liveness checks. Every other refused answer leaves the request pending. The three negotiated adapter methods and their dispatch calls are unchanged.",
+    "evidence": "Read by the adversarial validator on 2026-12-26. Reverse-applying only this patch's exchange.rs hunk reproduces the previous SHA-256. The behaviour is covered by production_replacement_bad_signed_parameters_retire_uncertain_native_start_without_retry, which was not run for this review.",
+    "independent_review": {"exchange.rs hunk": "accepted by the adversarial validator, 2026-12-26, by reading (project files adversarial-validation/batch/EXCHANGE-REVIEW-83a7ea2b1.md), and by the independent validator without a finding (validator-reports/batch/rvoip-replacement-answer-refusal-hunk-review.md)"}
+  },
   "sources": {
-    "auth_peer/exchange.rs": "ffcbdf285fc5880fc9e2c892175ed33ed5525eedbd7fde5d3b9fd72913355de0",
+    "auth_peer/exchange.rs": "0fff739f5f009c3e946f4150949b82301e98821b28061fa9f65f64e76c042323",
     "auth_dispatch/receiver_video_release/publication_receipt.rs": "40bf3db04c576a001024cd98aa0376b2565cbf089065d311af7abe953181fe2f"
   },
   "installed": {

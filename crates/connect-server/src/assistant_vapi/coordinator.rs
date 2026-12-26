@@ -1,5 +1,7 @@
 //! Owned provider jobs after an AI accepts an ordinary canonical Session.
 use super::*;
+mod calls;
+use calls::Assistant;
 use connect_client::canonical::{CanonicalClient, CanonicalClientConfig, CommandScope};
 use connect_protocol::{routing::ReachabilityPolicy, session_control::Action};
 use connect_service::{SessionInitialization, SessionInitializer};
@@ -260,24 +262,26 @@ impl SessionInitializer for PublicVapiCoordinator {
         let cleanup_unconfirmed = Arc::new(AtomicBool::new(false));
         let cleanup = cleanup_unconfirmed.clone();
         let task = tokio::spawn(async move {
-            let work = run_job(
+            let assistant = Assistant {
                 service,
-                invocation,
                 target,
                 secrets,
-                stop.clone(),
-                &state,
-                &job_id,
-                &cleanup,
-            );
-            tokio::pin!(work);
+                conversation: invocation.request.conversation_id,
+                session: invocation.request.session_id,
+                credential: invocation.credential_id,
+                id: job_id,
+                stop: stop.clone(),
+                state: state.clone(),
+                cleanup: cleanup.clone(),
+            };
+            let mut work = Box::pin(assistant.run());
             let result = tokio::select! {
                 biased;
                 departure = join.departed() => {
                     stop.cancel();
                     // Never drop the task while it owns an external call. A
                     // committed leave may race the old media read's refusal.
-                    let result = work.await;
+                    let result = (&mut work).await;
                     match (departure, result) {
                         (Err(loss), Ok(())) => Err(loss),
                         (Ok(()), Err(error))
@@ -394,177 +398,6 @@ fn key(cid: &str, sid: &str, identity: &str, epoch: u64) -> String {
         serde_json::to_vec(&(cid, sid, identity, epoch)).expect("string tuple serialization");
     format!("public_ai_{}", hex::encode(Sha256::digest(bytes)))
 }
-async fn selection(
-    service: &Arc<Service>,
-    target: &PublicVapiTarget,
-    credential: &str,
-    connection: &str,
-    stop: &CancellationToken,
-) -> Result<AssistantContextRead> {
-    let wait = connect_store::AuthorityWait::new(Duration::from_secs(5));
-    let _cancel = wait.cancel_on_drop();
-    let service = service.clone();
-    let endpoint = target.provider_endpoint.clone();
-    let routing = target.routing.clone();
-    let reachability = target.reachability;
-    let credential = credential.to_owned();
-    let connection = connection.to_owned();
-    tokio::select! {
-        biased;
-        _ = stop.cancelled() => Err(problem_error("cancelled")),
-        selected = blocking(move || {
-            service.routed_assistant_context_read(
-                &credential,
-                &connection,
-                1,
-                &endpoint,
-                &routing,
-                reachability,
-                &wait,
-            )
-        }) => selected,
-    }
-}
-async fn run_job(
-    service: Arc<Service>,
-    invocation: SessionInitialization,
-    target: Arc<PublicVapiTarget>,
-    secrets: ProviderSecrets,
-    stop: CancellationToken,
-    state: &watch::Sender<AssistantVapiStatus>,
-    id: &str,
-    cleanup: &AtomicBool,
-) -> Result<()> {
-    let connection = format!("{id}_conn");
-    let scope = CommandScope {
-        conversation_id: Some(invocation.request.conversation_id),
-        session_id: Some(invocation.request.session_id),
-        connection_id: Some(connection.clone()),
-        operation_id: Some(format!("{id}_offer")),
-        expected_revision: Some(0),
-    };
-    let offer = json!({"substrate":"quic","capabilities":{"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_offered":[{"id":format!("{id}_voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    let prepare = async {
-        let client = CanonicalClient::open(target.native_peer.clone())
-            .await
-            .map_err(|_| {
-                Error::new(
-                    "public-native-peer-failed",
-                    "Configured public assistant peer failed",
-                )
-            })?;
-        client
-            .prepare_public_native_audio(scope, offer)
-            .await
-            .map_err(|_| {
-                Error::new(
-                    "public-native-peer-failed",
-                    "Configured public assistant audio failed",
-                )
-            })
-    };
-    let mut audio =
-        tokio::select! {biased;_=stop.cancelled()=>return Ok(()),result=prepare=>result?};
-    let prepared = async {
-        let selected = selection(
-            &service,
-            &target,
-            &invocation.credential_id,
-            &connection,
-            &stop,
-        )
-        .await?;
-        let own = selected.target().connection.participant_id.clone();
-        let subscriptions = selected
-            .audience()
-            .iter()
-            .filter(|(_, pid, _)| pid != &own)
-            .map(|(_, pid, _)| {
-                serde_json::from_value(json!({"from_participant":pid,"kinds":["audio"]}))
-                    .map_err(|_| Error::storage())
-            })
-            .collect::<Result<Vec<_>>>()?;
-        drop(selected); // No media/context reader may cover a stream mutation.
-        if !subscriptions.is_empty() {
-            let revision = audio.stream_revision();
-            audio
-                .subscribe_audio(&format!("{id}_hear"), revision, subscriptions)
-                .await
-                .map_err(|_| {
-                    Error::new(
-                        "public-native-subscription-failed",
-                        "Configured public assistant subscription failed",
-                    )
-                })?;
-        }
-        selection(
-            &service,
-            &target,
-            &invocation.credential_id,
-            &connection,
-            &stop,
-        )
-        .await
-    }
-    .await;
-    let selected = match prepared {
-        Ok(s) => s,
-        Err(e) => {
-            audio.close();
-            if audio.shutdown().await.is_err() {
-                cleanup.store(true, Ordering::Release);
-            }
-            return Err(e);
-        }
-    };
-    if stop.is_cancelled() {
-        drop(selected);
-        audio.close();
-        if audio.shutdown().await.is_err() {
-            cleanup.store(true, Ordering::Release);
-        }
-        return Ok(());
-    }
-    let mut job = match AssistantVapiContextSession::start_with_audio(
-        service,
-        format!("{id}_context"),
-        selected,
-        target.profile.clone(),
-        secrets,
-        audio,
-    )
-    .await
-    {
-        Ok(job) => job,
-        Err(error) => {
-            if error.code == "public-native-drain-unconfirmed" {
-                cleanup.store(true, Ordering::Release);
-            }
-            return Err(error);
-        }
-    };
-    let ready =
-        tokio::select! {biased;_=stop.cancelled()=>None,result=job.context_ready()=>Some(result)};
-    if let Some(ready) = ready {
-        if let Err(error) = ready {
-            let (_, confirmed) = job.finish().await;
-            cleanup.store(!confirmed, Ordering::Release);
-            return Err(error);
-        }
-        state.send_replace(AssistantVapiStatus::ContextReady);
-        // watch::wait_for tests the current state before awaiting a change.
-        // A stop preceding our first poll is therefore never lost.
-        tokio::select! {
-            biased;
-            _ = stop.cancelled() => {}
-            _ = job.status.wait_for(|s| matches!(s, AssistantVapiStatus::Stopped { .. })) => {}
-        }
-    }
-    let (result, confirmed) = job.finish().await;
-    cleanup.store(!confirmed, Ordering::Release);
-    result
-}
-
 #[cfg(test)]
 mod drain_tests {
     use super::*;

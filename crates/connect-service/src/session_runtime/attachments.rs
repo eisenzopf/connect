@@ -4,7 +4,31 @@
 use super::*;
 use connect_session_runtime::AttachmentState;
 
+/// Shared by the registered physical connection and the Session projection.
+/// A role transition changes the Session generation while delivery keeps
+/// the original physical registration. Reusing a public ID creates a new Arc.
+pub(crate) struct NativeAttachment {
+    pub(crate) slot: SlotRef,
+    pub(crate) registered: u64,
+    current: AtomicU64,
+}
+
+impl NativeAttachment {
+    pub(crate) fn new(slot: SlotRef, generation: u64) -> Arc<Self> {
+        Arc::new(Self {
+            slot,
+            registered: generation,
+            current: AtomicU64::new(generation),
+        })
+    }
+
+    pub(crate) fn snapshot(&self) -> (SlotRef, u64) {
+        (self.slot, self.current.load(Ordering::Acquire))
+    }
+}
+
 struct Registration<'a> {
+    native: Option<&'a std::sync::OnceLock<Arc<NativeAttachment>>>,
     public: &'a str,
     identity: &'a str,
     role: &'a str,
@@ -37,6 +61,14 @@ impl SessionRuntime {
         &self,
         a: Attachment<'_>,
     ) -> Result<(SlotRef, u64), ProjectError> {
+        self.project_bound_attachment(a, None)
+    }
+
+    pub(crate) fn project_bound_attachment(
+        &self,
+        a: Attachment<'_>,
+        native: Option<&std::sync::OnceLock<Arc<NativeAttachment>>>,
+    ) -> Result<(SlotRef, u64), ProjectError> {
         self.install_attachment(
             a.key,
             a.connection,
@@ -45,6 +77,7 @@ impl SessionRuntime {
             a.conversation,
             a.topology_revision,
             Some(Registration {
+                native,
                 public: a.public,
                 identity: a.identity,
                 role: a.role,
@@ -85,6 +118,23 @@ impl SessionRuntime {
             } else {
                 None
             };
+            // Refuse a different physical registration before touching
+            // the participant's permit or the Session topology.
+            if let Some(bound) = registration.as_ref().and_then(|r| r.native) {
+                let valid = match (existing, bound.get()) {
+                    (None, None) => true,
+                    (Some(generation), Some(current)) => {
+                        let owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+                        owners.native(slot, &connection).is_some_and(|prior| {
+                            Arc::ptr_eq(prior, current) && prior.snapshot() == (slot, generation)
+                        })
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    return (Err(MoveError::Conflict), Vec::new());
+                }
+            }
             let (accepted, effects) = Self::project_admission(
                 s,
                 &participant,
@@ -117,12 +167,150 @@ impl SessionRuntime {
                 Err(refused) => return (Err(refused), effects),
             };
             if let Some(r) = registration {
-                self.project_owner(connection.clone(), r.public, r.identity, slot, conversation);
+                let native = if let Some(binding) = r.native {
+                    let physical = NativeAttachment::new(slot, generation);
+                    if binding.set(physical.clone()).is_err() {
+                        let mut effects = effects;
+                        effects.extend(s.detach_device(&connection));
+                        return (Err(MoveError::Conflict), effects);
+                    }
+                    Some(physical)
+                } else {
+                    None
+                };
+                self.project_bound_owner(
+                    connection.clone(),
+                    r.public,
+                    r.identity,
+                    slot,
+                    conversation,
+                    native,
+                );
                 self.project_role(connection, r.role);
             }
             (Ok((slot, generation)), effects)
         })?
         .map_err(ProjectError::Refused)
+    }
+
+    /// Snapshot only registrations already present when the signed role
+    /// change was staged. The roster can fence or restore their send gates
+    /// during settlement, which changes their Session generations.
+    pub(super) fn capture_role_bindings(
+        &self,
+        slot: SlotRef,
+        participant: &str,
+    ) -> Vec<(ConnectionId, Arc<NativeAttachment>, u64, u64)> {
+        self.read(slot, |s| {
+            let owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+            s.attachment_ids()
+                .into_iter()
+                .filter_map(|id| {
+                    let a = s.attachment(&id)?;
+                    let binding = owners.native(slot, &id)?;
+                    (a.participant.as_str() == participant
+                        && a.state == AttachmentState::Active
+                        && binding.snapshot() == (slot, a.generation))
+                        .then(|| (id, binding.clone(), a.generation, a.membership_epoch))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    pub(super) fn publish_role_bindings(
+        &self,
+        slot: SlotRef,
+        revision: u64,
+        participant: &str,
+        role: &str,
+        prior: Vec<(ConnectionId, Arc<NativeAttachment>, u64, u64)>,
+    ) {
+        if prior.is_empty() {
+            return;
+        }
+        let _ = self.read(slot, |s| {
+            if s.topology_revision() != revision {
+                return;
+            }
+            let sends = connect_protocol::session_control::role_permits_rtp_source(role);
+            let mut owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+            for (id, binding, generation, epoch) in prior {
+                let Some(a) = s.attachment(&id) else { continue };
+                if a.state == AttachmentState::Active
+                    && a.participant.as_str() == participant
+                    && a.membership_epoch == epoch
+                    && a.sends == sends
+                    && s.permit_of(&a.participant)
+                        .is_some_and(|p| p.epoch == epoch && p.may_send == sends)
+                    && owners
+                        .native(slot, &id)
+                        .is_some_and(|b| Arc::ptr_eq(b, &binding))
+                    && binding.snapshot() == (slot, generation)
+                {
+                    binding.current.store(a.generation, Ordering::Release);
+                    owners.record_role(&id, Some(role.to_owned()));
+                }
+            }
+        });
+    }
+
+    /// A published transfer advances the permissions of two existing
+    /// attachments. Keep the new generation only on those same physical
+    /// registrations. No late callback can discover a successor by name.
+    pub(super) fn complete_transfer(
+        &self,
+        slot: SlotRef,
+        attempt: &CutAttempt,
+        endpoints: [&ConnectionId; 2],
+        roles: [(&str, u64, Option<String>); 2],
+    ) -> Result<Result<(), MoveError>, RuntimeError> {
+        let now = self.now();
+        self.turn(slot, |s| {
+            let prior = endpoints.map(|id| s.attachment(id).cloned());
+            let effects = match s.complete_cut(attempt, CutOutcome::Published, now) {
+                Ok(effects) => effects,
+                Err(error) => return (Err(error), Vec::new()),
+            };
+            if matches!(
+                s.phase(&attempt.original),
+                Some(connect_session_runtime::MovePhase::Alone { .. })
+            ) {
+                let mut owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+                for ((id, before), (participant, epoch, role)) in
+                    endpoints.into_iter().zip(prior).zip(roles)
+                {
+                    let (Some(old), Some(new), Some(binding)) =
+                        (before, s.attachment(id), owners.native(slot, id))
+                    else {
+                        continue;
+                    };
+                    // Leave retires the attachment. Its last generation is
+                    // still required to unlink the exact physical callback.
+                    let matches_role =
+                        match role.as_deref() {
+                            Some(name) => new.state == AttachmentState::Active
+                                && new.sends
+                                    == connect_protocol::session_control::role_permits_rtp_source(
+                                        name,
+                                    ),
+                            None => new.state == AttachmentState::Retired && !new.sends,
+                        };
+                    if matches_role
+                        && old.state == AttachmentState::Active
+                        && old.participant == new.participant
+                        && old.membership_epoch == new.membership_epoch
+                        && new.participant.as_str() == participant
+                        && new.membership_epoch == epoch
+                        && binding.snapshot() == (slot, old.generation)
+                    {
+                        binding.current.store(new.generation, Ordering::Release);
+                        owners.record_role(id, role);
+                    }
+                }
+            }
+            (Ok(()), effects)
+        })
     }
 
     /// Internal owner events can detach a candidate for a named slot.
@@ -131,7 +319,7 @@ impl SessionRuntime {
         slot: SlotRef,
         connection: &ConnectionId,
     ) -> Result<(), RuntimeError> {
-        self.detach_current(slot, connection, None)
+        self.detach_current(slot, connection, None, None)
     }
 
     /// Registry callbacks require the generation originally returned by attach.
@@ -141,7 +329,15 @@ impl SessionRuntime {
         connection: &ConnectionId,
         generation: u64,
     ) -> Result<(), RuntimeError> {
-        self.detach_current(slot, connection, Some(generation))
+        self.detach_current(slot, connection, Some(generation), None)
+    }
+
+    pub(crate) fn disconnect_native(
+        &self,
+        connection: &ConnectionId,
+        binding: &Arc<NativeAttachment>,
+    ) -> Result<(), RuntimeError> {
+        self.detach_current(binding.slot, connection, None, Some(binding))
     }
 
     fn detach_current(
@@ -149,19 +345,29 @@ impl SessionRuntime {
         slot: SlotRef,
         connection: &ConnectionId,
         expected: Option<u64>,
+        native: Option<&Arc<NativeAttachment>>,
     ) -> Result<(), RuntimeError> {
         self.turn(slot, |s| {
+            let mut owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+            let expected = if let Some(bound) = native {
+                if !owners
+                    .native(slot, connection)
+                    .is_some_and(|current| Arc::ptr_eq(current, bound))
+                {
+                    return (Err(RuntimeError::Stale), Vec::new());
+                }
+                Some(bound.snapshot().1)
+            } else {
+                expected
+            };
             if expected.is_some_and(|generation| {
                 s.attachment(connection)
                     .is_none_or(|a| a.generation != generation)
-            }) || !self
-                .owners
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(slot, connection)
+            }) || !owners.remove(slot, connection)
             {
                 return (Err(RuntimeError::Stale), Vec::new());
             }
+            drop(owners);
             (Ok(()), s.detach_device(connection))
         })?
     }

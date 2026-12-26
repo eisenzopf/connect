@@ -1,6 +1,6 @@
 //! Installed typed Node package -> public Rust SDK + current canonical HTTP authority.
 use super::*;
-use base64::Engine;
+use crate::sdk_handles::journal;
 use sha2::Digest;
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Stdio};
 
@@ -98,6 +98,7 @@ os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONN
         )
         .unwrap();
         let stderr_path = project.join(format!("native-server-{algorithm}.stderr"));
+        crate::warm_connect_helper().await;
         let mut child = tokio::process::Command::new("node")
             .arg(&script)
             .arg(&input)
@@ -167,24 +168,15 @@ os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONN
         ] {
             assert_eq!(controls[field], true);
         }
-        let database = rusqlite::Connection::open_with_flags(
-            &f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        let source: String = database.query_row(
-            "SELECT id FROM session_invitation_sources WHERE session_id='typed-node-solo' AND operation_id='typed-session-extend'", [], |row|row.get(0)
-        ).unwrap();
-        let count: u64 = database.query_row(
-            "SELECT COUNT(*) FROM session_invitation_sources WHERE session_id='typed-node-solo' AND operation_id='typed-session-extend'", [], |row|row.get(0)
-        ).unwrap();
-        assert_eq!(count, 1);
-        assert_ne!(source, "typed-session-extend");
         assert_eq!(
             controls["incoming_source_sha256"],
-            hex::encode(sha2::Sha256::digest(source.as_bytes()))
+            crate::invitation_source_sha256(
+                &f,
+                controls["conversation_id"].as_str().unwrap(),
+                "typed-session-extend"
+            )
+            .await
         );
-        drop(database);
         stdin.write_all(b"native\n").await.unwrap();
         let media_phase = phase(&mut lines, "media-complete", algorithm).await;
         assert_eq!(media_phase["native_av_utility_capture"], true);
@@ -219,6 +211,13 @@ os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONN
         assert_ne!(
             media_phase["native_clock_local_queue"],
             media_phase["native_clock_unnegotiated_refused"]
+        );
+        crate::language_media::stored_data(
+            &f,
+            "node",
+            controls["conversation_id"].as_str().unwrap(),
+            &f.client.credential,
+            &peer_control.credential,
         );
         let native_phase = phase(&mut lines, "native-complete", algorithm).await;
         assert_eq!(native_phase["native_controls_completed"], true);
@@ -390,135 +389,29 @@ os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONN
             completed["http_receipts_status"].as_u64(),
             Some(401 | 403)
         ));
-        let database = rusqlite::Connection::open_with_flags(
-            &f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        assert_eq!(
-            database
-                .query_row(
-                    "SELECT COUNT(*) FROM messages WHERE id='typed-node-original-message'",
-                    [],
-                    |row| row.get::<_, u64>(0)
-                )
-                .unwrap(),
-            1
-        );
-        assert_eq!(
-            database
-                .query_row(
-                    "SELECT COUNT(*) FROM operations WHERE operation_id='typed-node-original-send'",
-                    [],
-                    |row| row.get::<_, u64>(0)
-                )
-                .unwrap(),
-            1
-        );
-        assert_eq!(database.query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='typed-node-unattributed-reconcile'",
-            [], |row| row.get::<_,u64>(0),
-        ).unwrap(),0);
-        // Ordinary message acceptance journals a Message fact. Its original
-        // logical ID and sender bind it to the same completed control receipt;
-        // no operation_updated event is invented for this atomic mutation.
-        for (operation_id, message_id, record_id, event_digest) in [
-            (
-                "typed-node-original-send",
-                "typed-node-original-message",
-                &initial["record_id"],
-                &initial["event_id_sha256"],
-            ),
+        // Ordinary message acceptance journals one sealed Message fact; no
+        // second fact is invented for this atomic mutation. Its cause was
+        // compared with the Store's record above, before the revocation.
+        let room = initial["cid"].as_str().unwrap();
+        for (mutation, message) in [
+            ("typed-node-original-send", "typed-node-original-message"),
             (
                 "typed-node-events-resume-send",
                 "typed-node-events-resume-message",
-                &recovered["events_resume_record_id"],
-                &recovered["events_resume_event_id_sha256"],
             ),
         ] {
-            let (count, event_id): (u64, String) = database.query_row("SELECT COUNT(*),MIN(j.id) FROM visible_journal j JOIN operations o ON o.record_id=?1 WHERE j.recipient=o.owner_id AND j.conversation_id=o.conversation_id AND j.kind='message' AND j.message_id=?2 AND json_extract(j.data_json,'$.operation_id')=o.operation_id AND o.operation_id=?3 AND o.command_type='send' AND o.state='completed'", [record_id.as_str().unwrap(),message_id,operation_id], |row|Ok((row.get(0)?,row.get(1)?))).unwrap();
-            assert_eq!(count, 1);
-            assert_eq!(
-                *event_digest,
-                hex::encode(sha2::Sha256::digest(event_id.as_bytes()))
-            );
+            journal::sent(&f, room, mutation, message);
         }
-        for (table, field, id) in [
-            ("messages", "id", "typed-node-events-resume-message"),
-            (
-                "operations",
-                "operation_id",
-                "typed-node-events-resume-send",
-            ),
-        ] {
-            let count: u64 = database
-                .query_row(
-                    &format!("SELECT COUNT(*) FROM {table} WHERE {field}=?1"),
-                    [id],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(count, 1);
-        }
+        assert_eq!(
+            journal::mutations(&f, "typed-node-unattributed-reconcile"),
+            0
+        );
         assert_eq!(completed["events_current_authority_no_data"], true);
         assert!(matches!(
             completed["events_authority_outcome"].as_str(),
             Some("request-failed" | "original-source-ended")
         ));
         assert_eq!(completed["events_close_control_live"], true);
-        for format in ["text", "json", "binary"] {
-            let expected = match format {
-                "text" => format!("🦀{}", "x".repeat(65532)).into_bytes(),
-                "json" => serde_json::to_vec(&json!({"data":"x".repeat(65536-11)})).unwrap(),
-                _ => (0..65536).map(|i| i as u8).collect::<Vec<_>>(),
-            };
-            assert_eq!(expected.len(), 65536);
-            for (suffix, side) in [("message", "source"), ("return-message", "target")] {
-                let message = format!("node-data-{format}-{suffix}");
-                let (body, encoding): (String, String) = database
-                    .query_row(
-                        "SELECT body,body_encoding FROM messages WHERE id=?1 AND conversation_id=?2",
-                        rusqlite::params![message, initial["cid"].as_str().unwrap()],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .unwrap();
-                let bytes = if format == "binary" {
-                    assert_eq!(encoding, "base64");
-                    base64::engine::general_purpose::STANDARD
-                        .decode(body)
-                        .unwrap()
-                } else {
-                    assert_eq!(encoding, "utf8");
-                    body.into_bytes()
-                };
-                assert_eq!(bytes, expected);
-                let operation = format!(
-                    "node-data-{format}-{}",
-                    if side == "source" { "send" } else { "return" }
-                );
-                let connection = format!("node-data-{format}-{side}");
-                let (count,state,record):(u64,String,String)=database.query_row("SELECT COUNT(*),MIN(o.state),MIN(o.record_id) FROM operations o WHERE o.operation_id=?1 AND o.connection_id=?2 AND o.command_type='message.send'",rusqlite::params![operation,connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-                let effects: u64 = database
-                    .query_row(
-                        "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
-                        [record],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                assert_eq!((count, state.as_str(), effects), (1, "completed", 1));
-            }
-            assert_eq!(
-                database
-                    .query_row(
-                        "SELECT COUNT(*) FROM messages WHERE id=?1",
-                        [format!("node-data-{format}-changed")],
-                        |r| r.get::<_, u64>(0)
-                    )
-                    .unwrap(),
-                0
-            );
-        }
-        drop(database);
         assert_eq!(completed["local_validators_joined"], 3);
         assert_eq!(completed["helpers_joined"], 5);
         drop(stdin);

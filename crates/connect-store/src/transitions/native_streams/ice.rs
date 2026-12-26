@@ -318,6 +318,13 @@ fn live(
     if s.runtime != store.runtime_epoch()
         || crate::now() >= s.expires
         || p.parent_record_id != b.parent
+        || p.parent_operation_id != s.parent_operation
+        || p.connection.endpoint_transport != EndpointTransport::Webrtc
+        || p.connection.connection.connection_id != b.connection
+        || p.connection.connection.conversation_id != b.conversation
+        || p.connection.connection.session_id != b.session
+        || p.connection.connection.participant_id != s.participant
+        || p.connection.connection.membership_epoch != s.epoch
         || p.connection.connection.generation != b.generation
         || p.connection.runtime_connection_id != s.core_connection
         || p.stream_revision != b.revision
@@ -348,6 +355,8 @@ pub(super) fn begin(
     }
     let s = &r.source;
     let b = &s.binding;
+    // The pending lease may leave this function only after the generated
+    // v3 repair effect is selected and its Start fact is confirmed.
     let attempt = format!("sattempt_{}", uuid::Uuid::new_v4().simple());
     let effect = format!("seffect_{}", uuid::Uuid::new_v4().simple());
     let held = evidence(&objects, b, &s.previous_scope)?;

@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use connect_protocol::{provisioning::*, Limits};
+use connect_store::changed_rows::Changed as _;
 use connect_store::{Scope, Store};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rusqlite::Connection;
@@ -18,7 +19,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let identity = store.create_identity("owner").unwrap().id;
         let now = chrono::Utc::now().timestamp();
         let admin = store
@@ -266,7 +268,7 @@ fn fresh_schema_snapshot_digest_includes_keys_bindings_and_real_issuance() {
     assert_eq!(snapshot.schema, connect_store::SCHEMA_VERSION);
     let copy = f.dir.path().join("restore.sqlite3");
     std::fs::copy(&path, &copy).unwrap();
-    let restored = Store::open(&copy, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&copy, Limits::default()).unwrap();
     assert_eq!(
         restored
             .credential_metadata(&f.credential)
@@ -282,13 +284,26 @@ fn fresh_schema_snapshot_digest_includes_keys_bindings_and_real_issuance() {
         .resolve_peer_signing_key(&f.credential, &tenant, "key", "EdDSA")
         .is_ok());
     assert_eq!(Store::inspect_snapshot(&path).unwrap(), snapshot);
-    let c = Connection::open(&path).unwrap();
-    c.execute(
-        "UPDATE peer_signing_keys SET revoked=1,revision=1 WHERE key_id='key'",
-        [],
-    )
-    .unwrap();
-    drop(c);
+    // Only an owner can revoke the key. Reopening alone keeps the digest, so
+    // the revocation is what changes it.
+    let owned = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    drop(owned);
+    assert_eq!(
+        Store::inspect_snapshot(&path).unwrap().digest,
+        snapshot.digest
+    );
+    let owned = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    owned
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::RevokeSigningKey {
+                operation_id: "revoke".into(),
+                key_id: "key".into(),
+                expected_revision: 0,
+            },
+        )
+        .unwrap();
+    drop(owned);
     assert_ne!(
         Store::inspect_snapshot(&path).unwrap().digest,
         snapshot.digest

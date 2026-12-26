@@ -32,8 +32,13 @@ pub(crate) struct PhysicalRetirement {
 }
 
 impl PhysicalRetirement {
-    pub(super) fn before_projection(&self) -> Option<tokio_util::sync::DropGuard> {
+    pub(crate) fn before_projection(&self) -> Option<tokio_util::sync::DropGuard> {
         self.projection.reserve()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn detach_wait_for_test(&self) -> tokio_util::sync::CancellationToken {
+        self.projection.detach_wait_for_test()
     }
 
     pub(crate) async fn before_detach(&self, stop: &tokio_util::sync::CancellationToken) {
@@ -66,7 +71,7 @@ impl PhysicalRetirement {
 
 impl Connection {
     pub(crate) fn session_attachment(&self) -> Option<(connect_session_runtime::SlotRef, u64)> {
-        self.owner_attachment.get().copied()
+        self.owner_attachment.get().map(|a| a.snapshot())
     }
     pub(crate) fn lifetime_changes(
         &self,
@@ -104,10 +109,33 @@ impl Connection {
         (until, subscribed.then_some(changed))
     }
 
+    /// First registration creates the event source. Subscribe to it before
+    /// observing its generation, including when the factory finishes inline.
+    /// A direct signed lifetime remains observable if registration is busy.
+    pub(crate) fn custody_lifetime(
+        &self,
+        store: &Arc<Store>,
+    ) -> (
+        i64,
+        Option<impl std::future::Future<Output = ()> + Send + 'static>,
+    ) {
+        let _ = self.prepare_lifetime_snapshot(store);
+        let (signed, changed) = self.observe_lifetime();
+        let until = signed.unwrap_or_else(|| {
+            self.origin
+                .original_lifetime_deadline()
+                .saturating_mul(1000)
+        });
+        (until, changed)
+    }
+
     pub(super) fn prepare_lifetime_snapshot(
         &self,
         store: &Arc<Store>,
     ) -> connect_protocol::Result<()> {
+        if self.lifetime.snapshot().is_ok_and(|slot| slot.is_some()) {
+            return Ok(());
+        }
         let mut slot = self.lifetime.try_lock().map_err(|error| match error {
             std::sync::TryLockError::WouldBlock => busy(),
             std::sync::TryLockError::Poisoned(_) => connect_protocol::Error::forbidden(),

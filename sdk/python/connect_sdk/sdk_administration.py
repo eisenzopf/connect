@@ -90,7 +90,8 @@ class _AdministrativeOperation(Operation[T]):
                    key: OperationKey | None = None, mutation: bool = False) -> R:
         return await self._client._helper.request(
             {"type":"administrative_operation", "reference":self.reference._saved, "action":action},
-            options, decode, key or self.reference._key, mutation)
+            options, decode, key or self.reference._key, mutation,
+            self._observe_error if action["type"] in ("wait", "wait_until_ready") else None)
 
 
 @dataclass(frozen=True, repr=False)

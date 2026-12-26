@@ -8,6 +8,7 @@ mod changes;
 mod ending;
 use ending::Joining;
 pub use ending::{EndDispatch, EndFrom, EndJoin, EndTurn, TerminalFence};
+mod interruption;
 mod invitations;
 mod media;
 mod reconnect;
@@ -30,6 +31,7 @@ use crate::ids::{ConnectionId, OriginalId, ParticipantId, SessionId};
 use crate::session::{Edge, Effect, MoveError, Permit, Session};
 pub use cancellation::{CancelInvitation, CancelledInvitations, InvitationSource, SessionMember};
 use connect_orchestration::typed::presence::AppearanceChange;
+pub use interruption::{Interruption, INTERRUPTED};
 pub use reconnect::GraceTimer;
 pub use replies::{InvitationReply, PendingInvitation};
 use std::collections::{BTreeSet, HashMap};
@@ -140,6 +142,8 @@ pub struct SessionMembership {
     session: SessionId,
     creator: Option<(ParticipantId, IdentityId)>,
     phase: Phase,
+    // The immutable SessionStarted receipt, independent of device count.
+    started: bool,
     routes: std::sync::Weak<crate::RouteView>,
     grace: Option<GraceTimer>,
     grace_generation: u64,
@@ -170,6 +174,7 @@ impl SessionMembership {
             session,
             creator: None,
             phase: Phase::Reserved,
+            started: false,
             routes: std::sync::Weak::new(),
             grace: None,
             grace_generation: 0,

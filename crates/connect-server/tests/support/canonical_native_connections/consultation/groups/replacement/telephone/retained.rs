@@ -26,7 +26,7 @@ pub(super) async fn exercise(
     .unwrap();
     let (phone, source_kind, selected_kind, generation, consult_operation, return_operation, moved_record) = match call {
         RetainedCall::Initial => (
-            db.query_row("SELECT o.connection_id FROM operations o JOIN initial_telephone_operations n ON n.operation_record_id=o.record_id",[],|r|r.get::<_,String>(0)).unwrap(),
+            live_row(f, "SELECT o.connection_id FROM issued_initial_telephone_answers a JOIN private_execution_operations o ON o.record_id=a.operation_record_id", [], |r| r.get::<_, String>(0)),
             "sip-initial", "initial-sip", 1, "consult-retained-initial-sip", "return-retained-initial-sip", None,
         ),
         RetainedCall::Established(moved) => (
@@ -58,13 +58,12 @@ pub(super) async fn exercise(
     } else {
         Value::Null
     };
-    let phone_identity: String = db
-        .query_row(
-            "SELECT identity_id FROM connections WHERE id=?1",
-            [&phone],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let phone_identity: String = live_row(
+        f,
+        "SELECT identity_id FROM current_native_connections WHERE id=?1",
+        [&phone],
+        |r| r.get(0),
+    );
     let key = f
         .server
         .store
@@ -101,6 +100,7 @@ pub(super) async fn exercise(
         .unwrap()
         .unwrap();
     let baseline_status = settled(
+        f,
         &mut status,
         baseline.scope(WireScope::Operation).unwrap(),
         cid,
@@ -125,13 +125,12 @@ pub(super) async fn exercise(
     for p in &mut peers {
         p.client.start_signaling_reader().unwrap();
     }
-    let selected: String = db
-        .query_row(
-            "SELECT selection_json FROM native_consultation_attempts WHERE operation_record_id=?1",
-            [&record],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let selected: String = live_row(
+        f,
+        "SELECT selection_json FROM issued_native_consultations WHERE operation_record_id=?1",
+        [&record],
+        |r| r.get(0),
+    );
     let selected: Value = serde_json::from_str(&selected).unwrap();
     assert_eq!(selected["remote"]["source_kind"], selected_kind);
     assert_eq!(selected["remote"]["generation"], generation);
@@ -193,22 +192,21 @@ pub(super) async fn exercise(
     assert_eq!(held_attempts, 0);
     let info_before = peer.info.lock().unwrap().len();
     let primary_id = peers[0].id.clone();
-    let private_send = peers[0]
-        .client
-        .send_native_dtmf(
-            CommandScope {
-                conversation_id: Some(cid.into()),
-                session_id: Some("native-session".into()),
-                connection_id: Some(primary_id.clone()),
-                operation_id: Some("private-native-digit".into()),
-                ..Default::default()
-            },
-            "9",
-            100,
-            "info",
-        )
-        .await
-        .unwrap();
+    let private_send = super::tone(
+        &mut peers[0].client,
+        CommandScope {
+            conversation_id: Some(cid.into()),
+            session_id: Some("native-session".into()),
+            connection_id: Some(primary_id.clone()),
+            operation_id: Some("private-native-digit".into()),
+            ..Default::default()
+        },
+        "9",
+        100,
+        "info",
+    )
+    .await
+    .unwrap();
     assert_ne!(
         private_send.state,
         rvoip_uctp::v2::payloads::OperationState::Failed
@@ -289,6 +287,7 @@ pub(super) async fn exercise(
     );
     assert_eq!(recovered.original()["payload"]["source"], "rfc4733");
     let recovered_status = settled(
+        f,
         &mut status,
         recovered.scope(WireScope::Operation).unwrap(),
         cid,

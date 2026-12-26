@@ -20,9 +20,9 @@ fn try_original(store: &Store, tenant: &str, owner: &str, id: &str) -> Result<()
 fn signed_assignment_blocks_reverse_reuse_before_and_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.sqlite3");
-    let s = Store::initialize(&path, Default::default()).unwrap();
-    // Keep physical identity parents so a missed guard really can insert.
-    // Neither actor has a numeric parent in durable_principals.
+    let s = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
+    // No physical identity parents. The mounted operation namespace binds
+    // the signed assignment to its issuer, including after a cold restart.
     let alice = s.create_identity("alice").unwrap();
     let bob = s.create_identity("bob").unwrap();
     let key = s.issue(&alice.id, Scope::operator(), now() + 3600).unwrap();
@@ -47,8 +47,17 @@ fn signed_assignment_blocks_reverse_reuse_before_and_after_restart() {
             try_original(s, &tenant, &alice.id, id).unwrap_err().code,
             "conflict"
         );
-        try_original(s, &tenant, &bob.id, id).unwrap();
-        try_original(s, &tenant, &alice.id, "new-operation").unwrap();
+        // Even a disjoint name cannot write to the retired table.
+        assert!(try_original(s, &tenant, &bob.id, id).is_err());
+        assert!(try_original(s, &tenant, &alice.id, "new-operation").is_err());
+        assert_eq!(
+            s.connection()
+                .unwrap()
+                .query_row("SELECT count(*) FROM main.operations", [], |r| r
+                    .get::<_, u64>(0))
+                .unwrap(),
+            0
+        );
         assert_eq!(
             try_original(s, "other-tenant", &alice.id, "new-operation")
                 .unwrap_err()
@@ -57,21 +66,47 @@ fn signed_assignment_blocks_reverse_reuse_before_and_after_restart() {
         );
     };
     assert_mounted(&s);
+    let second = s.issue(&bob.id, Scope::operator(), now() + 3600).unwrap();
+    let bob_actor = s.authenticate(&second.token).unwrap();
+    let other = s.create_identity_as(&bob_actor, id, "from-bob").unwrap();
+    assert_ne!(other.id, carol.id);
+    let next = s
+        .create_identity_as(&actor, "new-operation", "from-alice")
+        .unwrap();
+    assert_ne!(other.id, next.id);
     drop(s);
     drop(writer);
 
-    let s = Store::open(&path, Default::default()).unwrap();
-    // Before recovery there is no verified directory. A pending assignment
-    // blocks that owner, while a fresh standalone parent can still write.
+    let s = Store::open_owned_for_test(&path, Default::default()).unwrap();
+    // A restart replays both scopes without opening the SQL writer again.
     assert_eq!(
         try_original(&s, &tenant, &alice.id, id).unwrap_err().code,
         "conflict"
     );
     let fresh = s.create_identity("fresh").unwrap();
-    try_original(&s, &tenant, &fresh.id, id).unwrap();
+    assert!(try_original(&s, &tenant, &fresh.id, id).is_err());
+    let fresh_key = s.issue(&fresh.id, Scope::operator(), now() + 3600).unwrap();
+    let fresh_actor = s.authenticate(&fresh_key.token).unwrap();
+    assert_ne!(
+        s.create_identity_as(&fresh_actor, id, "from-fresh")
+            .unwrap()
+            .id,
+        other.id
+    );
+    let bob_actor = s.authenticate(&second.token).unwrap();
+    assert_eq!(
+        s.create_identity_as(&bob_actor, id, "from-bob").unwrap().id,
+        other.id
+    );
     let _writer = bind_test_writer(&s, &[]);
     assert_mounted(&s);
     let actor = s.authenticate(&key.token).unwrap();
+    assert_eq!(
+        s.create_identity_as(&actor, "new-operation", "from-alice")
+            .unwrap()
+            .id,
+        next.id
+    );
     assert_eq!(
         s.create_identity_as(&actor, id, "carol").unwrap().id,
         carol.id

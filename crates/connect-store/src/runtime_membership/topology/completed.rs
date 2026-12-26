@@ -52,6 +52,21 @@ pub(crate) struct Decision {
 }
 
 impl Decision {
+    pub(crate) fn admitted_first(&self, session: &str, id: &str) -> bool {
+        self.progress.command == "session.handoff"
+            && self.progress.session == session
+            && self.progress.state == OperationState::Completed
+            && self
+                .progress
+                .result
+                .as_ref()
+                .is_some_and(|result| result["admitted_connection_ids"][0] == id)
+    }
+
+    pub(crate) fn has_result(&self) -> bool {
+        self.result.is_some()
+    }
+
     fn decode(body: &[u8], ms: i64) -> Result<Self> {
         let progress: Progress = serde_json::from_slice(body).map_err(|_| Error::storage())?;
         if let Some((cause, prior)) = &progress.cancelled_by {
@@ -208,6 +223,14 @@ pub(crate) fn settled(c: &Connection, record: &str) -> Result<Option<Arc<Decisio
     Ok(rows.get(record).cloned())
 }
 
+/// Whether the Session owner recorded this operation as completed.
+pub(super) fn completed(owner: &InstallationOwnership, record: &str) -> Result<bool> {
+    let rows = index(owner)?.records.read().map_err(|_| Error::storage())?;
+    Ok(rows
+        .get(record)
+        .is_some_and(|d| d.progress.state == OperationState::Completed))
+}
+
 /// Before worker recovery, establish exactly which historical leases have
 /// a terminal receipt. The service also replays the complete Session group
 /// under its YAML model before allowing any Session control or delivery.
@@ -234,17 +257,17 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                         AND (root.actor_k=f.actor_k OR json_extract(CAST(f.body AS TEXT),'$.state')='cancelled')
                         AND root.conversation_k=f.conversation_k AND root.session_k=f.session_k
                         AND root.occurred_ms=f.occurred_ms,
-                    i.durable_tenant_k=f.tenant_k AND i.durable_principal_k=f.actor_k,
+                    f.seq,
                     EXISTS(SELECT 1 FROM durable_journal_deliveries d WHERE d.seq=f.seq
                          AND d.recipient_k=f.actor_k AND d.membership_epoch=m.membership_epoch AND d.projection=1),
                     CASE WHEN root.subject_kind=17 THEN json_extract(CAST(root.body AS TEXT),'$.record') END,
                     EXISTS(SELECT 1 FROM issued_native_returns r
                         WHERE r.operation_record_id=json_extract(CAST(f.body AS TEXT),'$.cancelled_by[0]')
-                        AND r.consultation_record_id=o.record_id)
+                        AND r.consultation_record_id=o.record_id),
+                    f.tenant_k,f.actor_k
              FROM durable_journal_facts f
              LEFT JOIN handoff_operations o ON o.record_id=json_extract(CAST(f.body AS TEXT),'$.record')
              LEFT JOIN handoff_members m ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id
-             LEFT JOIN identities i ON i.id=o.owner_id
              LEFT JOIN durable_journal_facts root ON root.seq=f.seq-
                 CASE json_extract(CAST(f.body AS TEXT),'$.preparing') WHEN 1 THEN 2 ELSE 1 END
              WHERE f.subject_kind=?1 AND json_extract(CAST(f.body AS TEXT),'$.state') IN ('completed','cancelled')
@@ -253,10 +276,15 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
         let mut rows = stmt
             .query([SUBJECT_TOPOLOGY_PROGRESS])
             .map_err(|_| Error::storage())?;
+        let mut people = crate::identity::History::default();
         while let Some(r) = rows.next().map_err(|_| Error::storage())? {
             let body: Vec<u8> = r.get(0).map_err(|_| Error::storage())?;
             let decision = Decision::decode(&body, r.get(1).map_err(|_| Error::storage())?)?;
             let p = &decision.progress;
+            // Identities issued by the mounted owner have no SQL parent here.
+            // Their principal comes from the signed issuance before this fact.
+            let seq = r.get(17).map_err(|_| Error::storage())?;
+            let keys = people.before(c, seq)?.identities.get(&p.issuer)?.keys;
             let exact = || -> rusqlite::Result<bool> {
                 Ok(r.get::<_, Vec<u8>>(2)? == Sha256::digest(&body).to_vec()
                     && r.get::<_, String>(3)? == progress_name(&p.record, p.state)
@@ -272,7 +300,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                     && r.get::<_, String>(13)? == p.participant
                     && r.get::<_, u64>(14)? == p.epoch
                     && r.get::<_, bool>(16)?
-                    && r.get::<_, bool>(17)?
+                    && keys == Some((r.get(21)?, r.get(22)?))
                     && r.get::<_, bool>(18)?
                     && match &p.cancelled_by {
                         None => r.get::<_, i64>(15)? == 7,
@@ -522,6 +550,7 @@ mod tests {
             problem: None,
             effects: vec![],
             causal_event_ids: vec![],
+            custody: None,
             events_omitted: 0,
         };
         (progress, row)
@@ -529,6 +558,18 @@ mod tests {
 
     fn decode(p: &Progress) -> Result<Decision> {
         Decision::decode(&serde_jcs::to_vec(p).unwrap(), 5000)
+    }
+
+    #[test]
+    fn private_predecessor_requires_the_first_admitted_connection_in_this_session() {
+        let (mut progress, _) = snapshot(true);
+        assert!(!decode(&progress).unwrap().admitted_first("s", "incoming"));
+        progress.result.as_mut().unwrap()["admitted_connection_ids"] =
+            serde_json::json!(["incoming", "other"]);
+        let decision = decode(&progress).unwrap();
+        assert!(decision.admitted_first("s", "incoming"));
+        assert!(!decision.admitted_first("another", "incoming"));
+        assert!(!decision.admitted_first("s", "other"));
     }
 
     #[test]

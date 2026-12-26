@@ -1,7 +1,6 @@
 //! Resolve committed invitation targets and issue at most one exchange per target.
 use super::*;
 use rvoip_uctp::v2::Identifier;
-use std::sync::Weak;
 mod queue;
 
 pub(crate) fn invitation_frame(source: &Source) -> Result<Envelope> {
@@ -19,7 +18,7 @@ pub(crate) fn invitation_frame(source: &Source) -> Result<Envelope> {
 }
 
 struct Job {
-    runtime: Weak<crate::canonical_runtime::Runtime>,
+    runtime: crate::back_reference::BackRef<crate::canonical_runtime::Runtime>,
     id: String,
 }
 impl Drop for Job {
@@ -58,7 +57,10 @@ impl Service {
                 let read = owner
                     .read(&actor.identity_id, &frame)
                     .ok_or_else(Error::forbidden)?;
-                if !read.allows(&actor) {
+                if !read.allows(
+                    &actor,
+                    Some((source.target_participant_id(), source.target.epoch)),
+                ) {
                     return Err(Error::forbidden());
                 }
                 Ok(json!({
@@ -95,12 +97,12 @@ impl Service {
         let Some(batch) = self.delivery_index()?.batch(&session_id, &record_id) else {
             return Ok(());
         };
-        if let (Some(caller), Some(source)) = (caller, batch.first()) {
+        if let Some(caller) = caller.filter(|_| !batch.is_empty()) {
             runtime
                 .invitation_callers
                 .lock()
                 .map_err(|_| Error::storage())?
-                .register(&registry, source, &caller, self.store.limits().connections)?;
+                .register(&registry, &batch, &caller, self.store.limits().connections)?;
         }
         let service = Arc::downgrade(self);
         let stop = runtime.stop.clone();
@@ -130,10 +132,9 @@ impl Service {
                     if stop.is_cancelled() {
                         return;
                     }
-                    if let Some(value) = source.resolved() {
-                        if let Resolution::Decided(outcome) = value.as_ref() {
-                            let _ = service.relay_session_decision(&source, outcome).await;
-                        }
+                    if source.resolved().is_some() {
+                        // Decided before this request was registered.
+                        let _ = runtime.relay_session_decision(&source).await;
                         return;
                     }
                     let id = format!(
@@ -149,7 +150,10 @@ impl Service {
                             return;
                         }
                     }
-                    let _job = Job { runtime: owner, id };
+                    let _job = Job {
+                        runtime: owner.into(),
+                        id,
+                    };
                     drop(runtime);
                     let _ = service
                         .run_session_invitation(registry, installation, source, stop)
@@ -199,31 +203,30 @@ impl Service {
         while let Some(result) = tokio::select! {biased;_=stop.cancelled()=>return Err(Error::forbidden()), result=pending.join_next()=>result}
         {
             if let Ok((route, Ok(reply))) = result {
-                let outcome = match reply {
-                    Reply::Saved(saved) => saved,
-                    Reply::Physical((observed, pending)) => {
-                        let request_id = observed.request_id().as_str().to_owned();
-                        match self
-                            .commit_session_invitation(source.clone(), observed, pending)
+                // The committed decision reaches the caller from the Session
+                // owner, whichever route or surface it came from.
+                let Reply::Physical((observed, pending)) = reply else {
+                    return Ok(());
+                };
+                let request_id = observed.request_id().as_str().to_owned();
+                match self
+                    .commit_session_invitation(source.clone(), observed, pending)
+                    .await
+                {
+                    Ok(_) => self.notify_changed(),
+                    // A cancellation or another decision can win after
+                    // response verification but before this commit.
+                    Err(_) => {
+                        if self
+                            .resolved_invitation(&source, Some((&route, &request_id)))
                             .await
+                            .is_err()
                         {
-                            Ok(committed) => {
-                                self.notify_changed();
-                                committed
-                            }
-                            // A cancellation or another decision can win after
-                            // response verification but before this commit.
-                            Err(_) => match self
-                                .resolved_invitation(&source, Some((&route, &request_id)))
-                                .await
-                            {
-                                Ok(saved) => saved,
-                                Err(_) => continue,
-                            },
+                            continue;
                         }
                     }
-                };
-                return self.relay_session_decision(&source, &outcome).await;
+                }
+                return Ok(());
             }
         }
         Err(Error::new(
