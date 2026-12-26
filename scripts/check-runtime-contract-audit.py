@@ -155,7 +155,7 @@ def generate():
     tx = audit['transactions']
     exact(list(tx), [r[0] for r in source['tx']], 'transaction assessments')
     exact(list(audit['methods']), list(methods), 'SDK methods')
-    require(len(tx)==27 and len(methods)==28 and len(rules)==290, 'Review changed baseline')
+    require(len(tx)==27 and len(methods)==28 and len(rules)==298, 'Review changed baseline')
     require(all(r['implementation_qualified'] is False for r in methods.values()), 'Review SDK qualification')
     require(all(r['status'] in ('conflict','partial') for r in tx.values()), 'Review assessments')
     counts = Counter(r['status'] for r in tx.values())
@@ -272,7 +272,7 @@ def generate():
     hits=scan(chart['events'])
     prior=read('orchestration/superseded-v2-rows.json')
     historical={r['id'] for r in prior['rows']}|set(prior['history_only'])
-    require(len(historical)==33 and historical<=owners.keys(),'Review superseded selectors')
+    require(len(historical)==35 and historical<=owners.keys(),'Review superseded selectors')
     add(section('rules','05   Executable YAML v3',
         f"{len(rules)} rows including {len(historical)} superseded selectors, {len(chart['events'])} events and {len(families)} families. "
         'The <a href="../../crates/connect-orchestration/build.rs#L44">compiler</a> reads this chart. '
@@ -448,4 +448,4 @@ if __name__ == '__main__':
     if args.write:
         target.write_text(output)
     require(target.read_text()==output,'Audit is stale. Review findings and run with --write.')
-    print('21 actions, 28 SDK methods, 27 transactions, 290 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')
+    print('21 actions, 28 SDK methods, 27 transactions, 298 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')

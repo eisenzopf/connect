@@ -803,6 +803,7 @@ pub async fn load_telephone(
         media_port_end: base + 63,
         outbound,
         initial,
+        unanswered_check: Vec::new(),
         routes,
     });
     // Load it the way an operator would: through the configuration file.

@@ -86,7 +86,7 @@ pub use conversations::{
     Conversation, ConversationSnapshot, MessageAcceptance, ParticipantSnapshot,
 };
 pub use data::{DataAcceptance, DataAcceptanceBoundary, DataPayload, DataStats, ReceivedData};
-pub use decisions::{DecisionReceipt, ReconcileOutcome};
+pub use decisions::{CallCustody, CustodyRelease, DecisionReceipt, ReconcileOutcome};
 pub use error::{CanonicalProblem, Certainty, Error, ErrorKind, Result};
 pub use events::{
     AudienceMember, Cursor, EventSnapshot, EventSource, EventStream, JournalEvent, SnapshotFact,

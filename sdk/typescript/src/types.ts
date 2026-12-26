@@ -47,6 +47,25 @@ export type {
     OwnershipState,
 } from "./contacts.js";
 import type { TaskCommand, TaskOutcome } from "./tasks.js";
+/** What a person states to end the hold on a call from a restored
+ * backup, or on a SIP leg of this server that a restart left uncertain. */
+export interface CopiedCallRelease {
+    /** What the caller knows: 1 to 512 bytes, no control characters. */
+    attestation: string;
+    /** The original server is stopped or no longer has the call. False for a
+     * SIP leg that this server dialled itself. */
+    original_stopped: boolean;
+    /** Nobody is on this call any more: it has ended, or it was never answered
+     * and its phone can no longer ring. The carrier can keep
+     * it up after the server stopped, so a takeover does not replace this. */
+    call_over: boolean;
+    /** The call does not say which server accepted it, and
+     * `original_stopped` speaks for every server that may have. */
+    accepted_by_unknown?: boolean;
+    /** Only for a SIP leg that this server dialled itself, before a restart:
+     * it was dialled without a ring limit. */
+    without_ring_limit?: boolean;
+}
 export type Operation =
     | { op: "membership"; request: MembershipRequest }
     | { op: "membership_snapshot"; conversation_id: string }
@@ -127,6 +146,13 @@ export type Operation =
           call_id: string;
       }
     | {
+          op: "call_release";
+          request_id: string;
+          conversation_id: string;
+          call_id: string;
+          release: CopiedCallRelease;
+      }
+    | {
           op: "session_invite";
           request_id: string;
           conversation_id: string;
@@ -160,6 +186,13 @@ export type Operation =
           request_id: string;
           conversation_id: string;
           sip_leg_id: string;
+      }
+    | {
+          op: "sip_release";
+          request_id: string;
+          conversation_id: string;
+          sip_leg_id: string;
+          release: CopiedCallRelease;
       }
     | { op: "context_view"; conversation_id: string; limit: number }
     | {
@@ -302,6 +335,8 @@ export interface Call {
     end_requested: boolean;
     provider_id: string | null;
     ended_reason: string | null;
+    /** Only on a status read of an uncertain call: does it still block its Conversation? */
+    custody?: "held" | "released";
 }
 export type DeliveryState =
     "queued" | "accepted" | "delivered" | "read" | "failed" | "unknown";
@@ -367,6 +402,8 @@ export interface SipLeg {
     end_requested: boolean;
     created_at: number;
     updated_at: number;
+    /** Only on a status read of an uncertain leg: does it still block its Conversation? */
+    custody?: "held" | "released";
 }
 export interface Availability {
     identity_id: string;

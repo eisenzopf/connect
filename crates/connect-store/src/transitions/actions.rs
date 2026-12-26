@@ -316,8 +316,24 @@ impl Store {
                 return Err(invalid());
             }
         }
+        if !action.well_formed() {
+            return Err(invalid());
+        }
+        // Evidence is attested here, so releasing needs the right to observe too.
+        let release = matches!(
+            &action,
+            OperationAction::Reconcile {
+                release: Some(_),
+                ..
+            }
+        );
+        let scopes: &[&str] = if release {
+            &[scope, "operation.observe"]
+        } else {
+            &[scope]
+        };
         let (authority, access) =
-            self.transition_operation_authority_mode(credential, target, &[scope], held, false)?;
+            self.transition_operation_authority_mode(credential, target, scopes, held, false)?;
         let mut c = if !matches!(access, admission::OperationAccess::Command) {
             match OperationSql::snapshot(self, None) {
                 Err(error) if error.code == "authority-busy" => {
@@ -382,7 +398,9 @@ impl Store {
             self.require_peer_operation(&tx, peer, credential, &action)?;
         }
         let actor = actor_from_connection(&tx, credential)?;
-        actor.require(scope)?;
+        for scope in scopes {
+            actor.require(scope)?;
+        }
         let tenant = authority::tenant(&tx, &actor)?;
         let mut row =
             rows::find(&tx, &tenant, &actor.identity_id, target)?.ok_or_else(Error::forbidden)?;
@@ -579,6 +597,7 @@ impl Store {
         if let OperationAction::Reconcile {
             outcome,
             evidence_id,
+            release: None,
             ..
         } = &action
         {
@@ -610,6 +629,33 @@ impl Store {
         // Both records commit together or disappear together on failure.
         let record = format!("opr_{}", uuid::Uuid::new_v4());
         if let Some(parent) = private_execution::sip::parent(&tx, &row.record.record_id)? {
+            let until = actor
+                .expires_at
+                .min(actor_from_connection(&tx, credential)?.expires_at);
+            if release {
+                let release = private_execution::sip::custody::prepare(
+                    &tx,
+                    self,
+                    &row.record.record_id,
+                    &actor.credential_id,
+                    native_control::Decision {
+                        record: record.clone(),
+                        command: scope.into(),
+                        operation: own.to_string(),
+                        digest: hash,
+                        intent,
+                        result: serde_json::Value::Null,
+                    },
+                )?;
+                private_execution::sip::commit_if(
+                    self,
+                    tx,
+                    &parent,
+                    private_execution::sip::Action::Release(Box::new(release)),
+                    || handoff_control::current(until, peer, None),
+                )?;
+                return Ok(rows::by_record(&c, &record)?.record);
+            }
             if !matches!(action, OperationAction::Cancel { .. }) {
                 return Err(Error::new(
                     "reconciliation-required",
@@ -626,9 +672,6 @@ impl Store {
                 intent,
                 result: serde_json::json!({"target_operation_id":target,"state_at_decision":state,"disposition":disposition,"evidence_id":null}),
             };
-            let until = actor
-                .expires_at
-                .min(actor_from_connection(&tx, credential)?.expires_at);
             private_execution::sip::commit_if(
                 self,
                 tx,
@@ -637,6 +680,12 @@ impl Store {
                 || handoff_control::current(until, peer, None),
             )?;
             return Ok(rows::by_record(&c, &record)?.record);
+        }
+        if release {
+            return Err(Error::new(
+                "reconciliation-required",
+                "Only a telephone call lost in a server restart can be released",
+            ));
         }
         if let Some(original) = installed_command {
             if !matches!(action, OperationAction::Cancel { .. }) {

@@ -80,6 +80,8 @@ impl Catalog {
                     // heard. Until this release a consultation completed only when it was, so
                     // every original handoff that a journal holds has that fact.
                     "d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722",
+                    // Lost calls add no native handoff inputs or transitions.
+                    "d4d7cca86ea764901309e1503d58587b1907e0d04c0f0c2651b19a07b51dc9c4",
                 ],
                 _ => &[],
             };

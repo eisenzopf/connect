@@ -446,6 +446,15 @@ impl RunningCanonicalServer {
         })
         .await?
         .context("Restore canonical service discovery")?;
+        // This server runs no worker for these two older kinds of call. It still
+        // says what the last start left open, so that a person can release it.
+        let calls = store.clone();
+        tokio::task::spawn_blocking(move || -> connect_protocol::Result<()> {
+            calls.recover_sip_legs()?;
+            calls.recover_voice_calls()
+        })
+        .await?
+        .context("Settle the calls of an earlier start")?;
         let ephemeral_bootstrap =
             if let Some((settings, signing_secret, certificate)) = ephemeral_bootstrap {
                 let store = store.clone();

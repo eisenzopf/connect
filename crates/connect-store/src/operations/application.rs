@@ -120,6 +120,7 @@ impl Original {
                     Some(source) => source.causal_event()?.into_iter().collect(),
                     None => vec![],
                 },
+                custody: None,
                 events_omitted: 0,
             },
             tenant: self.tenant.clone(),

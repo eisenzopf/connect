@@ -49,6 +49,18 @@ pub(crate) fn sealed_application(f: &Fact) -> bool {
         }
 }
 
+fn frees_a_dial(fact: &Fact) -> bool {
+    fact.subject_kind == crate::session_journal::SUBJECT_PRIVATE_CONSULTATION
+        && fact.session_k.is_none()
+        && fact.conversation_k.is_some()
+        && fact.revision.is_some_and(|revision| revision > 1)
+        && matches!(&fact.phase, Phase::Immediate { mutation_id, .. }
+            if mutation_id.starts_with("private_exec_sip_"))
+        && matches!(fact.deliveries.as_slice(), [one] if one.recipient_k == fact.actor_k)
+        && serde_json::from_slice::<serde_json::Value>(&fact.body)
+            .is_ok_and(|body| body["sip"]["action"]["free"].is_object())
+}
+
 /// Account custody has no Conversation delivery, even when it names a call.
 /// Only an explicit decision or an automatic binding consumes a receipt.
 pub(crate) fn private_contact(f: &Fact) -> bool {
@@ -695,8 +707,20 @@ impl Durable {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 == prefix.len();
+        // Dials that nobody answered before a crash, freed at one moment by the
+        // server. Each keeps its own caller, room and original chain.
+        let freed = application
+            && (2..=crate::session_journal::MAX_FACTS).contains(&facts.len())
+            && facts.iter().all(frees_a_dial)
+            && facts
+                .iter()
+                .map(|entry| entry.subject_k)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == facts.len();
         if application {
             if !imports
+                && !freed
                 && !enrollment
                 && !custody
                 && !paired_effect
@@ -732,7 +756,7 @@ impl Durable {
                 names.push(Name::new(notice.tenant_k, notice.actor_k, id.as_bytes()));
                 continue;
             }
-            let scope = if native_message {
+            let scope = if native_message || freed {
                 true
             } else if imports {
                 notice.subject_kind == fact.subject_kind
@@ -771,11 +795,13 @@ impl Durable {
                     && notice.revision == notices[progress].revision
             };
             if !scope
-                || (!imports && notice.subject_k != fact.subject_k)
+                || (!imports && !freed && notice.subject_k != fact.subject_k)
                 || notice.session_k != fact.session_k
                 || notice.tenant_k != fact.tenant_k
-                || (notice.actor_k != fact.actor_k && !(cancellation && index + 1 == progress))
-                || notice.conversation_k != fact.conversation_k
+                || (notice.actor_k != fact.actor_k
+                    && !freed
+                    && !(cancellation && index + 1 == progress))
+                || (notice.conversation_k != fact.conversation_k && !freed)
                 || notice.occurred_ms != fact.occurred_ms
                 || notice
                     .deliveries

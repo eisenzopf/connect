@@ -216,13 +216,17 @@ impl Service {
         fence: impl FnOnce() -> Result<Fence>,
     ) -> Result<OperationObservation> {
         use crate::session_runtime::replace_submit as submit;
-        let (target, cancel) = match &claim.action {
-            OperationAction::Get { operation_id } => (operation_id, None),
+        let target = match &claim.action {
+            OperationAction::Get { operation_id } => operation_id,
             OperationAction::Cancel {
-                operation_id,
                 target_operation_id,
                 ..
-            } => (target_operation_id, Some(operation_id)),
+            }
+            | OperationAction::Reconcile {
+                target_operation_id,
+                release: Some(_),
+                ..
+            } => target_operation_id,
             OperationAction::Reconcile { .. } => return Err(Error::forbidden()),
         };
         let replacer = self
@@ -248,10 +252,23 @@ impl Service {
                 expected_revision: None,
             },
         )?;
-        if cancel.is_some() {
+        if matches!(claim.action, OperationAction::Cancel { .. }) {
             let (target, signal) = replacer.prepare_cancel(observation, &key, permitted_record)?;
             let record = replacer
                 .decide(caller, claim, target, fence()?, signal)
+                .await?;
+            return Ok(response(record));
+        }
+        if matches!(claim.action, OperationAction::Reconcile { .. }) {
+            let record = replacer.observed_record(observation, &key, permitted_record, false)?;
+            let record = replacer
+                .release_lost(
+                    caller,
+                    claim,
+                    record,
+                    fence()?,
+                    !self.store.takes_incoming_calls(),
+                )
                 .await?;
             return Ok(response(record));
         }

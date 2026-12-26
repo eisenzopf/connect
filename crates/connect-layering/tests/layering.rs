@@ -244,7 +244,7 @@ const CLOSURE_RULES: &[(&str, Closure)] = &[
     (
         "connect-session-runtime",
         Closure::Only {
-            members: &["connect-orchestration"],
+            members: &["connect-call-settlement", "connect-orchestration"],
             registry: &[
                 ("arc-swap", "1.9.2"),
                 ("rustversion", "1.0.23"),

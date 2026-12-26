@@ -73,6 +73,12 @@ impl TelephoneConnectionSnapshot {
 }
 pub trait TelephoneConnectionRuntimeObservation {
     fn observe_absent(&self, runtime_connection_id: &str, generation: u64) -> Result<()>;
+    /// The SIP status with which the far end refused the dial, when that reply
+    /// was received. None when the dial only ended on this side. Our own end
+    /// of a dial is no proof of what the phone did.
+    fn refused(&self) -> Option<u16> {
+        None
+    }
 }
 redacted!(TelephoneMediaOrigin, TelephoneMediaRead);
 impl TelephoneMediaOrigin {

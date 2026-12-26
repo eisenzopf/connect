@@ -2,6 +2,8 @@
 use super::*;
 #[path = "initial/activation.rs"]
 mod activation;
+#[path = "initial/answer.rs"]
+mod answer;
 #[path = "initial/dtmf.rs"]
 mod dtmf;
 #[path = "initial/gateways.rs"]
@@ -322,6 +324,7 @@ async fn configured_initial_at(
         route_reference: "config_initial_callback".into(),
         sip_authority: peer_address.to_string(),
         timeout_seconds,
+        release_unanswered: false,
     };
     let Fixture {
         temp,
@@ -348,6 +351,7 @@ async fn configured_initial_at(
             outbound: None,
             routes: vec![],
             initial: vec![policy],
+            unanswered_check: Vec::new(),
         },
     );
     let path = temp.path().join("initial-canonical.toml");

@@ -116,6 +116,17 @@ class TypedPythonSdk(PythonSdkFixture):
         with self.assertRaises(SdkError):await operation.cancel(mutation())
         with self.assertRaises(SdkError):await operation.reconcile('completed','bad!',mutation('other'))
 
+    async def test_lost_call_shows_custody_and_is_released_on_an_attestation(self):
+        client=self.client({'custody':'held','state':'unknown'});operation=client.operations.restore(saved(),client.operation_kinds.message_send)
+        self.assertEqual((await operation.status(OPTIONS)).custody,'held')
+        decision=await operation.release_lost_call(3,'The trunk console shows no call',mutation('release'),without_ring_limit=True)
+        self.assertEqual(decision.reference.command,'operation.reconcile')
+        self.assertEqual(self.calls()[-1]['request']['action']['action']['release'],{'expected_revision':3,'attestation':'The trunk console shows no call','without_ring_limit':True})
+        before=len(self.calls())
+        for revision,text in [(-1,'gone'),(True,'gone'),(3,''),(3,'é'*257),(3,'a\nb')]:
+            with self.assertRaises(SdkError):await operation.release_lost_call(revision,text,mutation('other'))
+        self.assertEqual(len(self.calls()),before)
+
     async def test_pending_interrupted_unknown_states_are_observations_without_replay(self):
         for state in ['accepted','preparing','ready','committing','completed','cancelled','failed','interrupted','unknown']:
             client=self.client({'state':state});operation=client.operations.restore(saved(),client.operation_kinds.message_send)

@@ -4424,6 +4424,24 @@
       "path": "patches/rvoip/connect-sip-dialog-peers-keep-expires.patch",
       "sha256": "5537661cc441f57161509dc2f9348c965ffea214174650fc08b953b58b3bb7dc",
       "source": "Pass on what the application's policy states about the ringing time of an INVITE when the call also carries a peer policy. The wrapper that carries the peer policy answered for it with nothing, so such calls lost their Expires header."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-operation-release-wire.patch",
+      "sha256": "55ac00bbce00172aed7a07db71210e62b89f16e43221d9171c5acca620cf3dc7",
+      "source": "Let operation.reconcile end what the server holds for a telephone call lost in a restart, with an attestation in place of evidence and without changing the outcome. Report that custody in operation.updated."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-hold-initial-invite-answer.patch",
+      "sha256": "6151799ed201551948d60d81e373de4196e0296ee7045b288694e8eb0c341350",
+      "source": "Let the host hold back the ACK of every 2xx to one initial INVITE until it recorded the answer. No worker waits. Without a release within 64*T1, send one BYE to each fork and no ACK."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-invite-refusal-seen.patch",
+      "sha256": "4b0c609113ddf471ef1e85a514a8c7a7d13e41488a344c77bd35ef6d00325ab2",
+      "source": "Tell the host of a held initial INVITE the status of a refusal that was received for the INVITE sent last, so that a dial it ended itself is not called failed. Keep a hold whose host is gone until no plan can read a first 2xx any more, and end an answer that waits there at once, with a BYE and no ACK."
     }
   ]
 }

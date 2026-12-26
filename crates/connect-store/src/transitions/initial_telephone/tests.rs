@@ -8,6 +8,7 @@ mod gateways;
 mod late_cancel;
 mod packet_observers;
 mod signal;
+mod unknown_hold;
 struct Fixture {
     packet_scope: Option<crate::PacketObserverScope>,
     // The runtime test Session host; Session commands run there.
@@ -157,6 +158,7 @@ impl Fixture {
             route_reference: "initial-trunk".into(),
             sip_authority: "127.0.0.1:5099".into(),
             timeout_seconds: 30,
+            release_unanswered: false,
         };
         let packet_scope = Some(store.retain_packet_observers().unwrap());
         Self {
@@ -590,7 +592,8 @@ fn initial_cancel_after_submission_preserves_unknown_quota_and_forbids_generic_c
                     operation_id: "fake-completion".into(),
                     target_operation_id: signal.origin().operation_id().into(),
                     outcome: ReconcileOutcome::Completed,
-                    evidence_id: "admin-says-ready".into()
+                    evidence_id: "admin-says-ready".into(),
+                    release: None
                 }
             )
             .unwrap_err()
@@ -1576,10 +1579,57 @@ fn public_answer_cannot_use_private_connection_acceptance() {
             .unwrap(),
         0
     );
+    // The caller hears of the stored answer before the Session accepts it.
+    let (store, heard) = (&f.store, std::cell::Cell::new(0));
+    let accepted_then = || -> Vec<bool> {
+        store
+            .connection()
+            .unwrap()
+            .prepare("SELECT accepted FROM issued_initial_telephone_answers")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap()
+    };
+    let recorded = f
+        .store
+        .record_initial_telephone_answer_then(&capture, &|| {
+            assert_eq!(accepted_then(), [false]);
+            heard.set(heard.get() + 1);
+            true
+        })
+        .unwrap();
+    assert!(recorded.media.is_some());
+    assert_eq!(heard.get(), 1);
+    assert_eq!(accepted_then(), [true]);
     assert!(f
         .store
         .record_initial_telephone_answer(&capture)
         .unwrap()
         .media
         .is_some());
+}
+/// The caller is already ending the call when the phone picks up. The answer
+/// is stored, and the Session is not asked to accept the phone.
+#[test]
+fn an_answer_to_a_call_that_is_ending_is_stored_and_not_offered() {
+    let f = Fixture::new();
+    let signal = Arc::new(f.signal());
+    let capture = signal.capture_answer(signal.sip_call_id(), "pcmu").unwrap();
+    let recorded = f
+        .store
+        .record_initial_telephone_answer_then(&capture, &|| false)
+        .unwrap();
+    assert!(recorded.media.is_none());
+    assert_eq!(recorded.problem.as_deref(), Some("call-ending"));
+    let accepted: Vec<bool> = {
+        let c = f.store.connection().unwrap();
+        let mut q = c
+            .prepare("SELECT accepted FROM issued_initial_telephone_answers")
+            .unwrap();
+        let rows = q.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<std::result::Result<_, _>>().unwrap()
+    };
+    assert_eq!(accepted, [false]);
 }

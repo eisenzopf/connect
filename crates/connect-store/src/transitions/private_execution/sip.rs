@@ -13,9 +13,11 @@ use rusqlite::{functions::FunctionFlags, Error as SqlError};
 use serde_json::{json, Value};
 
 mod capture;
+pub(crate) mod custody;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub(crate) mod reservation;
+mod unanswered;
 pub(crate) use capture::{
     captured, ready_replay, receiver_revision, retain_ready_origins, submitted, Captured,
 };
@@ -34,6 +36,13 @@ pub(crate) struct Start {
     pub worker: String,
     audience: Vec<(i64, String, String, u64)>,
     public: Option<Invitation>,
+    /// Seconds the phone may ring, as its INVITE says. None if it says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_limit: Option<u32>,
+    /// The copy of the installation that dials. A dial that names it is made
+    /// under the rule that no answer is acknowledged before it is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    copy: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,7 +91,17 @@ impl Start {
             worker,
             audience,
             public: None,
+            ring_limit: None,
+            copy: None,
         })
+    }
+    /// `ring_limit` is what the INVITE will state at most.
+    pub(crate) fn dialled_by(self, store: &Store, ring_limit: u32) -> Self {
+        Self {
+            copy: Some(store.authority.state_identity().to_owned()),
+            ring_limit: Some(ring_limit),
+            ..self
+        }
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -109,6 +128,8 @@ pub(crate) enum Action {
     Receive(String),
     Abandon,
     Retire(String),
+    Release(Box<custody::Release>),
+    Free(unanswered::Freed),
     Fence,
     Cancel(native_control::Decision),
 }
@@ -152,6 +173,7 @@ struct Child {
     core: Option<String>,
     call: Option<String>,
     effect: Option<String>,
+    signalled: Option<i64>,
     answer: Option<String>,
     codec: Option<String>,
     answered: Option<i64>,
@@ -161,6 +183,7 @@ struct Child {
     connected: Option<String>,
     ready: Option<i64>,
     retired: Option<i64>,
+    released: Option<i64>,
     closure: Option<String>,
     receives: HashMap<String, String>,
     events: Vec<String>,
@@ -226,13 +249,17 @@ impl Slots {
 pub(super) struct Directory {
     children: HashMap<String, Arc<Child>>,
     // Counts actual child retirement edges, including during cold fold.
-    // A later cancellation of the same retired call releases nothing.
+    // Calls that hold nothing more, retired or released. A later
+    // cancellation of the same call returns nothing again.
     retired: usize,
     public_slots: Slots,
     discarded: HashSet<String>,
     names: HashMap<(String, String, String), String>,
     records: HashMap<String, String>,
     outstanding: std::collections::BTreeSet<(i64, String)>,
+    // Sent, unknown and still held. Only a request that would be refused
+    // because of them looks through these.
+    unsettled: std::collections::BTreeSet<String>,
     snapshots: HashMap<(String, String), Vec<(i64, String)>>,
     invitations: HashMap<(String, String), String>,
     decisions: HashMap<String, (String, native_control::Decision, i64, String)>,
@@ -277,7 +304,7 @@ impl Directory {
             || !child.accepted
             || child.acceptance.is_some()
             || child.ready.is_none()
-            || child.retired.is_some()
+            || child.gone()
             || connected["private_audio"] != true
             || connected["private_consultation_record_id"] != parent
             || connected["connection_id"] != candidate.connection
@@ -310,7 +337,7 @@ impl Directory {
     pub(super) fn releases(&self) -> impl Iterator<Item = (String, String, String)> + '_ {
         self.children
             .values()
-            .filter(|v| v.effect.is_some() && v.retired.is_none())
+            .filter(|v| v.effect.is_some() && !v.gone())
             .map(|v| {
                 (
                     v.start.source.conversation_id.clone(),
@@ -319,6 +346,8 @@ impl Directory {
                 )
             })
     }
+    /// An INVITE may have left. A release does not change that, or a cancelled
+    /// consultation above the call would claim that nothing was sent.
     pub(super) fn spent(&self, id: &str) -> bool {
         self.children
             .get(id)
@@ -348,6 +377,11 @@ impl Directory {
             } else {
                 self.outstanding.insert((r.expires, id.clone()));
             }
+            if child.state == OperationState::Unknown && child.effect.is_some() && !child.gone() {
+                self.unsettled.insert(id.clone());
+            } else {
+                self.unsettled.remove(&id);
+            }
             self.names.insert(
                 (
                     child.tenant.clone(),
@@ -356,7 +390,7 @@ impl Directory {
                 ),
                 r.record.clone(),
             );
-            if let Action::Cancel(decision) = &d.action {
+            if let Some(decision) = d.action.decision() {
                 self.snapshots
                     .entry(scope)
                     .or_default()
@@ -384,12 +418,7 @@ impl Directory {
                 );
             }
             self.records.insert(r.record.clone(), id.clone());
-            if child.retired.is_some()
-                && self
-                    .children
-                    .get(&id)
-                    .is_none_or(|old| old.retired.is_none())
-            {
+            if child.gone() && self.children.get(&id).is_none_or(|old| !old.gone()) {
                 self.retired += 1;
             }
             self.children.insert(id, Arc::new(child));
@@ -545,6 +574,43 @@ fn validate_target(
     }
     Ok(())
 }
+impl Action {
+    fn decision(&self) -> Option<&native_control::Decision> {
+        match self {
+            Self::Cancel(decision) => Some(decision),
+            Self::Release(release) => Some(&release.decision),
+            _ => None,
+        }
+    }
+}
+impl Directory {
+    /// A decision names its target truly, and its own IDs are new.
+    fn fresh(&self, d: &native_control::Decision, target: &Child, issuer: &str) -> Result<()> {
+        let value = json(&d.intent)?;
+        let (digest, intent) = crate::transitions::digest(&value)?;
+        if d.record.is_empty()
+            || d.operation.is_empty()
+            || d.digest != digest
+            || intent != d.intent
+            || value["target_operation_id"] != target.start.operation
+            || self.records.contains_key(&d.record)
+            || self.decisions.contains_key(&d.record)
+            || self.names.contains_key(&(
+                target.tenant.clone(),
+                issuer.to_owned(),
+                d.operation.clone(),
+            ))
+        {
+            return Err(Error::storage());
+        }
+        Ok(())
+    }
+    pub(super) fn check_restart(&self, runtime: &str) -> Result<()> {
+        self.children
+            .values()
+            .try_for_each(|child| child.check_restart(runtime))
+    }
+}
 type Outcome = (Option<Child>, Option<Progress>, Option<Notice>);
 impl State {
     fn sip_step(&self, a: &Basis, d: &Data) -> Result<Outcome> {
@@ -560,9 +626,7 @@ impl State {
             || self.providers.contains_key(id)
             || d.previous != old.map_or([0; 32], |v| v.seal)
             || d.revision != old.map_or(1, |v| v.revision + 1)
-            || old.is_some_and(|v| {
-                v.retired.is_some() && !matches!(d.action, Action::Cancel(_)) || at < v.at
-            })
+            || old.is_some_and(|v| v.gone() && !matches!(d.action, Action::Cancel(_)) || at < v.at)
         {
             return Err(Error::storage());
         }
@@ -675,6 +739,7 @@ impl State {
                     core: None,
                     call: None,
                     effect: None,
+                    signalled: None,
                     answer: None,
                     codec: None,
                     answered: None,
@@ -684,6 +749,7 @@ impl State {
                     connected: None,
                     ready: None,
                     retired: None,
+                    released: None,
                     closure: None,
                     receives: HashMap::new(),
                     events: vec![],
@@ -714,6 +780,7 @@ impl State {
                             && !effect.is_empty() =>
                     {
                         v.effect = Some(effect.clone());
+                        v.signalled = Some(at);
                     }
                     Action::Answer {
                         codec,
@@ -829,34 +896,36 @@ impl State {
                         {
                             return Err(Error::storage());
                         }
+                        let refused = match &x["refused"] {
+                            serde_json::Value::Null => false,
+                            status => {
+                                if !status.as_u64().is_some_and(|s| (300..700).contains(&s)) {
+                                    return Err(Error::storage());
+                                }
+                                true
+                            }
+                        };
+                        // Our side is gone, so what this runtime kept for the
+                        // dial is free. What became of the dial is known only
+                        // if it was answered or its refusal was received: a
+                        // phone that never replied may have been picked up.
                         v.retired = Some(at);
                         v.closure = Some(details.clone());
                         if !v.state.terminal() {
-                            v.state = OperationState::Failed;
+                            v.state = if refused || v.answer.is_some() {
+                                OperationState::Failed
+                            } else {
+                                OperationState::Unknown
+                            };
                         }
                     }
                     Action::Cancel(decision) => {
-                        let value = json(&decision.intent)?;
-                        let (digest, intent) = crate::transitions::digest(&value)?;
                         let (state, disposition) = v.cancel_state();
                         let expected = json!({"target_operation_id":v.start.operation,"state_at_decision":state,"disposition":disposition,"evidence_id":null});
-                        if decision.record.is_empty()
-                            || decision.command != "operation.cancel"
-                            || decision.digest != digest
-                            || intent != decision.intent
-                            || decision.result != expected
-                            || value["target_operation_id"] != v.start.operation
-                            || decision.operation.is_empty()
-                            || self.sip.records.contains_key(&decision.record)
-                            || self.sip.decisions.contains_key(&decision.record)
-                            || self.sip.names.contains_key(&(
-                                v.tenant.clone(),
-                                p.issuer.clone(),
-                                decision.operation.clone(),
-                            ))
-                        {
+                        if decision.command != "operation.cancel" || decision.result != expected {
                             return Err(Error::storage());
                         }
+                        self.sip.fresh(decision, &v, &p.issuer)?;
                         if !v.state.terminal() {
                             v.cancelled = true;
                             v.state = state;
@@ -865,6 +934,11 @@ impl State {
                             }
                         }
                     }
+                    Action::Release(release) => {
+                        self.sip.fresh(&release.decision, &v, &p.issuer)?;
+                        v.release(release, at)?;
+                    }
+                    Action::Free(freed) => v.free(freed, at)?,
                     Action::Fence if !v.state.terminal() && v.state != OperationState::Unknown => {
                         if v.effect.is_some() {
                             v.state = OperationState::Unknown;
@@ -895,10 +969,12 @@ impl State {
         }
         v.at = at;
         v.revision = d.revision;
-        let notice = if matches!(d.action, Action::Ready(_) | Action::Retire(_))
-            && v.answered.is_some()
+        let notice = if matches!(
+            d.action,
+            Action::Ready(_) | Action::Retire(_) | Action::Release(_)
+        ) && v.answered.is_some()
         {
-            let retired = v.retired.is_some();
+            let retired = v.gone();
             Some(Notice {
                 private: a.private,
                 audience: v.start.audience.clone(),
@@ -934,7 +1010,7 @@ impl State {
         progress.state = v.state;
         progress.result = None;
         progress.preparing = v.state == OperationState::Preparing;
-        if let Action::Cancel(decision) = &d.action {
+        if let Some(decision) = d.action.decision() {
             progress.record = decision.record.clone();
             progress.operation = decision.operation.clone();
             progress.original_digest = decision.digest.clone();
@@ -1079,7 +1155,7 @@ pub(crate) fn private_answer(
         || child.acceptance.is_some()
         || child.answer.as_deref() != Some(observation)
         || child.codec.as_deref() != Some(phone.codec())
-        || child.retired.is_some()
+        || child.gone()
     {
         return Err(Error::forbidden());
     }
@@ -1119,7 +1195,7 @@ pub(crate) fn installed(c: &Connection, id: &str) -> Result<bool> {
 }
 
 /// Keep all ambiguous initial calls in the Session fence until actual
-/// retirement. A different Session or a mere cancellation is not a release.
+/// retirement or an attributed release. A different Session or a mere cancellation is not a release.
 pub(crate) fn session_unknown(c: &Connection, session: &str) -> Result<bool> {
     if crate::operations::application::history::installed(c)?.is_none() {
         return c.query_row(
@@ -1144,7 +1220,7 @@ pub(crate) fn session_unknown(c: &Connection, session: &str) -> Result<bool> {
                     if child.name != *connection || child.start.source.session_id != session {
                         return Err(Error::storage());
                     }
-                    if child.state == OperationState::Unknown && child.retired.is_none() {
+                    if child.state == OperationState::Unknown && !child.gone() {
                         return Ok(true);
                     }
                 }
@@ -1188,23 +1264,30 @@ pub(crate) fn commit(
 ) -> Result<()> {
     commit_if(store, tx, id, action, || Ok(()))
 }
-pub(crate) fn commit_if(
+/// One signed step of a call, not yet written.
+struct Step {
+    env: Signed,
+    child: Option<Child>,
+    fact: Fact,
+    /// The call was being placed and this step ends that.
+    ending: bool,
+    parent: Option<native_control::Parent>,
+}
+/// Decide the next step and stage what its commit tells the live routes.
+fn step(
     store: &Store,
-    tx: rusqlite::Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
+    index: &Index,
     id: &str,
     action: Action,
-    approve: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    let owner = store.require_runtime_owner()?;
-    let index = owner.private_executions.get().ok_or_else(Error::storage)?;
-    let parent = native_control::parent(&tx, id)?;
-    let writer = owner
-        .session_writer
-        .get()
-        .and_then(|b| b.durable.upgrade())
-        .ok_or_else(Error::storage)?;
-    let at = crate::now();
-    let fence = matches!(action, Action::Fence | Action::Cancel(_));
+    at: i64,
+) -> Result<Step> {
+    let parent = native_control::parent(tx, id)?;
+    // Only these may touch a call that another runtime dialled.
+    let fence = matches!(
+        action,
+        Action::Fence | Action::Cancel(_) | Action::Release(_) | Action::Free(_)
+    );
     let (d, child, ending) = {
         let s = index.0.read().map_err(err)?;
         let old = s.sip.children.get(id);
@@ -1237,34 +1320,8 @@ pub(crate) fn commit_if(
             ending,
         )
     };
-    // The phone that was being called for a consultation will not join it.
-    let session = parent
-        .as_ref()
-        .filter(|_| ending)
-        .map(|p| {
-            let cancelled = matches!(d.action, Action::Cancel(_));
-            consultation_owner::Decision::of(
-                &tx,
-                &owner,
-                &p.progress,
-                &p.admission,
-                consultation_owner::Moment::Ended { cancelled },
-            )
-        })
-        .transpose()?
-        .flatten();
-    let until = match &d.action {
-        Action::Prepare(_)
-        | Action::Allocate(_)
-        | Action::Allocated(..)
-        | Action::Signal(_)
-        | Action::Answer { accepted: true, .. }
-        | Action::Ready(_)
-        | Action::Accept(_) => child.as_ref().ok_or_else(Error::storage)?.start.expires,
-        _ => i64::MAX,
-    };
     if let Action::Prepare(start) = &d.action {
-        validate_target(&tx, start, d.origin.tenant, None)?;
+        validate_target(tx, start, d.origin.tenant, None)?;
     }
     if let Some(p) = &d.progress {
         store
@@ -1293,8 +1350,7 @@ pub(crate) fn commit_if(
     {
         store.authority_writer_boundary.stage_handoff_control(id)?;
     }
-    let receive = matches!(d.action, Action::Receive(_));
-    if receive {
+    if matches!(d.action, Action::Receive(_)) {
         store
             .authority_writer_boundary
             .stage_observed_stream(&child.as_ref().ok_or_else(Error::storage)?.name)?;
@@ -1304,6 +1360,65 @@ pub(crate) fn commit_if(
         sip: d,
     };
     let fact = env.sip.fact(serde_json::to_vec(&env).map_err(err)?)?;
+    Ok(Step {
+        env,
+        child,
+        fact,
+        ending,
+        parent,
+    })
+}
+pub(crate) fn commit_if(
+    store: &Store,
+    tx: rusqlite::Transaction<'_>,
+    id: &str,
+    action: Action,
+    approve: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let owner = store.require_runtime_owner()?;
+    let index = owner.private_executions.get().ok_or_else(Error::storage)?;
+    let writer = owner
+        .session_writer
+        .get()
+        .and_then(|b| b.durable.upgrade())
+        .ok_or_else(Error::storage)?;
+    let Step {
+        env,
+        child,
+        fact,
+        ending,
+        parent,
+    } = step(store, &tx, index, id, action, crate::now())?;
+    // The phone that was being called for a consultation will not join it.
+    let session = if ending {
+        parent
+            .as_ref()
+            .map(|p| {
+                let cancelled = matches!(env.sip.action, Action::Cancel(_));
+                consultation_owner::Decision::of(
+                    &tx,
+                    &owner,
+                    &p.progress,
+                    &p.admission,
+                    consultation_owner::Moment::Ended { cancelled },
+                )
+            })
+            .transpose()?
+            .flatten()
+    } else {
+        None
+    };
+    let until = match &env.sip.action {
+        Action::Prepare(_)
+        | Action::Allocate(_)
+        | Action::Allocated(..)
+        | Action::Signal(_)
+        | Action::Answer { accepted: true, .. }
+        | Action::Ready(_)
+        | Action::Accept(_) => child.as_ref().ok_or_else(Error::storage)?.start.expires,
+        _ => i64::MAX,
+    };
+    let receive = matches!(env.sip.action, Action::Receive(_));
     let tx = MovementTransaction::new(tx);
     let debit = store.reserve_journal_deliveries(&tx, fact.deliveries.len())?;
     writer.append_application(&tx, &fact).map_err(err)?;
@@ -1330,11 +1445,13 @@ pub(crate) fn commit_if(
         let p = env.sip.progress.as_ref().ok_or_else(Error::storage)?;
         store.hold_telephone_provider(&p.conversation, &p.session, &p.record, false)?;
     }
-    let retiring = env
-        .sip
-        .progress
-        .clone()
-        .filter(|_| matches!(env.sip.action, Action::Retire(_)));
+    // The hold is named after the call. A release's progress names the decision.
+    let ended = matches!(
+        env.sip.action,
+        Action::Retire(_) | Action::Release(_) | Action::Free(_)
+    )
+    .then(|| child.as_ref().map(|v| v.start.clone()))
+    .flatten();
     tx.commit().map_err(err)?;
     debit.committed();
     if let (Some(index), Some(entry)) = (streams.as_mut(), update) {
@@ -1346,8 +1463,9 @@ pub(crate) fn commit_if(
     if let Some(session) = session {
         session.kept();
     }
-    if let Some(p) = retiring {
-        store.retire_provider_release(&p.conversation, &p.session, format!("sip:{}", p.record))?;
+    if let Some(start) = ended {
+        let (cid, sid) = (&start.source.conversation_id, &start.source.session_id);
+        store.retire_provider_release(cid, sid, format!("sip:{}", start.record))?;
     }
     Ok(())
 }
@@ -1461,7 +1579,7 @@ impl Child {
                     || self.state == OperationState::Unknown
                     || self.answer.is_some() && !self.accepted && self.retired.is_some(),
             )
-            + u64::from(self.retired.is_some())
+            + u64::from(self.gone())
     }
     fn view(&self, kind: &str) -> Option<Value> {
         let r = &self.start;
@@ -1632,8 +1750,7 @@ impl State {
                         &p.tenant,
                     )
                 };
-                let retired =
-                    self.sip.discarded.contains(id) || child.is_some_and(|p| p.retired.is_some());
+                let retired = self.sip.discarded.contains(id) || child.is_some_and(|p| p.gone());
                 let ready = child.filter(|p| !retired && p.ready.is_some());
                 let state = if retired {
                     "retired"
@@ -1762,7 +1879,7 @@ pub(crate) fn issued_by_owner(
             && child.effect.is_some()
             && child.answered.is_some()
             && child.accepted
-            && child.retired.is_none()
+            && !child.gone()
             && child.core.is_some()
             && child.call.is_some()
             && answer["runtime_connection_id"].as_str() == child.core.as_deref()
@@ -1936,7 +2053,9 @@ pub(super) fn install(c: &Connection) -> Result<()> {
 }
 pub(crate) fn decision(c: &Connection, id: &str) -> Result<Option<(String, String)>> {
     read(c, |d| {
-        Some((d.decisions.get(id)?.0.clone(), "cancel".into()))
+        let (target, decision, ..) = d.decisions.get(id)?;
+        let kind = decision.command.strip_prefix("operation.")?;
+        Some((target.clone(), kind.into()))
     })
 }
 pub(crate) fn decision_row(
@@ -1970,6 +2089,7 @@ pub(crate) fn decision_row(
     r.expected_revision = None;
     r.cancel_requested = false;
     r.effects.clear();
+    r.custody = None;
     r.result = Some(d.result);
     r.problem = None;
     if events {

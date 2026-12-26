@@ -391,6 +391,7 @@ impl Operations {
             problem: None,
             effects: Vec::new(),
             causal_event_ids: vec![format!("rt-{}-{}-0", scope.record, scope.accepted_revision)],
+            custody: None,
             events_omitted: 0,
         };
         let active = Arc::new(Active {

@@ -687,10 +687,13 @@ impl Replay {
         s.publish(Arc::new(next));
         Ok(())
     }
-    pub(crate) fn install(self, owner: &InstallationOwnership, signer: Signer) {
+    pub(crate) fn install(self, owner: &InstallationOwnership, signer: Signer) -> Result<()> {
+        // Every record is read. The chart now says what each lost call holds.
+        self.0.sip.check_restart(owner.runtime_epoch())?;
         owner
             .private_executions
             .get_or_init(|| Arc::new(Index(RwLock::new(self.0), signer)));
+        Ok(())
     }
 }
 

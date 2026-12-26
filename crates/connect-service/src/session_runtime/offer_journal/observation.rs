@@ -197,6 +197,7 @@ impl Observation {
                 "rt-{}-{}-0",
                 scope.record, record.accepted_revision
             )],
+            custody: None,
             events_omitted: 0,
         };
         Ok(Self {

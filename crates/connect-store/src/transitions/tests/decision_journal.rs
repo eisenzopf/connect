@@ -118,6 +118,7 @@ fn reconcile(operation: &str, evidence: &str) -> OperationAction {
         target_operation_id: "consult".into(),
         outcome: ReconcileOutcome::Failed,
         evidence_id: evidence.into(),
+        release: None,
     }
 }
 

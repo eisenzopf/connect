@@ -106,6 +106,12 @@ message or Session action. The target field is an Operation ID, without an
 invented command/scope. Saved decision references omit target Connection assertions
 and preserve known Conversation/Session assertions for status recovery.
 
+The one exception to evidence is a telephone call that the server lost in a
+restart. Its status then shows `custody` as `held`: it still uses a connection
+slot and keeps its Session from ending. `release_lost_call` ends that
+on the caller's word, with the revision it read and a short text, and leaves the
+recorded outcome as it is. [Operations](operations.md) has the rules.
+
 The host validates reconciliation evidence; a caller-provided ID cannot manufacture
 an outcome. Nonempty decision extensions currently refuse before I/O. Server
 failures keep uncertain acceptance under the original decision ID. Additional

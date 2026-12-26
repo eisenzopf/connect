@@ -157,7 +157,12 @@ fn a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order()
         conversations: Mutex::new(Vec::new()),
     });
     let (recovered, cost) = runtime
-        .block_on(recover_with_cost(&durable, counted.clone(), now_ms()))
+        .block_on(recover_with_cost(
+            &durable,
+            counted.clone(),
+            Default::default(),
+            now_ms(),
+        ))
         .unwrap();
     assert_eq!(recovered.closed.len(), BATCH + 1);
     assert!(recovered

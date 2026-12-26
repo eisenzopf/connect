@@ -1,4 +1,4 @@
-%% Model SHA-256 d4d7cca86ea764901309e1503d58587b1907e0d04c0f0c2651b19a07b51dc9c4
+%% Model SHA-256 29ed37c804a88e1e92d699223b6500e08c28fd02865ac6e235fb7cd032dc7083
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -52,6 +52,7 @@ flowchart TD
     r2s2["inFlight"]
     r2s3["unknown"]
     r2s4["live"]
+    r2s5["released"]
     r2s0 -->|"ORCH-OPERATION/restart-unknown"| r2s3
     r2s0 -->|"ORCH-OPERATION/restart-unknown-kept"| r2s3
     r2s0 -->|"ORCH-OPERATION/capacity-admit"| r2s1
@@ -63,6 +64,14 @@ flowchart TD
     r2s2 -->|"ORCH-OPERATION/capacity-release"| r2s0
     r2s3 -->|"ORCH-OPERATION/capacity-release"| r2s0
     r2s4 -->|"ORCH-OPERATION/capacity-release"| r2s0
+    r2s1 -->|"ORCH-OPERATION/capacity-release-known"| r2s0
+    r2s2 -->|"ORCH-OPERATION/capacity-release-known"| r2s0
+    r2s4 -->|"ORCH-OPERATION/capacity-release-known"| r2s0
+    r2s2 -->|"ORCH-OPERATION/capacity-live-started"| r2s4
+    r2s0 -->|"ORCH-OPERATION/restart-connected"| r2s3
+    r2s3 -->|"ORCH-OPERATION/custody-release"| r2s5
+    r2s3 -->|"ORCH-OPERATION/custody-release-copy"| r2s5
+    r2s3 -->|"ORCH-OPERATION/custody-release-unanswered"| r2s5
   end
   subgraph r3["Connection.selection"]
     start3((Start))

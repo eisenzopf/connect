@@ -46,10 +46,15 @@ restricted = ["rusqlite", "libsqlite3-sys", "sqlite", "sqlite3-sys", "libsql", "
 # instead of keeping its own rules. Self dev-dependency enables test features.
 dev = ["connect-orchestration"]
 
+[crate.connect-call-settlement]
+# Who may end what a telephone call lost in a restart still holds. A pure
+# decision over the generated chart: no storage, no SIP types.
+normal = ["connect-orchestration"]
+
 # ---- L1 core -----------------------------------------------------------------
 
 [crate.connect-session-runtime]
-normal = ["connect-orchestration"]
+normal = ["connect-call-settlement", "connect-orchestration"]
 # In-memory owner of live Sessions. Deliberately no storage dependency.
 dev = ["connect-session-runtime"]
 
@@ -71,7 +76,7 @@ dev = ["connect-durable", "rusqlite"]
 "dev:rusqlite" = "Its tests open the file directly (tests/boundaries.rs, tests/op_index.rs) to check schema rules and indexes."
 
 [crate.connect-store]
-normal = ["connect-connector-api", "connect-durable", "connect-orchestration", "connect-protocol", "rusqlite"]
+normal = ["connect-call-settlement", "connect-connector-api", "connect-durable", "connect-orchestration", "connect-protocol", "rusqlite"]
 dev = ["connect-session-runtime", "connect-store"]
 [crate.connect-store.why]
 "normal:rusqlite" = "Legacy persistence being retired by the migration (D6). Remove with the crate."
@@ -91,9 +96,10 @@ normal = ["connect-connector-api"]
 # ---- L4 composition --------------------------------------------------------
 
 [crate.connect-service]
-normal = ["connect-durable", "connect-media", "connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
+normal = ["connect-call-settlement", "connect-durable", "connect-media", "connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
 dev = ["connect-durable", "connect-session-runtime", "connect-store", "rusqlite"]
 [crate.connect-service.why]
+"normal:connect-call-settlement" = "Joins the recorded facts of a lost telephone move to the one release rule."
 "normal:connect-orchestration" = "exception: orchestration_owner uses the chart at run time; goes when runtime transitions are generated from connect.yaml."
 "normal:connect-durable" = "connect-service wires the runtime to durable storage (D6): accept, effect-begin and finish records."
 "normal:connect-store" = "exception: legacy persistence; replaced by connect-durable as each command switches to the runtime."

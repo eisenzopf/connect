@@ -283,6 +283,7 @@ fn source_scope_admission_does_not_render_status_history_or_relax_claims() {
             target_operation_id: accepted.operation_id.clone(),
             outcome: ReconcileOutcome::Cancelled,
             evidence_id: "scope-evidence".into(),
+            release: None,
         },
     ];
     let claims = actions
