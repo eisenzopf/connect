@@ -171,6 +171,7 @@ impl World {
             Arc::new(catalog),
             Default::default(),
             Default::default(),
+            Default::default(),
         );
         Start {
             db,
