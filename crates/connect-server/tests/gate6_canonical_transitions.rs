@@ -184,6 +184,7 @@ impl Line {
         };
         let batch = self.agent.http.request(cancel, scope).await.unwrap();
         batch.ack().unwrap();
+        self.ended(id).await;
     }
     async fn cancel_signed(&mut self, id: &str) {
         let cancel = serde_json::from_value(json!({"type":"operation.cancel",
@@ -195,15 +196,50 @@ impl Line {
         };
         let batch = self.agent.native.request(cancel, scope).await.unwrap();
         batch.ack().unwrap();
+        self.ended(id).await;
     }
-    /// What both transports read now. They must agree.
+    /// The acknowledgement of a cancellation records the decision. A device
+    /// move that was already switching ends a moment later, so wait until
+    /// the operation is no longer open before anything is compared.
+    async fn ended(&mut self, id: &str) {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let scope = self.scope();
+            let now = value(self.agent.http.operation_get(id, scope).await.unwrap());
+            if !matches!(
+                now["state"].as_str(),
+                Some("accepted" | "preparing" | "committing")
+            ) {
+                return;
+            }
+            assert!(Instant::now() < until, "{id} stayed open: {now}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    /// What both transports read now. They must agree. The two reads are
+    /// not one instant, so the signed read stands between two HTTP reads: it
+    /// equals one of them, and when the operation moved in between its
+    /// revision lies between theirs.
     async fn read(&mut self, id: &str) -> Value {
         let scope = self.scope();
-        let http = self.agent.http.operation_get(id, scope.clone()).await;
-        let signed = self.agent.native.operation_get(id, scope).await;
-        let (http, signed) = (value(http.unwrap()), value(signed.unwrap()));
-        assert_eq!(http, signed, "the transports read {id} differently");
-        http
+        let before = self.agent.http.operation_get(id, scope.clone()).await;
+        let signed = self.agent.native.operation_get(id, scope.clone()).await;
+        let after = self.agent.http.operation_get(id, scope).await;
+        let (before, signed, after) = (
+            value(before.unwrap()),
+            value(signed.unwrap()),
+            value(after.unwrap()),
+        );
+        assert!(
+            signed == before || signed == after,
+            "the transports read {id} differently: {before} / {signed} / {after}"
+        );
+        assert!(
+            before["revision"].as_u64() <= signed["revision"].as_u64()
+                && signed["revision"].as_u64() <= after["revision"].as_u64(),
+            "{id} went back: {before} / {signed} / {after}"
+        );
+        after
     }
     /// Neither transport knows `id`: a refused request left no operation.
     async fn unrecorded(&mut self, id: &str) {
@@ -546,10 +582,19 @@ async fn http_first_transition_retains_original_expiry_and_lost_source_policy_bl
 
     // Departure does not erase an otherwise authorized owner's receipt.
     line.desk.remove_consulted(&line.call).await;
-    assert_eq!(
-        value(line.agent.native.transition(command.clone()).await.unwrap()),
-        first
-    );
+    // While the removal is applied to the call a request can be answered
+    // `authority-busy`, which says to ask again with the same operation ID.
+    let until = Instant::now() + Duration::from_secs(5);
+    let replayed = loop {
+        match line.agent.native.transition(command.clone()).await {
+            Err(ClientError::Application(e)) if e.code == "authority-busy" => {
+                assert!(Instant::now() < until, "busy for five seconds");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            answer => break answer,
+        }
+    };
+    assert_eq!(value(replayed.unwrap()), first);
     assert_eq!(
         value(line.agent.http.transition(command.clone()).await.unwrap()),
         first

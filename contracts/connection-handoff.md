@@ -115,6 +115,13 @@ That holds for a handoff with and without a private consultation
 (`ORCH-HANDOFF/switch-lost` in `orchestration/connect.yaml`). A switch that is saved and
 only awaits the current role projection isn't lost, and the call goes on.
 
+A person on the handoff can lose permission after the switch was applied and before it
+is saved. That person is silenced at once and stays so. The handoff still completes when
+it is saved: the proven switch stands, the revoked side is fenced and not revived, and
+the original operation is settled (`ORCH-CONSULT/handoff-revoked-at-cut`). If instead
+somebody was removed as a member or readmitted, or the call changed since the switch,
+the handoff stays open and no role is written.
+
 A handoff out of a private consultation also needs that Connect has heard the consultant
 in that consultation at least once.
 
