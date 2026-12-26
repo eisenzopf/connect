@@ -1,6 +1,7 @@
 //! Somebody else's completed move takes one step on this connection too. The
 //! Session follows it whatever this connection is doing at that moment.
 use super::*;
+use crate::NativeMediaOrigin;
 
 fn revision(origin: &NativeMediaOrigin) -> u64 {
     origin.retained_stream_revision_for_test().unwrap()
