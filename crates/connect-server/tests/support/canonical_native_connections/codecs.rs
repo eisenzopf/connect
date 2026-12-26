@@ -1,6 +1,6 @@
 //! Actual signed native codec changes, decoded media and original operation custody.
 use super::*;
-fn capabilities() -> Value {
+pub(super) fn capabilities() -> Value {
     json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}},{"name":"pcma","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
 }
 pub(super) struct Running {
@@ -54,6 +54,51 @@ pub(super) async fn setup_with_host_and_source<T>(
         json!({"audio":["g.711-mu","g.711-a"]}),
     )
     .await
+}
+/// The same call, except that the target caller's credential ends early. A
+/// signing key belongs to one credential, so the same device enrolls another.
+pub(super) async fn setup_with_client_until(expires_at: i64) -> (Running, CanonicalClientConfig) {
+    let mut f = Fixture::with_native_end_scope("EdDSA", 12).await;
+    let store = &f.server.store;
+    let scope = store.authenticate(&f.client.credential).unwrap().scope;
+    let admin = store.authenticate(&f.admin).unwrap().credential_id;
+    let short = store
+        .issue(&f.client.identity_id, scope, expires_at)
+        .unwrap();
+    let key_id = "short-grant-key";
+    let private = f.temp.path().join("short-grant.der");
+    let public = signing(&private, &f.client.signing_algorithm);
+    store
+        .execute_provisioning(
+            &admin,
+            ProvisioningCommand::SigningKey {
+                operation_id: "enroll-short-grant-key".into(),
+                identity_id: f.client.identity_id.clone(),
+                credential_id: short.id,
+                device_id: f.client.device_id.clone(),
+                key_id: key_id.into(),
+                algorithm: SigningAlgorithm::EdDSA,
+                public_key: URL_SAFE_NO_PAD.encode(public),
+                not_before: chrono::Utc::now().timestamp() - 1,
+                expires_at,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+    f.client.credential = short.token;
+    f.client.signing_key_id = key_id.into();
+    f.client.signing_private_key = private;
+    let (running, (), source) = setup_started_session_profile_with_source(
+        f,
+        (),
+        "codec-target-offer",
+        "codec-source-offer",
+        capabilities(),
+        None,
+        json!({"audio":["g.711-mu","g.711-a"]}),
+    )
+    .await;
+    (running, source)
 }
 pub(super) async fn setup_with_telephone<T>(
     configure: impl FnOnce(

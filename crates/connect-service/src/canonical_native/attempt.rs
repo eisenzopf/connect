@@ -42,7 +42,7 @@ pub(super) fn ordinary(a: &AuthorizedEnvelope) -> bool {
 }
 
 /// WebSocket carries RTC signaling only. Do not advertise it as a generic
-/// native media transport or accept an unmarked preparation on this path.
+/// native media transport. The Session owner must have admitted the offer.
 pub(super) fn offer_transport(
     physical: &Physical,
     grant: &PeerAuthorityGuard,
@@ -57,6 +57,18 @@ pub(super) fn offer_transport(
 }
 
 impl Runtime {
+    /// Whether a live device move keeps the connection name of this offer.
+    pub(crate) fn reserved_for_move(&self, a: &AuthorizedEnvelope) -> Result<bool> {
+        let name = a
+            .envelope()
+            .scope(Scope::Connection)
+            .ok_or_else(Error::forbidden)?;
+        Ok(self
+            .replacer
+            .get()
+            .is_some_and(|replacer| replacer.reserves_connection(name)))
+    }
+
     pub(crate) async fn start_attempt(
         self: &Arc<Self>,
         a: &Arc<AuthorizedEnvelope>,
@@ -69,20 +81,24 @@ impl Runtime {
         let proof = proof(a)?;
         let transport = offer_transport(physical, proof)?;
         let rtc = physical.binding.transport() == rvoip_core::Transport::WebSocket;
-        if rtc && (!ordinary(a) || self.webrtc.get().is_none()) {
+        if rtc && self.webrtc.get().is_none() {
             return Err(Error::forbidden());
         }
         if proof.admitted_session_offer() || ordinary(a) {
+            let name = a
+                .envelope()
+                .scope(Scope::Connection)
+                .ok_or_else(Error::forbidden)?;
+            // A name that a device move keeps answers like one in use: the
+            // original offer is replayed and any other offer conflicts. The
+            // move's own target never comes here.
             if self
                 .session_owner
                 .get()
                 .ok_or_else(Error::forbidden)?
-                .attached(
-                    a.envelope()
-                        .scope(Scope::Connection)
-                        .ok_or_else(Error::forbidden)?,
-                )
+                .attached(name)
                 .is_some()
+                || self.reserved_for_move(a)?
             {
                 return Running::closed_replay(self, a, physical, credential)
                     .await

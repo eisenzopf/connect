@@ -1,8 +1,8 @@
 diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
-index fcc40c2..49e5aeb 100644
+index 339f808..8c2a7e7 100644
 --- a/crates/sip/rvoip-sip/src/api/unified.rs
 +++ b/crates/sip/rvoip-sip/src/api/unified.rs
-@@ -2001,9 +2001,10 @@ pub struct Config {
+@@ -2006,9 +2006,10 @@ pub struct Config {
  
      /// Seconds between questions to a peer that agreed to no RFC 4028 session
      /// interval, whether it still has the call. Each question is a session
@@ -17,10 +17,10 @@ index fcc40c2..49e5aeb 100644
  
      /// Default Digest credentials for UAC 401/407 retry.
 diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
-index 60f9ff0..69a9a08 100644
+index eab7782..1e2a1e0 100644
 --- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
 +++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
-@@ -610,7 +610,7 @@ pub(crate) enum SessionRefreshStateInput {
+@@ -613,7 +613,7 @@ pub(crate) enum SessionRefreshStateInput {
          stalled: bool,
      },
      ReinviteSucceeded,
@@ -29,7 +29,7 @@ index 60f9ff0..69a9a08 100644
      ReinviteFailed,
      ReinviteUnanswered {
          timer_generation: Option<u64>,
-@@ -651,6 +651,8 @@ impl SessionRefreshStateInput {
+@@ -656,6 +656,8 @@ impl SessionRefreshStateInput {
      pub(crate) fn reinvite_answer(status: u16) -> Self {
          match status {
              408 | 481 => Self::ReinviteFailed,
@@ -38,7 +38,7 @@ index 60f9ff0..69a9a08 100644
              // Busy signalling passes; every other refusal is meant to last.
              491 => Self::ReinviteRefused(Refusal::Glare),
              500..=599 => Self::ReinviteRefused(Refusal::Passing),
-@@ -4331,6 +4333,13 @@ mod tests {
+@@ -4368,6 +4370,13 @@ mod tests {
          ] {
              assert_eq!(SessionRefreshStateInput::reinvite_answer(status), input);
          }

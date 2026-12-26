@@ -1,5 +1,5 @@
 diff --git a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
-index 48238a2..d3dfc00 100644
+index 5a423c8..3462195 100644
 --- a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
 +++ b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
 @@ -4337,6 +4337,26 @@ impl SessionCrossCrateEventHandler {

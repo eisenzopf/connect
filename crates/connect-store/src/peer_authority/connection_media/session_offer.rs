@@ -22,16 +22,22 @@ pub(crate) use held::{
 };
 pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
 mod private_scope;
-pub(super) use private_scope::{attach_audience_keys, attach_private_keys, require_private_scope};
+pub(super) use private_scope::{
+    attach_audience_keys, attach_private_key, attach_private_keys, require_private_scope,
+    require_signal_scope,
+};
 mod selection;
+pub(crate) use selection::appearance;
 mod selector;
 mod signed;
 mod streams;
+mod transport;
+pub(in crate::peer_authority) use transport::session_owned;
 mod wake;
 pub use control::{PreparedControl, RuntimeCodecTarget};
 pub(super) use selector::Selector;
 mod control_slot;
-pub use control_slot::ControlSlot;
+pub use control_slot::{AnsweredOffer, ControlSlot};
 pub(super) use successor::{SignedRole, Successor};
 
 const PENDING: u8 = 0;
@@ -39,6 +45,7 @@ const READY: u8 = 1;
 const RETIRED: u8 = 2;
 
 pub(super) struct Active {
+    installation: Weak<InstallationOwnership>,
     pub(super) record: String,
     // This connection first, then each one the same person replaced with it.
     slot: Arc<[String]>,
@@ -63,12 +70,16 @@ pub(super) struct Active {
     // slot is confirmed the current pair or handoff authorizes media.
     pending_controller: Option<RuntimeCredentialWitness>,
     stream_revision: std::sync::atomic::AtomicU64,
+    revision_changed: Arc<event_listener::Event>,
     catalog: arc_swap::ArcSwapOption<catalog::Current>,
     control: std::sync::Mutex<control_slot::ControlState>,
     // The same physical streams under every later credential. Changed only
     // while `control` is held, together with the stream revision.
     streams: Arc<std::sync::Mutex<streams::Ledger>>,
     audience: Audience,
+    // The topology in which this member first offered publicly. Every later
+    // device keeps it, because a move doesn't make anybody a newcomer.
+    joined: Option<u64>,
     topology_floor: std::sync::OnceLock<u64>,
     first_flow: std::sync::OnceLock<Box<NativeConnectionFlowFact>>,
 }
@@ -189,6 +200,9 @@ impl Active {
         let mut view = self.view.clone();
         let role = self.presence.project(&mut view)?;
         view.session_lifetime = SessionLifetime(Some(Arc::downgrade(self)), Some(role));
+        // The signed profile isolates this port until a handoff gives it the
+        // call. From then on it is in a call like any other port.
+        view.handoff_preparation &= !self.seated()?;
         if self.phase.load(Ordering::Acquire) == READY {
             view.connection.state = "ready".into();
             view.connection.revision = view.connection.revision.max(1);
@@ -198,6 +212,18 @@ impl Active {
             }
         }
         Ok(view)
+    }
+
+    fn seated(&self) -> Result<bool> {
+        if !self.view.handoff_preparation {
+            return Ok(false);
+        }
+        let owner = self.installation.upgrade().ok_or_else(Error::forbidden)?;
+        crate::runtime_membership::topology::attempts::occupancy::seated(
+            &owner,
+            &self.view.connection.session_id,
+            &self.view.runtime_connection_id,
+        )
     }
 
     pub(super) fn facts(
@@ -279,10 +305,7 @@ impl SessionOfferLease {
     pub fn candidate(&self) -> Result<Arc<RuntimeCandidate>> {
         if !self.current()
             || self.active.phase.load(Ordering::Acquire) != PENDING
-            || !matches!(
-                self.active.endpoint.transport,
-                EndpointTransport::Quic | EndpointTransport::Webtransport
-            )
+            || !session_owned(&self.active.endpoint.transport)
         {
             return Err(Error::forbidden());
         }
@@ -455,6 +478,7 @@ impl Store {
         let view = prepared.view();
         let scopes = proof._scopes.read_scopes();
         let active = Arc::new(Active {
+            installation: Arc::downgrade(&proof._owner),
             record: signal.record_id(),
             slot: [view.connection.connection_id.clone()].into(),
             ready_sequence: Default::default(),
@@ -475,10 +499,12 @@ impl Store {
             admission: plan.generation.clone(),
             pending_controller: plan.controller.clone(),
             stream_revision: Default::default(),
+            revision_changed: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
             streams: Default::default(),
             audience: Audience::Offer(prepared.audience()?),
+            joined: Some(view.session.session.topology_revision),
             topology_floor: Default::default(),
             first_flow: Default::default(),
         });

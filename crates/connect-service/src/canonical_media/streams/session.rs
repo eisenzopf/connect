@@ -43,7 +43,7 @@ impl Policy {
     pub(crate) fn gate_invocation(
         self: &Arc<Self>,
         authorized: Arc<AuthorizedEnvelope>,
-        plan: rvoip_uctp::v2::native_control::NativeControlPlan,
+        plan: Plan,
         control: &PreparedControl,
         deadline: tokio::time::Instant,
     ) -> Result<Arc<StreamInvocation>> {
@@ -53,7 +53,7 @@ impl Policy {
             .ok_or_else(Error::forbidden)?;
         let target = control.local_update_read(&self.store, proof)?;
         if !connect_protocol::native_gates::is_gate(&control.intent().payload)
-            || plan.expected_revision() != control.stream_revision()
+            || plan.gate_revision() != Some(control.stream_revision())
         {
             return Err(Error::forbidden());
         }
@@ -67,7 +67,7 @@ impl Policy {
             connection,
             authorized,
             resumed: None,
-            plan: Plan::Gates(plan),
+            plan,
             revision: control.stream_revision(),
             subscription_observation: None,
             target: Arc::new(target),
@@ -78,22 +78,22 @@ impl Policy {
         Ok(invocation)
     }
 
-    pub(crate) async fn selection_invocation(
+    pub(crate) async fn selection_invocation<P: Clone + Into<Plan>>(
         self: &Arc<Self>,
         core: &rvoip_core::Orchestrator,
         authorized: Arc<AuthorizedEnvelope>,
-        plan: impl FnMut() -> Result<NativeSubscriptionPlan>,
+        plan: impl FnMut() -> Result<P>,
         control: &PreparedControl,
         deadline: tokio::time::Instant,
         resumed: Option<(Arc<ResourceActivationAuthority>, &RuntimeOffer)>,
         stops: [&CancellationToken; 3],
-    ) -> Result<(NativeSubscriptionPlan, Arc<StreamInvocation>)> {
+    ) -> Result<(P, Arc<StreamInvocation>)> {
         let id = ConnectionId::from_string(control.origin().runtime_connection_id());
         let (plan, (invocation, sources)) =
             capture::planned_sources(deadline, stops, plan, |plan| {
                 let invocation = self.prepared_invocation(
                     authorized.clone(),
-                    Plan::Subscriptions(plan.clone()),
+                    plan.clone().into(),
                     control,
                     deadline,
                     resumed.clone(),
@@ -144,12 +144,10 @@ impl Policy {
         let proof = authority
             .and_then(|grant| grant.peer_guard())
             .ok_or_else(Error::forbidden)?;
-        let observation = if let Plan::Subscriptions(plan) = &plan {
-            let kinds = plan
-                .default_media()
+        let observation = if let Some(media) = plan.default_media() {
+            let kinds = media
                 .iter()
                 .map(|m| {
-                    use rvoip_core::stream_lifecycle::Medium;
                     match m {
                         Medium::Audio => "audio",
                         Medium::Video => "video",

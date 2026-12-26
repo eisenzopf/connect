@@ -23,7 +23,7 @@ index 1555ee6..ee66b54 100644
      /// generation for this exact session. Stale or cross-session challenge
      /// events must not be allowed to consume the immutable BYE retry stash.
 diff --git a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
-index 827c583..48238a2 100644
+index e0eb15c..5a423c8 100644
 --- a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
 +++ b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
 @@ -5083,9 +5083,12 @@ impl SessionCrossCrateEventHandler {
@@ -42,10 +42,10 @@ index 827c583..48238a2 100644
              })
          } else {
 diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
-index 49e5aeb..f468869 100644
+index 8c2a7e7..75ccd51 100644
 --- a/crates/sip/rvoip-sip/src/api/unified.rs
 +++ b/crates/sip/rvoip-sip/src/api/unified.rs
-@@ -9089,6 +9089,15 @@ impl UnifiedCoordinator {
+@@ -9123,6 +9123,15 @@ impl UnifiedCoordinator {
              .setup_teardown_scheduler
              .attach_session_store(&store);
          let _ = coordinator.self_weak.set(Arc::downgrade(&coordinator));
@@ -61,7 +61,7 @@ index 49e5aeb..f468869 100644
          let mut construction_guard = CoordinatorConstructionGuard::new(Arc::clone(&coordinator));
          let setup_teardown_scheduler = Arc::clone(&coordinator.setup_teardown_scheduler);
          let setup_teardown_tasks = Arc::clone(&setup_teardown_scheduler.tasks);
-@@ -10614,6 +10623,33 @@ impl UnifiedCoordinator {
+@@ -10648,6 +10657,33 @@ impl UnifiedCoordinator {
              })
      }
  
@@ -96,10 +96,10 @@ index 49e5aeb..f468869 100644
          &self,
          handle: &SessionRegistryHandle,
 diff --git a/crates/sip/rvoip-sip/src/state_machine/actions.rs b/crates/sip/rvoip-sip/src/state_machine/actions.rs
-index 0ee6cb9..9aff82a 100644
+index bc1b268..f04259d 100644
 --- a/crates/sip/rvoip-sip/src/state_machine/actions.rs
 +++ b/crates/sip/rvoip-sip/src/state_machine/actions.rs
-@@ -1098,7 +1098,9 @@ pub(crate) enum SessionRefreshDeadlineKind {
+@@ -1100,7 +1100,9 @@ pub(crate) enum SessionRefreshDeadlineKind {
      ReinviteUnanswered,
      /// Our side could not or may not send the request.
      UpdateNotSent,
@@ -110,7 +110,7 @@ index 0ee6cb9..9aff82a 100644
  }
  
  /// One generation-qualified RFC 4028 deadline admitted only after the YAML
-@@ -4978,9 +4980,13 @@ pub(crate) async fn execute_action(
+@@ -4981,9 +4983,13 @@ pub(crate) async fn execute_action(
                      debug!(%error, "session refresh was not sent");
                      rollback_reinvite_with_media(session, media_adapter);
                      session.pending_reinvite = None;
@@ -126,10 +126,10 @@ index 0ee6cb9..9aff82a 100644
                  }
                  Err(error) => {
 diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
-index 69a9a08..6cb3aef 100644
+index 1e2a1e0..3b87910 100644
 --- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
 +++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
-@@ -135,9 +135,10 @@ fn session_refresh_deadline_input(
+@@ -138,9 +138,10 @@ fn session_refresh_deadline_input(
                  timer_generation: effect.generation,
              }
          }
@@ -142,7 +142,7 @@ index 69a9a08..6cb3aef 100644
              }
          }
      }
-@@ -619,8 +620,11 @@ pub(crate) enum SessionRefreshStateInput {
+@@ -622,8 +623,11 @@ pub(crate) enum SessionRefreshStateInput {
      /// Any other answer. It shows that the peer knows the call, so the call
      /// goes on, and the peer is asked again later.
      ReinviteRefused(Refusal),
@@ -155,7 +155,7 @@ index 69a9a08..6cb3aef 100644
      },
      /// The peer did not refresh in time. We ask it ourselves before the call
      /// may end.
-@@ -637,6 +641,8 @@ pub(crate) enum SessionRefreshStateInput {
+@@ -640,6 +644,8 @@ pub(crate) enum SessionRefreshStateInput {
      },
  }
  
@@ -164,7 +164,7 @@ index 69a9a08..6cb3aef 100644
  /// How long a refused refresh is worth repeating. All repeats belong to one
  /// session interval and stop with it.
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -669,6 +675,18 @@ impl SessionRefreshStateInput {
+@@ -674,6 +680,18 @@ impl SessionRefreshStateInput {
          } else {
              self.on_time(session)
          };
@@ -183,7 +183,7 @@ index 69a9a08..6cb3aef 100644
          match input {
              Self::ReinviteUnanswered { stalled: false, .. }
                  if session.session_refresh_unanswered =>
-@@ -762,11 +780,10 @@ impl SessionRefreshStateInput {
+@@ -767,11 +785,10 @@ impl SessionRefreshStateInput {
              Self::ReinviteSucceeded | Self::ReinviteFailed | Self::ReinviteRefused(_) => {
                  session.session_refresh_phase == SessionRefreshPhase::ReinviteInFlight
              }
@@ -198,7 +198,7 @@ index 69a9a08..6cb3aef 100644
                  timer_generation, ..
              } => {
                  timer_generation
-@@ -841,8 +858,8 @@ impl SessionRefreshStateInput {
+@@ -872,8 +889,8 @@ impl SessionRefreshStateInput {
                      // Every answer is a sign of life.
                      session.session_refresh_unanswered = false;
                      session.session_refresh_stalls = 0;
@@ -207,8 +207,8 @@ index 69a9a08..6cb3aef 100644
 -                session.session_refresh_deadline = None;
                  session.session_refresh_retry_after = wait;
                  session.session_refresh_second_at = Some(now + wait + gap);
-                 session.session_refresh_refusals = refusals.saturating_add(1);
-@@ -1308,6 +1325,8 @@ pub struct StateMachine {
+                 if let Some(minimum) = demanded {
+@@ -1345,6 +1362,8 @@ pub struct StateMachine {
      /// that must retain the exact session generation. Public constructors keep
      /// the legacy observational channel contract unchanged.
      exact_api_event_publisher: OnceLock<crate::api::lifecycle::SessionEventPublisher>,
@@ -217,7 +217,7 @@ index 69a9a08..6cb3aef 100644
      /// Whether the default inbound INVITE path sends automatic 180 Ringing.
      auto_180_ringing: bool,
      // SimplePeer events now handled by SessionCrossCrateEventHandler
-@@ -2173,6 +2192,7 @@ impl StateMachine {
+@@ -2210,6 +2229,7 @@ impl StateMachine {
              media_adapter,
              event_tx: None, // No event channel by default
              exact_api_event_publisher: OnceLock::new(),
@@ -225,7 +225,7 @@ index 69a9a08..6cb3aef 100644
              auto_180_ringing: true,
              // SimplePeer events handled by SessionCrossCrateEventHandler
          }
-@@ -2193,6 +2213,7 @@ impl StateMachine {
+@@ -2230,6 +2250,7 @@ impl StateMachine {
              media_adapter,
              event_tx: Some(event_tx),
              exact_api_event_publisher: OnceLock::new(),
@@ -233,7 +233,7 @@ index 69a9a08..6cb3aef 100644
              auto_180_ringing: true,
              // SimplePeer events handled by SessionCrossCrateEventHandler
          }
-@@ -2213,11 +2234,16 @@ impl StateMachine {
+@@ -2250,11 +2271,16 @@ impl StateMachine {
              media_adapter,
              event_tx: Some(event_tx),
              exact_api_event_publisher: OnceLock::new(),
@@ -250,7 +250,7 @@ index 69a9a08..6cb3aef 100644
      pub(crate) fn init_exact_api_event_publisher(
          &self,
          publisher: crate::api::lifecycle::SessionEventPublisher,
-@@ -3246,7 +3272,20 @@ impl StateMachine {
+@@ -3283,7 +3309,20 @@ impl StateMachine {
                      }
                  }
              }
@@ -272,8 +272,8 @@ index 69a9a08..6cb3aef 100644
          }
          result
      }
-@@ -4371,6 +4410,33 @@ mod tests {
-         }
+@@ -4440,6 +4479,33 @@ mod tests {
+         session.session_refresh_interval_secs = Some(interval);
          session.session_refresh_unagreed = false;
  
 +        // A question that could not be sent is no answer. The end stays, and
@@ -477,12 +477,12 @@ index 0000000..7e0abea
 +        .expect("the call was still running");
 +}
 diff --git a/crates/sip/sip-dialog/src/dialog/dialog_impl.rs b/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
-index 99ee225..8c45eb9 100644
+index 5a174bd..f004406 100644
 --- a/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
 +++ b/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
-@@ -32,6 +32,11 @@ pub struct Dialog {
-     pub(crate) invite_write_authority:
-         Option<std::sync::Arc<dyn crate::transaction::egress::ClientRequestWriteAuthority>>,
+@@ -36,6 +36,11 @@ pub struct Dialog {
+     #[serde(skip)]
+     pub(crate) peer: Option<super::peer_policy::DialogPeer>,
  
 +    /// Whether that policy refused the latest write of the latest INVITE
 +    /// inside this dialog, so that nothing of it was tried on the wire.
@@ -492,7 +492,7 @@ index 99ee225..8c45eb9 100644
      /// Unique identifier for this dialog
      pub id: DialogId,
  
-@@ -179,6 +184,13 @@ impl fmt::Debug for Dialog {
+@@ -193,6 +198,13 @@ impl fmt::Debug for Dialog {
  }
  
  impl Dialog {
@@ -506,32 +506,32 @@ index 99ee225..8c45eb9 100644
      /// Create a new dialog
      pub fn new(
          call_id: String,
-@@ -194,6 +206,7 @@ impl Dialog {
-         );
-         Self {
-             invite_write_authority: None,
+@@ -211,6 +223,7 @@ impl Dialog {
+             early_target: None,
+             offered_target: None,
+             peer: None,
 +            invite_write_refused: Default::default(),
              id: DialogId::new(),
              state: DialogState::Initial,
              call_id,
-@@ -400,6 +413,7 @@ impl Dialog {
- 
-         Some(Self {
-             invite_write_authority: None,
+@@ -420,6 +433,7 @@ impl Dialog {
+             early_target: None,
+             offered_target: None,
+             peer: None,
 +            invite_write_refused: Default::default(),
              id: DialogId::new(),
              state: DialogState::Confirmed,
              call_id,
-@@ -518,6 +532,7 @@ impl Dialog {
- 
-         Some(Self {
-             invite_write_authority: None,
+@@ -541,6 +555,7 @@ impl Dialog {
+             early_target: None,
+             offered_target: None,
+             peer: None,
 +            invite_write_refused: Default::default(),
              id: DialogId::new(),
              state: DialogState::Early,
              call_id,
 diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
-index 6afd444..9283d4e 100644
+index d73b8a7..5e7abe4 100644
 --- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
 +++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
 @@ -42,6 +42,7 @@ struct DialogInviteWritePolicy {
@@ -568,7 +568,7 @@ index 6afd444..9283d4e 100644
              Method::Ack => io.await,
              _ => Err(rvoip_sip_transport::Error::InvalidState(
                  "dialog INVITE method refused".into(),
-@@ -2605,12 +2623,14 @@ impl DialogManager {
+@@ -2611,12 +2629,14 @@ impl DialogManager {
                      && self.local_contact_uri().is_none(),
              };
              let write_authority = if method == Method::Invite {

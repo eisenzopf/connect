@@ -335,7 +335,7 @@ fn only_a_current_unexpired_offer_defers_reconnect_expiry() {
         Arc,
     };
     // The original's credentials and its physical binding are separate proofs.
-    for lost in ["credentials", "binding", "deadline", "ready", "released"] {
+    for lost in ["credentials", "binding", "deadline", "released"] {
         let (mut session, generation) = bound_session();
         assert_eq!(session.pending_offer_deadline(), None);
         let live = Arc::new((AtomicBool::new(true), AtomicBool::new(true)));
@@ -359,10 +359,6 @@ fn only_a_current_unexpired_offer_defers_reconnect_expiry() {
             "credentials" => live.0.store(false, Ordering::Relaxed),
             "binding" => live.1.store(false, Ordering::Relaxed),
             "deadline" => session.at(100),
-            "ready" => {
-                session.answer_offer(&offer, answer(1)).unwrap();
-                session.ready_offer(&offer, ready_report()).unwrap();
-            }
             _ => drop(applied(session.release_offer(&offer))),
         }
         assert_eq!(session.pending_offer_deadline(), None, "{lost}");

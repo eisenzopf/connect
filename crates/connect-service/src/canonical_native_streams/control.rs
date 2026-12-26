@@ -100,10 +100,9 @@ fn physical_owner(
     let transport = physical.binding.transport();
     let owns = if transport == rvoip_core::Transport::WebSocket {
         let peer = a.peer_admission().ok_or_else(Error::forbidden)?;
-        prepared.intent().command == Command::End
-            && entry.original_view.endpoint_transport
-                == connect_protocol::provisioning::EndpointTransport::Webrtc
-            && entry.origin.runtime_successor_current() == Some(true)
+        entry.original_view.endpoint_transport
+            == connect_protocol::provisioning::EndpointTransport::Webrtc
+            && entry.origin.runtime_successor_current() != Some(false)
             && entry.origin.session_offer_live() == Some(true)
             && runtime
                 .webrtc
@@ -167,6 +166,12 @@ impl Armed {
         self.dispatch(turn, false)
     }
 
+    /// The person has signed the answer to this selection's new offer. The
+    /// Store lets them receive exactly the media it named.
+    pub(crate) fn answered(&self, streams: &[serde_json::Value]) -> Result<()> {
+        self.slot.offer(&self.prepared, streams)?.confirm()
+    }
+
     pub(crate) fn dispatch_reconciliation(
         &mut self,
         runtime: &Runtime,
@@ -182,7 +187,14 @@ impl Armed {
             .then(|| self.registered.await_parameters())
             .transpose()?;
         self.dispatch(turn, resources)?;
-        Ok(answer)
+        answer
+            .map(|answer| {
+                let streams = self.prepared.intent().payload["plan"]["streams"]
+                    .as_array()
+                    .ok_or_else(Error::forbidden)?;
+                Ok(answer.adding(self.slot.offer(&self.prepared, streams)?))
+            })
+            .transpose()
     }
 
     fn dispatch(&mut self, turn: ControlTurn, awaiting_answer: bool) -> Result<()> {
@@ -307,6 +319,9 @@ impl Runtime {
         let store = &self.media.store;
         let prepared = store.prepare_session_control(proof)?;
         physical_owner(self, a, physical, &prepared)?;
+        if physical.binding.transport() == rvoip_core::Transport::WebSocket {
+            self.rtc_command_negotiated(a, &prepared)?;
+        }
         let slot = prepared.reserve(store, proof)?;
         self.start_prepared(
             prepared,

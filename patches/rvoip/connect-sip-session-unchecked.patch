@@ -1,8 +1,8 @@
 diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
-index f468869..74930c1 100644
+index 75ccd51..3fa092d 100644
 --- a/crates/sip/rvoip-sip/src/api/unified.rs
 +++ b/crates/sip/rvoip-sip/src/api/unified.rs
-@@ -12770,6 +12770,13 @@ impl UnifiedCoordinator {
+@@ -12813,6 +12813,13 @@ impl UnifiedCoordinator {
              .registration_changes(&handle.session_id)
      }
  
@@ -16,6 +16,89 @@ index f468869..74930c1 100644
      /// Return detailed registration lifecycle information for a handle.
      ///
      /// `accepted_expires_secs`, `registered_at`, and `next_refresh_at` are
+diff --git a/crates/sip/rvoip-sip/src/originate.rs b/crates/sip/rvoip-sip/src/originate.rs
+index b34a17b..5ec13a7 100644
+--- a/crates/sip/rvoip-sip/src/originate.rs
++++ b/crates/sip/rvoip-sip/src/originate.rs
+@@ -926,10 +926,78 @@ fn initial_header_is_forbidden(name: &HeaderName) -> bool {
+     )
+ }
+ 
++#[cfg(test)]
++#[path = "../tests/support/session_timer_peer.rs"]
++mod session_timer_peer;
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    /// The wrapper that carries the addresses must not hide that the
++    /// application's policy held a question back: such a call is not checked,
++    /// and it goes on.
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn a_question_refused_through_the_listed_addresses_counts_as_unchecked() {
++        use super::session_timer_peer::{Answer, SessionTimerPeer};
++        use std::time::Duration;
++
++        /// Lets the dial out, and no INVITE inside the call.
++        struct OnlyTheDial;
++        #[async_trait::async_trait]
++        impl ClientRequestWriteAuthority for OnlyTheDial {
++            async fn write(
++                &self,
++                scope: &ClientRequestWriteScope<'_>,
++                io: ClientRequestWriteFuture<'_>,
++            ) -> rvoip_sip_transport::Result<rvoip_sip_transport::TransportRoute> {
++                match scope.message {
++                    rvoip_sip_core::Message::Request(request)
++                        if request.method() == Method::Invite
++                            && request.to().is_some_and(|to| to.tag().is_some()) =>
++                    {
++                        Err(rvoip_sip_transport::Error::InvalidState("not now".into()))
++                    }
++                    _ => io.await,
++                }
++            }
++        }
++        let guarded = SipOriginateContext::new()
++            .with_request_write_authority(std::sync::Arc::new(OnlyTheDial))
++            .with_dialog_peers(Default::default())
++            .request_write_authority()
++            .expect("the wrapper");
++        assert!(guarded.dialog_peers().is_some());
++
++        let peer = SessionTimerPeer::bind("").await;
++        let mut config = crate::Config::local("alice", 35_527);
++        config.session_check_without_timer_secs = Some(4);
++        let mut caller = crate::StreamPeer::with_config(config)
++            .await
++            .expect("start caller");
++        let call = caller
++            .invite(peer.uri())
++            .with_request_write_authority(guarded)
++            .send()
++            .await
++            .expect("call");
++        peer.accept_call().await;
++        caller.wait_for_answered(&call).await.expect("answered");
++        let mut unchecked = caller.coordinator().unchecked_calls();
++        assert_eq!(*unchecked.borrow(), 0);
++        // Two rounds: a silence would have ended the call in the second one.
++        for _ in 0..2 {
++            let (request, from) = peer.next(Duration::from_secs(15)).await.expect("asked");
++            assert!(request.starts_with("UPDATE "), "the caller sent {request}");
++            let refuse = Answer::Refuse("405 Method Not Allowed");
++            peer.answer(&request, from, refuse).await;
++            tokio::time::timeout(Duration::from_secs(5), unchecked.wait_for(|now| *now == 1))
++                .await
++                .expect("the call counts as unchecked")
++                .expect("a running coordinator");
++        }
++    }
++
+     /// The addresses of a call travel with the application's own policy. What
+     /// that policy states about an INVITE must still be heard through them.
+     #[test]
 diff --git a/crates/sip/rvoip-sip/src/session_store/mod.rs b/crates/sip/rvoip-sip/src/session_store/mod.rs
 index aefe3cb..647e7eb 100644
 --- a/crates/sip/rvoip-sip/src/session_store/mod.rs
@@ -26,10 +109,10 @@ index aefe3cb..647e7eb 100644
  pub use store::SessionStore;
 +pub(crate) use store::UncheckedCall;
 diff --git a/crates/sip/rvoip-sip/src/session_store/state.rs b/crates/sip/rvoip-sip/src/session_store/state.rs
-index 7bf4910..03678d1 100644
+index 724ab19..62df51d 100644
 --- a/crates/sip/rvoip-sip/src/session_store/state.rs
 +++ b/crates/sip/rvoip-sip/src/session_store/state.rs
-@@ -245,6 +245,9 @@ pub struct SessionStateCold {
+@@ -248,6 +248,9 @@ pub struct SessionStateCold {
      pub(crate) session_refresh_stalls: u8,
      /// Wait before the next refresh, decided by the last outcome.
      pub(crate) session_refresh_retry_after: std::time::Duration,
@@ -39,15 +122,15 @@ index 7bf4910..03678d1 100644
      /// Exact refresh request currently awaiting a final response.
      pub(crate) session_refresh_phase: SessionRefreshPhase,
      pub transfer_state: TransferState,
-@@ -1041,6 +1044,7 @@ impl SessionState {
-                 session_refresh_unanswered: false,
+@@ -1045,6 +1048,7 @@ impl SessionState {
+                 session_refresh_interval_before: None,
                  session_refresh_stalls: 0,
                  session_refresh_retry_after: std::time::Duration::ZERO,
 +                session_unchecked: None,
                  session_refresh_phase: SessionRefreshPhase::Idle,
                  transfer_state: TransferState::None,
                  transfer_notify_dialog: None,
-@@ -1302,6 +1306,7 @@ impl SessionState {
+@@ -1306,6 +1310,7 @@ impl SessionState {
          cold.session_refresh_second_at = None;
          cold.session_refresh_unagreed = false;
          cold.session_refresh_sent_at = None;
@@ -118,22 +201,22 @@ index eeacb2a..1f8e05d 100644
          &self.authority
      }
 diff --git a/crates/sip/rvoip-sip/src/state_machine/actions.rs b/crates/sip/rvoip-sip/src/state_machine/actions.rs
-index 9aff82a..c2f05e5 100644
+index f04259d..d80ae85 100644
 --- a/crates/sip/rvoip-sip/src/state_machine/actions.rs
 +++ b/crates/sip/rvoip-sip/src/state_machine/actions.rs
-@@ -3285,6 +3285,7 @@ pub(crate) async fn execute_action(
-                     session.session_refresh_unagreed = agreed.is_none();
+@@ -3288,6 +3288,7 @@ pub(crate) async fn execute_action(
                      session.session_refresh_refusals = 0;
                      session.session_refresh_unanswered = false;
+                     session.session_refresh_interval_before = None;
 +                    session.session_unchecked = None;
                      session.session_refresh_stalls = 0;
                      let delay = if local_refresher {
                          // Up to 5% early, so that calls answered together do
 diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
-index 6cb3aef..ffaba13 100644
+index 3b87910..6834826 100644
 --- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
 +++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
-@@ -2240,6 +2240,26 @@ impl StateMachine {
+@@ -2277,6 +2277,26 @@ impl StateMachine {
          }
      }
  
@@ -160,7 +243,7 @@ index 6cb3aef..ffaba13 100644
      pub(crate) fn init_end_without_bye(&self, end: EndWithoutBye) {
          let _ = self.end_without_bye.set(end);
      }
-@@ -3500,7 +3520,11 @@ impl StateMachine {
+@@ -3537,7 +3557,11 @@ impl StateMachine {
                  ack.validate_event(&event)?;
              }
              response_input_active = input.response.is_some();

@@ -45,12 +45,12 @@ index 3da79ab..1555ee6 100644
              transfer_notify_dispatch_lanes: self.transfer_notify_dispatch_lanes.clone(),
              outbound_initial_invites: self.outbound_initial_invites.clone(),
 diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
-index f053e1c..fcc40c2 100644
+index b88a355..339f808 100644
 --- a/crates/sip/rvoip-sip/src/api/unified.rs
 +++ b/crates/sip/rvoip-sip/src/api/unified.rs
-@@ -1999,6 +1999,13 @@ pub struct Config {
-     /// seconds. Default 90 per RFC 4028 §5.
-     pub session_timer_min_se: u32,
+@@ -2004,6 +2004,13 @@ pub struct Config {
+     /// [`DialogPeerPolicy`](rvoip_sip_dialog::DialogPeerPolicy).
+     pub dialog_peers: Option<rvoip_sip_dialog::DialogPeerPolicy>,
  
 +    /// Seconds between questions to a peer that agreed to no RFC 4028 session
 +    /// interval, whether it still has the call. Each question is a session
@@ -62,10 +62,10 @@ index f053e1c..fcc40c2 100644
      /// Default Digest credentials for UAC 401/407 retry.
      ///
      /// This is the Digest shorthand. When a supported outbound request is
-@@ -2806,6 +2813,10 @@ impl std::fmt::Debug for Config {
-             )
+@@ -2812,6 +2819,10 @@ impl std::fmt::Debug for Config {
              .field("session_timer_secs", &self.session_timer_secs)
              .field("session_timer_min_se", &self.session_timer_min_se)
+             .field("dialog_peers", &self.dialog_peers)
 +            .field(
 +                "session_check_without_timer_secs",
 +                &self.session_check_without_timer_secs,
@@ -73,23 +73,23 @@ index f053e1c..fcc40c2 100644
              .field("credentials_configured", &self.credentials.is_some())
              .field("auth_configured", &self.auth.is_some())
              .field("pai_configured", &self.pai_uri.is_some())
-@@ -2988,6 +2999,7 @@ impl Config {
-             active_call_media_idle_timeout_secs: 0,
+@@ -2995,6 +3006,7 @@ impl Config {
              session_timer_secs: None,
              session_timer_min_se: 90,
+             dialog_peers: None,
 +            session_check_without_timer_secs: None,
              credentials: None,
              auth: None,
              pai_uri: None,
-@@ -3110,6 +3122,7 @@ impl Config {
-             active_call_media_idle_timeout_secs: 0,
+@@ -3118,6 +3130,7 @@ impl Config {
              session_timer_secs: None,
              session_timer_min_se: 90,
+             dialog_peers: None,
 +            session_check_without_timer_secs: None,
              credentials: None,
              auth: None,
              pai_uri: None,
-@@ -8914,18 +8927,26 @@ impl UnifiedCoordinator {
+@@ -8948,18 +8961,26 @@ impl UnifiedCoordinator {
                  )));
          }
  
@@ -129,10 +129,10 @@ index f053e1c..fcc40c2 100644
          let media_controller =
              Self::create_media_controller(&config, global_coordinator.clone(), nat.symmetric_rtp)
 diff --git a/crates/sip/rvoip-sip/src/session_store/state.rs b/crates/sip/rvoip-sip/src/session_store/state.rs
-index 3b73172..7bf4910 100644
+index 61d37da..724ab19 100644
 --- a/crates/sip/rvoip-sip/src/session_store/state.rs
 +++ b/crates/sip/rvoip-sip/src/session_store/state.rs
-@@ -232,6 +232,9 @@ pub struct SessionStateCold {
+@@ -232,15 +232,18 @@ pub struct SessionStateCold {
      /// When a refresh that nobody answered is repeated, clearly later than the
      /// first one, so that a short outage does not end the call.
      pub(crate) session_refresh_second_at: Option<tokio::time::Instant>,
@@ -142,7 +142,19 @@ index 3b73172..7bf4910 100644
      /// When the refresh in flight was handed to the dialog layer.
      pub(crate) session_refresh_sent_at: Option<tokio::time::Instant>,
      /// Refreshes refused since the last successful one.
-@@ -1032,6 +1035,7 @@ impl SessionState {
+     pub(crate) session_refresh_refusals: u8,
+     /// A refresh got no answer since the last successful one.
+     pub(crate) session_refresh_unanswered: bool,
+-    /// The peer's Min-SE has raised the interval since the last successful
+-    /// refresh.
+-    pub(crate) session_refresh_interval_raised: bool,
++    /// The interval before the peer's Min-SE raised it, until the next
++    /// successful refresh.
++    pub(crate) session_refresh_interval_before: Option<u32>,
+     /// How often a standstill has given this session interval extra time.
+     pub(crate) session_refresh_stalls: u8,
+     /// Wait before the next refresh, decided by the last outcome.
+@@ -1035,10 +1038,11 @@ impl SessionState {
                  session_refresh_local_refresher: false,
                  session_refresh_deadline: None,
                  session_refresh_second_at: None,
@@ -150,7 +162,12 @@ index 3b73172..7bf4910 100644
                  session_refresh_sent_at: None,
                  session_refresh_refusals: 0,
                  session_refresh_unanswered: false,
-@@ -1296,6 +1300,7 @@ impl SessionState {
+-                session_refresh_interval_raised: false,
++                session_refresh_interval_before: None,
+                 session_refresh_stalls: 0,
+                 session_refresh_retry_after: std::time::Duration::ZERO,
+                 session_refresh_phase: SessionRefreshPhase::Idle,
+@@ -1300,6 +1304,7 @@ impl SessionState {
          cold.session_refresh_local_refresher = false;
          cold.session_refresh_deadline = None;
          cold.session_refresh_second_at = None;
@@ -159,10 +176,10 @@ index 3b73172..7bf4910 100644
          cold.session_refresh_phase = SessionRefreshPhase::Idle;
      }
 diff --git a/crates/sip/rvoip-sip/src/state_machine/actions.rs b/crates/sip/rvoip-sip/src/state_machine/actions.rs
-index b87f3b8..0ee6cb9 100644
+index 913d405..bc1b268 100644
 --- a/crates/sip/rvoip-sip/src/state_machine/actions.rs
 +++ b/crates/sip/rvoip-sip/src/state_machine/actions.rs
-@@ -3254,9 +3254,13 @@ pub(crate) async fn execute_action(
+@@ -3256,9 +3256,13 @@ pub(crate) async fn execute_action(
                  "ArmSessionRefreshTimer" => {
                      use crate::session_store::state::SessionRefreshPhase;
  
@@ -179,7 +196,7 @@ index b87f3b8..0ee6cb9 100644
                          next_session_refresh_generation(session);
                          session.session_refresh_interval_secs = None;
                          session.session_refresh_local_refresher = false;
-@@ -3273,9 +3277,10 @@ pub(crate) async fn execute_action(
+@@ -3275,12 +3279,13 @@ pub(crate) async fn execute_action(
                      let lifetime = session_refresh_lifetime(interval_secs);
                      let half = std::time::Duration::from_secs(u64::from(interval_secs)) / 2;
                      let now = tokio::time::Instant::now();
@@ -190,15 +207,28 @@ index b87f3b8..0ee6cb9 100644
 +                    session.session_refresh_unagreed = agreed.is_none();
                      session.session_refresh_refusals = 0;
                      session.session_refresh_unanswered = false;
+-                    session.session_refresh_interval_raised = false;
++                    session.session_refresh_interval_before = None;
                      session.session_refresh_stalls = 0;
+                     let delay = if local_refresher {
+                         // Up to 5% early, so that calls answered together do
 diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
-index db08d2b..60f9ff0 100644
+index 7c2a035..eab7782 100644
 --- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
 +++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
-@@ -816,8 +816,12 @@ impl SessionRefreshStateInput {
-             Self::ReinviteRefused(_) | Self::ReinviteNotSent { .. } => {
-                 let refusals = session.session_refresh_refusals;
+@@ -824,7 +824,7 @@ impl SessionRefreshStateInput {
+                     // A longer interval is offered once, and a peer can't push
+                     // the next proof of the call out of sight.
+                     Self::ReinviteRefused(Refusal::IntervalTooSmall(minimum))
+-                        if !session.session_refresh_interval_raised
++                        if session.session_refresh_interval_before.is_none()
+                             && minimum <= SESSION_REFRESH_DEMAND_LIMIT_SECS
+                             && session
+                                 .session_refresh_interval_secs
+@@ -837,8 +837,12 @@ impl SessionRefreshStateInput {
                  let wait = match self {
+                     // The refused request has to leave its place first.
+                     _ if demanded.is_some() => Some(std::time::Duration::from_secs(1)),
 -                    // Later there is no hurry any more.
 -                    _ if refusals >= SESSION_REFRESH_QUICK_RETRIES => None,
 +                    // Later, or when nothing was agreed, there is no hurry.
@@ -209,8 +239,30 @@ index db08d2b..60f9ff0 100644
 +                    }
                      // Once more, late in the interval: the peer may end the
                      // call when nobody has refreshed it by then.
-                     Self::ReinviteRefused(Refusal::Lasting) if refusals == 0 => session
-@@ -3210,8 +3214,9 @@ impl StateMachine {
+                     Self::ReinviteRefused(Refusal::Lasting | Refusal::IntervalTooSmall(_))
+@@ -854,6 +858,12 @@ impl SessionRefreshStateInput {
+                     }
+                     _ => Some(actions::session_refresh_backoff(refusals, Refusal::Passing)),
+                 };
++                // A demand that led to no agreement doesn't make our own
++                // questions rarer.
++                let interval = session
++                    .session_refresh_interval_before
++                    .filter(|_| session.session_refresh_unagreed)
++                    .unwrap_or(interval);
+                 let wait =
+                     wait.unwrap_or_else(|| std::time::Duration::from_secs(u64::from(interval)) / 2);
+                 if let Self::ReinviteRefused(_) = self {
+@@ -865,7 +875,7 @@ impl SessionRefreshStateInput {
+                 session.session_refresh_retry_after = wait;
+                 session.session_refresh_second_at = Some(now + wait + gap);
+                 if let Some(minimum) = demanded {
+-                    session.session_refresh_interval_raised = true;
++                    session.session_refresh_interval_before = Some(interval);
+                     session.session_refresh_interval_secs = Some(minimum);
+                     session.session_timer_min_se = Some(minimum);
+                 } else {
+@@ -3241,8 +3251,9 @@ impl StateMachine {
                              | SessionRefreshStateInput::ReinviteSucceeded => {
                                  if let Ok(committed) = self.store.get_session_snapshot_exact(handle)
                                  {
@@ -222,7 +274,16 @@ index db08d2b..60f9ff0 100644
                                      {
                                          publisher.publish_exact(
                                              handle,
-@@ -4348,6 +4353,14 @@ mod tests {
+@@ -4385,7 +4396,7 @@ mod tests {
+             too_small(endless).apply(&mut session);
+             assert_eq!(session.session_refresh_retry_after, Duration::from_secs(60));
+             assert_eq!(session.session_refresh_interval_secs, Some(interval));
+-            assert!(!session.session_refresh_interval_raised);
++            assert!(session.session_refresh_interval_before.is_none());
+         }
+         too_small(interval + 60).apply(&mut session);
+         assert_eq!(session.session_refresh_retry_after, Duration::from_secs(1));
+@@ -4402,6 +4413,23 @@ mod tests {
          session.session_refresh_refusals = SESSION_REFRESH_QUICK_RETRIES;
          SessionRefreshStateInput::ReinviteRefused(Refusal::Passing).apply(&mut session);
          assert_eq!(session.session_refresh_retry_after, Duration::from_secs(60));
@@ -233,6 +294,15 @@ index db08d2b..60f9ff0 100644
 +            SessionRefreshStateInput::ReinviteRefused(refusal).apply(&mut session);
 +            assert_eq!(session.session_refresh_retry_after, Duration::from_secs(60));
 +        }
++        // Neither does a peer that demands a longer interval and then agrees to
++        // nothing make our questions rarer.
++        session.session_refresh_interval_before = None;
++        too_small(3600).apply(&mut session);
++        assert_eq!(session.session_refresh_retry_after, Duration::from_secs(1));
++        assert_eq!(session.session_refresh_interval_secs, Some(3600));
++        too_small(7200).apply(&mut session);
++        assert_eq!(session.session_refresh_retry_after, Duration::from_secs(60));
++        session.session_refresh_interval_secs = Some(interval);
 +        session.session_refresh_unagreed = false;
  
          assert!(SessionRefreshStateInput::Expired {
@@ -358,10 +428,10 @@ index 0000000..1ff8b05
 +    }
 +}
 diff --git a/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs b/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs
-index c25afef..4a97b3f 100644
+index c134097..0b4c8de 100644
 --- a/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs
 +++ b/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs
-@@ -18,7 +18,8 @@ pub struct SessionTimerPeer {
+@@ -20,7 +20,8 @@ pub struct SessionTimerPeer {
  }
  
  impl SessionTimerPeer {
@@ -371,7 +441,7 @@ index c25afef..4a97b3f 100644
      pub async fn bind(session_expires: &'static str) -> Self {
          Self {
              socket: UdpSocket::bind("127.0.0.1:0").await.expect("bind SIP"),
-@@ -64,11 +65,10 @@ impl SessionTimerPeer {
+@@ -71,11 +72,10 @@ impl SessionTimerPeer {
          }
          let mut body = String::new();
          if accepted {

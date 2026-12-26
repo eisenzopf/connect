@@ -295,6 +295,14 @@ impl Runtime {
         })
     }
 
+    /// The Session behind a handle that is still current.
+    pub fn key(&self, slot: SlotRef) -> Result<SessionKey, RuntimeError> {
+        let s = self.lock(slot.shard)?;
+        let current = s.slab.get(slot.index, slot.generation);
+        let key = current.and_then(|_| s.keys.get(&slot.index));
+        key.cloned().ok_or(RuntimeError::Stale)
+    }
+
     /// Run one bounded synchronous turn on a Session. Any `Effect::Schedule`
     /// the turn returns is queued before the lock is released.
     pub fn turn<T>(

@@ -3,31 +3,22 @@
 use super::*;
 use std::sync::Weak;
 mod custody;
+mod ending;
 pub use custody::{
     NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
     NativeConsultationReturnLease, NativeConsultationReturnPreparation,
 };
+pub use ending::{ConsultationEndApplied, ConsultationEndAttempt};
 
-/// Operation IDs of returns that only the server itself makes.
-const SERVER_RETURN: &str = "consultant-revoked-";
-
-/// A client can neither use nor imitate an ID the server makes.
-pub(super) fn refuse_server_id(operation_id: &str) -> Result<()> {
-    if operation_id.starts_with(SERVER_RETURN) {
-        return Err(Error::new(
-            "invalid-request",
-            "This operation ID is reserved for the server",
-        ));
-    }
-    Ok(())
-}
-
-/// The permission one recorded or requested transition needs.
-pub(super) fn scope<'a>(command: &'a str, operation_id: &str) -> &'a str {
-    if command == "session.consult.return" && operation_id.starts_with(SERVER_RETURN) {
-        return "session.consult";
-    }
-    command
+/// Who gives the caller back to the call.
+#[derive(Clone)]
+pub(crate) enum Restorer {
+    /// Somebody's own return, checked against their rights at every step.
+    Command { credential: String, digest: String },
+    /// The server, because the agent or the consultant is gone. It acts for
+    /// nobody and only takes rights away. Everyone who will hear something
+    /// again is still checked for the right they have at that moment.
+    Server,
 }
 
 #[derive(Clone)]
@@ -35,8 +26,9 @@ pub struct NativeConsultationReturnOrigin {
     pub(crate) owner: Weak<crate::InstallationOwnership>,
     pub(crate) runtime: String,
     pub(crate) record: String,
-    pub(crate) credential: String,
-    pub(crate) digest: String,
+    pub(crate) by: Restorer,
+    /// The signed request of a command. For the server it only names the
+    /// place and the last moment, and is never admitted as an operation.
     pub(crate) request: TransitionRequest,
 }
 impl std::fmt::Debug for NativeConsultationReturnOrigin {
@@ -60,15 +52,18 @@ impl NativeConsultationReturnOrigin {
             _ => "",
         }
     }
-    pub(crate) fn require(&self, store: &Store, c: &Connection) -> Result<Actor> {
-        Ok(self.require_issued(store, c)?.0)
+    pub(crate) fn server(&self) -> bool {
+        matches!(self.by, Restorer::Server)
     }
-
-    pub(crate) fn require_issued(
-        &self,
-        store: &Store,
-        c: &Connection,
-    ) -> Result<(Actor, rows::Saved, Option<private_execution::IssuedReturn>)> {
+    /// The credential and digest of a command. The server's own end has none
+    /// and can't pass where an operation is required.
+    pub(crate) fn command(&self) -> Result<(&str, &str)> {
+        match &self.by {
+            Restorer::Command { credential, digest } => Ok((credential, digest)),
+            Restorer::Server => Err(Error::forbidden()),
+        }
+    }
+    fn require_owner(&self, store: &Store) -> Result<()> {
         let owner = store.require_runtime_owner()?;
         if self.runtime != store.runtime_epoch()
             || !self
@@ -79,13 +74,67 @@ impl NativeConsultationReturnOrigin {
         {
             return Err(Error::forbidden());
         }
-        let actor = actor_from_connection(c, &self.credential)?;
-        actor.require(scope("session.consult.return", &self.request.operation_id))?;
+        Ok(())
+    }
+    /// Who acts, if anybody does. The server's end needs a private audience
+    /// that is still there, which `target` checks.
+    pub(crate) fn require(&self, store: &Store, c: &Connection) -> Result<Option<Actor>> {
+        if self.server() {
+            self.require_owner(store)?;
+            target(c, store, self.consultation_record_id())?;
+            return Ok(None);
+        }
+        Ok(Some(self.require_issued(store, c)?.0))
+    }
+
+    /// The consulted connection and everyone the consultation selected, from
+    /// its own signed record.
+    pub(crate) fn captured(
+        &self,
+        store: &Store,
+        c: &Connection,
+    ) -> Result<(String, serde_json::Value)> {
+        if self.server() {
+            let context = target(c, store, self.consultation_record_id())?;
+            return Ok((context.candidate, context.selection));
+        }
+        let (candidate, json) = match private_execution::issued_return(c, &self.record)? {
+            Some(a) => {
+                if a.target.source != self.consultation_record_id() || a.runtime != self.runtime {
+                    return Err(Error::forbidden());
+                }
+                (a.candidate, a.target.context.clone())
+            }
+            None => c
+                .query_row(
+                    "SELECT l.connection_id,n.context_selection_json FROM issued_native_returns n
+                 JOIN consultation_candidate_bindings l ON l.operation_record_id=n.consultation_record_id
+                 WHERE n.operation_record_id=?1",
+                    [&self.record],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|_| Error::storage())?,
+        };
+        Ok((
+            candidate,
+            serde_json::from_str(&json).map_err(|_| Error::storage())?,
+        ))
+    }
+
+    pub(crate) fn require_issued(
+        &self,
+        store: &Store,
+        c: &Connection,
+    ) -> Result<(Actor, rows::Saved, Option<private_execution::IssuedReturn>)> {
+        self.require_owner(store)?;
+        let (credential, digest) = self.command()?;
+        let actor = actor_from_connection(c, credential)?;
+        actor.require("session.consult.return")?;
         let row = rows::by_record(c, &self.record)?;
         if !matches!(
             row.record.state,
             OperationState::Accepted | OperationState::Preparing
-        ) || row.digest != self.digest
+        ) || row.digest != digest
             || rows::request(&row)? != self.request
         {
             return Err(Error::forbidden());
@@ -94,12 +143,12 @@ impl NativeConsultationReturnOrigin {
         let exact = match &issued {
             Some(a) => a.target.source == self.consultation_record_id()
                 && a.runtime == self.runtime
-                && a.credential == self.credential
-                && a.digest == self.digest,
+                && a.credential == credential
+                && a.digest == digest,
             None => c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM issued_native_returns WHERE operation_record_id=?1
                  AND consultation_record_id=?2 AND runtime_epoch=?3 AND credential_id=?4 AND original_digest=?5)",
-                params![self.record,self.consultation_record_id(),self.runtime,self.credential,self.digest],
+                params![self.record,self.consultation_record_id(),self.runtime,credential,digest],
                 |r|r.get(0),
             ).map_err(|_|Error::storage())?,
         };
@@ -111,57 +160,6 @@ impl NativeConsultationReturnOrigin {
     }
 }
 impl Store {
-    /// The return the server itself makes when the person consulted was
-    /// revoked. It ends what the issuer started, so it needs only the issuer's
-    /// permission to consult. `None` once a return or a handoff has already
-    /// ended the consultation. A retry repeats the same operation.
-    pub fn admit_consultation_fenced_return(
-        &self,
-        credential: &str,
-        record: &str,
-        consultant: &crate::NativeMediaOrigin,
-    ) -> Result<Option<(TransitionCommand, OperationRecord)>> {
-        let command = {
-            let c = self.connection()?;
-            let actor = actor_from_connection(&c, credential)?;
-            let context = match target(&c, self, record) {
-                Ok(context) => context,
-                Err(error) if error.code == "conflict" => return Ok(None),
-                Err(error) => return Err(error),
-            };
-            if context.candidate != consultant.connection_id()
-                || context.session != consultant.session_id()
-                || !consultant.session_offer_fenced()
-            {
-                return Err(Error::forbidden());
-            }
-            let operation_id = format!("{SERVER_RETURN}{record}");
-            let tenant = authority::tenant(&c, &actor)?;
-            let issued = rows::find(&c, &tenant, &actor.identity_id, &operation_id)?;
-            let expected_revision = match issued {
-                Some(row) => rows::request(&row)?.expected_revision,
-                None => {
-                    crate::runtime_membership::adapters::live(&c, &context.session)?
-                        .session
-                        .topology_revision
-                }
-            };
-            TransitionCommand {
-                operation_id,
-                conversation_id: context.conversation,
-                session_id: context.session,
-                connection_id: Some(context.primary),
-                expected_revision,
-                intent: TransitionIntent::ConsultReturn {
-                    consultation_record_id: record.into(),
-                    retained_connid: context.remote,
-                },
-                payload_extensions: Default::default(),
-            }
-        };
-        let admitted = self.admit_command(credential, command.clone())?;
-        Ok(Some((command, admitted)))
-    }
     pub fn native_consultation_return_origin(
         &self,
         credential: &str,
@@ -174,7 +172,7 @@ impl Store {
         let _held = self.transition_operation_authority(
             credential,
             &command.operation_id,
-            &[scope("session.consult.return", &command.operation_id)],
+            &["session.consult.return"],
             None,
         )?;
         let c = self.connection()?;
@@ -195,8 +193,10 @@ impl Store {
             owner: Arc::downgrade(&owner),
             runtime: self.runtime_epoch().into(),
             record: row.record.record_id,
-            digest: row.digest,
-            credential: credential.into(),
+            by: Restorer::Command {
+                credential: credential.into(),
+                digest: row.digest,
+            },
             request,
         };
         origin.require(self, &c)?;

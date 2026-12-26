@@ -360,6 +360,14 @@ impl Writer {
         let delivery = self.delivery.clone();
         let host = self.host.clone();
         let views = self.views.clone();
+        // The physical cut comes before this receipt. Whoever may no longer
+        // hear the others lost that route already. What is left to lose here
+        // is a role, and with it every grant under it.
+        let loss = host::Loss::new(
+            &host,
+            &movement.effect.session,
+            views.foresee_topology(&dir, k, &movement.effect, at),
+        );
         let finish = Box::new(move |result: connect_protocol::Result<Option<i64>>| {
             let _published = host.publication();
             let _permit = permit;
@@ -370,9 +378,11 @@ impl Writer {
                 Err(error) => {
                     dir.propagation_failed.store(true, MemoryOrder::Release);
                     let _ = owner.finish_membership(&stamp, tick(clock), MembershipWrite::Unknown);
+                    loss.silence(false);
                     return Err(error);
                 }
             };
+            let mut unshown = (disposition == MembershipWrite::Committed).then_some(false);
             let result = (|| {
                 let settled = owner.finish_membership(&stamp, tick(clock), disposition)?;
                 let Some(seq) = sequence else { return Ok(()) };
@@ -380,16 +390,25 @@ impl Writer {
                 grants.committed(&decision.releases);
                 let publish = views
                     .topology(&dir, k, &movement.effect, seq, at)
-                    .and_then(|_| host.publish(&views, &dir, k));
+                    .and_then(|_| {
+                        unshown = Some(true);
+                        #[cfg(test)]
+                        loss.assert_foreseen(&views, &dir, k);
+                        host.publish(&views, &dir, k)
+                    });
                 host.dispatch(slot, decision);
                 if publish.is_ok() {
+                    unshown = None;
                     delivery.transfer_departure(&movement.effect)?;
                     delivery.signal(&movement.effect.session);
                 }
                 publish
             })();
             if result.is_err() {
-                dir.propagation_failed.store(true, MemoryOrder::Release)
+                dir.propagation_failed.store(true, MemoryOrder::Release);
+                if let Some(projected) = unshown {
+                    loss.silence(projected);
+                }
             }
             result.map_err(host::refused)
         });

@@ -27,8 +27,8 @@ async fn production_pre_core_adoption_refusal_keeps_original_duplex_and_never_re
 // Retain the actual owner Arcs. Reconstructing a new connection with the
 // same public ID or generation must not satisfy either custody assertion.
 pub(in super::super) struct Originals {
-    source: Arc<connect_store::NativeMediaOrigin>,
-    retained: Arc<connect_store::NativeMediaOrigin>,
+    pub(super) source: Arc<connect_store::NativeMediaOrigin>,
+    pub(super) retained: Arc<connect_store::NativeMediaOrigin>,
     pub(super) target: String,
 }
 

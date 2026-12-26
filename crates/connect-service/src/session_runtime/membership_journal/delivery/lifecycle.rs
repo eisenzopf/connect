@@ -2,6 +2,7 @@
 //! survive recovery. Committed appearances and activation receipts do.
 use super::*;
 use crate::canonical_runtime::Runtime as Server;
+use connect_durable::WriteProgress;
 use connect_orchestration::typed::connection_selection::{
     step, Event, GuardValues, SessionEngagement, State,
 };
@@ -10,7 +11,7 @@ use connect_protocol::events::{
     SessionParticipantJoined, SessionParticipantLeft, SessionSnapshot, SessionStarted,
 };
 use connect_session_runtime::{
-    membership::{GraceTimer, PresenceState, SessionMember, SessionMembership},
+    membership::{GraceTimer, Interruption, PresenceState, SessionMember, SessionMembership},
     ConnectionId,
 };
 use serde_json::Value;
@@ -26,6 +27,8 @@ use departure::Departure;
 pub(crate) use departure::EndClaim;
 #[path = "lifecycle/journal.rs"]
 mod journal;
+#[path = "lifecycle/own_end.rs"]
+mod own_end;
 #[path = "lifecycle/receipt.rs"]
 mod receipt;
 #[path = "lifecycle/reconcile.rs"]
@@ -39,6 +42,9 @@ pub(in crate::session_runtime::membership_journal) use receipt::Replay;
 
 pub(in crate::session_runtime::membership_journal) use connect_durable::session_journal::SUBJECT_LIFECYCLE;
 pub(crate) type Hint = Arc<Published>;
+/// The public reason of a Session that ended because its call could not be
+/// given back after a private consultation.
+const FAILED_CONSULTATION: &str = "consultation-end-failed";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +69,17 @@ struct Lineage {
     generation: u64,
     replaces: Option<String>,
     state: String,
+}
+
+fn origin_row(origin: &connect_store::NativeMediaOrigin, state: &str) -> Lineage {
+    Lineage {
+        connection_id: origin.connection_id().into(),
+        participant_id: origin.participant_id().into(),
+        membership_epoch: origin.membership_epoch(),
+        generation: origin.generation(),
+        replaces: None,
+        state: state.into(),
+    }
 }
 
 #[derive(Clone)]
@@ -91,10 +108,11 @@ pub(super) struct Live {
     ended_event: Option<Hint>,
     appearances: BTreeMap<String, Hint>,
     lineage: BTreeMap<String, Lineage>,
-    // Connections that carried a private consultation and are not in the
-    // journal yet. They belong to the finished record only: they are no
-    // appearance, no flow and no part of any snapshot or event.
-    private_connections: BTreeMap<String, Lineage>,
+    // Connections that carried a private consultation, or were attached and
+    // never used in every negotiated direction, and are not in the journal
+    // yet. They belong to the finished record only: they are no appearance,
+    // no flow and no part of any snapshot or event.
+    unlisted_connections: BTreeMap<String, Lineage>,
     // A Ready movement has its own durable lineage before the first new
     // public packet. Keep only its original live registration until flow
     // arrives or physical custody is lost. Never restore it after restart.
@@ -110,23 +128,32 @@ pub(super) struct Live {
     // Only updated after confirmed commit.
     started: bool,
     grace: Option<(u64, i64)>,
+    /// The server fenced this Session, and `own_end.rs` records its end.
+    own_end: bool,
     terminal: bool,
     generation: u64,
+    /// Attempts in a row the journal provably did not keep.
+    refused: u32,
 }
 
 impl Live {
     /// Returns whether this Connection still has to be journaled. One that
     /// already has a lineage, such as an earlier public one, keeps it.
-    fn keep_private(&mut self, row: Lineage) -> bool {
+    fn keep_unlisted(&mut self, row: Lineage) -> bool {
         if self.terminal
             || self.lineage.contains_key(&row.connection_id)
-            || self.private_connections.contains_key(&row.connection_id)
+            || self.unlisted_connections.contains_key(&row.connection_id)
         {
             return false;
         }
-        self.private_connections
+        self.unlisted_connections
             .insert(row.connection_id.clone(), row);
         true
+    }
+
+    fn kept(&mut self, seq: i64) {
+        self.published_through = seq;
+        self.refused = 0;
     }
 
     /// The movement itself proves the old connection retired. Preserve
@@ -238,9 +265,30 @@ struct Queue {
     ready: BTreeSet<String>,
     deadlines: BTreeSet<(Instant, String)>,
     by_session: HashMap<String, Instant>,
+    /// Observations the journal provably did not keep, oldest attempt first.
+    /// Each waits for a commit newer than its own attempt.
+    unsaved: BTreeSet<(u64, String)>,
 }
 
+/// A passing fault may be the last write of a quiet installation. Repeat
+/// this often at once, then wait for the writer to commit again.
+const PROMPT_REPEATS: u32 = 3;
+
 impl Queue {
+    /// The flow is still live, so another attempt observes it again. Neither
+    /// media nor its owner has to act for that.
+    fn refuse(&mut self, sid: &str, before: u64) {
+        let Some(live) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        live.refused = live.refused.saturating_add(1);
+        if live.refused <= PROMPT_REPEATS {
+            self.dirty(sid);
+        } else {
+            self.unsaved.insert((before, sid.into()));
+        }
+    }
+
     fn resume_topology(&mut self, sid: &str, revision: u64, wake: &Notify) {
         let Some(live) = self.sessions.get_mut(sid) else {
             return;
@@ -272,6 +320,7 @@ pub(crate) struct Events {
     announced: OnceLock<mpsc::Sender<Hint>>,
     queue: Mutex<Queue>,
     wake: Notify,
+    writes: OnceLock<Arc<WriteProgress>>,
 }
 
 impl DeliveryIndex {
@@ -283,9 +332,9 @@ impl DeliveryIndex {
         let Some(live) = queue.sessions.get(sid) else {
             return Vec::new();
         };
-        // The record may be cut before the journal has the newest private row.
+        // The record may be cut before the journal has the newest rows.
         let unwritten = live
-            .private_connections
+            .unlisted_connections
             .iter()
             .filter(|(id, _)| !live.lineage.contains_key(*id))
             .map(|(_, entry)| entry);
@@ -408,22 +457,40 @@ impl DeliveryIndex {
     /// kept for the finished record, where only its own Participant sees it.
     /// It never opens an appearance or ends a reconnect deadline.
     pub(crate) fn consulted(&self, origin: &connect_store::NativeMediaOrigin) {
+        self.keep_unlisted(origin.session_id(), origin_row(origin, "private"));
+    }
+    /// The same for a phone that was called for the private consultation.
+    pub(crate) fn consulted_phone(&self, call: &connect_store::InitialTelephoneOrigin) {
+        let source = call.source();
+        self.keep_unlisted(
+            &source.session_id,
+            Lineage {
+                connection_id: call.connection_id().into(),
+                participant_id: source.target.participant_id.clone(),
+                membership_epoch: source.target.membership_epoch,
+                // A placed call keeps its first generation.
+                generation: 1,
+                replaces: None,
+                state: "private".into(),
+            },
+        );
+    }
+    /// A public Connection was attached. The finished record names it even if
+    /// it only ever listened. This alone writes nothing: the row travels with
+    /// the Session's next lineage fact, and the first flow replaces it.
+    pub(crate) fn attached(&self, origin: &connect_store::NativeMediaOrigin) {
+        self.keep_unlisted(origin.session_id(), origin_row(origin, "attached"));
+    }
+    fn keep_unlisted(&self, sid: &str, row: Lineage) {
         let Some(events) = self.events.get() else {
             return;
         };
         let mut queue = events.lock();
-        let sid = origin.session_id();
         let Some(live) = queue.sessions.get_mut(sid) else {
             return;
         };
-        if live.keep_private(Lineage {
-            connection_id: origin.connection_id().into(),
-            participant_id: origin.participant_id().into(),
-            membership_epoch: origin.membership_epoch(),
-            generation: origin.generation(),
-            replaces: None,
-            state: "private".into(),
-        }) {
+        let private = row.state == "private";
+        if live.keep_unlisted(row) && private {
             queue.dirty(sid);
             events.wake.notify_one();
         }
@@ -503,6 +570,17 @@ impl DeliveryIndex {
         queue.resume_topology(sid, revision, &events.wake);
     }
 
+    /// The end of this Session belongs to one task now. False if it already
+    /// did, or if the Session has ended.
+    fn claim_own_end(&self, sid: &str) -> bool {
+        self.events.get().is_some_and(|events| {
+            let mut queue = events.lock();
+            queue.sessions.get_mut(sid).is_some_and(|live| {
+                !live.terminal && !std::mem::replace(&mut live.own_end, true)
+            })
+        })
+    }
+
     pub(crate) fn signal(&self, sid: &str) {
         if let Some(events) = self.events.get() {
             let mut queue = events.lock();
@@ -516,23 +594,43 @@ impl DeliveryIndex {
     pub(crate) async fn next_session(&self) -> Option<String> {
         let events = self.events.get()?;
         loop {
-            let at = {
+            let (at, parked) = {
                 let mut q = events.lock();
                 if let Some(sid) = q.ready.pop_first() {
                     return Some(sid);
                 }
-                match q.deadlines.first().cloned() {
+                let at = match q.deadlines.first().cloned() {
                     Some((at, sid)) if at <= Instant::now() => {
                         q.unschedule(&sid);
                         return Some(sid);
                     }
                     deadline => deadline.map(|d| d.0),
+                };
+                (at, q.unsaved.first().map(|(before, _)| *before))
+            };
+            let deadline = async {
+                match at {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
                 }
             };
-            if let Some(at) = at {
-                tokio::select! {_=events.wake.notified()=>{},_=tokio::time::sleep_until(at)=>{}}
-            } else {
-                events.wake.notified().await;
+            let saved = async {
+                match parked.zip(events.writes.get()) {
+                    Some((before, writes)) => writes.after(before).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = events.wake.notified() => {},
+                _ = deadline => {},
+                // One attempt for one commit. Its own success is the commit
+                // that wakes the next, so a broken journal is never stormed.
+                () = saved => {
+                    let mut q = events.lock();
+                    if let Some((_, sid)) = q.unsaved.pop_first() {
+                        q.dirty(&sid);
+                    }
+                },
             }
         }
     }

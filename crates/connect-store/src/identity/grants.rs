@@ -167,6 +167,10 @@ impl Credentials {
             .map(|id| s.ids.get(id).cloned().ok_or_else(Error::storage))
             .transpose()
     }
+    #[cfg(test)]
+    pub(crate) fn count_for_test(&self) -> u64 {
+        self.0.read().unwrap().ids.len() as u64
+    }
     pub(crate) fn delegation_count(&self) -> Result<u64> {
         Ok(self.0.read().map_err(err)?.delegated.len() as u64)
     }

@@ -823,9 +823,8 @@ async fn replacement_with_av_transfer_body(
             .participant_id
             .clone();
         let mut target_scope = Scope::collaboration(vec!["*".into()]);
-        if movement {
-            target_scope.operations.push("stream.subscribe".into());
-        }
+        // A device that takes over a call must itself be allowed to listen.
+        target_scope.operations.push("stream.subscribe".into());
         #[cfg(feature = "test-support")]
         let target_expiry = if matches!(
             activation_audit,
@@ -1501,7 +1500,8 @@ async fn replacement_with_av_transfer_body(
                 } else {
                     service.pause_canonical_replacement_projection_for_test(&record.record_id)
                 };
-                Some((case, pause.unwrap()))
+                let before = activation::pre_core::original_bindings(&f, &candidate_runtime_id);
+                Some((case, pause.unwrap(), before))
             } else {
                 None
             };
@@ -1776,12 +1776,13 @@ async fn replacement_with_av_transfer_body(
                 continue;
             }
             #[cfg(feature = "test-support")]
-            if let Some((case, pause)) = continuation_audit {
+            if let Some((case, pause, before)) = continuation_audit {
                 let (stopped, owners) = activation::continuation::paused(
                     &f,
                     &cid,
                     candidate,
                     &key.id,
+                    &mut controller,
                     &target.credential,
                     &command,
                     &mut peers,
@@ -1796,6 +1797,7 @@ async fn replacement_with_av_transfer_body(
                     }),
                     &mut original_video_sequence,
                     pause,
+                    before,
                     preparation_video_tail.as_mut(),
                 )
                 .await;

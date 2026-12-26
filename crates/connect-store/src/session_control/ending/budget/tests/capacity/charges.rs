@@ -90,15 +90,32 @@ fn operation(state: OperationState, ledger: u8, cancelled: bool, source: &str) -
     )
 }
 
-/// Outside a writer nothing would count the row, so a debug build stops.
+/// Outside a writer nothing would count the row, so the write is refused.
 #[test]
-#[cfg(debug_assertions)]
-#[should_panic(expected = "is charged on a connection that names no writer")]
-fn a_charge_without_a_writer_stops_a_debug_build() {
+fn a_charge_without_a_writer_is_refused() {
     let rows = Rows::new();
     // A charge of nothing needs no writer.
     charge::journal(&rows.c, 0).unwrap();
-    let _ = charge::journal(&rows.c, 1);
+    assert_eq!(
+        charge::journal(&rows.c, 1).unwrap_err().code,
+        "storage-unavailable"
+    );
+    let boundary = &rows.room.store.authority_writer_boundary;
+    let bytes = rows.room.budget().1;
+    let refused = boundary.message_body("a stored body").unwrap_err();
+    assert_eq!(refused.code, "storage-unavailable");
+    assert_eq!(rows.room.budget().1, bytes);
+}
+
+/// A body stored outside a writer would go uncounted, so it is refused.
+#[test]
+fn a_body_without_a_writer_is_refused() {
+    let rows = Rows::new();
+    let boundary = &rows.room.store.authority_writer_boundary;
+    let bytes = rows.room.budget().1;
+    let refused = boundary.message_body("a stored body").unwrap_err();
+    assert_eq!(refused.code, "storage-unavailable");
+    assert_eq!(rows.room.budget().1, bytes);
 }
 
 #[test]

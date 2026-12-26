@@ -8,7 +8,7 @@ The chart format has no note field on transitions (unknown fields are rejected),
 
 ## Approved rules that replace a V2 rule for the same input
 
-The existing connect-service path (`orchestration_owner`, `canonical_handoff`) and the reviewed scenarios drive the V2 rows below through the generated model. Changing those rows would change that path, so the V2 row stays and the approved V3 rule uses its own input name. `orchestration/superseded-v2-rows.json` (SHA-256 `60b8c8b0ac684487284d380e3b5210b3df2e716d20ea2247c4cadb50e5ed4c17`, pinned by `crates/connect-orchestration/tests/v3_runtime_rules.rs`) lists these V2 rows by ID, each under an approved rule (D1–D14, C2, ALIGN-004 or ALIGN-018) with either the V3 rows that replace it or a `refused` reason. Runtime transition groups (`Model::runtime_group`, `Model::decide_runtime`) and the generated typed step functions exclude them. Every listed row stays in V3, because release 3 reads V1 and V2 originals: a listed row may be removed (with any event, guard or effect only removed rows used) only in a release whose catalog entry reads neither. Removing or changing any other V2 row is always rejected by the superset checks.
+The existing connect-service path (`orchestration_owner`, `canonical_handoff`) and the reviewed scenarios drive the V2 rows below through the generated model. Changing those rows would change that path, so the V2 row stays and the approved V3 rule uses its own input name. `orchestration/superseded-v2-rows.json` (SHA-256 `8d29c58fdb7ade85d199744993865f48cc9c37caa86c75a1b3fd9c3cfcc81758`, pinned by `crates/connect-orchestration/tests/v3_runtime_rules.rs`) lists these V2 rows by ID, each under an approved rule (D1–D14, C2, ALIGN-004 or ALIGN-018) with either the V3 rows that replace it or a `refused` reason. Runtime transition groups (`Model::runtime_group`, `Model::decide_runtime`) and the generated typed step functions exclude them. Every listed row stays in V3, because release 3 reads V1 and V2 originals: a listed row may be removed (with any event, guard or effect only removed rows used) only in a release whose catalog entry reads neither. Removing or changing any other V2 row is always rejected by the superset checks.
 
 | D-id | V2 row kept for the existing path | V3 row stating the approved rule |
 | --- | --- | --- |
@@ -351,3 +351,85 @@ The [previous release](v3-before-abort-applied.yaml) keeps its first 265
 transition rows intact. Original handoff records for its SHA-256
 `c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
 remain readable under the release catalog.
+
+## December 23 · A person is gone from a private consultation
+
+Rows 267–287 replace the separate rows for a lost and a revoked party. One
+question, "is the agent or the consultant gone, now?", is asked when a loss or
+revocation is confirmed, when a device move fails or its result becomes
+unknown, and on every way back into `private`. The
+[contract](../../contracts/private-consultation.md#when-someone-is-gone)
+defines the words.
+
+- `party-gone`, `applied-party-gone`, `handoff-unpublished-party-gone` and
+  `refused-party-gone` lead to the new state `closing`, which shuts off the
+  consultant's private device.
+- `candidate-isolated` leads to the new state `lifting` and asks Core to restore
+  the original audio, and only after Connect itself has confirmed that this
+  device can neither hear nor speak. The own state keeps the order of the two
+  steps in the chart. Neither state accepts a command.
+  `hold-ended` and `hold-ended-remote-alone` take Core's answer to `public`.
+  `isolation-failed` and `hold-end-failed` end the Session, whose end does not
+  depend on the consultation. A remote revoked in either state is fenced. A provider's cleanup
+  or a BYE appears in no row and holds nobody.
+- No row reaches `public` while Core still has work to do. `handoff-published`
+  is the exception: its switch is already applied, and its
+  `core.replaceWholeProgram` records that and is no second switch.
+- `restored-*` and `move-settled-remote-alone` tell the application when the
+  caller is alone, and never join a consultant who is gone.
+- `anyone-gone-*` settle a consultation before its switch.
+  `reservation-refused` ends one that the Store refused.
+
+The guards read the present state. None of these rows has `currentBinding`,
+because an old report of a true loss must not be refused.
+
+`history_only` lists the ten replaced V3 rows, and the two V2 rows
+`consult.applied` and `ORCH-RETURN/restored`. The Store records with their
+replacements. The server runs `party-gone` to `hold-end-failed` for each
+consultation that the live Session holds.
+
+[The rows were searched](../../crates/connect-orchestration/tests/party_gone.rs)
+for a caller who stays on hold or is alone without notice, a device that is not
+shut off, and a missing answer.
+
+The [previous release](v3-before-party-gone.yaml) keeps its 266 transition
+rows intact. Original handoff records for its SHA-256
+`d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f`
+remain readable under the release catalog.
+
+## December 24 · A handoff needs a consultant who was heard
+
+The owner decided on December 24 that a private consultation is `completed` when
+its media switch is confirmed. Until then it was completed only when Connect had
+decoded the consultant's audio, and that alone kept a call from being handed to
+somebody nobody had heard. The rule is now in the chart.
+
+- Rows 288 and 289, `ORCH-HANDOFF/begin-linked-heard` and
+  `ORCH-HANDOFF/begin-linked-ephemeral-heard`, replace `begin-linked` and
+  `begin-linked-ephemeral`. The only difference is the last guard,
+  `privateAudioHeard`. It is a fact of the consultation, which the Store has
+  recorded all along: silence, a mute or a device move later does not take it
+  back. A return has no such guard, so the customer can always come back.
+- Row 290, `ORCH-HANDOFF/switch-lost`, ends the Session when a submitted media
+  switch stopped half way, so nobody can say who is connected. It covers a
+  handoff with and without a consultation. The Session is fenced at once, its
+  media is joined, and its end is recorded with the reason `handoff-interrupted`.
+  A switch that the Store refuses to save for good is this event too. A saved
+  switch that still awaits the current role projection is not, nor is a refused
+  switch or one that never began: there the call goes on. The operation stays
+  `unknown`.
+
+The [previous release](v3-before-handoff-heard.yaml) keeps its 287 transition
+rows intact. Original handoff records for its SHA-256
+`d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722`
+remain readable under the release catalog.
+
+## December 24 · The deadline of an offer made in time
+
+No row changes. `graceInTime` in `ORCH-END/resume-public-flow` and
+`ORCH-END/resume-negotiating` compares the real time with the deadline that
+applies to that device. This is the reconnect deadline, or the expiry of the
+device's own offer if that offer was admitted before the reconnect deadline.
+`ORCH-END/grace-expiry` waits for the same offer through `remainingSessionEmpty`.
+The text of the guard `graceInTime` in the chart still names only the reconnect
+deadline and is out of date. The next release that changes a row corrects it.

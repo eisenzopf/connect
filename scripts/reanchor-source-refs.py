@@ -10,27 +10,8 @@ import json
 import re
 import subprocess
 from functools import lru_cache
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-DOC = 'docs/developer/'
-# Reviewed inputs. Generated pages, historical evidence and stable identifiers stay out.
-INPUTS = [DOC + name for name in (
-    'connect-action-expectations.json', 'connect-contract-gaps.json', 'connect-journal-checkpoints.json',
-    'connect-journal-validation-plan.md', 'connect-runtime-contract-audit.json', 'connect-runtime-edits.json',
-    'connect-sdk-routes.json', 'connect-top-down-validation.md', 'connect-transaction-review.json',
-    'connect-uctp-conformance-audit.json', 'connect-durable-schema.md',
-    'session-runtime-transactions.html',
-)] + ['scripts/' + name for name in (
-    'check-contract-master.py', 'check-runtime-contract-audit.py', 'check-runtime-edit-plan.py',
-    'check-runtime-writer-inventory.py', 'check-top-down-validation.py', 'runtime-edit-plan-template.html')]
-PATH = r'(?:crates|sdk|contracts|orchestration|scripts)/[\w./-]+\.\w+'
-INLINE = re.compile(rf'(?P<path>{PATH})(?P<sep>:|#L)(?P<line>\d+)')
-# check-contract-master.py names a few sources as PREFIX+'file.rs:12'.
-JOINED = re.compile(r"\b(?P<prefix>[A-Z]+)\+'(?P<file>[\w./-]+\.\w+):(?P<line>\d+)'")
-CONSTANT = re.compile(r"^([A-Z]+) = (?:([A-Z]+) \+ )?'([\w./-]+/)'$", re.M)
-PAIR = re.compile(rf'(?P<head>"path"\s*:\s*"(?P<path>{PATH})"\s*,\s*"line"\s*:\s*)(?P<line>\d+)')
-
+from source_refs import DOC, INLINE, INPUTS, JOINED, PAIR, ROOT, constants
 
 def git(*args):
     return subprocess.run(['git', *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
@@ -61,9 +42,7 @@ def moved(base, path, line):
 
 def rewrite(base, text):
     count, lost = 0, []
-    prefixes = {}
-    for name, parent, part in CONSTANT.findall(text):
-        prefixes[name] = prefixes.get(parent, '') + part
+    prefixes = constants(text)
 
     def replace(match, render, path=None):
         nonlocal count

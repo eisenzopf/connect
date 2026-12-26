@@ -422,7 +422,7 @@ fn reply(record: connect_protocol::transitions::OperationRecord) -> Reply {
     }
 }
 impl Runtime {
-    pub(super) async fn ice_stream(
+    pub(crate) async fn ice_stream(
         self: &Arc<Self>,
         a: Arc<AuthorizedEnvelope>,
         physical: Arc<Physical>,

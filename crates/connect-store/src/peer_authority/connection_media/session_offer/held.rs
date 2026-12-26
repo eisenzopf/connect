@@ -47,6 +47,16 @@ impl HeldConnection {
     pub(crate) fn endpoint(&self) -> &str {
         &self.0.endpoint_id
     }
+    /// This connection and the role its member has, read without a lock.
+    pub(crate) fn lifetime(
+        &self,
+        grant: crate::runtime_membership::RoleGrant,
+    ) -> Result<SessionLifetime> {
+        Ok(SessionLifetime(
+            Some(Arc::downgrade(self.active()?)),
+            Some(grant),
+        ))
+    }
 }
 
 /// `None` means that the owner does not hold this connection, so it may still
@@ -494,22 +504,23 @@ impl SessionOffers {
         to: u64,
         gates: &[connect_protocol::native_audience::AudienceStreamState],
     ) {
-        if let Some(active) = self
-            .lookup(session, id)
-            .ok()
-            .flatten()
-            .as_ref()
-            .and_then(|origin| origin.session_active())
-        {
-            let _control = active.control.lock().unwrap_or_else(|p| p.into_inner());
+        // A connection that is gone has no revision to follow.
+        let _ = self.with_current(session, id, |origin| {
+            let active = origin.session_active().ok_or_else(Error::forbidden)?;
+            let mut control = active.control.lock().unwrap_or_else(|p| p.into_inner());
             let moved = active
                 .stream_revision
                 .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok();
             if moved {
+                control.moved += to.saturating_sub(from);
                 let mut streams = active.streams.lock().unwrap_or_else(|p| p.into_inner());
                 streams.audience(from, to, gates);
+                drop(streams);
+                drop(control);
+                active.revision_changed.notify(usize::MAX);
             }
-        }
+            Ok(())
+        });
     }
 }

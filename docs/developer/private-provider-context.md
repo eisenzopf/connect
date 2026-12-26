@@ -121,7 +121,16 @@ Creation and export have separate ordered custody:
 Each reader is at most five seconds and clips to current source/context grants.
 Creation/export deadlines are persisted before possible IO. Expired workers,
 source loss, cancellation or uncertain IO cannot repeat the attempted phase.
-Current writers wait for an outstanding export reader. Uncertainty can be
+Current writers wait for an outstanding export reader. An `operation.cancel` of
+an initialization without a media preparation is not such a writer. It locks
+only as a reader of the owner and the Conversation, so it is recorded while the
+request continues. The write transaction orders it against other decisions and
+against the media preparation, and checks there that none has started. Only the
+request already under way continues, for at most its five seconds. Nothing
+private can be read or sent after it. If a revocation or an erasure is already waiting
+for that reader, the cancellation waits behind it for at most two seconds and
+can answer `authority-busy`. Nothing has changed then, and the same command may
+be sent again. Uncertainty can be
 recorded while retaining the actual opaque attempt for a later captured result;
 late observations remain recording-only. An uncertain root is not automatically
 restarted after a late creation acknowledgment.
@@ -210,9 +219,9 @@ never authorizes opening or ending its transport.
 
 The installed bridge forwards20ms PCMU frames through the owned native peer,
 with a bounded eight-frame queue that discards stale complete frames. Native
-RTP timestamps follow elapsed monotonic time rather than packet counts. Silence
-frames maintain the native stream through provider speech pauses; skipped ticks
-cannot make later speech carry an old clock. Each current
+RTP timestamps count 20 ms frames and keep to elapsed monotonic time. Silence
+frames maintain the stream through provider speech pauses. After skipped ticks
+only one frame can carry the earlier clock; the next is on time. Each current
 provider media interval revalidates the initialized call, exact physical scene,
 Endpoint snapshot, context/delegate credentials, audience and all sealed history
 sources. Native candidate packet grants independently revalidate those facts and

@@ -27,19 +27,13 @@ fn denied() -> Error {
     )
 }
 pub(super) fn data_floor(p: &PeerConnectionProjection) -> bool {
-    let supports = |caps: &serde_json::Value| {
-        caps["data"]
-            .as_array()
-            .is_some_and(|v| v.iter().any(|n| n == "reliable-ordered"))
-    };
-    p.session.session.media.iter().any(|m| m == "data")
-        && p.endpoint_capabilities.iter().any(|m| m == "data")
-        && supports(&p.accepted_capabilities)
-        && p.session
-            .session
-            .capabilities_offer
-            .as_ref()
-            .is_some_and(supports)
+    let session = &p.session.session;
+    p.endpoint_capabilities.iter().any(|m| m == "data")
+        && crate::runtime_membership::data_permitted(
+            &session.media,
+            session.capabilities_offer.as_ref(),
+            &p.accepted_capabilities,
+        )
 }
 fn source(
     c: &Connection,

@@ -277,6 +277,11 @@ pub struct SessionAppearance {
     pub membership_epoch: u64,
     pub role: String,
     pub state: String,
+    /// Nobody else whom this reader may see is connected to this Session in
+    /// public right now. Absent otherwise. A private consultation never
+    /// changes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

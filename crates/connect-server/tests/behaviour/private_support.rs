@@ -189,6 +189,7 @@ impl Desk {
             "stream.subscribe".into(),
             "stream.unsubscribe".into(),
             "session.handoff".into(),
+            "connection.end".into(),
         ]);
         let (config, endpoint) = canonical_native_connections::provision_native_party(
             &call.f,
@@ -251,6 +252,26 @@ impl Desk {
             controller,
         };
         (desk, candidate)
+    }
+    /// Remove the consulted person from the Conversation.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn remove_consulted(&mut self, call: &Call) {
+        let snapshot = self
+            .controller
+            .conversation_snapshot(&call.cid, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap();
+        self.controller
+            .participant_change(
+                &call.cid,
+                "remove-consultant",
+                Some(snapshot.revision),
+                serde_json::from_value(json!({"type":"conversation.participant.remove",
+                    "payload":{"participant_id":self.target,"reason":"removed mid-call"}}))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
     }
     /// Ask for a private consultation and admit the consulted person's leg.
     pub(crate) async fn consult(

@@ -87,6 +87,14 @@ impl Room {
         terminal: bool,
         retention: Option<connect_protocol::record_retention::Policy>,
     ) {
+        let state = if terminal { "ended" } else { "accepted" };
+        let mut roster = self.roster(store, state, "finished");
+        roster.record_retention = retention;
+        store.publish_runtime_roster(roster).unwrap();
+    }
+    /// The people of the call as its Session would publish them in `state`.
+    pub fn roster(&self, store: &Store, state: &str, reason: &str) -> crate::RuntimeRoster {
+        let terminal = state != "accepted";
         let c = store.connection().unwrap();
         let (conversation_k, conversation_revision) = c
             .query_row(
@@ -105,38 +113,47 @@ impl Room {
                 accepted: None,
             })
             .collect();
-        drop(c);
-        store
-            .publish_runtime_roster(crate::RuntimeRoster {
-                closed: false,
-                codec_policy: None,
-                record_retention: retention,
-                terminal_reason_code: terminal.then_some(200),
-                record_connections: Vec::new(),
-                counterpart_identity: self.peer.clone(),
-                session: SessionView {
-                    id: self.scope.session_id.clone(),
-                    conversation_id: self.scope.conversation_id.clone(),
-                    state: if terminal { "ended" } else { "accepted" }.into(),
-                    media: vec!["audio".into()],
-                    intent: None,
-                    capabilities_offer: None,
-                    codec_preferences: vec![],
-                    is_main: true,
-                    revision: if terminal { 2 } else { 1 },
-                    topology_revision: 1,
-                    created_at: 100,
-                    updated_at: if terminal { 200 } else { 100 },
-                    ended_reason: terminal.then(|| "finished".into()),
-                },
-                reconnect_deadline: None,
-                initiator_identity: self.owner.clone(),
-                conversation_k,
-                conversation_revision,
-                tenant: self.scope.tenant_id.clone(),
-                members,
-            })
-            .unwrap();
+        crate::RuntimeRoster {
+            closed: false,
+            codec_policy: None,
+            record_retention: None,
+            terminal_reason_code: terminal.then_some(200),
+            record_connections: Vec::new(),
+            counterpart_identity: self.peer.clone(),
+            session: SessionView {
+                id: self.scope.session_id.clone(),
+                conversation_id: self.scope.conversation_id.clone(),
+                state: state.into(),
+                media: vec!["audio".into()],
+                intent: None,
+                capabilities_offer: None,
+                codec_preferences: vec![],
+                is_main: true,
+                revision: if terminal { 2 } else { 1 },
+                topology_revision: 1,
+                created_at: 100,
+                updated_at: if terminal { 200 } else { 100 },
+                ended_reason: terminal.then(|| reason.into()),
+            },
+            reconnect_deadline: None,
+            initiator_identity: self.owner.clone(),
+            conversation_k,
+            conversation_revision,
+            tenant: self.scope.tenant_id.clone(),
+            members,
+        }
+    }
+    /// The Session host tells the finished call again after the room changed.
+    /// A person who left stays in it under the membership of that time.
+    pub fn tell_again(&self, store: &Store, mut roster: crate::RuntimeRoster, gone: &str) {
+        roster.conversation_revision = store
+            .membership_snapshot(&self.key, &self.scope.conversation_id)
+            .unwrap()
+            .revision;
+        for member in &mut roster.members {
+            member.member.active &= member.member.participant_id != gone;
+        }
+        store.publish_runtime_roster(roster).unwrap();
     }
     pub fn pending(&self, store: &Store) -> RecordIntent {
         self.publish(store, true);

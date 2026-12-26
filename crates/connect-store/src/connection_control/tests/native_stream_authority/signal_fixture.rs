@@ -484,6 +484,8 @@ struct Owner {
     routes: Session,
     roster: SessionMembership,
     invitation: Option<Arc<RuntimeInvitation>>,
+    /// A participant invited after the opening keeps its own source.
+    later: std::collections::HashMap<String, Arc<RuntimeInvitation>>,
     accepted: std::collections::BTreeMap<String, Value>,
     created: i64,
     phone: Option<crate::RuntimeTelephoneFlow>,
@@ -534,6 +536,7 @@ impl Owner {
                 Default::default(),
             ),
             invitation: None,
+            later: Default::default(),
             accepted: Default::default(),
             created: crate::now(),
             phone: None,
@@ -659,6 +662,47 @@ impl Owner {
                     targets,
                 }));
                 Some(capabilities)
+            }
+            // As the service host does, a manager may invite more people to an
+            // open Session, or somebody who left it.
+            Action::Invite { participants, .. } if request.expected_revision.is_some() => {
+                let invited = participants
+                    .iter()
+                    .map(|pid| proof.resolve(pid).map(|row| self.grant(&row.member)))
+                    .collect::<Result<Vec<_>>>()?;
+                let source = Arc::new(RuntimeInvitation {
+                    request: request.clone(),
+                    gateway_digest: proof.gateway_digest(),
+                    issuer: issuer.identity_id.clone(),
+                    participant: issuer.participant_id.clone(),
+                    epoch: issuer.membership_epoch,
+                    record_id: record_id.clone(),
+                    resources: invited
+                        .iter()
+                        .map(|g| g.identity.as_str().to_owned())
+                        .chain(std::iter::once(issuer.identity_id.clone()))
+                        .collect(),
+                    targets: invited
+                        .iter()
+                        .map(|g| (g.participant.as_str().to_owned(), g.epoch))
+                        .collect(),
+                });
+                let answer = self
+                    .roster
+                    .invite(
+                        &mut self.routes,
+                        &original,
+                        &membership::Actor::member(grant.identity),
+                        request.expected_revision,
+                        invited,
+                    )
+                    .map_err(|_| Error::forbidden())?;
+                unobserved(&answer)?;
+                for (pid, _) in &source.targets {
+                    self.accepted.remove(pid);
+                    self.later.insert(pid.clone(), source.clone());
+                }
+                None
             }
             Action::Accept { capabilities } => {
                 if let Some(Action::Invite {
@@ -1024,7 +1068,10 @@ impl Owner {
                 PresenceState::Removed => "removed",
             };
             members.push(RuntimeRosterMember {
-                invitation: (pid.as_str() != invitation.participant).then(|| invitation.clone()),
+                invitation: (pid.as_str() != invitation.participant).then(|| {
+                    let later = self.later.get(pid.as_str());
+                    later.unwrap_or(invitation).clone()
+                }),
                 member,
                 state: state.into(),
                 role: p.role.as_str().into(),
@@ -1381,6 +1428,27 @@ impl TaskSessionHost {
         let owners = self.owners.0.lock().unwrap();
         owners[sid].projection(&proof, crate::now()).unwrap()
     }
+    /// Publish what this participant accepted, or that it accepts nothing, as
+    /// the runtime owner does after its own journal commit.
+    pub(crate) fn publish_accepted(
+        &self,
+        credential: &str,
+        cid: &str,
+        sid: &str,
+        pid: &str,
+        accepted: Option<Value>,
+    ) {
+        {
+            let mut owners = self.owners.0.lock().unwrap();
+            let held = &mut owners.get_mut(sid).unwrap().accepted;
+            match accepted {
+                Some(value) => drop(held.insert(pid.into(), value)),
+                None => drop(held.remove(pid)),
+            }
+        }
+        self.republish(credential, cid, sid).unwrap();
+    }
+
     /// Publish active engagement for an accepted Session, as the runtime
     /// owner does once every accepted Participant has an observed flow. The
     /// Store fixture supplies no physical flow; this replaces the former

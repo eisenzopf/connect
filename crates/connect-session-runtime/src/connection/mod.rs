@@ -53,7 +53,7 @@ pub use signal::{SignalEffect, SignalFacts, SignalIntent};
 #[cfg(test)]
 mod properties;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use types::{
     Answer, AttemptId, ConnectionEffect, ConnectionError, ConnectionFact, ConnectionState,
@@ -417,23 +417,37 @@ fn answer_fits(offer: &Offer, generation: u64, answer: &Answer) -> bool {
     })
 }
 impl<B> ConnectionBook<B> {
-    /// Only a negotiation with an unexpired, currently authorized binding
-    /// can defer a reconnect timer. A ready or releasing device cannot.
+    /// Until when this device's offer may still bring its first audio. Only an
+    /// unexpired offer with currently authorized binding counts, while it is
+    /// negotiated or once it completed. A releasing device never does.
+    fn returns_until(&self, entry: &Entry<B>, now: u64) -> Option<u64> {
+        let op = entry.offer.as_ref()?;
+        if !matches!(
+            entry.state,
+            ConnectionState::Preparing | ConnectionState::Ready
+        ) || entry.releasing
+            || entry.attempt.is_none()
+            || op.deadline <= now
+        {
+            return None;
+        }
+        let proof = (self.authority)(&entry.binding, &entry.spec, entry.revision);
+        (proof.current && proof.binding).then_some(op.deadline)
+    }
+
+    /// The offers that defer an expired reconnect timer, by the first to end.
     pub(crate) fn pending_until(&self, now: u64) -> Option<u64> {
         self.entries
             .values()
-            .filter_map(|entry| {
-                let op = entry.offer.as_ref()?;
-                if entry.state != ConnectionState::Preparing
-                    || entry.releasing
-                    || entry.attempt.is_none()
-                    || op.deadline <= now
-                {
-                    return None;
-                }
-                let proof = (self.authority)(&entry.binding, &entry.spec, entry.revision);
-                (proof.current && proof.binding).then_some(op.deadline)
-            })
+            .filter_map(|entry| self.returns_until(entry, now))
             .min()
+    }
+
+    pub(crate) fn device_pending_until(
+        &self,
+        runtime: &RuntimeConnectionId,
+        now: u64,
+    ) -> Option<u64> {
+        self.returns_until(self.entries.get(self.by_runtime.get(runtime)?)?, now)
     }
 }

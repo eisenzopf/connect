@@ -48,6 +48,7 @@ mod owner_execution;
 mod owner_final_current;
 mod owner_members;
 mod owner_observation;
+mod owner_others;
 mod owner_packets;
 mod owner_program;
 mod owner_ready;
@@ -164,6 +165,8 @@ pub(crate) struct Policy {
         std::sync::OnceLock<crate::back_reference::BackRef<crate::session_runtime::SessionRuntime>>,
     #[cfg(feature = "test-support")]
     pub(crate) switch_faults: Arc<switch_faults::SwitchFaults>,
+    #[cfg(feature = "test-support")]
+    busy_first_routes: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(feature = "test-support")]
     route_enrollment_pauses: Mutex<
         BTreeMap<
@@ -860,6 +863,8 @@ impl Policy {
             #[cfg(feature = "test-support")]
             switch_faults: Default::default(),
             #[cfg(feature = "test-support")]
+            busy_first_routes: Default::default(),
+            #[cfg(feature = "test-support")]
             route_enrollment_pauses: Default::default(),
             #[cfg(feature = "test-support")]
             route_enrollment_observations: Default::default(),
@@ -943,9 +948,22 @@ impl Policy {
             routes: Default::default(),
             owner_attachment: Default::default(),
         });
-        connection
-            .prepare_snapshot_route(&self.store, None)
-            .map_err(packet_authority_error)?;
+        // Really hold this Connection's own route map through its first
+        // registration, which then reports the contention itself.
+        #[cfg(feature = "test-support")]
+        let held = self
+            .busy_first_routes
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |left| left.checked_sub(1),
+            )
+            .ok()
+            .map(|_| connection.snapshots.lock());
+        let prepared = connection.prepare_snapshot_route(&self.store, None);
+        #[cfg(feature = "test-support")]
+        drop(held);
+        prepared.map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
         drop(entries);
         self.project_attach(&connection, read.target());
@@ -1012,6 +1030,14 @@ impl Policy {
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }
+                // A device that is still taking over is named once it did.
+                if view.private_consultation.is_none()
+                    && view.offer.get("replacement_preparation").is_none()
+                {
+                    if let Some(writer) = owner.membership.get() {
+                        writer.delivery.attached(origin);
+                    }
+                }
             }
             Err(crate::session_runtime::ProjectError::Refused(error)) => {
                 tracing::warn!(target: "connect_service::session_runtime", ?error,
@@ -1030,13 +1056,13 @@ impl Policy {
         connection: &Connection,
         expires: i64,
         fact: connect_store::NativeConnectionFlowFact,
-    ) {
+    ) -> bool {
         let Some(owner) = self
             .session_owner
             .get()
             .and_then(crate::back_reference::BackRef::upgrade)
         else {
-            return;
+            return false;
         };
         let origin = &connection.origin;
         let (Some(bound), Ok(id), Ok(participant)) = (
@@ -1044,7 +1070,7 @@ impl Policy {
             connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
             connect_session_runtime::ParticipantId::new(origin.participant_id()),
         ) else {
-            return;
+            return false;
         };
         let (slot, generation) = bound.snapshot();
         // Only the physical binding identifies the predecessor. Prepared
@@ -1055,7 +1081,7 @@ impl Policy {
                 .replaces()
                 .map(|old| old.as_str().to_owned())
         });
-        if !matches!(
+        let projected = matches!(
             owner.turn(slot, |s| {
                 let result = if s.conversation() != Some(origin.conversation_id())
                     || expires <= chrono::Utc::now().timestamp()
@@ -1070,7 +1096,10 @@ impl Policy {
                             writer.delivery.observed(
                                 origin,
                                 bound.registered,
-                                connection.original_view.endpoint_transport.as_str(),
+                                connection
+                                    .original_view
+                                    .endpoint_transport
+                                    .event_substrate(),
                                 replaces,
                                 expires,
                                 fact,
@@ -1084,9 +1113,11 @@ impl Policy {
                 (result, vec![])
             }),
             Ok(true)
-        ) {
+        );
+        if !projected {
             tracing::debug!(target:"connect_service::session_runtime","Stale public readiness projection refused");
         }
+        projected
     }
     /// The finished record names every Connection that carried audio, private
     /// ones too. Called once their private audience was applied and recorded.
@@ -1102,11 +1133,16 @@ impl Policy {
             return;
         };
         for id in receivers {
-            let Ok(entry) = self.entry(&ConnectionId::from_string(id.clone())) else {
-                continue;
-            };
-            if entry.original_view.private_consultation.is_some() {
-                writer.delivery.consulted(&entry.origin);
+            let id = ConnectionId::from_string(id.clone());
+            if let Ok(entry) = self.entry(&id) {
+                if entry.original_view.private_consultation.is_some() {
+                    writer.delivery.consulted(&entry.origin);
+                }
+            } else if let Ok(Some(call)) = self.initial_target(&id) {
+                let origin = call.signal.origin();
+                if origin.source().is_private_candidate() {
+                    writer.delivery.consulted_phone(origin);
+                }
             }
         }
     }
@@ -1525,6 +1561,22 @@ impl MediaPolicy for Policy {
                 return Some(result);
             }
         }
+        if let (Transport::Quic | Transport::WebTransport, MediaPurpose::Receive { source }) =
+            (transport, &scope.purpose)
+        {
+            let carried = match self.staged_targets.active(&source.connection) {
+                Ok(Some(staged)) => staged
+                    .routes()
+                    .admit_other(scope, source, transport, binding),
+                Ok(None) => self.entry(&source.connection).ok().and_then(|entry| {
+                    entry.routes.admit_other(scope, source, transport, binding)
+                }),
+                Err(error) => return Some(Err(error)),
+            };
+            if carried.is_some() {
+                return carried;
+            }
+        }
         self.current_private_rtp_packet(scope, transport, binding)
             .or_else(|| {
                 if transport == Transport::Sip {
@@ -1817,16 +1869,7 @@ impl MediaPolicy for Policy {
             return i.media_control(scope, intent);
         }
         if let Some(i) = held.downcast_ref::<handoff::HandoffInvocation>() {
-            return self.consultation_control(
-                scope,
-                intent,
-                &consultation::AudienceInvocation {
-                    policy: i.policy.clone(),
-                    plan: i.plan.media().audience().clone(),
-                    read: consultation::AudienceRead::Handoff(i.read.clone()),
-                    cancel: i.cancel.clone(),
-                },
-            );
+            return self.consultation_control(scope, intent, &i.audience());
         }
         if let Some(i) = held.downcast_ref::<consultation::AudienceInvocation>() {
             return self.consultation_control(scope, intent, i);

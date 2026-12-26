@@ -3,6 +3,7 @@
 //! authorization data from a recovered body is used as a live credential.
 use super::*;
 use connect_durable::{session_journal::Entry, Reads};
+use connect_session_runtime::membership::INTERRUPTED;
 
 impl Live {
     /// Fold the Connection rows of one committed fact, in journal order.
@@ -10,13 +11,16 @@ impl Live {
         for row in rows {
             if row.connection_id.is_empty()
                 || row.generation == 0
-                || !matches!(row.state.as_str(), "ready" | "retired" | "private")
+                || !matches!(
+                    row.state.as_str(),
+                    "ready" | "retired" | "private" | "attached"
+                )
             {
                 return Err(Refusal::Conflict);
             }
-            if row.state == "private" {
-                self.private_connections.remove(&row.connection_id);
-                // A handoff can have made it public in the meantime.
+            if matches!(row.state.as_str(), "private" | "attached") {
+                self.unlisted_connections.remove(&row.connection_id);
+                // It can have become ready in the meantime.
                 self.lineage
                     .entry(row.connection_id.clone())
                     .or_insert_with(|| row.clone());
@@ -354,12 +358,20 @@ impl Writer {
         let delivery = self.delivery.clone();
         let subject = sid.clone();
         let terminal = events.iter().any(|e| e.terminal);
+        // Nobody stays in a call that has ended, so there is no roster to
+        // compare. A start, a join and a loss take nothing from anybody.
+        let ended = terminal.then(|| host::Loss::new(&self.host, &sid, None));
         let state = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
         let _pending = events
             .iter()
             .any(|e| e.lineage.iter().any(|row| row.state == "ready"))
             .then(|| PendingLineage::register(state, &sid))
             .transpose()?;
+        // Sampled before the attempt, so a commit racing its refusal counts.
+        let before = state
+            .writes
+            .get_or_init(|| self.journal.write_progress())
+            .generation();
         let outcome = self
             .journal
             .write(move |tx| {
@@ -400,7 +412,7 @@ impl Writer {
                     Refusal::Unavailable
                 });
             }
-            Err(Storage::Storage | Storage::Closed | Storage::Conflict(_)) => {
+            Err(error @ (Storage::Storage | Storage::Closed | Storage::Conflict(_))) => {
                 // Resolve the uncertain original. Never mint another identity
                 // while the original might have committed.
                 let observed = self
@@ -425,11 +437,23 @@ impl Writer {
                     })
                     .await;
                 match observed {
-                    Ok(done) => done.value,
+                    Ok(done) => {
+                        // Proven absent. Nothing was announced, and the flow
+                        // may never send another first packet: observe it
+                        // again once the writer can commit.
+                        if done.value.is_empty() && !terminal && matches!(error, Storage::Storage) {
+                            state.lock().refuse(&sid, before);
+                            state.wake.notify_one();
+                        }
+                        done.value
+                    }
                     Err(_) => {
                         directory
                             .propagation_failed
                             .store(true, MemoryOrder::Release);
+                        if let Some(loss) = &ended {
+                            loss.silence(false);
+                        }
                         return Err(Refusal::Unavailable);
                     }
                 }
@@ -442,7 +466,8 @@ impl Writer {
         if !confirmed {
             return Err(Refusal::Unavailable);
         }
-        let publish = || -> Result<(), Refusal> {
+        let mut projected = false;
+        let mut publish = || -> Result<(), Refusal> {
             for (event, seq) in events.into_iter().zip(sequences) {
                 event.fold(
                     state
@@ -479,6 +504,7 @@ impl Writer {
                             occurred_ms,
                             Some(&v.reason),
                         )?;
+                        projected = true;
                         self.host.publish(&self.views, directory, address[2])?;
                     }
                     _ => {}
@@ -488,18 +514,23 @@ impl Writer {
                     .sessions
                     .get_mut(&sid)
                     .ok_or(Refusal::Unavailable)?
-                    .published_through = seq;
+                    .kept(seq);
                 if !event.members.is_empty() {
                     state.announce(event);
                 }
             }
             Ok(())
         };
-        publish().inspect_err(|_| {
+        let published = publish();
+        if published.is_err() {
             directory
                 .propagation_failed
-                .store(true, MemoryOrder::Release)
-        })
+                .store(true, MemoryOrder::Release);
+            if let Some(loss) = &ended {
+                loss.silence(projected);
+            }
+        }
+        published
     }
 
     /// Recovery already folded observations in source order. No old device,
@@ -700,26 +731,43 @@ impl Replay {
                     views.project_lifecycle(sid, base, "active", fact.occurred_ms, None)?
                 }
                 JournalData::SessionEnded(v) => {
-                    if v.ended_at != fact.occurred_ms / 1000
-                        || v.reason != "reconnect-grace-expired"
-                        || v.by_participant.is_some()
-                    {
+                    if v.ended_at != fact.occurred_ms / 1000 || v.by_participant.is_some() {
                         return Err(Refusal::Conflict);
                     }
-                    scratch
-                        .turn(slot, 0, |s| s.recover_public_loss(None))
-                        .map_err(|_| Refusal::Unavailable)??;
-                    let timer = scratch
-                        .read_membership(slot, |m| m.grace_timer().cloned())?
-                        .ok_or(Refusal::Conflict)?;
-                    let id = OriginalId::new("reconnect-grace-expired")
-                        .map_err(|_| Refusal::WrongScope)?;
-                    scratch
-                        .turn(slot, timer.at, |s| {
-                            s.expire_member_grace(&timer, false)?;
-                            s.member_grace_joined(&timer, &id)
-                        })
-                        .map_err(|_| Refusal::Unavailable)??;
+                    let id = OriginalId::new(&v.reason).map_err(|_| Refusal::WrongScope)?;
+                    match v.reason.as_str() {
+                        "reconnect-grace-expired" => {
+                            scratch
+                                .turn(slot, 0, |s| s.recover_public_loss(None))
+                                .map_err(|_| Refusal::Unavailable)??;
+                            let timer = scratch
+                                .read_membership(slot, |m| m.grace_timer().cloned())?
+                                .ok_or(Refusal::Conflict)?;
+                            scratch
+                                .turn(slot, timer.at, |s| {
+                                    s.expire_member_grace(&timer, false)?;
+                                    s.member_grace_joined(&timer, &id)
+                                })
+                                .map_err(|_| Refusal::Unavailable)??;
+                        }
+                        INTERRUPTED => {
+                            scratch
+                                .turn(slot, 0, |s| {
+                                    let (interruption, _) = s.interrupt_member_session()?;
+                                    s.member_interruption_joined(&interruption, &id)
+                                })
+                                .map_err(|_| Refusal::Unavailable)??;
+                        }
+                        FAILED_CONSULTATION => {
+                            scratch
+                                .turn(slot, 0, |s| {
+                                    s.fail_member_session()?;
+                                    s.member_failure_joined(&id)
+                                })
+                                .map_err(|_| Refusal::Unavailable)??;
+                        }
+                        _ => return Err(Refusal::Conflict),
+                    }
                     views.project_lifecycle(
                         sid,
                         base,

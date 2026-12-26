@@ -100,7 +100,11 @@ qualification remain separate.
 A later handoff consumes the current actual source audience, with fresh target
 IO and independent current authorization. Prior unselected Observers receive
 empty programmes and gain no access to the later audience or its physical
-metadata. Completed operation replay cannot restore an earlier audience. An
+metadata. The same applies to anyone else who heard the retained remote, on a
+device or by phone, and isn't named in the handoff. Completed operation replay
+cannot restore an earlier audience. A phone that a handoff retained can't be put
+on hold for a private consultation yet: that is refused as `forbidden`, and the
+call goes on. An
 unrelated audience commit can invalidate a closed target's old IO proof; its
 bounded owner can obtain fresh actual output through the same guarded writer.
 
@@ -374,6 +378,10 @@ private invitation is spent only for the Connection to which a completed handoff
 gave the call when it ended that very consultation. Until then it still refuses
 every handoff by that Connection, and a consultation that no completed handoff
 ended still holds its remote.
+
+That agent becomes public at the confirmed commit of the handoff, for presence,
+key tones and device changes too. Accepting or preparing the handoff changes
+nothing, and while its commit is unknown the agent stays private.
 
 A handoff closes the audience of the previous one only while that audience is
 still the public one. Once a consultation has taken the audience over, the

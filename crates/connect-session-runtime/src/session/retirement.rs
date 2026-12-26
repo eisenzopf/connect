@@ -212,10 +212,14 @@ impl Session {
     /// an early, late or repeated wakeup is a no-op.
     pub fn expire(&mut self, original: &OriginalId, timer: TimerKind, now: u64) -> Vec<Effect> {
         self.at(now);
+        if timer == TimerKind::Consultation {
+            return self.consultation_expired(original);
+        }
         let Some(m) = self.moves.get(original) else {
             return Vec::new();
         };
         match timer {
+            TimerKind::Consultation => Vec::new(),
             TimerKind::Preparation if m.flow.awaiting_reservation() => {
                 self.abandon(original, Event::MoveReservationExpired)
             }

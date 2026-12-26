@@ -74,6 +74,8 @@ impl Store {
     /// A single current-authority callback attempt for an active media loop.
     /// Neither the process SQL mutex, SQLite writer nor authority writer queue
     /// is waited on. A busy result retains the caller's same logical source ID.
+    /// Audio reads are asked to let go, and stay asked while the caller keeps
+    /// the wait of its attempt.
     pub fn try_record_private_provider_transcript(
         &self,
         context: &PrivateProviderContext,
@@ -133,7 +135,7 @@ impl Store {
             AuthorityScope::merged(&scopes)
         };
         let held = if immediate {
-            self.try_acquire_authority(&derive()?)?
+            self.try_recording_writer(&derive()?)?
         } else {
             self.stable_authority(
                 &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),

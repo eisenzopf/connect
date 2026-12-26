@@ -8,7 +8,7 @@ pub use topology::{
 };
 mod assistant;
 pub(crate) mod releases;
-pub use assistant::AssistantJoin;
+pub use assistant::{AssistantGroup, AssistantJoin};
 mod controller;
 mod controls;
 mod ending;
@@ -32,7 +32,7 @@ pub(crate) use offer::NativeMember;
 mod presence;
 pub use presence::RuntimeTelephoneRole;
 mod writer;
-pub(crate) use presence::{Presence, RoleGrant};
+pub(crate) use presence::{rights::data as data_permitted, Presence, RoleGrant};
 use writer::Refresh;
 
 use crate::media_authorization::established::Key;
@@ -97,6 +97,8 @@ struct Session {
     controls: OnceLock<Generation>,
     connection_ends: OnceLock<Generation>,
     enrollment: OnceLock<Generation>,
+    /// The exact people present. A role or topology change keeps it.
+    audience: OnceLock<Generation>,
 }
 
 impl Session {
@@ -178,6 +180,9 @@ struct Installed {
     // A later joined handle cannot raise the original installation bound.
     limits: Limits,
     directory: RwLock<Directory>,
+    /// The next roster publication is lost, as after a storage fault.
+    #[cfg(any(test, feature = "test-support"))]
+    lose_next: std::sync::atomic::AtomicBool,
 }
 
 /// A pending ticket ceases to match if a later writer replaces it.
@@ -185,6 +190,8 @@ pub(crate) struct Ticket {
     refresh: Refresh,
     /// A provisioning key changed, so the conversation owner publishes next.
     awaits_owner: bool,
+    /// The commit may add or retire a connection on the older path.
+    enrolls: bool,
     movement: OnceLock<Box<writer::CommittedRoles>>,
     settled: OnceLock<Generation>,
 }
@@ -341,6 +348,8 @@ impl Store {
             owner: Arc::downgrade(&owner),
             standalone_retention: RwLock::new(retention),
             limits: self.limits().clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            lose_next: Default::default(),
             directory: RwLock::new(Directory {
                 providers,
                 ..Default::default()

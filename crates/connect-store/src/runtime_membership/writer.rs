@@ -182,6 +182,8 @@ impl Directory {
     }
 }
 
+type Enrolled = (String, Option<HashMap<(String, u64), usize>>);
+
 impl Index {
     pub(crate) fn suspend(&self, changes: &BTreeSet<Key>, pending: &mut Suspended) -> Result<()> {
         let Some(index) = self.0.get() else {
@@ -189,6 +191,7 @@ impl Index {
         };
         let mut touched = std::collections::BTreeMap::new();
         let mut provisioned = BTreeSet::new();
+        let mut enrolled = BTreeSet::new();
         {
             let entries = index.directory.read().map_err(|_| Error::storage())?;
             for key in changes {
@@ -202,6 +205,9 @@ impl Index {
                         .map(|sid| (sid, Refresh::Enrollment))
                 };
                 if let Some((sid, refresh)) = changed {
+                    if refresh == Refresh::Enrollment {
+                        enrolled.insert(sid.to_owned());
+                    }
                     touched
                         .entry(sid.to_owned())
                         .or_insert(refresh)
@@ -227,8 +233,10 @@ impl Index {
                 return Err(load::capacity());
             }
             let mut awaits_owner = provisioned.contains(sid.as_str());
+            let mut enrolls = enrolled.contains(&sid);
             if let Some(ticket) = entries.suspended.get(&sid) {
                 awaits_owner |= ticket.awaits_owner;
+                enrolls |= ticket.enrolls;
                 refresh.include(ticket.refresh);
                 if let Some(settled) = ticket.settled.get() {
                     retired.invalidate(settled);
@@ -258,6 +266,7 @@ impl Index {
             let ticket = Arc::new(Ticket {
                 refresh,
                 awaits_owner,
+                enrolls,
                 movement: OnceLock::new(),
                 settled: OnceLock::new(),
             });
@@ -292,6 +301,21 @@ impl Index {
         listed.into_iter().map(|(place, _)| place).collect()
     }
 
+    /// The live connections each member still has on the older path, read
+    /// from the commit that changed them.
+    fn enrolled(index: &Installed, c: &Connection, pending: &Suspended) -> Vec<Enrolled> {
+        let Some(owner) = index.owner.upgrade() else {
+            return Vec::new();
+        };
+        let changed = pending.iter().filter(|(_, t)| t.enrolls).map(|p| p.0);
+        changed
+            .map(|sid| {
+                let count = crate::peer_authority::legacy_connection_counts;
+                (sid.clone(), count(c, sid, owner.runtime_epoch()).ok())
+            })
+            .collect()
+    }
+
     pub(crate) fn settle(&self, c: &Connection, pending: Suspended, clean: bool) {
         let Some(index) = self.0.get() else { return };
         let departed = if clean {
@@ -299,12 +323,24 @@ impl Index {
         } else {
             Vec::new()
         };
+        let enrolled = Self::enrolled(index, c, &pending);
         let mut retired = Withdrawals::default();
         let Ok(mut entries) = index.directory.write() else {
             return;
         };
         for (id, pid) in departed {
             entries.depart(&id, &pid);
+        }
+        for (id, counts) in enrolled {
+            if let Some(session) = entries.sessions.get_mut(id.as_str()) {
+                for (pid, member) in &mut session.original {
+                    // An unreadable count matches no list of connections.
+                    member.enrolled = counts.as_ref().map_or(usize::MAX, |counts| {
+                        let key = (pid.clone(), member.epoch);
+                        counts.get(&key).copied().unwrap_or(0)
+                    });
+                }
+            }
         }
         for (id, ticket) in pending {
             if !entries

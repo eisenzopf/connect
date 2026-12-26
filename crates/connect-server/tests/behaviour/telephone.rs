@@ -13,6 +13,8 @@
 //! contract for the switch.
 #![allow(clippy::unwrap_used)]
 
+#[path = "telephone/handoff.rs"]
+mod handoff;
 #[path = "../support/invite_peer.rs"]
 mod invite_peer;
 #[path = "replace_harness.rs"]
@@ -27,17 +29,20 @@ use replace_harness::*;
 use sip_harness::*;
 
 use connect_client::canonical::{CanonicalClient, CanonicalClientConfig, CommandScope};
+use connect_protocol::events::SnapshotItem;
 use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
 use connect_store::{InitialTelephonePolicy, Scope};
 use rvoip_sip_core::prelude::{Method, StatusCode};
-use rvoip_uctp::v2::payloads::{OperationUpdated, Payload};
+use rvoip_uctp::v2::{
+    payloads::{OperationUpdated, Payload},
+    Envelope,
+};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::Instant;
 
 const REPLACE_OPS: &[&str] = &["connection.replace", "operation.cancel", "connection.end"];
 const ELSEWHERE: &str = "elsewhere-device";
-const THIRD: &str = "replace-third";
 const TERMINAL: &[&str] = &[
     "completed",
     "failed",
@@ -79,38 +84,6 @@ async fn start_transfer(host: &Host, call: &Call, route: &PhoneRoute, id: &str) 
         command,
         reader,
     }
-}
-
-/// A call with a third person. They talk with the remote party on their own
-/// device; the device that moves to the phone is not subscribed to them.
-async fn three_person_call(host: &Host) -> (Call, Party, String) {
-    let identity = host
-        .server()
-        .store
-        .create_identity("behaviour-third")
-        .unwrap()
-        .id;
-    let mut call = negotiate_call_with(host, &[&identity]).await;
-    let (config, _) = host.device(&identity, "third", &["stream.subscribe"]);
-    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
-    let handle = join_audio(&mut client, &call.cid, "third-offer", THIRD, "third-voice").await;
-    wait_completed(host, &config.credential, &call.cid, "third-offer").await;
-    subscribe(
-        &mut client,
-        &call.cid,
-        THIRD,
-        "third-hears-remote",
-        1,
-        "remote-voice",
-    )
-    .await;
-    let mut third = Party::new(client, THIRD, handle, 0x7468_6901);
-    activate_call_with(&mut call, Some(&mut third)).await;
-    assert!(
-        hears(&mut call.remote, &mut third).await,
-        "remote→third before the transfer"
-    );
-    (call, third, config.credential)
 }
 
 /// An unrelated call of the remote party on the same host, with one device
@@ -287,6 +260,25 @@ async fn natives_still_talk(call: &mut Call, what: &str) {
         hears(&mut call.old, &mut call.remote).await,
         "{what}: old→remote"
     );
+}
+
+/// The Session's topology revision, as its members read it.
+async fn session_revision(owner: &mut CanonicalClient, cid: &str) -> u64 {
+    let page = owner
+        .conversation_snapshot(cid, serde_json::from_value(json!({"limit":100})).unwrap())
+        .await
+        .unwrap();
+    page.items
+        .into_iter()
+        .find_map(|item| {
+            match serde_json::from_value::<connect_protocol::events::SnapshotItem>(item).unwrap() {
+                connect_protocol::events::SnapshotItem::Session(s) if s.id == SESSION => {
+                    Some(s.topology_revision)
+                }
+                _ => None,
+            }
+        })
+        .unwrap()
 }
 
 async fn settle(controller: &mut Controller, command: &TransitionCommand) -> OperationUpdated {
@@ -511,7 +503,13 @@ async fn a_carriers_refresh_never_ends_a_running_phone_call() {
                 "carrier-refresh",
                 format!("{kind:?} held={held} status={status:?} to_phone={to_phone} from_phone={from_phone} bye={hung_up} state={state:?}"),
             );
-            if status != Some(200)
+            // A Contact outside the route is declined, and the call goes on.
+            let expected = if matches!(kind, Refresh::MovedContact) {
+                403
+            } else {
+                200
+            };
+            if status != Some(expected)
                 || to_phone <= 30
                 || from_phone <= 30
                 || hung_up
@@ -578,7 +576,7 @@ async fn survives(carrier: Carrier, held: bool, watched: Duration) {
         .map(|s| s.0);
     observe(
         "refresh-by-us",
-        format!("update={} reinvite={} moved={} held={held}: refreshed={refreshed:?} bye={hung_up} to_phone={audio} state={state:?}", carrier.update, carrier.reinvite, carrier.moved_contact),
+        format!("update={} reinvite={} contact={:?} held={held}: refreshed={refreshed:?} bye={hung_up} to_phone={audio} state={state:?}", carrier.update, carrier.reinvite, carrier.contact_at),
     );
     assert!(
         refreshed
@@ -733,21 +731,39 @@ async fn a_carrier_that_can_no_longer_be_reached_ends_the_call() {
         host.finish().await;
     }
 }
-/// The carrier moved its Contact and takes no UPDATE, so our own write policy
-/// holds the question back. The call goes on, and the status says that it is
-/// not being checked until it ends.
+/// The phone's person becomes an observer. Our own write policy then holds
+/// every re-INVITE back, and the carrier takes no UPDATE. The call goes on, and
+/// the status says that it is not being checked until it ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_that_we_may_not_ask_about_shows_in_the_status() {
+    use connect_client::session_control::{Action, Request};
     let carrier = Carrier {
         asked_every: 45,
         update: 405,
-        moved_contact: true,
         ..Carrier::default()
     };
     let mut host = Host::start("EdDSA").await;
     let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
     let mut call = establish_call(&host).await;
     let (transfer, phone) = transfer_to_phone(&host, &call, &route, "unasked-transfer").await;
+    let mut owner = CanonicalClient::open(transfer.reader.clone())
+        .await
+        .unwrap();
+    let revision = session_revision(&mut owner, &call.cid).await;
+    owner
+        .session_command(Request {
+            operation_id: "unasked-observer".into(),
+            conversation_id: call.cid.clone(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: call.owner_participant.clone(),
+                role: "observer".into(),
+            },
+        })
+        .await
+        .unwrap();
     assert_eq!(session_check(&host), "no-check-held-back");
     shows(&host, "calls-not-checked", 60).await;
     assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
@@ -757,6 +773,7 @@ async fn a_call_that_we_may_not_ask_about_shows_in_the_status() {
     assert_eq!(asked, [(Method::Update, 405)], "no re-INVITE left us");
     route.phone.hang_up().await;
     shows(&host, "no-check-held-back", 10).await;
+    let _ = owner.shutdown().await;
     close(call).await;
     host.finish().await;
 }
@@ -1034,6 +1051,134 @@ async fn a_carriers_own_refresh_by_update_keeps_the_call() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_carriers_own_refresh_by_invite_keeps_the_call() {
     carrier_refreshes_in_time(Refresh::SameMedia).await;
+}
+
+/// Whoever answers our call chooses the Contact. At an address outside the
+/// route nothing of ours may arrive, and the line must not stay open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_that_names_a_strange_address_gets_nothing_there() {
+    a_strange_answer_ends_the_call(Carrier {
+        contact_at: Some("127.0.0.2"),
+        ..Carrier::default()
+    })
+    .await;
+}
+
+/// The same holds for the machine that is to receive our audio.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_that_names_another_machine_for_audio_gets_none_there() {
+    a_strange_answer_ends_the_call(Carrier {
+        audio_at: Some("127.0.0.2"),
+        ..Carrier::default()
+    })
+    .await;
+}
+
+async fn a_strange_answer_ends_the_call(carrier: Carrier) {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    let mut transfer = start_transfer(&host, &call, &route, "strange-address").await;
+    route.phone.wait_for_call(Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let current = poll_status(&mut transfer.controller, &transfer.command).await;
+    if !terminal(&state_of(&current)) {
+        cancel(
+            &mut transfer.controller,
+            &transfer.command,
+            "strange-address-cancel",
+        )
+        .await;
+    }
+    let done = settle(&mut transfer.controller, &transfer.command).await;
+    let hung_up = route
+        .phone
+        .wait_for(Method::Bye, Duration::from_secs(5))
+        .await;
+    let strayed = route.phone.strayed.lock().unwrap().clone();
+    let all = route.phone.methods.lock().unwrap().clone();
+    let audio = route.phone.media.try_recv_from(&mut [0; 2048]).is_ok();
+    observe(
+        "strange-address",
+        format!(
+            "contact={:?} audio_at={:?} state={} requests={all:?} strayed={strayed:?} audio={audio}",
+            carrier.contact_at,
+            carrier.audio_at,
+            state_of(&done)
+        ),
+    );
+    natives_still_talk(&mut call, "after a strange address").await;
+    close(call).await;
+    host.finish().await;
+    assert!(strayed.is_empty(), "sent to a strange address: {strayed:?}");
+    assert!(!audio, "audio went to a machine outside the route");
+    assert!(all.contains(&Method::Ack) && hung_up, "the line stays open");
+    assert_ne!(state_of(&done), "completed");
+}
+
+/// A carrier with several machines works once the route lists its networks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listed_network_carries_every_request_and_the_audio() {
+    let carrier = Carrier {
+        contact_at: Some("127.0.0.2"),
+        audio_at: Some("127.0.0.2"),
+        networks: &["127.0.0.2/32"],
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    transfer_to_phone(&host, &call, &route, "listed-network").await;
+    let packets = phone_hears(&mut call.remote, &route.phone).await;
+    close(call).await;
+    host.finish().await;
+    let strayed = route.phone.strayed.lock().unwrap().clone();
+    observe(
+        "listed-network",
+        format!("packets={packets} there={strayed:?}"),
+    );
+    assert!(packets > 0, "the phone hears nothing");
+    for method in [Method::Ack, Method::Bye] {
+        assert!(strayed.contains(&method), "{method} at the listed address");
+    }
+}
+
+/// A carrier may name another port or machine that belongs to the route.
+/// Every later request goes there, and the call keeps running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_request_follows_the_contact_inside_the_route() {
+    for update in [200, 405] {
+        let carrier = Carrier {
+            session_expires: Some(40),
+            update,
+            contact_at: Some("127.0.0.1"),
+            ..Carrier::default()
+        };
+        let mut host = Host::start("EdDSA").await;
+        let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+        let call = establish_call(&host).await;
+        transfer_to_phone(&host, &call, &route, "other-port").await;
+        tokio::time::sleep(Duration::from_secs(50)).await;
+        close(call).await;
+        host.finish().await;
+        let strayed = route.phone.strayed.lock().unwrap().clone();
+        let all = route.phone.methods.lock().unwrap().clone();
+        observe(
+            "contact-inside-the-route",
+            format!("update={update} requests={all:?} followed={strayed:?}"),
+        );
+        // Only the INVITE of the call itself goes to the dialled address.
+        assert_eq!(all[0], Method::Invite);
+        assert_eq!(all[1..], strayed[..], "update={update}");
+        let refresh = if update == 200 {
+            Method::Update
+        } else {
+            Method::Invite
+        };
+        for method in [Method::Ack, refresh, Method::Bye] {
+            assert!(strayed.contains(&method), "{method} at the new address");
+        }
+    }
 }
 
 /// Our side tries to end the phone connection over HTTP and over a signed
@@ -1673,6 +1818,64 @@ async fn route_credential_revoked_while_ringing_never_completes_and_the_call_con
     host.finish().await;
 }
 
+/// The phone endpoint itself is revoked during the transfer, while the phone
+/// rings and after it was answered. The transfer never completes, our side of
+/// the phone call ends and the original call continues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn phone_endpoint_revoked_during_the_transfer_ends_the_phone_call_and_the_call_continues() {
+    use connect_protocol::provisioning::ProvisioningCommand;
+    for answers in [false, true] {
+        let case = if answers { "answered" } else { "ringing" };
+        let mut host = Host::start("EdDSA").await;
+        let route = configure_phone(&mut host, Phone::new(answers).await).await;
+        let mut call = establish_call(&host).await;
+        let id = format!("revoke-endpoint-{case}");
+        let mut transfer = start_transfer(&host, &call, &route, &id).await;
+        route.phone.wait_for_call(Duration::from_secs(10)).await;
+        if answers {
+            assert!(
+                route
+                    .phone
+                    .wait_for(Method::Ack, Duration::from_secs(5))
+                    .await,
+                "answer acknowledged"
+            );
+        }
+        let (store, admin) = (host.server().store.clone(), host.admin.clone());
+        let command = ProvisioningCommand::RevokeEndpoint {
+            operation_id: "behaviour-telephone-revoked".into(),
+            endpoint_id: route.endpoint.clone(),
+            // Verification was its first revision.
+            expected_revision: 1,
+        };
+        tokio::task::spawn_blocking(move || {
+            let admin = store.authenticate(&admin).unwrap();
+            store
+                .execute_provisioning(&admin.credential_id, command)
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let done = if answers {
+            // The right digits cannot confirm a withdrawn phone.
+            answer_and_confirm(&route.phone, &mut transfer.controller, &transfer.command).await
+        } else {
+            settle(&mut transfer.controller, &transfer.command).await
+        };
+        observe(&id, state_of(&done));
+        assert_ne!(state_of(&done), "completed", "{case}");
+        assert!(done.result.is_none(), "{case}");
+        let ended = if answers { Method::Bye } else { Method::Cancel };
+        assert!(
+            route.phone.wait_for(ended, Duration::from_secs(5)).await,
+            "the {case} phone must be released"
+        );
+        natives_still_talk(&mut call, "after the phone endpoint was revoked").await;
+        close(call).await;
+        host.finish().await;
+    }
+}
+
 /// The controller's credential is revoked after the transfer completed: the
 /// established phone call is not disturbed and the result stands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1859,6 +2062,124 @@ async fn restart_while_ringing_does_not_redial_and_the_natives_rejoin() {
     host.finish().await;
 }
 
+/// An operator may not declare a transfer completed that the server never saw
+/// complete: not while the phone rings, and not after a restart closed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operator_cannot_declare_an_unfinished_transfer_completed() {
+    const OPERATIONS: &[&str] = &[
+        "connection.replace",
+        "operation.reconcile",
+        "operation.observe",
+    ];
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(false).await).await;
+    let call = establish_call(&host).await;
+    let transfer = start_transfer(&host, &call, &route, "declared-done").await;
+    route.phone.wait_for_call(Duration::from_secs(10)).await;
+    let mut operator = Controller::open(&host, OPERATIONS).await;
+    let ringing = operator.status(&transfer.command).await.unwrap();
+    assert!(!terminal(&state_of(&ringing)));
+    declare_completed(&mut operator, &transfer.command, "declare-ringing").await;
+    let still = operator.status(&transfer.command).await.unwrap();
+    assert!(!terminal(&state_of(&still)), "{}", state_of(&still));
+
+    host.restart().await;
+    let mut operator = Controller::open(&host, OPERATIONS).await;
+    let closed = operator.status(&transfer.command).await.unwrap();
+    assert_eq!(state_of(&closed), "unknown");
+    declare_completed(&mut operator, &transfer.command, "declare-closed").await;
+    let after = operator.status(&transfer.command).await.unwrap();
+    assert_eq!(state_of(&after), state_of(&closed));
+    assert_eq!(after.record_id, closed.record_id);
+    assert!(after.result.is_none());
+    assert_eq!(route.phone.calls(), 1);
+    close(call).await;
+    host.finish().await;
+}
+
+/// Ask to settle the transfer as completed; the server must refuse.
+async fn declare_completed(operator: &mut Controller, command: &TransitionCommand, id: &str) {
+    let reply = operator
+        .http
+        .request(
+            payload(
+                "operation.reconcile",
+                json!({
+                    "operation_id": command.operation_id,
+                    "outcome": "completed",
+                    "evidence_id": "operator-says-so",
+                }),
+            ),
+            CommandScope {
+                operation_id: Some(id.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let answer = &reply.frames.last().unwrap().original()["payload"];
+    observe(id, answer);
+    assert!(reply.ack().is_err(), "{answer}");
+}
+
+/// The confirmation digits stay in memory. After a completed transfer no file
+/// of the installation holds them, before or after the server stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_confirmation_digits_never_reach_the_disk() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let call = establish_call(&host).await;
+    let (transfer, _) = transfer_to_phone(&host, &call, &route, "digits-on-disk").await;
+    let digits = CONFIRMATION.concat();
+    let state = host.temp.path().join("state");
+    // Another process copies the running server's files: opening them here
+    // would release the server's own database locks when they close.
+    let running = host.temp.path().join("running");
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .args([&state, &running])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    host.stop().await;
+    for files in [&running, &state] {
+        assert_eq!(
+            files_with(files, "digits-on-disk", &digits),
+            (true, vec![]),
+            "{}",
+            files.display()
+        );
+    }
+    drop(transfer);
+    close(call).await;
+}
+
+/// Whether any file below `root` names the operation, and which files hold the
+/// quoted digits, plain or inside an escaped JSON string.
+fn files_with(root: &std::path::Path, operation: &str, digits: &str) -> (bool, Vec<String>) {
+    let (mut named, mut found, mut folders) = (false, Vec::new(), vec![root.to_owned()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            // The Store keeps a pipe there, which has nothing to read.
+            if !path.is_file() {
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            named |= text.contains(operation);
+            if text.contains(&format!("\"{digits}\"")) || text.contains(&format!("{digits}\\\"")) {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    (named, found)
+}
+
 /// The server restarts after a completed transfer: the phone call cannot
 /// survive (live state ends), the transfer stays completed, nothing redials
 /// and the native parties rejoin and talk.
@@ -2006,6 +2327,23 @@ async fn consultation_holding_a_phone_party_is_admitted_without_disturbing_the_p
         replay.record_id, original.record_id,
         "same-ID replay returns the original"
     );
+    // The request names only the call. Who is on it, the server knows itself.
+    #[cfg(feature = "test-support")]
+    {
+        let live = |record: &str| {
+            let service = &host.server().service;
+            service.live_consultation_for_test(SESSION, record).unwrap()
+        };
+        let (at, people) = live(original.record_id.as_ref().unwrap().as_str()).unwrap();
+        assert_eq!(at, "preparing");
+        let phone_person = &call.owner_participant;
+        let expected = [
+            phone_person,
+            &call.remote_participant,
+            &participant.participant_id,
+        ];
+        assert_eq!(people.each_ref(), expected);
+    }
 
     // Admission is intent only: the phone and the remote keep talking.
     assert!(
@@ -2091,6 +2429,54 @@ async fn the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_th
     let _ = third.client.shutdown().await;
     close(call).await;
     host.finish().await;
+}
+
+/// Read the reply and its ACK to one control of the third person.
+async fn third_control(client: &mut CanonicalClient, request: &str) -> OperationUpdated {
+    use rvoip_uctp::v2::Scope as Wire;
+    let reply = receive_control(client).await.unwrap();
+    assert_eq!(reply.scope(Wire::Reply), Some(request), "{reply:?}");
+    let Payload::OperationUpdated(update) = reply.payload() else {
+        panic!("expected an operation update: {:?}", reply.original());
+    };
+    let ack = receive_control(client).await.unwrap();
+    assert_eq!(ack.kind(), "ack", "{:?}", ack.original());
+    assert_eq!(ack.scope(Wire::Reply), Some(request));
+    update.clone()
+}
+
+/// The third person asks to change their voice to PCMA. Returns the request,
+/// its scope and the server's offer, which now waits for their answer.
+async fn third_changes_codec(
+    client: &mut CanonicalClient,
+    cid: &str,
+    operation: &str,
+) -> (String, CommandScope, Envelope) {
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(THIRD.into()),
+        operation_id: Some(operation.into()),
+        expected_revision: Some(2),
+    };
+    let request = client
+        .send_value(
+            "connection.update",
+            json!({
+                "action":"codec-renegotiate",
+                "streams":["third-voice"],
+                "codec_preferences":["pcma"]
+            }),
+            scope.clone(),
+        )
+        .await
+        .unwrap();
+    let offer = receive_control(client).await.unwrap();
+    assert_eq!(offer.kind(), "connection.offer", "{:?}", offer.original());
+    let selected = &offer.original()["payload"]["substrate_setup"]["streams"][0];
+    assert_eq!(selected["strm_id"], "third-voice");
+    assert_eq!(selected["codec"]["name"], "pcma");
+    (request, scope, offer)
 }
 
 /// While the phone leg is muted and not yet activated, each person is
@@ -2299,25 +2685,7 @@ async fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_befo
     let mut owner = CanonicalClient::open(transfer.reader.clone())
         .await
         .unwrap();
-    let page = owner
-        .conversation_snapshot(
-            &call.cid,
-            serde_json::from_value(json!({"limit":100})).unwrap(),
-        )
-        .await
-        .unwrap();
-    let revision = page
-        .items
-        .into_iter()
-        .find_map(|item| {
-            match serde_json::from_value::<connect_protocol::events::SnapshotItem>(item).unwrap() {
-                connect_protocol::events::SnapshotItem::Session(s) if s.id == SESSION => {
-                    Some(s.topology_revision)
-                }
-                _ => None,
-            }
-        })
-        .unwrap();
+    let revision = session_revision(&mut owner, &call.cid).await;
     assert_eq!(revision, transfer.command.expected_revision + 1);
     let outcome = owner
         .session_command(Request {
@@ -2356,7 +2724,7 @@ async fn a_transfer_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_lef
     let (endpoint, account) = provision_phone(&host, &owner, Scope::operator());
     let route = replacement_route(&account.id, peer.address);
     let trunk = peer.trunk();
-    load_telephone(&mut host, vec![route], vec![], Some(trunk), 900).await;
+    load_telephone(&mut host, vec![route], vec![], Some(trunk), &[], 900).await;
     let mut call = establish_call(&host).await;
     let (reader, _) = host.device(&owner, "ring-reader", &[]);
     let revision = topology_revision(&reader, &call.cid).await;
@@ -2402,7 +2770,7 @@ async fn an_invitation_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_
         timeout_seconds: 12,
     };
     let trunk = peer.trunk();
-    load_telephone(&mut host, vec![], vec![policy], Some(trunk), 900).await;
+    load_telephone(&mut host, vec![], vec![policy], Some(trunk), &[], 900).await;
     let mut client = CanonicalClient::open(host.owner.clone()).await.unwrap();
     let mut input = connect_client::conversations::CreateRequest::persistent(vec![invitee.clone()]);
     input.tenant_id = Some(TENANT.into());
@@ -2441,5 +2809,41 @@ async fn an_invitation_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_
     );
     peer.cancelled().await;
     client.close();
+    host.finish().await;
+}
+
+/// The phone becomes an observer. The change is saved, but the roster that
+/// shows it is lost. Its sound must not go on under the old role.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saved_role_that_could_not_be_shown_still_silences_the_phone() {
+    use connect_client::session_control::{Action, Request};
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let (transfer, _) = transfer_to_phone(&host, &call, &route, "phone-lost-role").await;
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    assert!(hears_phone(&route.phone, &mut call.remote).await > 30);
+    let mut owner = CanonicalClient::open(transfer.reader.clone())
+        .await
+        .unwrap();
+    let revision = session_revision(&mut owner, &call.cid).await;
+    host.server().store.lose_next_runtime_roster_for_test();
+    let answer = owner
+        .session_command(Request {
+            operation_id: "phone-lost-role-observer".into(),
+            conversation_id: call.cid.clone(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: call.owner_participant.clone(),
+                role: "observer".into(),
+            },
+        })
+        .await;
+    assert!(answer.is_err(), "a lost roster is not a success");
+    assert_eq!(hears_phone(&route.phone, &mut call.remote).await, 0);
+    let _ = owner.shutdown().await;
+    close(call).await;
     host.finish().await;
 }

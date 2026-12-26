@@ -157,6 +157,10 @@ impl Originals {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn count_for_test(&self) -> u64 {
+        self.state.read().unwrap().names.len() as u64
+    }
     pub(crate) fn enrollment(
         &self,
         tenant: &str,

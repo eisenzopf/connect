@@ -190,6 +190,24 @@ expiry and request deadlines. On expiry perform only a permitted final read
 or return uncertainty. No periodic status reads or retry ticks. A local wait
 timeout never cancels a durable operation.
 
+**The agent is back with the remote.** When a private consultation loses somebody,
+the server gives the call back and nobody asked for it. The agent's own clients then
+get one more kind of `operation.updated` without `in_reply_to`. It names the original
+consult operation, carries its `record_id`, and adds this object to the payload.
+
+- `consultation.state` is `returning`.
+- `consultation.connection_id` is the agent's connection that hears the remote again.
+- `consultation.remote_continuing` says whether the remote is still connected.
+
+It settles nothing: the consult operation keeps its state and revision, and no waiter
+wakes. Show it to the person at once, because the remote may hear their next word.
+Only the agent's own identity gets it, and only with `session.consult` or a permission
+to read the Session. Nobody else learns of the private consultation. It may arrive
+again when the remote has come or gone since. Nothing orders its arrival against the
+restored audio. If no client of the agent was connected, the first one that comes back
+gets it. A client that did not get it learns the same from the Session's streams and from
+the consult operation.
+
 **A refused journal write.** The server keeps the original and its selected
 result when the installation writer refuses to record a settled offer or end.
 
@@ -278,7 +296,7 @@ execution, release an uncertain sibling attempt or revive a retired route.
 Cancel and reconcile receipts preserve `target_operation_id`, `state_at_decision`,
 disposition and any evidence ID. Their own status reference uses the recorded
 decision scope. Authorize before returning an already-settled refusal. Never
-fall back to a different target owner after denial or an absent match.
+fall back to a different target owner after denial or an absent match. A provider request already under way at a cancellation may finish within its own limit, at most five seconds.
 
 **Authority.** Authorize at admission. Reserve bounded capacity for work and
 promised deliveries. Stamp affected grants, epochs, expiries and revisions.
@@ -382,3 +400,18 @@ outcome, so waiters keep waiting.
   from another copy needs a named person. This holds for a telephone dial only. For a
   consultation, handoff or return, a deadline or a restart is still no evidence.
   This rule is off for a trunk until that trunk has been checked for it.
+
+### A committed change that cannot be shown
+
+A Session change can commit while the live roster that shows it never reaches
+its readers. Before the answer, end every presence that the new roster would
+have ended or narrowed. Grant nothing that only the new roster would have
+given. Everybody else keeps established audio. Without a roster to compare,
+or when the Session itself has ended, everybody in the Session loses presence.
+
+When nobody can say whether the change committed, treat it as committed for
+taking a right away and as not committed for giving one. No later roster
+restores a presence ended in this way. That person returns only through a fresh
+Conversation membership, or after a restart has recovered the Session from the
+journal. Ordinary contention cannot lead here: a busy writer refuses the change
+before it commits, and that refusal is a proven rollback.

@@ -214,6 +214,8 @@ impl Store {
                     | "invalid-request"
                     | "forbidden"
                     | "conflict"
+                    | "telephone-agent-unsupported"
+                    | "telephone-audience-unsupported"
             )
         {
             return Err(invalid());
@@ -474,6 +476,20 @@ fn context(
                     .ok_or_else(Error::storage)?,
             )?;
             let original = slot["connection_id"] == selected;
+            // The caller of the consultation may be on a phone. No device row
+            // describes that call. Its own recorded description must be current.
+            if crate::peer_authority::is_phone(slot) {
+                if !original || selected != retained_connid {
+                    return Err(Error::forbidden());
+                }
+                store.sip_audience_snapshot_facts(
+                    c,
+                    slot,
+                    &origin.request.conversation_id,
+                    &origin.request.session_id,
+                )?;
+                continue;
+            }
             let current = if let Some(live) =
                 crate::peer_authority::held_connection(c, &origin.request.session_id, selected)?
             {

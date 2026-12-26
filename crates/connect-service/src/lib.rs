@@ -67,7 +67,9 @@ pub mod canonical_webrtc;
 pub use canonical_runtime::CanonicalRuntimeSnapshot;
 mod assistant_context;
 mod assistant_observations;
-pub use assistant_context::{AssistantContextRead, AssistantProviderContextRead};
+pub use assistant_context::{
+    AssistantAudioRoute, AssistantContextRead, AssistantProviderContextRead,
+};
 pub use assistant_observations::ProviderObservationSource;
 mod canonical_consultation;
 mod canonical_consultation_return;
@@ -129,6 +131,7 @@ pub use session_bindings::StoreSessionBindingResolver;
 pub mod readiness;
 pub mod resources;
 pub mod tasks;
+mod telephone_target;
 
 /// Actual private preparation state for bounded isolated downstream controls.
 /// This is metadata only and cannot authorize a packet or publish a route.
@@ -416,6 +419,20 @@ impl Service {
             .private_audio_endpoints_for_test()
     }
 
+    /// Where the live Session has this consultation, by its chart name, and
+    /// who is in it: on hold, agent, consultant.
+    #[cfg(feature = "test-support")]
+    pub fn live_consultation_for_test(
+        &self,
+        session: &str,
+        consultation: &str,
+    ) -> Result<Option<(&'static str, [String; 3])>> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .live_consultation_for_test(session, consultation)
+    }
+
     /// Observe the installed private route epochs without acquiring authority
     /// or retaining their owners. Called only between fixture control steps.
     #[cfg(feature = "test-support")]
@@ -473,6 +490,35 @@ impl Service {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         Ok(runtime.media.switch_faults.clone())
     }
+    /// How many further Connections meet a busy route map at their first
+    /// registration. Zero after a run proves that each one was refused.
+    #[cfg(feature = "test-support")]
+    pub fn busy_first_media_routes_for_test(&self) -> Result<Arc<std::sync::atomic::AtomicUsize>> {
+        Ok(self
+            .canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .busy_first_routes_for_test())
+    }
+    /// Keep the Core Session of this conversation held, for `hold`, while its
+    /// next browser start takes the last reading before it is recorded ready.
+    #[cfg(feature = "test-support")]
+    pub fn hold_session_at_browser_start_for_test(
+        &self,
+        conversation: &str,
+        hold: std::time::Duration,
+    ) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        runtime.held_start.arm(conversation, hold);
+        Ok(())
+    }
+    /// Whether that hold still waits for a browser start.
+    #[cfg(feature = "test-support")]
+    pub fn session_hold_at_browser_start_pending_for_test(&self) -> Result<bool> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.held_start.armed())
+    }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
     pub fn canonical_session_metadata_for_test(
@@ -491,6 +537,31 @@ impl Service {
             .session(&rvoip_core::ids::SessionId::from_string(session_id))
             .ok_or_else(Error::forbidden)?;
         Ok(session)
+    }
+    /// Be the other change that one connection in a call is in the middle of,
+    /// such as a credential renewal, until the returned permit is dropped.
+    #[cfg(feature = "test-support")]
+    pub fn hold_media_transition_for_test(
+        &self,
+        session_id: &str,
+        connection_id: &str,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let origins = runtime
+            .media
+            .scene_origins(session_id)
+            .map_err(|_| Error::forbidden())?;
+        let origin = origins
+            .iter()
+            .find(|origin| origin.connection_id() == connection_id)
+            .ok_or_else(Error::forbidden)?;
+        runtime
+            .core
+            .hold_staged_member_transition_for_test(
+                &rvoip_core::ids::SessionId::from_string(session_id),
+                &rvoip_core::ids::ConnectionId::from_string(origin.runtime_connection_id()),
+            )
+            .map_err(|_| Error::new("authority-busy", "Another change is under way"))
     }
     /// Observe exact staged controller/ports/codec lifetime without retaining
     /// any strong media owner. The canonical server stays live in these tests.
@@ -552,6 +623,17 @@ impl Service {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         let hints = runtime.membership_writer()?.delivery.hints.clone();
         Ok(hints.lock_owned().await)
+    }
+
+    /// The queue of committed invitation decisions takes nothing while `full`.
+    #[cfg(feature = "test-support")]
+    pub fn fill_decision_queue_for_test(&self, full: bool) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let delivery = &runtime.membership_writer()?.delivery;
+        delivery
+            .decisions_full
+            .store(full, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     /// Hold only the actual role coordinator for an isolated scheduler-delay
@@ -818,21 +900,6 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .media
             .pause_replacement_projection_for_test(record, true)
-    }
-
-    /// Observe the actual unary Store slot without retaining its read or handle.
-    #[cfg(feature = "test-support")]
-    pub fn canonical_replacement_unary_snapshot_for_test(
-        &self,
-        record: &str,
-        runtime: &str,
-        ordinary: bool,
-    ) -> Result<connect_store::NativeMediaSnapshotStamp> {
-        self.canonical_runtime
-            .get()
-            .ok_or_else(Error::forbidden)?
-            .media
-            .replacement_unary_snapshot_for_test(record, runtime, ordinary)
     }
 
     #[cfg(feature = "test-support")]

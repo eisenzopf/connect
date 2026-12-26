@@ -61,8 +61,6 @@ pub struct Carrier {
     pub reinvite: u16,
     /// How many of our re-INVITEs get that answer; the rest get a 200.
     pub refusals: usize,
-    /// Its Contact is another address than the one we dialled.
-    pub moved_contact: bool,
     /// How many dials it refuses with 422, because it wants a session time of
     /// at least [`CARRIER_MINIMUM`].
     pub too_small: usize,
@@ -70,6 +68,12 @@ pub struct Carrier {
     pub declines: Option<u16>,
     /// How often we ask it about a call without a session time, in seconds.
     pub asked_every: u32,
+    /// Its Contact is another address than the one we dialled.
+    pub contact_at: Option<&'static str>,
+    /// Its SDP names an audio address on another machine.
+    pub audio_at: Option<&'static str>,
+    /// The networks that the server lists for this carrier.
+    pub networks: &'static [&'static str],
 }
 impl Default for Carrier {
     fn default() -> Self {
@@ -79,10 +83,12 @@ impl Default for Carrier {
             update: 200,
             reinvite: 200,
             refusals: usize::MAX,
-            moved_contact: false,
             too_small: 0,
             declines: None,
             asked_every: 900,
+            contact_at: None,
+            audio_at: None,
+            networks: &[],
         }
     }
 }
@@ -101,6 +107,9 @@ pub struct Phone {
     /// Audio port in each successful answer to a refresh INVITE of ours.
     pub refresh_ports: Arc<Mutex<Vec<u16>>>,
     pub answered: Arc<tokio::sync::Notify>,
+    /// Methods that arrived at another address than the one the server dialled.
+    pub strayed: Arc<Mutex<Vec<Method>>>,
+    elsewhere: Arc<UdpSocket>,
     /// The media direction in each INVITE of the server.
     pub offered: Arc<Mutex<Vec<String>>>,
     /// `Session-Expires`, `Min-SE` and `Supported` of each INVITE of the server.
@@ -115,6 +124,7 @@ pub struct Phone {
     clock: Instant,
     pub media: UdpSocket,
     media_target: Arc<Mutex<Option<SocketAddr>>>,
+    networks: &'static [&'static str],
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Phone {
@@ -131,9 +141,11 @@ impl Phone {
 
     /// A phone behind a carrier with its own rules for a running call.
     pub async fn behind(answer: bool, carrier: Carrier) -> Self {
-        let elsewhere = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-        let media = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let media_port = media.local_addr().unwrap().port();
+        let elsewhere = carrier.contact_at.unwrap_or("127.0.0.1");
+        let elsewhere = Arc::new(UdpSocket::bind((elsewhere, 0)).await.unwrap());
+        let media = carrier.audio_at.unwrap_or("127.0.0.1");
+        let media = UdpSocket::bind((media, 0)).await.unwrap();
+        let media_at = media.local_addr().unwrap();
         let media_target = Arc::new(Mutex::new(None));
         let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let address = socket.local_addr().unwrap();
@@ -145,6 +157,7 @@ impl Phone {
         let refreshed = Arc::new(Mutex::new(Vec::new()));
         let offered = Arc::new(Mutex::new(Vec::new()));
         let timers = Arc::new(Mutex::new(Vec::new()));
+        let strayed = Arc::new(Mutex::new(Vec::new()));
         let answer = Arc::new(AtomicBool::new(answer));
         let answered = Arc::new(tokio::sync::Notify::new());
         let task = {
@@ -152,8 +165,10 @@ impl Phone {
             let refreshed = refreshed.clone();
             let offered = offered.clone();
             let timers = timers.clone();
+            let strayed = strayed.clone();
+            let elsewhere = elsewhere.clone();
             let main = socket.clone();
-            let contact = if carrier.moved_contact {
+            let contact = if carrier.contact_at.is_some() {
                 elsewhere.local_addr().unwrap()
             } else {
                 address
@@ -196,7 +211,7 @@ impl Phone {
                                     if let Some(port) = audio_port(sdp) {
                                         refresh_ports.lock().unwrap().push(port);
                                     }
-                                    let ack = acknowledgment(&response, address, media_port);
+                                    let ack = acknowledgment(&response, address, media_at);
                                     let _ = wire.send_to(ack.as_bytes(), from).await;
                                 }
                                 responses
@@ -208,6 +223,9 @@ impl Phone {
                         }
                     };
                     methods.lock().unwrap().push(request.method());
+                    if Arc::ptr_eq(wire, &elsewhere) {
+                        strayed.lock().unwrap().push(request.method());
+                    }
                     let answering = answer.load(Ordering::Acquire);
                     if request.method() == Method::Invite {
                         let sdp = String::from_utf8_lossy(&request.body);
@@ -370,7 +388,7 @@ impl Phone {
                             .push(rvoip_sip_core::TypedHeader::ContentType(
                                 rvoip_sip_core::types::ContentType::sdp(),
                             ));
-                        response.body = phone_sdp(media_port).into();
+                        response.body = phone_sdp(media_at).into();
                         response.headers.retain(|h| {
                             !matches!(h, rvoip_sip_core::TypedHeader::ContentLength(_))
                         });
@@ -413,6 +431,8 @@ impl Phone {
             refreshed,
             offered,
             timers,
+            strayed,
+            elsewhere,
             answer,
             answered,
             session_expires: carrier.session_expires.unwrap_or(1800),
@@ -422,6 +442,7 @@ impl Phone {
             clock: Instant::now(),
             media,
             media_target,
+            networks: carrier.networks,
             task,
         }
     }
@@ -498,12 +519,12 @@ impl Phone {
             Refresh::Offerless => ("INVITE", String::new()),
             Refresh::Hold => (
                 "INVITE",
-                phone_sdp(self.media.local_addr().unwrap().port())
+                phone_sdp(self.media.local_addr().unwrap())
                     .replace("a=sendrecv", "a=sendonly")
                     .replace("behaviour-phone 1 1", "behaviour-phone 1 2"),
             ),
             Refresh::SameMedia | Refresh::MovedContact => {
-                ("INVITE", phone_sdp(self.media.local_addr().unwrap().port()))
+                ("INVITE", phone_sdp(self.media.local_addr().unwrap()))
             }
         };
         let content_type = (!body.is_empty()).then_some("application/sdp");
@@ -531,6 +552,31 @@ impl Phone {
                 if self.finals(method) > before {
                     return self.final_response(method);
                 }
+            }
+        }
+        None
+    }
+    /// Somebody else sends an UPDATE or INVITE that belongs to this call, from
+    /// another address, and names that address as the Contact.
+    pub async fn forge(&self, method: &str) -> Option<u16> {
+        let (remote, message) = self.in_dialog(method, "", None);
+        let own = self.elsewhere.local_addr().unwrap();
+        let message = message
+            .replace(&format!("UDP {}", self.address), &format!("UDP {own}"))
+            .replacen(
+                "Max-Forwards: 70\r\n",
+                &format!("Max-Forwards: 70\r\nContact: <sip:phone@{own}>\r\n"),
+                1,
+            );
+        let before = self.finals(method);
+        for _ in 0..10 {
+            self.elsewhere
+                .send_to(message.as_bytes(), remote)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if self.finals(method) > before {
+                return self.final_response(method);
             }
         }
         None
@@ -698,8 +744,9 @@ pub enum Refresh {
     Hold,
 }
 
-fn phone_sdp(port: u16) -> String {
-    format!("v=0\r\no=behaviour-phone 1 1 IN IP4 127.0.0.1\r\ns=behaviour-phone\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {port} RTP/AVP 0 101\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=sendrecv\r\n")
+fn phone_sdp(audio: SocketAddr) -> String {
+    let (ip, port) = (audio.ip(), audio.port());
+    format!("v=0\r\no=behaviour-phone 1 1 IN IP4 127.0.0.1\r\ns=behaviour-phone\r\nc=IN IP4 {ip}\r\nt=0 0\r\nm=audio {port} RTP/AVP 0 101\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=sendrecv\r\n")
 }
 
 fn audio_port(sdp: &str) -> Option<u16> {
@@ -713,11 +760,15 @@ fn audio_port(sdp: &str) -> Option<u16> {
 
 /// Our ACK for the server's 2xx. It always carries the phone's media, which
 /// answers an offer in the 2xx and repeats what is agreed otherwise.
-fn acknowledgment(response: &rvoip_sip_core::Response, me: SocketAddr, media_port: u16) -> String {
+fn acknowledgment(
+    response: &rvoip_sip_core::Response,
+    me: SocketAddr,
+    media_at: SocketAddr,
+) -> String {
     let header = |name: HeaderName| response.raw_header_value(&name).unwrap_or_default();
     let cseq = header(HeaderName::CSeq);
     let sequence = cseq.split_whitespace().next().unwrap_or("1").to_owned();
-    let body = phone_sdp(media_port);
+    let body = phone_sdp(media_at);
     format!(
         "ACK sip:connect@{me} SIP/2.0\r\nVia: SIP/2.0/UDP {me};branch=z9hG4bK-behaviour-{branch};rport\r\nMax-Forwards: 70\r\nFrom: {from}\r\nTo: {to}\r\nCall-ID: {call}\r\nCSeq: {sequence} ACK\r\nContent-Type: application/sdp\r\nContent-Length: {len}\r\n\r\n{body}",
         branch = uuid::Uuid::new_v4().simple(),
@@ -773,7 +824,15 @@ pub async fn configure_phone_behind(host: &mut Host, phone: Phone, trunk: &Trunk
     let (endpoint, route_key) = provision_phone(host, &owner, Scope::operator());
     let route = replacement_route(&route_key.id, trunk.address);
     let outbound = Some(trunk.outbound());
-    let sip_bind = load_telephone(host, vec![route], vec![], outbound, phone.asked_every).await;
+    let sip_bind = load_telephone(
+        host,
+        vec![route],
+        vec![],
+        outbound,
+        phone.networks,
+        phone.asked_every,
+    )
+    .await;
     PhoneRoute {
         phone,
         endpoint,
@@ -787,7 +846,15 @@ pub async fn configure_phone_as(host: &mut Host, phone: Phone, account: Scope) -
     let owner = host.owner.identity_id.clone();
     let (endpoint, route_key) = provision_phone(host, &owner, account);
     let route = replacement_route(&route_key.id, phone.address);
-    let sip_bind = load_telephone(host, vec![route], vec![], None, phone.asked_every).await;
+    let sip_bind = load_telephone(
+        host,
+        vec![route],
+        vec![],
+        None,
+        phone.networks,
+        phone.asked_every,
+    )
+    .await;
     PhoneRoute {
         phone,
         endpoint,
@@ -878,6 +945,7 @@ pub async fn load_telephone(
     routes: Vec<CanonicalTelephoneRoute>,
     initial: Vec<InitialTelephonePolicy>,
     outbound: Option<connect_server::config::SipOutboundConfig>,
+    networks: &[&str],
     session_check_seconds: u32,
 ) -> SocketAddr {
     let sip_bind = std::net::UdpSocket::bind("127.0.0.1:0")
@@ -887,6 +955,18 @@ pub async fn load_telephone(
     // A media range of its own per test, so parallel runs do not collide.
     let base = 20000 + (sip_bind.port() % 600) * 64;
     host.config.telephone = Some(CanonicalTelephoneConfig {
+        carrier_networks: if networks.is_empty() {
+            Default::default()
+        } else {
+            [(
+                ROUTE_REFERENCE.into(),
+                networks
+                    .iter()
+                    .map(|network| network.parse().unwrap())
+                    .collect(),
+            )]
+            .into()
+        },
         media_bind_ip: None,
         advertised: None,
         media_public_ip: None,

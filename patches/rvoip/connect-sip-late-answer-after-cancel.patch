@@ -158,10 +158,10 @@ index 0000000..ad48a8e
 +    assert_eq!(seen, ["INVITE", "CANCEL", "ACK", "BYE"]);
 +}
 diff --git a/crates/sip/sip-dialog/src/manager/core.rs b/crates/sip/sip-dialog/src/manager/core.rs
-index 1c8c33a..7aadf0b 100644
+index 91fde1d..d3115c3 100644
 --- a/crates/sip/sip-dialog/src/manager/core.rs
 +++ b/crates/sip/sip-dialog/src/manager/core.rs
-@@ -3740,6 +3740,7 @@ impl DialogManager {
+@@ -3743,6 +3743,7 @@ impl DialogManager {
              return false;
          }
  
@@ -169,7 +169,7 @@ index 1c8c33a..7aadf0b 100644
          let mut transaction_ids = Vec::new();
  
          if let Some(transaction_id) = self.pending_response_transaction_for_dialog(dialog_id) {
-@@ -3756,6 +3757,10 @@ impl DialogManager {
+@@ -3759,6 +3760,10 @@ impl DialogManager {
          transaction_ids.retain(|transaction_id| seen.insert(transaction_id.clone()));
  
          for transaction_id in transaction_ids {
@@ -180,7 +180,7 @@ index 1c8c33a..7aadf0b 100644
              if let Err(_error) = self
                  .transaction_manager
                  .terminate_transaction(&transaction_id)
-@@ -6703,6 +6708,7 @@ mod outbound_flow_handler_tests {
+@@ -6706,6 +6711,7 @@ mod outbound_flow_handler_tests {
              cancel_dispatch_state:
                  crate::manager::transaction_integration::InviteCancelDispatchState::Idle,
              cancel_transaction: None,
@@ -188,7 +188,7 @@ index 1c8c33a..7aadf0b 100644
              fork_cleanup: None,
              expires_at: Instant::now() - Duration::from_millis(1),
              expiry_generation: 0,
-@@ -7912,6 +7918,7 @@ mod outbound_flow_handler_tests {
+@@ -7915,6 +7921,7 @@ mod outbound_flow_handler_tests {
                      cancel_dispatch_state:
                          crate::manager::transaction_integration::InviteCancelDispatchState::Idle,
                      cancel_transaction: None,
@@ -197,7 +197,7 @@ index 1c8c33a..7aadf0b 100644
                      expires_at: now + Duration::from_secs(90),
                      expiry_generation: 0,
 diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
-index 25add43..6afd444 100644
+index d82c2e9..d73b8a7 100644
 --- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
 +++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
 @@ -1130,6 +1130,10 @@ pub(crate) struct InviteFailoverPlan {
@@ -219,7 +219,7 @@ index 25add43..6afd444 100644
              fork_cleanup: Some(Box::new(InviteFailoverForkCleanup {
                  cleaned: ["cleaned-tag".into()].into_iter().collect(),
                  in_flight: ["pending-tag".into()].into_iter().collect(),
-@@ -3530,6 +3535,81 @@ impl DialogManager {
+@@ -3552,6 +3557,81 @@ impl DialogManager {
          true
      }
  
@@ -301,7 +301,7 @@ index 25add43..6afd444 100644
      /// Mark a non-expiring wire-unknown INVITE plan as legally torn down and
      /// immediately release its retained CANCEL route/reservations.
      pub(crate) async fn complete_wire_unknown_invite_for_dialog(&self, dialog_id: &DialogId) {
-@@ -3579,6 +3659,22 @@ impl DialogManager {
+@@ -3601,6 +3681,22 @@ impl DialogManager {
          scheduled
      }
  
@@ -324,7 +324,7 @@ index 25add43..6afd444 100644
      pub(crate) async fn prune_invite_failover_state(&self) {
          let now = Instant::now();
          // Dialog cleanup has a reserved share of the bounded maintenance
-@@ -3622,6 +3718,7 @@ impl DialogManager {
+@@ -3644,6 +3740,7 @@ impl DialogManager {
              .unwrap_or_else(|poisoned| poisoned.into_inner())
              .pop_due(now, expiry_budget);
          for mut expiry in due {
@@ -332,7 +332,7 @@ index 25add43..6afd444 100644
              match self.try_remove_scheduled_invite_failover_plan(
                  expiry.key.plan_id,
                  expiry.key.generation,
-@@ -3646,8 +3743,10 @@ impl DialogManager {
+@@ -3668,8 +3765,10 @@ impl DialogManager {
                          .unwrap_or_else(|poisoned| poisoned.into_inner())
                          .restore_after_busy(expiry, wake_at);
                  }
@@ -345,7 +345,7 @@ index 25add43..6afd444 100644
                  | InviteFailoverRemovalOutcome::Stale
                  | InviteFailoverRemovalOutcome::NonExpiring => {}
              }
-@@ -3670,6 +3769,7 @@ impl DialogManager {
+@@ -3692,6 +3791,7 @@ impl DialogManager {
                  break;
              };
              overflow_attempts += 1;
@@ -353,7 +353,7 @@ index 25add43..6afd444 100644
              match self.try_remove_scheduled_invite_failover_plan(
                  expiry.key.plan_id,
                  expiry.key.generation,
-@@ -3691,8 +3791,10 @@ impl DialogManager {
+@@ -3713,8 +3813,10 @@ impl DialogManager {
                          .unwrap_or_else(|poisoned| poisoned.into_inner())
                          .restore_after_busy(expiry, wake_at);
                  }
@@ -366,7 +366,7 @@ index 25add43..6afd444 100644
                  | InviteFailoverRemovalOutcome::Stale
                  | InviteFailoverRemovalOutcome::NonExpiring => {}
              }
-@@ -4497,6 +4599,9 @@ impl DialogManager {
+@@ -4523,6 +4625,9 @@ impl DialogManager {
                      }
                      InviteFailoverEventDisposition::Continue
                  } else {
@@ -376,7 +376,7 @@ index 25add43..6afd444 100644
                      InviteFailoverEventDisposition::Consumed
                  }
              }
-@@ -4593,6 +4698,9 @@ impl DialogManager {
+@@ -4619,6 +4724,9 @@ impl DialogManager {
                      InviteFailoverEventDisposition::Consumed
                  }
              }
@@ -386,7 +386,7 @@ index 25add43..6afd444 100644
              TransactionEvent::FailureResponse { response, .. } => {
                  // A locally initiated CANCEL retains the exact current INVITE
                  // while its send receipt is classified, so failover, 487, and
-@@ -5413,6 +5521,7 @@ impl DialogManager {
+@@ -5439,6 +5547,7 @@ impl DialogManager {
                  accepted_to_tag: None,
                  cancel_dispatch_state: InviteCancelDispatchState::Idle,
                  cancel_transaction: None,

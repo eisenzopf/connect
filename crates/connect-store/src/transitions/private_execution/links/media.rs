@@ -243,16 +243,11 @@ fn checked_registration(
 ) -> Result<(String, Registration)> {
     let (origin, issued, leg) = state.links.binding(record).ok_or_else(Error::forbidden)?;
     let attempt = state.attempt(record);
-    let returned = state
-        .returning
-        .get(record)
-        .and_then(|id| state.attempt(id))
-        .is_some_and(|a| a.applied.is_some());
     if issued != runtime
         || origin.id != record
         || origin.restore
         || attempt.is_some_and(|a| a.origin != *origin || a.runtime != issued)
-        || returned
+        || state.returned(record)
         || state.providers.get(record).is_some_and(|p| p.unavailable())
     {
         return Err(Error::forbidden());
@@ -283,6 +278,9 @@ pub(crate) fn session_invitation(
         let Some((origin, _)) = state.links.issued_candidate(connection) else {
             return Ok(None);
         };
+        if state.shut_off.contains(&origin.id) {
+            return Err(Error::forbidden());
+        }
         let (session, registration) = checked_registration(&state, &origin.id, runtime)?;
         if registration.candidate.connection != connection || registration.candidate.offer.is_none()
         {
@@ -395,6 +393,7 @@ fn mounted_private_floor_withdraws_on_observed_return_without_sql() {
         applied: None,
         decoded: false,
         failure: None,
+        ended: None,
         events: vec![],
     };
     index

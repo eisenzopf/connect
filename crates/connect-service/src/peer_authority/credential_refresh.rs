@@ -45,6 +45,26 @@ impl WorkerProgress {
     }
 }
 
+/// Whether this exact browser peer still has a media connection of its own.
+fn browser_media(
+    runtime: &crate::canonical_runtime::Runtime,
+    peer: &Arc<rvoip_core::peer_admission::PeerAdmission>,
+) -> Result<bool, DispatchError> {
+    use rvoip_core::adapter::ConnectionAdapter;
+    let Some(host) = runtime.webrtc.get() else {
+        return Ok(false);
+    };
+    let adapter = host.adapter();
+    let connections = runtime.media.connections();
+    Ok(connections
+        .map_err(|_| DispatchError::Authority)?
+        .iter()
+        .any(|entry| {
+            let id = ConnectionId::from_string(entry.origin.runtime_connection_id());
+            adapter.is_peer_webrtc_preparation_current(&id, peer)
+        }))
+}
+
 pub(super) async fn refresh(
     policy: &StorePeerAuthority,
     refresh: Arc<VerifiedCredentialRefresh>,
@@ -59,6 +79,15 @@ pub(super) async fn refresh(
     else {
         return Ok(held);
     };
+    if physical.binding.transport() == rvoip_core::Transport::WebSocket {
+        // A browser's media cannot take a new credential yet, so a call of
+        // this same socket refuses it. Other people's calls have no say.
+        return if browser_media(&runtime, refresh.peer())? {
+            Err(DispatchError::Authority)
+        } else {
+            Ok(held)
+        };
+    }
     let mut entries = Vec::new();
     for entry in runtime
         .media

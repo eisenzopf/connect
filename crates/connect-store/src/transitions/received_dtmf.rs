@@ -454,7 +454,7 @@ impl Store {
         drop(source_read);
         // No incoming IO Read survives this short state-change reservation.
         // The same source owner retries busy before any batch is returned.
-        let interval = wake.signal_authority(self, &required)?;
+        let interval = wake.signal_writer(self, &required)?;
         let tx = wake.signal_sql(self)?;
         if !self.authority_covers(
             &interval,

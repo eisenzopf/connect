@@ -78,6 +78,18 @@ pub(crate) fn participant_observation_busy(
         )
     )
 }
+/// Core refused one audience switch because a lock was held for a moment. It
+/// finishes every check that can fail before its first effect, so nothing has
+/// changed and the same plan may be tried again.
+pub(crate) fn audience_switch_busy(
+    error: &rvoip_core::orchestrator::participant_control::ParticipantControlError,
+) -> bool {
+    use rvoip_core::{
+        orchestrator::participant_control::ParticipantControlError::Media,
+        staged_streams::StreamControlError::{Backpressure, MetadataBusy},
+    };
+    matches!(error, Media(Backpressure | MetadataBusy))
+}
 pub(crate) fn participant_observation_error(
     error: rvoip_core::orchestrator::participant_control::ParticipantControlError,
 ) -> Error {
@@ -115,6 +127,8 @@ pub(crate) struct Runtime {
     #[cfg(feature = "test-support")]
     pub(crate) tone_gate:
         std::sync::Mutex<Option<Arc<crate::canonical_native_dtmf::gate::ToneGate>>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) held_start: crate::canonical_webrtc::HeldStart,
     #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
@@ -503,6 +517,8 @@ impl Runtime {
             busy_handoff_cuts: Default::default(),
             #[cfg(feature = "test-support")]
             tone_gate: Default::default(),
+            #[cfg(feature = "test-support")]
+            held_start: Default::default(),
             #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
             #[cfg(feature = "test-support")]

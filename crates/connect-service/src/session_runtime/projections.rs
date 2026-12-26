@@ -233,6 +233,28 @@ impl SessionRuntime {
             .cloned()
     }
 
+    /// Whether the Session gives this exact admitted person a role that
+    /// listens and may not speak, with the generation of that role. It never
+    /// says why somebody else was refused.
+    pub(crate) fn listens_only_at(
+        &self,
+        slot: SlotRef,
+        source: &rvoip_core::staged_streams::MediaParticipantSource,
+    ) -> Option<u64> {
+        use rvoip_core::stream_lifecycle::Medium;
+        if !matches!(source.medium, Medium::Audio | Medium::Video) {
+            return None;
+        }
+        let id = ConnectionId::new(source.connection.as_str()).ok()?;
+        let person =
+            connect_session_runtime::ParticipantId::new(source.participant.as_str()).ok()?;
+        self.read(slot, |s| {
+            s.listens_only(&id, &person, source.membership_epoch)
+        })
+        .ok()
+        .flatten()
+    }
+
     /// Route a role observation to the Session that owns the runtime ID.
     /// Release the index lock before entering its shard.
     pub(super) fn project_role_revision_at(

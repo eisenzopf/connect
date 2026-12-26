@@ -386,7 +386,7 @@ def check_changes(index, changes, changed=None):
         'CHANGE-34': (65, 73, 920, 921, 922, 923, 924, 925, 926, 934, 958, 959),
         'CHANGE-35': (927, 928, 929, 930, 931, 932, 933),
         'CHANGE-36': (596, 597, 696),
-        'CHANGE-37': (185, 960, 973, 974, 978, 981, 982, 985, 986, 987, 1024, 1025, 1026),
+        'CHANGE-37': (185, 960, 973, 974, 978, 981, 982, 1608, 986, 987, 1024, 1025, 1026),
         'CHANGE-38': (968, 969, 990, 1009, 1012, 1013, 1027),
         'CHANGE-39': (30, 126, 130, 478, 513, 963, 964),
         'CHANGE-40': (336, 337, 667, 1017, 1018),
@@ -404,7 +404,7 @@ def check_changes(index, changes, changed=None):
     for tx, sdk, family, selectors in [
         ('TX-009', 'SDK-018', 'REPLACE', {52: 'begin', 179: 'begin-ephemeral', 57: 'request-publish'}),
         ('TX-011', 'SDK-013', 'HANDOFF', {53: 'begin', 180: 'begin-ephemeral',
-                                          198: 'begin-linked', 199: 'begin-linked-ephemeral'}),
+                                          288: 'begin-linked-heard', 289: 'begin-linked-ephemeral-heard'}),
     ]:
         for number, row_name in selectors.items():
             rule = f'YAML-{number:03}'
@@ -423,7 +423,7 @@ def check_changes(index, changes, changed=None):
                     and rule in index[sdk]['links']['YAML v3']
                     and sdk in index[rule]['links']['SDK scope'],
                     f'Missing shared movement edges for {rule} and {tx}')
-    for number in range(200, 206):
+    for number in (200, 204, 205, 273, 274):
         rule = f'YAML-{number:03}'
         require(rule in index['TX-011']['links']['YAML v3']
                 and rule in index['TX-010']['links']['YAML v3']
@@ -434,7 +434,8 @@ def check_changes(index, changes, changed=None):
         require(rule in index['TX-009']['links']['YAML v3']
                 and rule not in index['TX-011']['links']['YAML v3'],
                 f'Unexpected handoff receiver drain for {rule}')
-    require({f'RTEST-{n}' for n in (*range(262,272), 301, 302)} <=
+    # RTEST-265 checks a function that the server does not call.
+    require({f'RTEST-{n}' for n in (262, 263, 264, *range(266,272), 301, 302)} <=
             set(index['CHANGE-21']['links']['Regression references']),
             'Missing engagement checks across Store, server and Rust owners')
     for group, required in [('CHANGE-07', 'SDK-025'), ('CHANGE-08', 'SDK-020 SDK-021'),
@@ -518,7 +519,7 @@ def check_changes(index, changes, changed=None):
         require(len(back) == len(set(back)) and set(back) == expected_reverse.get(key, set()),
                 f'{key} extra or missing change review link')
         if entry['kind'] == 'Regression reference':
-            require(back, 'Orphan test ' + key)
+            require(back or entry['links'].get('Function under test'), 'Orphan test ' + key)
     require(reviewed == set(hashes), f'Source inventory differs from change review {sorted(reviewed ^ set(hashes))}')
     if changed is not None:
         require(changed == set(changes['sha256']), f'Unmapped edit or stale baseline {sorted(changed ^ set(changes['sha256']))}')

@@ -14,9 +14,9 @@ mod connector_registry;
 mod contacts;
 mod context;
 mod discovery;
-mod provider_account;
 mod endpoint_runtime;
 mod participant_routes;
+mod provider_account;
 pub use discovery::{BrowserRoute, DiscoveryRuntime};
 pub use endpoint_runtime::{
     AssistantEndpointHost, EndpointObservation, EndpointProfile, EndpointRuntime,
@@ -61,6 +61,9 @@ mod operational;
 mod operations;
 pub mod session_signal;
 mod transitions;
+pub use transitions::consultation_owner::{
+    ConsultationCommand, ConsultationOwner, ConsultationRecord, ConsultationTurn,
+};
 pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,
@@ -70,15 +73,16 @@ pub use transitions::provider_sessions::{
     ProviderVoiceScanCapture,
 };
 pub use transitions::{
-    CleanupSettlement, EvidenceSource, InitialTelephoneAnswerCapture,
-    InitialTelephoneAnswerRecorded, InitialTelephoneAttempt, InitialTelephoneMediaOrigin,
-    InitialTelephoneMediaRead, InitialTelephoneNativeRead, InitialTelephoneNativeSignalRead,
-    InitialTelephoneOrigin, InitialTelephoneParent, InitialTelephonePolicy, InitialTelephoneRead,
-    InitialTelephoneReadyObservation, InitialTelephoneRuntimeObservation,
-    InitialTelephoneSignalDirection, InitialTelephoneSignalRead, InitialTelephoneSignaling,
-    InitialTelephoneSource, InstalledTelephone, InstalledTelephoneOrigin,
-    NativeConsultationApplied, NativeConsultationAttempt, NativeConsultationLease,
-    NativeConsultationOrigin, NativeConsultationPreparation, NativeConsultationReturnApplied,
+    CleanupSettlement, ConsultationEndApplied, ConsultationEndAttempt, EvidenceSource,
+    InitialTelephoneAnswerCapture, InitialTelephoneAnswerRecorded, InitialTelephoneAttempt,
+    InitialTelephoneMediaOrigin, InitialTelephoneMediaRead, InitialTelephoneNativeRead,
+    InitialTelephoneNativeSignalRead, InitialTelephoneOrigin, InitialTelephoneParent,
+    InitialTelephonePolicy, InitialTelephoneRead, InitialTelephoneReadyObservation,
+    InitialTelephoneRuntimeObservation, InitialTelephoneSignalDirection,
+    InitialTelephoneSignalRead, InitialTelephoneSignaling, InitialTelephoneSource,
+    InstalledTelephone, InstalledTelephoneOrigin, NativeConsultationApplied,
+    NativeConsultationAttempt, NativeConsultationLease, NativeConsultationOrigin,
+    NativeConsultationPreparation, NativeConsultationReturnApplied,
     NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation, NativeConsultationTarget,
     NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch,
@@ -149,23 +153,27 @@ pub use authority_fences::{
     AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, CancelAuthorityWait,
 };
 pub use peer_authority::{
+    AnsweredOffer, ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl,
+    RuntimeCandidate, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
+};
+pub use peer_authority::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
     AssistantProviderEnd, AssistantProviderExport, AssistantProviderInitialization,
-    AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
-    AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
-    AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, ConsultationMediaOrigin,
-    EstablishedRtpFootprint, EstablishedRtpFormat, NativeAssistantContextRead,
-    NativeCommittedSuccessorProjection, NativeConnectionFlowFact, NativeConnectionFlowObservation,
-    NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp, NativeConsultationRead,
-    NativeConsultationSelection, NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt,
-    NativeCredentialRefreshPlan, NativeCredentialRefreshTarget, NativeDataProjection,
-    NativeDataRead, NativeDataWriter, NativeEstablishedMedia, NativeEstablishedMediaFacts,
-    NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest, NativeHandoffRead,
-    NativeHandoffSelection, NativeIceOrigin, NativeMediaOrigin, NativeMediaRead,
-    HandoffSilenceEpoch, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
-    NativePrivateConsultationSeal, NativePrivateReplacement, NativeReconciliationRead,
-    NativeReplacementActivation, NativeReplacementInstallationGuard,
+    AssistantProviderMediaRoute, AssistantProviderRead, AssistantProviderRejected,
+    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
+    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
+    ConsultationMediaOrigin, EstablishedRtpFootprint, EstablishedRtpFormat, HandoffSilenceEpoch,
+    NativeAssistantContextRead, NativeCommittedSuccessorProjection, NativeConnectionFlowFact,
+    NativeConnectionFlowObservation, NativeConnectionLifetimeSnapshot,
+    NativeConnectionLifetimeStamp, NativeConsultationRead, NativeConsultationSelection,
+    NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
+    NativeCredentialRefreshTarget, NativeDataProjection, NativeDataRead, NativeDataWriter,
+    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
+    NativeEstablishedRouteRequest, NativeHandoffRead, NativeHandoffSelection, NativeIceOrigin,
+    NativeMediaOrigin, NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch,
+    NativeMediaSnapshotStamp, NativePrivateConsultationSeal, NativePrivateReplacement,
+    NativeReconciliationRead, NativeReplacementActivation, NativeReplacementInstallationGuard,
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
     NativeReplacementPreparationRead, NativeReplacementSelection, NativeReplacementSourceOrigin,
     NativeReplacementSourceRead, NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead,
@@ -175,10 +183,6 @@ pub use peer_authority::{
     PeerReadReceiptCommand, PeerSessionProjection, PeerSubscriptionCommand, PeerSubscriptionRead,
     PeerSubscriptionSource, PendingOfferActivation, PreparedOffer, SessionRoleMediaRead,
     SipAudienceOrigin, SipAudienceRead,
-};
-pub use peer_authority::{
-    ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate,
-    RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
 };
 mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};
@@ -193,8 +197,8 @@ mod provider_chat_context;
 mod provider_context;
 pub use private_provider::{
     PrivateProviderApplied, PrivateProviderAttempt, PrivateProviderContext, PrivateProviderCreated,
-    PrivateProviderExport, PrivateProviderMediaEpoch, PrivateProviderMediaLease,
-    PrivateProviderMediaRead, PrivateProviderMediaSnapshot, PrivateProviderRead,
+    PrivateProviderExport, PrivateProviderMediaRead, PrivateProviderMediaRoute,
+    PrivateProviderRead,
 };
 mod provider_dispatch;
 mod provider_reconciliation;
@@ -210,9 +214,9 @@ pub mod ringing;
 mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{
-    AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff, ConfirmedTopology,
-    MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster, RuntimeRosterMember,
-    RuntimeTelephoneRole,
+    AssistantGroup, AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff,
+    ConfirmedTopology, MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster,
+    RuntimeRosterMember, RuntimeTelephoneRole,
 };
 pub use session_control::ending::RuntimeSessionEnd;
 #[cfg(feature = "test-support")]
@@ -1394,7 +1398,7 @@ pub use initial_telephone_snapshot::{
 mod sip_established;
 pub use sip_established::{
     SipCutPeer, SipCutPermit, SipCutRequest, SipEstablishedMedia, SipEstablishedPacketEpoch,
-    SipPrivateRequest,
+    SipHandoffRequest, SipPrivateRequest,
 };
 
 mod replacement_preparation_snapshot;

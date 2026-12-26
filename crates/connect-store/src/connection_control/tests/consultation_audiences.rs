@@ -54,28 +54,6 @@ pub(super) fn candidate_request(
         command: crate::PeerCommand::NativeConnectionOffer(request.intent),
     }
 }
-pub(super) fn prepare(
-    f: &Fixture,
-    sources: &[Arc<NativeMediaOrigin>],
-    candidate: &Arc<NativeMediaOrigin>,
-    origin: &crate::NativeConsultationOrigin,
-) -> crate::NativeConsultationLease {
-    let plan = audience_plan(sources, candidate, origin);
-    after_clock_step(|| {
-        let read = f.store.try_native_consultation_scene_read(
-            origin,
-            &crate::ConsultationMediaOrigin::Native(sources[1].clone()),
-            &[sources[0].clone(), candidate.clone()]
-                .into_iter()
-                .map(crate::ConsultationMediaOrigin::Native)
-                .collect::<Vec<_>>(),
-            &[sources[2].clone()],
-            &[],
-        )?;
-        f.store.prepare_native_consultation(read, plan.clone())
-    })
-    .unwrap()
-}
 fn audience_plan(
     sources: &[Arc<NativeMediaOrigin>],
     candidate: &NativeMediaOrigin,
@@ -89,16 +67,30 @@ fn audience_plan(
     );
     json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[p,c],"receivers":{p:[c],c:[p],r:[]},"activate_muted":c,"expected_receiver_revisions":{p:1,r:1,c:2,outside:1}})
 }
-/// The provider policy is read at one whole second. A step to the next one
-/// during the call answers busy and asks for a fresh read, which this makes.
-/// Any other answer, and a second busy one in a row, is the test's own.
-fn after_clock_step<T>(mut call: impl FnMut() -> crate::Result<T>) -> T {
-    match call() {
-        Err(e) if e.code == "authority-busy" && e.message.contains("policy clock advanced") => {
-            call().unwrap()
-        }
-        answer => answer.unwrap(),
-    }
+pub(super) fn prepare(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &crate::NativeConsultationOrigin,
+) -> crate::NativeConsultationLease {
+    let plan = audience_plan(sources, candidate, origin);
+    let read = f
+        .store
+        .try_native_consultation_scene_read(
+            origin,
+            &crate::ConsultationMediaOrigin::Native(sources[1].clone()),
+            &[sources[0].clone(), candidate.clone()]
+                .into_iter()
+                .map(crate::ConsultationMediaOrigin::Native)
+                .collect::<Vec<_>>(),
+            &[sources[2].clone()],
+            &[],
+        )
+        .unwrap();
+    f.store
+        .prepare_native_consultation(read, plan)
+        .unwrap()
+        .unwrap()
 }
 #[test]
 fn primary_private_content_floor_precedes_submission_and_rejects_broad_or_public_provider_sources()
@@ -320,12 +312,10 @@ pub(super) fn establish<T>(
         &mut crate::NativeConsultationRead,
     ) -> T,
 ) -> (crate::NativeConsultationApplied, T) {
-    let (plan, (attempt, mut read)) = after_clock_step(|| {
-        let lease = prepare(f, sources, candidate, origin);
-        let plan = lease.plan().unwrap();
-        let read = f.store.native_consultation_attempt_read(&lease)?;
-        Ok((plan, f.store.begin_native_consultation(lease, read)?))
-    });
+    let lease = prepare(f, sources, candidate, origin);
+    let plan = lease.plan().unwrap();
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, mut read) = f.store.begin_native_consultation(lease, read).unwrap();
     let captured = capture(f, sources, candidate, &attempt, &mut read);
     drop(read);
     let revisions = plan["expected_receiver_revisions"]

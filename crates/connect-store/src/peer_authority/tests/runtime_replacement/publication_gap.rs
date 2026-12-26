@@ -339,6 +339,8 @@ fn a_save_begun_before_a_removal_does_not_readmit_the_removed_person() {
     refused.unwrap();
     publish(after).unwrap();
     assert_eq!(read(), ["forbidden"; 2]);
+    commit(&f, &original, &waits);
+    assert_eq!(read(), ["forbidden"; 2]);
     removed(&mut next, &original);
     next.conversation_revision += 1;
     f.store.publish_runtime_roster(next).unwrap();

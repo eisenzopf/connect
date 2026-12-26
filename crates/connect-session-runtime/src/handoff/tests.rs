@@ -129,6 +129,7 @@ fn handoff_request(original: &str, disposition: Disposition) -> HandoffRequest {
         original: o(original),
         digest: format!("d-{original}"),
         consultation: Some(o("k1")),
+        private_audio_heard: true,
         from: p("agent"),
         from_connection: c("a"),
         to: p("consultant"),
@@ -431,7 +432,7 @@ fn commit(s: &mut Session, h: &mut Handoffs, disposition: Disposition) -> Vec<Ha
     let fx = accepted(h.handoff(s, request));
     assert_eq!(
         s.move_transition(&o("h1")),
-        Some("ORCH-HANDOFF/begin-linked")
+        Some("ORCH-HANDOFF/begin-linked-heard")
     );
     assert!(matches!(
         s.reserved(&o("h1")).as_slice(),
@@ -555,6 +556,25 @@ fn handoff_that_does_not_publish_keeps_the_private_context() {
     assert_eq!(violation(&s, &h), None);
     // A later handoff can still commit it.
     accepted(h.handoff(&mut s, handoff_request("h2", Disposition::Leave)));
+}
+
+#[test]
+fn an_end_waits_for_a_cut_in_flight_but_not_for_one_nobody_can_settle() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    accepted(h.handoff(&mut s, handoff_request("h1", Disposition::Observe)));
+    let g = candidate_generation(&s);
+    s.observe_ready(&o("h1"), &tx(), g);
+    let h1 = s.begin_cut(&o("h1"), 2).unwrap().attempt;
+    s.end();
+    s.release_uncertain_handoffs();
+    assert!(!s.can_release());
+    h.cut_completed(&mut s, &h1, CutOutcome::Uncertain, 3)
+        .unwrap();
+    assert!(!s.can_release());
+    s.release_uncertain_handoffs();
+    assert!(s.can_release());
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! The caller has already validated the admission and reserved its footprint.
 //! Never dispatch a physical effect just because an admission was accepted.
 use super::*;
+use crate::transitions::private_execution::standing::Standing;
 use connect_orchestration::typed::{
     connection_selection::{
         step, Event, GuardValues, SessionConsultation as Floor, SessionEngagement, State,
@@ -34,12 +35,24 @@ pub(in crate::transitions) fn select(
 
 /// Evaluate both fresh admissions and authenticated recovery against the
 /// exact recorded facts and admission clock. This does not grant new IO.
+/// `standing` is where the journal says the named consultation stands, and
+/// whether its private audio was heard. It is asked before an admission is
+/// saved. Replay passes `None`: an entry that is already in the journal must
+/// open again.
 pub(crate) fn admission(
     r: &TransitionRequest,
     a: &native_control::Admission,
     issuer: &str,
     now: i64,
+    standing: Option<Standing>,
 ) -> Result<()> {
+    let Standing {
+        floor: named,
+        heard,
+    } = standing.unwrap_or(Standing {
+        floor: Floor::Private,
+        heard: true,
+    });
     let retained = a.connections.contains_key(r.intent.retained());
     let sources = r
         .connection_id
@@ -74,6 +87,7 @@ pub(crate) fn admission(
                 && private_participants
                     .iter()
                     .all(|id| a.members.contains_key(id));
+            // A new original has no record yet.
             select(
                 Floor::Public,
                 Event::SessionConsultDurable,
@@ -87,7 +101,7 @@ pub(crate) fn admission(
         } => {
             g.fact_private_scope = retained && sources && !consultation_record_id.is_empty();
             select(
-                Floor::Private,
+                named,
                 Event::SessionConsultReturn,
                 g,
                 &["core.restoreExactGraph"],
@@ -102,8 +116,9 @@ pub(crate) fn admission(
                 && a.members.contains_key(source_participant)
                 && a.members.contains_key(target_participant);
             g.fact_private_scope = linked && g.fact_transfer_scope;
+            g.fact_private_audio_heard = linked && heard;
             let (floor, event) = if linked {
-                (Floor::Private, Event::SessionHandoffLinked)
+                (named, Event::SessionHandoffLinkedHeard)
             } else {
                 (Floor::Public, Event::SessionHandoff)
             };
@@ -122,8 +137,8 @@ mod tests {
         for (event, linked, durable) in [
             (Event::SessionHandoff, false, true),
             (Event::SessionHandoffEphemeral, false, false),
-            (Event::SessionHandoffLinked, true, true),
-            (Event::SessionHandoffLinkedEphemeral, true, false),
+            (Event::SessionHandoffLinkedHeard, true, true),
+            (Event::SessionHandoffLinkedEphemeralHeard, true, false),
         ] {
             let floor = if linked {
                 Floor::Private
@@ -140,6 +155,7 @@ mod tests {
                 fact_reserved_capacity: true,
                 fact_transfer_scope: true,
                 fact_private_scope: linked,
+                fact_private_audio_heard: linked,
                 ..GuardValues::default()
             };
             let effect = if durable {
@@ -161,6 +177,11 @@ mod tests {
             assert!(select(floor, event, g(), &["core.replaceWholeProgram"]).is_err());
             if linked {
                 assert!(select(Floor::Public, event, g(), &[effect]).is_err());
+                let silent = GuardValues {
+                    fact_private_audio_heard: false,
+                    ..g()
+                };
+                assert!(select(floor, event, silent, &[effect]).is_err());
             }
         }
     }
@@ -169,6 +190,9 @@ mod tests {
         let proof = || GuardValues {
             event_custody_matches_fact_custody: true,
             event_applied_witness: true,
+            fact_parties_present: true,
+            fact_consultant_present: true,
+            fact_not_remote_alone: true,
             ..GuardValues::default()
         };
         assert!(select(
@@ -187,24 +211,56 @@ mod tests {
         .is_err());
         assert!(select(
             Floor::Uncertain,
-            Event::ConsultApplied,
+            Event::ConsultAppliedPartiesPresent,
             proof(),
             &["journal.recordConsult"]
         )
         .is_ok());
         assert!(select(
             Floor::Restoring,
-            Event::ReturnApplied,
+            Event::ReturnAppliedWithAgent,
             proof(),
             &["adapter.joinPrivateCandidate", "journal.recordReturn"]
         )
         .is_ok());
         assert!(select(
             Floor::Restoring,
-            Event::ReturnApplied,
+            Event::ReturnAppliedWithAgent,
             proof(),
             &["journal.recordReturn"]
         )
         .is_err());
+        // Nobody may have left before either audience is recorded.
+        for (floor, event, effects, missing) in [
+            (
+                Floor::Uncertain,
+                Event::ConsultAppliedPartiesPresent,
+                &["journal.recordConsult"][..],
+                GuardValues {
+                    fact_parties_present: false,
+                    ..proof()
+                },
+            ),
+            (
+                Floor::Restoring,
+                Event::ReturnAppliedWithAgent,
+                &["adapter.joinPrivateCandidate", "journal.recordReturn"],
+                GuardValues {
+                    fact_consultant_present: false,
+                    ..proof()
+                },
+            ),
+            (
+                Floor::Restoring,
+                Event::ReturnAppliedWithAgent,
+                &["adapter.joinPrivateCandidate", "journal.recordReturn"],
+                GuardValues {
+                    fact_not_remote_alone: false,
+                    ..proof()
+                },
+            ),
+        ] {
+            assert!(select(floor, event, missing, effects).is_err());
+        }
     }
 }

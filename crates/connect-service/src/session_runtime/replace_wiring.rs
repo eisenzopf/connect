@@ -11,6 +11,7 @@ use super::replace::{CapacityBudgets, FreshAuthority, ReplaceCarriers, Replacer}
 use super::replace_recovery::{recover_unfinished, Recovered};
 use super::routed_carriers::RoutedCarriers;
 use super::{SessionRuntime, ShadowCarriers};
+use crate::canonical_consultation::live::LiveConsultations;
 use connect_durable as durable;
 use connect_media::replace::{MediaEffect, MediaReports};
 use connect_session_runtime::capacity::Budget;
@@ -185,6 +186,7 @@ pub(crate) fn start_owner(
     rehold: RecoveredCapacity,
     catalog: Arc<super::membership_journal::Catalog>,
     end_holds: Arc<super::ending::EndHolds>,
+    consultations: LiveConsultations,
     stop: CancellationToken,
 ) -> (Arc<SessionRuntime>, Arc<ServiceReplacer>) {
     let limits = store.limits();
@@ -212,6 +214,7 @@ pub(crate) fn start_owner(
     let carriers = Arc::new(RoutedCarriers {
         replace: replace.clone(),
         shadow: Arc::new(ShadowCarriers::default()),
+        consultations,
     });
     let owner = SessionRuntime::with_model(model, 32, 1024, carriers, stop, end_holds);
     // Both paths use a single ordered writer, shard directory and tick.
@@ -275,6 +278,7 @@ mod tests {
             recovered_capacity(recovered.rehold).unwrap(),
             recovered.membership,
             crate::session_runtime::ending::EndHolds::new(recovered.unresolved_ends.clone()),
+            Default::default(),
             stop.clone(),
         );
         assert!(Arc::ptr_eq(&owner, replacer.owner()));

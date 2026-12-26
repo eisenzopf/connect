@@ -2,7 +2,7 @@
 //! No view here permits private-candidate content to enter a public receiver.
 use super::consultation_sip;
 use super::*;
-use crate::transitions::{native_command, private_execution};
+use crate::transitions::native_command;
 use crate::{NativeConsultationReturnOrigin, SipAudienceOrigin, SipAudienceRead};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -203,6 +203,10 @@ impl NativeReturnSelection {
     pub(crate) fn read(&self, store: &Store) -> Result<NativeReturnRead> {
         store.try_native_return_read(&self.origin, &self.sources, &self.sips)
     }
+    pub(crate) fn selects(&self, connection: &str) -> bool {
+        self.sources.iter().any(|s| s.connection_id() == connection)
+            || self.sips.iter().any(|s| s.connection_id() == connection)
+    }
     pub(crate) fn snapshot(&self) -> serde_json::Value {
         let mut sources = self.sources.iter().collect::<Vec<_>>();
         sources.sort_by_key(|s| s.connection_id());
@@ -218,15 +222,16 @@ impl NativeReturnSelection {
     ) -> Result<Vec<AuthorityScope>> {
         let (_, mut scopes, _, _) = resolve(store, c, self)?;
         if write {
-            scopes.extend(store.native_return_mutation_scopes(
-                c,
-                self.origin.record_id(),
-                false,
-            )?);
+            scopes.extend(store.restoration_scopes(c, &self.origin)?);
         }
         AuthorityScope::merged(&scopes)
     }
-    pub(crate) fn validate_plan(&self, c: &Connection, plan: &serde_json::Value) -> Result<()> {
+    pub(crate) fn validate_plan(
+        &self,
+        store: &Store,
+        c: &Connection,
+        plan: &serde_json::Value,
+    ) -> Result<()> {
         if plan["operation_id"] != self.origin.record
             || plan["consultation_record_id"] != self.origin.consultation_record_id()
             || plan["restore"] != true
@@ -238,16 +243,7 @@ impl NativeReturnSelection {
         {
             return Err(Error::forbidden());
         }
-        let context: serde_json::Value = match private_execution::issued_return(c, &self.origin.record)? {
-            Some(a) => serde_json::from_str(&a.target.context),
-            None => {
-                let json = c.query_row(
-                    "SELECT context_selection_json FROM issued_native_returns WHERE operation_record_id=?1",
-                    [&self.origin.record], |r| r.get::<_,String>(0),
-                ).map_err(|_|Error::storage())?;
-                serde_json::from_str(&json)
-            }
-        }.map_err(|_|Error::storage())?;
+        let (_, context) = self.origin.captured(store, c)?;
         let selected_ids = self
             .sources
             .iter()
@@ -265,7 +261,12 @@ impl NativeReturnSelection {
             if selected_ids.contains(id) {
                 continue;
             }
-            let ended = if port.get("source_kind").is_some() {
+            let ended = if self.origin.server() {
+                // Core's plan, compared below, names everyone it still
+                // connects, so this one can't hear or speak. The call doesn't
+                // wait until its release is recorded.
+                true
+            } else if port.get("source_kind").is_some() {
                 Store::recorded_sip_departure(c, port, &self.origin.runtime)?
             } else if let Some(state) =
                 native_command::captured_port(c, &self.origin.request, &self.origin.runtime, port)?
@@ -382,38 +383,23 @@ fn resolve(
     c: &Connection,
     selection: &NativeReturnSelection,
 ) -> Result<(Views, Vec<AuthorityScope>, i64, String)> {
-    let (actor, _, issued) = selection
+    let actor = selection
         .origin
-        .require_issued(store, c)
+        .require(store, c)
         .map_err(|e| phase_error("origin", e))?;
-    let mut scopes = vec![
-        AuthorityScope::identity(&actor.identity_id, AuthorityMode::Read)?,
-        AuthorityScope::conversation(
-            &selection.origin.request.conversation_id,
+    let mut scopes = vec![AuthorityScope::conversation(
+        &selection.origin.request.conversation_id,
+        AuthorityMode::Read,
+    )?];
+    let mut expires_at = (crate::now() + 5).min(selection.origin.request.expires_at);
+    if let Some(actor) = &actor {
+        scopes.push(AuthorityScope::identity(
+            &actor.identity_id,
             AuthorityMode::Read,
-        )?,
-    ];
-    let mut expires_at = (crate::now() + 5)
-        .min(actor.expires_at)
-        .min(selection.origin.request.expires_at);
-    let (candidate, context): (String, serde_json::Value) = match issued {
-        Some(a) => (
-            a.candidate,
-            serde_json::from_str(&a.target.context).map_err(|_| Error::storage())?,
-        ),
-        None => {
-            let (id, json): (String, String) = c.query_row(
-                "SELECT l.connection_id,n.context_selection_json FROM issued_native_returns n
-                 JOIN consultation_candidate_bindings l ON l.operation_record_id=n.consultation_record_id
-                 WHERE n.operation_record_id=?1",
-                [&selection.origin.record], |r| Ok((r.get(0)?,r.get(1)?)),
-            ).map_err(|_|Error::storage())?;
-            (
-                id,
-                serde_json::from_str(&json).map_err(|_| Error::storage())?,
-            )
-        }
-    };
+        )?);
+        expires_at = expires_at.min(actor.expires_at);
+    }
+    let (candidate, context) = selection.origin.captured(store, c)?;
     let primary =
         crate::connection_control::private_consultation::replacement_lineage::primary_for_return(
             c,
@@ -442,7 +428,15 @@ fn resolve(
         return Err(Error::forbidden());
     }
     let expected = installed_roster(store, c, &selection.origin.request.session_id)?;
-    if actual != expected {
+    // Someone who has left Core can stay on this list until their release is
+    // recorded. The server doesn't wait for that: its plan names exactly the
+    // people whom Core still connects.
+    let complete = if selection.origin.server() {
+        actual.is_subset(&expected)
+    } else {
+        actual == expected
+    };
+    if !complete {
         return Err(Error::new("forbidden", "Native return source set changed"));
     }
     for source in &selection.sips {
@@ -469,6 +463,7 @@ fn resolve(
             .iter()
             .map(|s| s.connection_id().to_owned()),
         Some(&candidate),
+        selection.origin.server(),
     )?;
     scopes.extend(sip_scopes);
     expires_at = expires_at.min(sip_expiry);
@@ -520,7 +515,10 @@ fn resolve(
             } else {
                 facts(store, c, source).map_err(|e| phase_error("native programme", e))?
             };
-        if !actor.permits_recipient(&view.session.actor.identity_id) {
+        if actor
+            .as_ref()
+            .is_some_and(|a| !a.permits_recipient(&view.session.actor.identity_id))
+        {
             return Err(Error::forbidden());
         }
         scopes.extend(required);
@@ -551,12 +549,12 @@ fn resolve(
             let mut allowed = true;
             for (private, other) in [(target, source), (source, target)] {
                 if private.connection_id() != primary {
-                    if let Some(partner) = super::consultation::other_private_partner(
-                        store,
-                        c,
-                        &selection.origin.request.session_id,
-                        private.connection_id(),
-                    )? {
+                    if let Some(partner) =
+                        crate::connection_control::private_consultation::open_partner(
+                            c,
+                            private.connection_id(),
+                        )?
+                    {
                         if partner != other.connection_id() {
                             allowed = false;
                         }
@@ -666,14 +664,7 @@ impl Store {
         let sip_snapshots = if sips.is_empty() {
             Vec::new()
         } else {
-            let candidate = match private_execution::issued_return(c, &origin.record)? {
-                Some(issued) => issued.candidate,
-                None => c.query_row(
-                    "SELECT connection_id FROM consultation_candidate_bindings WHERE operation_record_id=?1",
-                    [origin.consultation_record_id()],
-                    |r| r.get::<_, String>(0),
-                ).map_err(|_| Error::storage())?,
-            };
+            let (candidate, _) = origin.captured(self, c)?;
             consultation_sip::return_snapshot(self, c, sips, &candidate)
                 .map_err(|e| phase_error("SIP snapshot", e))?
         };
@@ -701,11 +692,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let mut mutation_routing = current.clone();
-        mutation_routing.extend(self.native_return_mutation_scopes(
-            c,
-            origin.record_id(),
-            false,
-        )?);
+        mutation_routing.extend(self.restoration_scopes(c, origin)?);
         let mutation_routing = AuthorityScope::merged(&mutation_routing)?;
         let owner = self.require_runtime_owner()?;
         let mut reads = views

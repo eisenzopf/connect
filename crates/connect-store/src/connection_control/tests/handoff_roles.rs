@@ -505,15 +505,19 @@ fn handoff_captured_projection_survives_late_cancel_and_caller_revocation_withou
 #[test]
 fn handoff_captured_leave_projects_after_exact_native_source_retirement_without_adopting_new_incarnations(
 ) {
-    for change in ["exact", "bindings-immutable", "observer"] {
-        let disposition = if change == "observer" {
-            OutgoingDisposition::Observe
-        } else {
+    // Leaving ends the source's own connection. Any other one can end just as
+    // well between the switch and its record, and the switch stays a fact.
+    for change in ["exact", "bindings-immutable", "observer", "incoming"] {
+        let leaves = matches!(change, "exact" | "bindings-immutable");
+        let disposition = if leaves {
             OutgoingDisposition::Leave
+        } else {
+            OutgoingDisposition::Observe
         };
         let (f, sources, origin) = handoff_custody::fixture(disposition);
         let receipt = capture(&f, &sources, &origin, disposition);
-        let original = &sources[0];
+        let original = &sources[if change == "incoming" { 2 } else { 0 }];
+        let given = role(&f, "session", &f.pids[0]);
         f.retire_offer(original);
         if change == "bindings-immutable" {
             // The signed offer holds the bindings. No row edit can reach them.
@@ -526,39 +530,35 @@ fn handoff_captured_leave_projects_after_exact_native_source_retirement_without_
                 assert_eq!(c.execute(sql, [original.connection_id()]).unwrap(), 0);
             }
         }
-        let journal = f.count("journal");
-        let result = f.store.complete_native_handoff(&receipt).unwrap();
-        if matches!(change, "exact" | "bindings-immutable") {
-            let result = result.unwrap();
-            assert_eq!(result.state, OperationState::Completed);
-            assert_eq!(result.effects[0].attempt, 1);
-            assert_eq!(role(&f, "session", &f.pids[0]), None);
-            let c = f.store.connection().unwrap();
-            let state: (String, u64) = c
-                .query_row(
-                    "SELECT state,generation FROM current_native_connections WHERE id=?1",
-                    [original.connection_id()],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
-            assert_eq!(state, ("retired".into(), original.generation() + 1));
-            drop(c);
-            let events = f.count("journal");
-            assert_eq!(
-                f.store.complete_native_handoff(&receipt).unwrap().unwrap(),
-                result
-            );
-            assert_eq!(f.count("journal"), events);
-        } else {
-            assert!(result.is_none(), "{change}");
-            assert_eq!(f.count("journal"), journal);
-            assert!(role(&f, "session", &f.pids[0]).is_some());
-        }
+        let result = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+        assert_eq!(result.state, OperationState::Completed, "{change}");
+        assert_eq!(result.effects[0].attempt, 1);
+        assert_eq!(
+            role(&f, "session", &f.pids[0]).as_deref(),
+            (!leaves).then_some("observer")
+        );
+        assert_eq!(role(&f, "session", &f.pids[2]), given);
+        let c = f.store.connection().unwrap();
+        let state: (String, u64) = c
+            .query_row(
+                "SELECT state,generation FROM current_native_connections WHERE id=?1",
+                [original.connection_id()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, ("retired".into(), original.generation() + 1));
+        drop(c);
+        let events = f.count("journal");
+        assert_eq!(
+            f.store.complete_native_handoff(&receipt).unwrap().unwrap(),
+            result
+        );
+        assert_eq!(f.count("journal"), events);
     }
 }
 #[test]
 fn handoff_captured_projection_never_overwrites_newer_topology_conversation_or_member_epochs() {
-    for change in ["session", "conversation", "member", "generation"] {
+    for change in ["session", "conversation", "member"] {
         let (f, sources, origin) = handoff_custody::fixture(OutgoingDisposition::Observe);
         let origin = change_scope(&f, &origin, RoleScope::Conversation);
         let receipt = capture(&f, &sources, &origin, OutgoingDisposition::Observe);
@@ -610,7 +610,6 @@ fn handoff_captured_projection_never_overwrites_newer_topology_conversation_or_m
                 removed.member.active = false;
                 f.store.publish_runtime_roster(roster).unwrap();
             }
-            "generation" => f.retire_offer(&sources[2]),
             _ => unreachable!(),
         }
         let journal = f.count("journal");

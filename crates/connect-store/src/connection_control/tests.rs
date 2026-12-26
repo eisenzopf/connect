@@ -5,6 +5,7 @@ mod consultation_attempts;
 mod consultation_audiences;
 mod consultation_groups;
 mod consultation_joins;
+mod consultation_owner;
 mod consultation_presence;
 mod consultation_reads;
 mod consultation_returns;
@@ -14,6 +15,7 @@ mod credential_refresh_writer;
 mod handoff_custody;
 mod handoff_lifetimes;
 mod handoff_order;
+mod handoff_phone;
 mod handoff_preparation;
 mod handoff_reads;
 mod handoff_roles;
@@ -255,6 +257,22 @@ impl Fixture {
     fn restart(self) -> Restarted {
         self.restart_after(|_| ()).unwrap()
     }
+    /// End this process and open the installation again with the same fixture.
+    fn reopened(mut self) -> Self {
+        let path = self.store.path().to_path_buf();
+        let host = self._session_host.take().unwrap();
+        drop((self.signal_writer.take(), self.packet_scope.take()));
+        self.offers.get_mut().unwrap().clear();
+        drop(self.store);
+        // The host's reader also holds this installation.
+        let saved = host.stop_for_restart();
+        self.store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let host = self
+            .store
+            .restored_session_host_for_test(saved, &self.admin);
+        self._session_host = Some(host);
+        self
+    }
     /// The same, with a change to the closed installation in between.
     fn restart_after(self, change: impl FnOnce(&std::path::Path)) -> Result<Restarted> {
         let path = self.store.path().to_path_buf();
@@ -383,6 +401,28 @@ impl Fixture {
         medium: &str,
         offer: serde_json::Value,
         accept: serde_json::Value,
+    ) -> Self {
+        Self::provisioned_accepting(
+            (dir, store),
+            capabilities,
+            kinds,
+            signal_transport,
+            medium,
+            offer,
+            accept,
+            &[1, 2, 3],
+        )
+    }
+    /// The same, where only some of the invited people accept.
+    fn provisioned_accepting(
+        (dir, store): (tempfile::TempDir, Store),
+        capabilities: Vec<String>,
+        kinds: [IdentityKind; 3],
+        signal_transport: Option<EndpointTransport>,
+        medium: &str,
+        offer: serde_json::Value,
+        accept: serde_json::Value,
+        accepting: &[usize],
     ) -> Self {
         let host = store.create_identity("host").unwrap().id;
         let admin = store
@@ -537,7 +577,7 @@ impl Fixture {
                 },
             )
             .unwrap();
-        for index in 1..4 {
+        for (accepted, &index) in accepting.iter().enumerate() {
             f.store
                 .execute(
                     &f.keys[index],
@@ -547,7 +587,7 @@ impl Fixture {
                             conversation_id: f.cid.clone(),
                             session_id: "session".into(),
                             by_participant: None,
-                            expected_revision: Some(index as u64 - 1),
+                            expected_revision: Some(accepted as u64),
                             action: Action::Accept {
                                 capabilities: accept.clone(),
                             },
@@ -672,13 +712,6 @@ impl Fixture {
         roster.session.revision += 1;
         roster.session.topology_revision += 1;
         self.store.publish_runtime_roster(roster).unwrap();
-    }
-    /// Give this grant another end.
-    fn set_expiry(&self, key: &str, at: i64) {
-        let owner = self.store.revalidate(key).unwrap().identity_id;
-        self.store
-            .set_credential_expiry_for_test(&owner, key, at)
-            .unwrap();
     }
     /// Setup steps of `phase` held in memory (decision D4).
     fn held(

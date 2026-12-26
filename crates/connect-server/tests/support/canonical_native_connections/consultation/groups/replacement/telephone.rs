@@ -132,6 +132,8 @@ struct PeerSip {
     info_responses: tokio::sync::watch::Receiver<Vec<(u32, String)>>,
     reject_info: Arc<std::sync::atomic::AtomicBool>,
     reject_refresh: Arc<std::sync::atomic::AtomicBool>,
+    /// The phone has lost its network: a BYE reaches the wire and nobody answers.
+    unreachable: Arc<std::sync::atomic::AtomicBool>,
     ledger: Arc<Mutex<Option<std::path::PathBuf>>>,
     media: UdpSocket,
     media_target: Arc<Mutex<Option<std::net::SocketAddr>>>,
@@ -170,6 +172,8 @@ impl PeerSip {
         let changed = method_seen.clone();
         let reject_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reject = reject_refresh.clone();
+        let unreachable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lost = unreachable.clone();
         let task = tokio::spawn(async move {
             let mut data = [0; 16384];
             let mut original = None;
@@ -183,7 +187,9 @@ impl PeerSip {
                     Message::Response(response) => {
                         if let Some(value) = response.raw_header_value(&HeaderName::CSeq) {
                             let mut fields = value.split_whitespace();
-                            if let (Some(sequence), Some("INFO")) = (fields.next(), fields.next()) {
+                            if let (Some(sequence), Some("INFO" | "BYE")) =
+                                (fields.next(), fields.next())
+                            {
                                 responses_seen.send_modify(|responses| {
                                     assert!(responses.len() < 256);
                                     responses.push((
@@ -286,6 +292,7 @@ impl PeerSip {
                             },
                         )
                     }
+                    Method::Bye if lost.load(std::sync::atomic::Ordering::Acquire) => continue,
                     Method::Cancel | Method::Bye => {
                         rvoip_sip_dialog::transaction::utils::response_builders::create_response(
                             &request,
@@ -381,6 +388,7 @@ impl PeerSip {
             info_responses,
             reject_info,
             reject_refresh,
+            unreachable,
             ledger,
             media,
             media_target,
@@ -1007,6 +1015,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         (
             (endpoint_id, route_key, owner),
             connect_server::canonical_telephone::CanonicalTelephoneConfig {
+                carrier_networks: Default::default(),
                 media_bind_ip: None,
                 advertised: None,
                 media_public_ip: None,

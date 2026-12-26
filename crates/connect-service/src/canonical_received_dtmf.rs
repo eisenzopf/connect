@@ -120,6 +120,8 @@ impl Runtime {
     ) -> Result<()> {
         let source = leg.origin().map_err(|_| Error::forbidden())?;
         let deadline = Instant::now() + Duration::from_secs(2);
+        // Kept across the tries. It asks audio to let go until one succeeds.
+        let mut wake = connect_store::NativeRecoveryWait::default();
         let batch = loop {
             if self.stop.is_cancelled() || leg.cancelled() || Instant::now() >= deadline {
                 return Err(Error::forbidden());
@@ -134,8 +136,8 @@ impl Runtime {
             let store = self.media.store.clone();
             let input = facts.clone();
             let phone = source.clone();
-            let (result, mut wake) = tokio::task::spawn_blocking(move || {
-                let mut wake = connect_store::NativeRecoveryWait::default();
+            let result;
+            (result, wake) = tokio::task::spawn_blocking(move || {
                 let result =
                     store.prepare_received_dtmf_waiting(phone, input, candidates, &mut wake);
                 (result, wake)
@@ -155,6 +157,7 @@ impl Runtime {
                 Err(e) => return Err(e),
             }
         };
+        drop(wake);
         let mut jobs = tokio::task::JoinSet::new();
         let mut recorded = true;
         for target in batch.targets() {

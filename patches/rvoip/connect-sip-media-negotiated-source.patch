@@ -1,0 +1,421 @@
+diff --git a/crates/media/rtp-core/src/transport/symmetric.rs b/crates/media/rtp-core/src/transport/symmetric.rs
+--- a/crates/media/rtp-core/src/transport/symmetric.rs
++++ b/crates/media/rtp-core/src/transport/symmetric.rs
+@@ -27,6 +27,12 @@ pub struct SymmetricRtpPolicy {
+     pub rebind_window: Duration,
+     /// Largest forward RTP sequence-number jump accepted during probation.
+     pub max_sequence_jump: u16,
++    /// Permit the first source to be on another IP address than the one that
++    /// was negotiated. That is how a phone behind a NAT is found, and it lets
++    /// whoever sends the first packet choose where the media goes. Without
++    /// it the first source may differ from the negotiated address only in
++    /// its port, and nothing is learned before an address is negotiated.
++    pub allow_first_ip_change: bool,
+ }
+ 
+ impl Default for SymmetricRtpPolicy {
+@@ -38,6 +44,7 @@ impl Default for SymmetricRtpPolicy {
+             max_rebindings: 2,
+             rebind_window: Duration::from_secs(2),
+             max_sequence_jump: 512,
++            allow_first_ip_change: true,
+         }
+     }
+ }
+@@ -52,6 +59,7 @@ impl SymmetricRtpPolicy {
+             max_rebindings: 0,
+             rebind_window: Duration::from_secs(1),
+             max_sequence_jump: 1,
++            allow_first_ip_change: false,
+         }
+     }
+ 
+@@ -74,6 +82,28 @@ impl SymmetricRtpPolicy {
+         self.allow_ip_change = enabled;
+         self
+     }
++
++    /// Hold the media to the machine that was negotiated: neither the first
++    /// source nor a later one may be on another IP address.
++    pub const fn held_to_the_negotiated_address(mut self) -> Self {
++        self.allow_ip_change = false;
++        self.allow_first_ip_change = false;
++        self
++    }
++
++    /// Whether a first packet from `source` may be learned for a route whose
++    /// negotiated address is `negotiated`.
++    pub(crate) fn admits_first_source(
++        self,
++        negotiated: Option<SocketAddr>,
++        source: SocketAddr,
++    ) -> bool {
++        !self.enabled
++            || self.allow_first_ip_change
++            || negotiated.is_some_and(|negotiated| {
++                negotiated.ip().to_canonical() == source.ip().to_canonical()
++            })
++    }
+ }
+ 
+ /// Aggregate-only diagnostics. No peer address, SSRC, token, or session ID is
+diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/src/transport/udp.rs
+--- a/crates/media/rtp-core/src/transport/udp.rs
++++ b/crates/media/rtp-core/src/transport/udp.rs
+@@ -769,6 +769,18 @@ impl UdpRtpTransport {
+                                                 ingress.route.learning_epoch.clone();
+                                             observed_symmetric_crypto = ingress.crypto.pair.clone();
+                                         }
++                                        // Until a source is learned, a stricter
++                                        // policy takes media only from the
++                                        // negotiated machine.
++                                        if !ingress.route.latched
++                                            && !symmetric_rtp_policy
++                                                .admits_first_source(ingress.route.rtp, addr)
++                                        {
++                                            symmetric_rtp_counters
++                                                .rejected_packets
++                                                .fetch_add(1, Ordering::Relaxed);
++                                            continue;
++                                        }
+                                         let before_learning = symmetric_rtp.clone();
+                                         let decision = symmetric_rtp.observe(
+                                             addr,
+@@ -1966,6 +1978,79 @@ mod tests {
+         assert!(!rendered.contains("10203040"));
+     }
+ 
++    #[tokio::test]
++    async fn a_first_source_on_another_machine_is_not_learned_when_the_policy_holds_the_address() {
++        let config = RtpTransportConfig {
++            local_rtp_addr: "127.0.0.1:0".parse().unwrap(),
++            local_rtcp_addr: None,
++            symmetric_rtp: true,
++            rtcp_mux: true,
++            session_id: Some("symmetric-held".to_string()),
++            use_port_allocator: false,
++            buffer_config: Default::default(),
++        };
++        async fn send_packet(socket: &UdpSocket, destination: SocketAddr, seq: u16, ssrc: u32) {
++            let packet = RtpPacket::new(
++                RtpHeader::new(0, seq, u32::from(seq) * 160, ssrc),
++                Bytes::from_static(b"audio"),
++            )
++            .serialize()
++            .expect("serialize RTP");
++            socket
++                .send_to(&packet, destination)
++                .await
++                .expect("send RTP");
++        }
++
++        let policy = SymmetricRtpPolicy::default().held_to_the_negotiated_address();
++        let transport = UdpRtpTransport::new_with_symmetric_rtp_policy(config, policy)
++            .await
++            .unwrap();
++        let destination = transport.local_rtp_addr().unwrap();
++        let negotiated = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let other_port = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let other_machine = UdpSocket::bind("127.0.0.2:0").await.unwrap();
++        let negotiated_addr = negotiated.local_addr().unwrap();
++        let mut events = transport.subscribe();
++        let silent = |events: &mut tokio::sync::broadcast::Receiver<RtpEvent>| {
++            let mut heard = false;
++            while events.try_recv().is_ok() {
++                heard = true;
++            }
++            !heard
++        };
++
++        // Nothing is learned before an address is negotiated.
++        send_packet(&other_machine, destination, 90, 0x1020_3040).await;
++        tokio::time::sleep(Duration::from_millis(80)).await;
++        assert!(silent(&mut events));
++        assert_eq!(transport.remote_rtp_addr().await, None);
++
++        // Whoever sends first from another machine neither moves the media
++        // nor is heard.
++        transport.set_remote_rtp_addr(negotiated_addr).await;
++        send_packet(&other_machine, destination, 100, 0x1020_3040).await;
++        tokio::time::sleep(Duration::from_millis(80)).await;
++        assert!(silent(&mut events));
++        assert_eq!(transport.remote_rtp_addr().await, Some(negotiated_addr));
++
++        // The negotiated machine may send from another port, as behind a NAT
++        // that keeps the address.
++        send_packet(&other_port, destination, 101, 0x1020_3040).await;
++        tokio::time::timeout(Duration::from_secs(1), events.recv())
++            .await
++            .expect("RTP from the negotiated machine")
++            .expect("RTP event");
++        assert_eq!(
++            transport.remote_rtp_addr().await,
++            Some(other_port.local_addr().unwrap())
++        );
++        send_packet(&other_machine, destination, 102, 0x1020_3040).await;
++        tokio::time::sleep(Duration::from_millis(80)).await;
++        assert!(silent(&mut events));
++        assert_eq!(transport.symmetric_rtp_diagnostics().rejected_packets, 3);
++    }
++
+     #[tokio::test]
+     async fn close_aborts_both_rtp_and_separate_rtcp_receivers() {
+         let config = RtpTransportConfig {
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -12161,6 +12161,14 @@ impl UnifiedCoordinator {
+         media_controller_config.rtp_session_buffer_config = config.rtp_session_buffer_config;
+         media_controller_config.rtp_transport_buffer_config = config.rtp_transport_buffer_config;
+ 
++        // A peer policy has judged the address in the SDP. Media stays with
++        // that machine, whoever else sends a packet first.
++        let symmetric_rtp_policy = if config.dialog_peers.is_some() {
++            symmetric_rtp_policy.held_to_the_negotiated_address()
++        } else {
++            symmetric_rtp_policy
++        };
++
+         // Create media controller with port range and SIP-exposed media/RTP tuning.
+         let controller = Arc::new(
+             MediaSessionController::with_port_range_and_config(
+diff --git a/crates/sip/rvoip-sip/tests/dialog_target.rs b/crates/sip/rvoip-sip/tests/dialog_target.rs
+--- a/crates/sip/rvoip-sip/tests/dialog_target.rs
++++ b/crates/sip/rvoip-sip/tests/dialog_target.rs
+@@ -18,6 +18,8 @@ struct Caller {
+     audio: &'static str,
+     /// An SDP for the next ACK, as the answer to an INVITE that had none.
+     answer: Option<Vec<u8>>,
++    /// The port for audio, if it has a socket of its own.
++    media: Option<u16>,
+     /// The last final answer.
+     last: String,
+ }
+@@ -31,6 +33,7 @@ impl Caller {
+             sequence: 0,
+             audio: "127.0.0.1",
+             answer: None,
++            media: None,
+             last: String::new(),
+         }
+     }
+@@ -46,7 +49,9 @@ impl Caller {
+         let (own, server, sequence) = (self.address(), self.server, self.sequence);
+         let body = match (method, self.answer.take()) {
+             ("ACK", Some(answer)) => answer,
+-            ("INVITE", None) => sdp(sequence, self.audio, own.port()).into_bytes(),
++            ("INVITE", None) => {
++                sdp(sequence, self.audio, self.media.unwrap_or(own.port())).into_bytes()
++            }
+             // An INVITE that leaves the offer to the other side.
+             ("INVITE", Some(_)) => Vec::new(),
+             _ => Vec::new(),
+@@ -119,7 +124,13 @@ async fn receive(socket: &UdpSocket) -> String {
+ async fn hang_up_reaches(call: SessionHandle, expected: &UdpSocket) {
+     let address = expected.local_addr().unwrap();
+     let hang_up = tokio::spawn(async move { call.hangup().await });
+-    let bye = receive(expected).await;
++    // An answer that was repeated before its ACK arrived may still come first.
++    let bye = loop {
++        let message = receive(expected).await;
++        if !message.starts_with("SIP/2.0 ") {
++            break message;
++        }
++    };
+     assert!(
+         bye.starts_with(&format!("BYE sip:bob@{address} ")),
+         "{address} got {bye}"
+@@ -270,17 +281,54 @@ async fn audio_follows_the_sdp_of_an_ack_only_to_an_allowed_machine() {
+         tokio::time::sleep(Duration::from_millis(300)).await;
+         let call = call.unwrap();
+ 
+-        let (speak, _listen) = call.audio().await.unwrap().split();
+-        for frame in 0..25u32 {
+-            let samples = vec![1000; 160];
+-            let _ = speak
+-                .send(AudioFrame::new(samples, 8000, 1, frame * 160))
+-                .await;
+-            tokio::time::sleep(Duration::from_millis(20)).await;
+-        }
+-        let mut packet = [0; 2048];
+-        let heard = tokio::time::timeout(Duration::from_millis(500), audio.recv(&mut packet));
+-        assert_eq!(heard.await.is_ok(), used, "{machine} hidden={hidden}");
++        speak(&call).await;
++        assert_eq!(hears(&audio).await, used, "{machine} hidden={hidden}");
+         hang_up_reaches(call, &caller.sip).await;
+     }
+ }
++
++/// Half a second of sound from the peer under test.
++async fn speak(call: &SessionHandle) {
++    let (speak, _listen) = call.audio().await.unwrap().split();
++    for frame in 0..25u32 {
++        let samples = vec![1000; 160];
++        let _ = speak
++            .send(AudioFrame::new(samples, 8000, 1, frame * 160))
++            .await;
++        tokio::time::sleep(Duration::from_millis(20)).await;
++    }
++}
++
++async fn hears(audio: &UdpSocket) -> bool {
++    let mut packet = [0; 2048];
++    tokio::time::timeout(Duration::from_millis(500), audio.recv(&mut packet))
++        .await
++        .is_ok()
++}
++
++/// The audio of a call goes to the machine that its SDP names. A packet from
++/// another machine that arrives first doesn't move it.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn audio_stays_with_the_negotiated_machine_whoever_sends_first() {
++    let (mut alice, server) = peer(guarded(35_503)).await;
++    let mut caller = Caller::new(server).await;
++    let audio = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let other = UdpSocket::bind("127.0.0.2:0").await.unwrap();
++    caller.media = Some(audio.local_addr().unwrap().port());
++    let call = caller.call(&mut alice).await;
++    let port = caller.last.split("m=audio ").nth(1).unwrap();
++    let port: u16 = port.split(' ').next().unwrap().parse().unwrap();
++
++    // One RTP packet: version 2, PCMU, and twenty milliseconds of sound.
++    let mut packet = vec![0x80, 0, 0, 1, 0, 0, 0, 160, 1, 2, 3, 4];
++    packet.extend([0xff; 160]);
++    for _ in 0..3 {
++        other.send_to(&packet, ("127.0.0.1", port)).await.unwrap();
++    }
++    tokio::time::sleep(Duration::from_millis(200)).await;
++
++    speak(&call).await;
++    assert!(hears(&audio).await, "the caller hears the call");
++    assert!(!hears(&other).await, "another machine hears nothing");
++    hang_up_reaches(call, &caller.sip).await;
++}
+diff --git a/crates/sip/sip-dialog/src/manager/dialog_peers.rs b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+--- a/crates/sip/sip-dialog/src/manager/dialog_peers.rs
++++ b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+@@ -108,8 +108,9 @@ impl DialogPeerGate for PeerGate {
+             Some(None) => true,
+             // The first INVITE of a call. Its source is the address that
+             // later requests are held to.
+-            None if request.method() == Method::Invite => listener_policy(&self.config)
+-                .is_none_or(|policy| policy.admits_caller(source.ip())),
++            None if request.method() == Method::Invite => {
++                listener_policy(&self.config).is_none_or(|policy| policy.admits_caller(source.ip()))
++            }
+             None => true,
+         };
+         if !admitted {
+@@ -288,6 +289,10 @@ impl DialogManager {
+         }
+         let secure = matches!(uri.scheme, rvoip_sip_core::types::uri::Scheme::Sips)
+             || matches!(request.uri.scheme, rvoip_sip_core::types::uri::Scheme::Sips);
++        if let Some(contact) = &contact {
++            // Behind a route, too, the Contact becomes our Request-URI.
++            check_uri(contact, secure).map_err(refused)?;
++        }
+         self.check_next_hop(policy, Some(source.ip()), secure, &uri)
+             .await
+             .map(|target| Some((uri, target)))
+diff --git a/crates/sip/sip-dialog/tests/dialog_peers.rs b/crates/sip/sip-dialog/tests/dialog_peers.rs
+--- a/crates/sip/sip-dialog/tests/dialog_peers.rs
++++ b/crates/sip/sip-dialog/tests/dialog_peers.rs
+@@ -6,8 +6,13 @@
+ mod phones;
+ 
+ use phones::{answer, contact, header, Caller, Phone, SDP};
+-use rvoip_sip_core::{HeaderName, Message, Method, Request, TypedHeader};
++use rvoip_sip_core::{types::uri::Host, HeaderName, Message, Method, Request, TypedHeader, Uri};
+ use rvoip_sip_dialog::{DialogPeerPolicy, DialogState};
++use rvoip_sip_transport::{
++    resolver::{ResolvedTarget, Resolver, ResolverError},
++    transport::TransportType,
++};
++use std::sync::Arc;
+ use std::{net::SocketAddr, time::Duration};
+ 
+ /// A caller whose policy lists these networks.
+@@ -363,6 +368,83 @@ async fn a_new_call_that_names_a_foreign_address_is_refused_before_it_rings() {
+     caller.stop().await;
+ }
+ 
++/// A new call behind a route is refused like an answer if its Contact would
++/// change our later requests.
++#[tokio::test]
++async fn a_new_call_behind_a_route_whose_contact_changes_the_request_is_refused() {
++    let (caller, phone) = (caller(&["127.0.0.1"]).await, Phone::on("127.0.0.1").await);
++    let address = phone.address();
++    for (id, changed) in ["?Subject=x", ";method=BYE"].iter().enumerate() {
++        let text = format!(
++            "INVITE sip:connect@127.0.0.1 SIP/2.0\r\n\
++             Via: SIP/2.0/UDP {address};branch=z9hG4bKrouted{id}\r\n\
++             From: <sip:phone@127.0.0.1>;tag=phone{id}\r\nTo: <sip:connect@127.0.0.1>\r\n\
++             Call-ID: routed-{id}-{address}\r\nCSeq: 1 INVITE\r\nMax-Forwards: 70\r\n\
++             Record-Route: <sip:{address};lr>\r\n\
++             Contact: <sip:phone@{address}{changed}>\r\nContent-Length: 0\r\n\r\n"
++        );
++        phone
++            .0
++            .send_to(text.as_bytes(), caller.address)
++            .await
++            .unwrap();
++        loop {
++            let (message, _) = phone.next_within(Duration::from_secs(5)).await.unwrap();
++            if let Message::Response(response) = message {
++                if response.status_code() >= 200 {
++                    assert_eq!(response.status_code(), 403, "{changed}");
++                    break;
++                }
++            }
++        }
++    }
++    caller.stop().await;
++}
++
++/// A name in a Contact is looked up once, when it is checked. A later lookup
++/// that leads elsewhere doesn't move the requests of the call.
++#[tokio::test]
++async fn a_name_that_later_leads_elsewhere_does_not_move_the_call() {
++    struct Moving(std::sync::Mutex<SocketAddr>);
++    #[async_trait::async_trait]
++    impl Resolver for Moving {
++        async fn resolve(&self, uri: &Uri) -> Result<Vec<ResolvedTarget>, ResolverError> {
++            let address = match &uri.host {
++                Host::Address(ip) => SocketAddr::new(*ip, uri.port.unwrap_or(5060)),
++                _ => *self.0.lock().unwrap(),
++            };
++            Ok(vec![ResolvedTarget::immediate(address, TransportType::Udp)])
++        }
++    }
++    let (caller, phone, other) = (
++        caller(&["127.0.0.2"]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let lookup = Arc::new(Moving(std::sync::Mutex::new(phone.address())));
++    let manager = caller.api.dialog_manager().inner_manager();
++    manager.set_resolver(Some(lookup.clone()));
++
++    let (id, invite, from) = caller.dial(&phone).await;
++    let named = format!(
++        "Contact: <sip:phone@carrier.test:{}>",
++        phone.address().port()
++    );
++    phone.answer(&invite, from, "200 OK", &[named]).await;
++    phone.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++
++    // The name now leads to a machine that the policy would even allow.
++    *lookup.0.lock().unwrap() = other.address();
++    for method in [Method::Info, Method::Bye] {
++        caller.ask(&id, method.clone()).await;
++        let (request, from) = phone.request(method).await;
++        phone.answer(&request, from, "200 OK", &[]).await;
++    }
++    other.hears_nothing().await;
++    caller.stop().await;
++}
++
+ /// Without a list any machine of the Internet may call, but the source of a
+ /// UDP packet can be forged: an internal one has to be listed.
+ #[tokio::test]

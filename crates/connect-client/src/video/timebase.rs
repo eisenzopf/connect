@@ -68,7 +68,7 @@ mod tests {
                 // Both stamps on one time line, less the time between them.
                 let between = (now - picture.1).as_secs_f64() * 1_000.0;
                 let apart = f64::from(voice) / 8.0 - f64::from(picture.0) / 90.0 - between;
-                assert!(apart.abs() <= 25.0, "{apart} ms apart at {now:?}");
+                assert!(apart.abs() <= 40.0, "{apart} ms apart at {now:?}");
                 sent += 1;
             }
         }

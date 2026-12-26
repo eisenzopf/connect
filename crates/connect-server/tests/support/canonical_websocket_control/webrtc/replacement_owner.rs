@@ -108,8 +108,23 @@ async fn a_signed_owner_target_answers_once_and_stays_private_until_decoder_proo
     assert_eq!(rejected.kind(), "error", "{:?}", rejected.original());
     assert_eq!(host.adapter().total_allocations(), 2);
     command(&mut target_peer, offer.clone()).await;
-    assert_eq!(host.adapter().route_count(), 3);
-    assert_eq!(host.adapter().total_allocations(), 3);
+    let session = f
+        .server
+        .service
+        .canonical_session_metadata_for_test("http3-media-session")
+        .unwrap();
+    // The same preparation again, signed as a new message, reserves nothing.
+    for _ in 0..2 {
+        assert_eq!(host.adapter().route_count(), 3);
+        assert_eq!(host.adapter().total_allocations(), 3);
+        assert_eq!(host.available_slots(), 0);
+        assert_eq!(session.read().unwrap().connections.len(), 2);
+        opus::tone(&mut a, 880.0, false).await;
+        opus::tone(&mut b, 440.0, false).await;
+        offer["id"] = json!(format!("env_{}", uuid::Uuid::new_v4().simple()));
+        offer["ts"] = json!(chrono::Utc::now());
+        command(&mut target_peer, offer.clone()).await;
+    }
     let mut media = offer;
     media["ts"] = json!(chrono::Utc::now());
     media["id"] = json!(uuid::Uuid::new_v4().to_string());
@@ -174,6 +189,7 @@ async fn a_signed_owner_target_answers_once_and_stays_private_until_decoder_proo
     })
     .await
     .expect("only the one reserved RTC route must retire");
+    assert_eq!(session.read().unwrap().connections.len(), 2);
     let cancelled = signed_original_status(&mut target_peer, &cid, operation).await;
     assert_eq!(cancelled["record_id"], record);
     assert_eq!(

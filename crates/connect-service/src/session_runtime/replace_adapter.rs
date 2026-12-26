@@ -71,6 +71,15 @@ impl ServiceReplacer {
         entry.scope.native.clone()
     }
 
+    /// The same plan for a status answer only. It grants nothing and, unlike
+    /// `native_plan`, stays readable while the result is being saved.
+    pub(crate) fn reported_plan(
+        &self,
+        record: &str,
+    ) -> Option<Arc<crate::canonical_media::owner_move::NativeMove>> {
+        self.carriers.lock().reported(record)?.scope.native.clone()
+    }
+
     /// No receipt changes for private decoder progress. Wake only the
     /// readers of the same admitted attempt, after its fact is visible.
     pub(crate) fn announce_video_progress(

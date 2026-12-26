@@ -700,6 +700,405 @@ fn overflow_suppresses_active_duplicates_and_requires_a_positive_terminal_observ
     );
 }
 
+fn present(
+    f: &Fixture,
+    original: &RuntimeReplacement,
+    who: &str,
+) -> crate::runtime_membership::RoleGrant {
+    f.store
+        .require_runtime_owner()
+        .unwrap()
+        .memberships
+        .presence_for_test(&original.session, who)
+        .grant_for_test()
+}
+
+fn other(f: &Fixture, original: &RuntimeReplacement) -> String {
+    f.store
+        .membership_snapshot(&f.user, &original.conversation)
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|m| m.participant_id != original.participant)
+        .unwrap()
+        .participant_id
+}
+
+fn absent(f: &Fixture, original: &RuntimeReplacement, who: &str) -> bool {
+    !f.store
+        .require_runtime_owner()
+        .unwrap()
+        .memberships
+        .present_for_test(&original.session, who)
+}
+
+/// The change is saved, but its roster never arrives. The old one stays and
+/// still names the old role, so what it allowed has to end by itself.
+#[test]
+fn a_lost_roster_ends_only_what_it_would_have_narrowed() {
+    let (f, original) = setup();
+    let other = other(&f, &original);
+    let gone = present(&f, &original, &original.participant);
+    let stays = present(&f, &original, &other);
+    let demoted = || {
+        let mut next = roster(&f, &original, 2);
+        actor_member(&mut next, &original).role = "observer".into();
+        next
+    };
+    f.store.lose_next_runtime_roster_for_test();
+    assert!(f.store.publish_runtime_roster(demoted()).is_err());
+    assert!(gone.current(), "the old roster is still in place");
+
+    let lose = |next| {
+        f.store
+            .lose_runtime_roster(&original.session, next, true)
+            .unwrap()
+    };
+    lose(Some(demoted()));
+    assert!(!gone.current() && gone.terminal());
+    assert!(absent(&f, &original, &original.participant));
+    assert!(stays.current(), "nobody else loses audio");
+
+    // A second change, lost as well, computed from a projection that already
+    // holds the first. Neither loss forgets the other.
+    let mut second = roster(&f, &original, 3);
+    actor_member(&mut second, &original).role = "observer".into();
+    second
+        .members
+        .iter_mut()
+        .find(|m| m.member.participant_id == other)
+        .unwrap()
+        .state = "left".into();
+    lose(Some(second));
+    assert!(!gone.current() && !stays.current());
+    assert!(absent(&f, &original, &original.participant) && absent(&f, &original, &other));
+
+    // The change was saved, so the next roster is true. It gives a new
+    // appearance with the new role and never the old one back.
+    let mut next = demoted();
+    next.session.revision = 4;
+    next.session.topology_revision = 4;
+    f.store.publish_runtime_roster(next).unwrap();
+    assert!(!gone.current() && !stays.current());
+    assert!(present(&f, &original, &original.participant).current());
+    assert!(present(&f, &original, &other).current());
+}
+
+/// Somebody is removed during a call, added again, invited and accepts. Each
+/// of these rosters ends only what it withdrew: the person who stayed keeps
+/// one and the same appearance throughout. The old appearance of the person
+/// who comes back stays ended, and nothing of it is carried into the new one.
+#[test]
+fn a_readmission_ends_only_the_old_appearance_of_the_person_who_comes_back() {
+    let (f, original) = setup();
+    let other = other(&f, &original);
+    let stays = present(&f, &original, &original.participant);
+    let before = present(&f, &original, &other);
+    let publish = |revision, change: &dyn Fn(&mut crate::RuntimeRosterMember)| {
+        let mut next = roster(&f, &original, revision);
+        let member = next
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == other);
+        change(member.unwrap());
+        f.store.publish_runtime_roster(next).unwrap();
+    };
+    let kept = || {
+        let now = present(&f, &original, &original.participant);
+        stays.current() && now.current() && now.same(&stays)
+    };
+
+    publish(2, &|member| {
+        member.state = "removed".into();
+        member.member.active = false;
+    });
+    assert!(kept(), "a removal ends only the removed person");
+    assert!(!before.current() && before.terminal());
+    assert!(absent(&f, &original, &other));
+
+    // The same participant at the next membership epoch, not yet answering.
+    publish(3, &|member| {
+        member.state = "invited".into();
+        member.member.membership_epoch += 1;
+        member.accepted = None;
+    });
+    assert!(kept(), "an invitation withdraws nothing from the others");
+    assert!(!before.current() && absent(&f, &original, &other));
+
+    publish(4, &|member| member.member.membership_epoch += 1);
+    assert!(kept(), "an acceptance withdraws nothing from the others");
+    let again = present(&f, &original, &other);
+    assert!(again.current() && !again.same(&before));
+    assert!(!before.current() && before.terminal());
+}
+
+/// The same participant comes straight back under a new membership, and no
+/// roster in between ever showed the removal. The new membership still is a
+/// different appearance: the old one ends, and only that one.
+#[test]
+fn a_new_membership_without_a_removal_in_between_ends_the_old_appearance() {
+    for state in ["present", "invited"] {
+        let (f, original) = setup();
+        let other = other(&f, &original);
+        let stays = present(&f, &original, &original.participant);
+        let before = present(&f, &original, &other);
+        let mut next = roster(&f, &original, 2);
+        let member = next
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == other)
+            .unwrap();
+        member.member.membership_epoch += 1;
+        member.state = state.into();
+        f.store.publish_runtime_roster(next).unwrap();
+
+        assert!(!before.current() && before.terminal(), "{state}");
+        let kept = present(&f, &original, &original.participant);
+        assert!(stays.current() && kept.same(&stays), "{state}");
+        if state == "present" {
+            let again = present(&f, &original, &other);
+            assert!(again.current() && !again.same(&before));
+        } else {
+            assert!(absent(&f, &original, &other));
+        }
+    }
+}
+
+/// A handoff for the whole Conversation can leave the role in the Session as
+/// it was. Whoever loses only the Conversation role loses all the same.
+#[test]
+fn a_lost_change_of_only_the_conversation_role_ends_that_persons_grants() {
+    for projected in [true, false] {
+        let (f, original) = setup();
+        let other = other(&f, &original);
+        let gone = present(&f, &original, &original.participant);
+        let stays = present(&f, &original, &other);
+        let mut next = roster(&f, &original, 2);
+        let member = actor_member(&mut next, &original);
+        assert_ne!(member.member.role, "observer");
+        member.member.role = "observer".into();
+        f.store
+            .lose_runtime_roster(&original.session, Some(next), projected)
+            .unwrap();
+        assert!(!gone.current() && gone.terminal());
+        assert!(absent(&f, &original, &original.participant));
+        assert!(stays.current());
+    }
+}
+
+/// What was prepared under the old roster ends with it: the open sockets of
+/// the person who lost, and every command, wait and move for the old group.
+#[test]
+fn a_lost_change_ends_the_sockets_and_work_prepared_under_the_old_roster() {
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let index = &owner.memberships;
+    let people = f
+        .store
+        .membership_snapshot(&f.user, &original.conversation)
+        .unwrap()
+        .participants;
+    for member in &people {
+        index
+            .bind_socket(
+                &original.session,
+                &format!("socket-{}", member.participant_id),
+                member,
+                #[cfg(feature = "test-support")]
+                "subject",
+            )
+            .unwrap();
+    }
+    let actor = f.store.revalidate(&f.user).unwrap();
+    let control = |ending| {
+        index
+            .connection_control(
+                &actor,
+                crate::runtime_membership::ConnectionScope {
+                    tenant: &original.tenant,
+                    conversation: &original.conversation,
+                    session: &original.session,
+                    participant: &original.participant,
+                    epoch: original.epoch,
+                    subjects: std::slice::from_ref(&original.retained_owner),
+                    epochs: None,
+                },
+                ending,
+            )
+            .unwrap()
+    };
+    let (lifetime, settling) = index
+        .projection_lifetime(&original.session)
+        .unwrap()
+        .unwrap();
+    assert!(!settling);
+    let prepared = [
+        control(true),
+        control(false),
+        index.permit_status(&actor, &original).unwrap().unwrap(),
+        lifetime,
+    ];
+    assert!(prepared.iter().all(Generation::current));
+    let mut next = roster(&f, &original, 2);
+    actor_member(&mut next, &original).state = "left".into();
+    f.store
+        .lose_runtime_roster(&original.session, Some(next), true)
+        .unwrap();
+    for (i, grant) in prepared.iter().enumerate() {
+        assert!(!grant.current(), "grant {i} outlived the roster");
+    }
+    for member in &people {
+        let socket = format!("socket-{}", member.participant_id);
+        assert_eq!(
+            index.unbind_socket(&socket).unwrap().is_some(),
+            member.participant_id != original.participant,
+        );
+    }
+}
+
+/// Nobody can say if the change was saved. It counts as saved for taking a
+/// right away. A later projection of the old role does not give it back.
+#[test]
+fn an_unclear_change_takes_the_role_for_good_and_gives_none() {
+    let (f, original) = setup();
+    let other = other(&f, &original);
+    let gone = present(&f, &original, &original.participant);
+    let stays = present(&f, &original, &other);
+    let mut next = roster(&f, &original, 2);
+    actor_member(&mut next, &original).role = "observer".into();
+    f.store
+        .lose_runtime_roster(&original.session, Some(next), false)
+        .unwrap();
+    assert!(!gone.current() && stays.current());
+    f.store
+        .publish_runtime_roster(roster(&f, &original, 3))
+        .unwrap();
+    assert!(!present(&f, &original, &original.participant).current());
+    assert!(stays.current());
+}
+
+/// Narrowed media and a lost end concern everybody, and so does a change
+/// that nobody can compare.
+#[test]
+fn a_lost_narrowing_end_or_unknown_roster_ends_everybody() {
+    type Change = fn(&mut crate::RuntimeRoster);
+    let changes: [Option<Change>; 3] = [
+        Some(|next| next.session.media.clear()),
+        Some(|next| next.session.state = "ended".into()),
+        None,
+    ];
+    for change in changes {
+        let (f, original) = setup();
+        let people = [original.participant.clone(), other(&f, &original)];
+        let grants = people.each_ref().map(|who| present(&f, &original, who));
+        let next = change.map(|change| {
+            let mut next = roster(&f, &original, 2);
+            change(&mut next);
+            next
+        });
+        f.store
+            .lose_runtime_roster(&original.session, next, true)
+            .unwrap();
+        assert!(grants.iter().all(|grant| !grant.current()));
+    }
+}
+
+/// Somebody accepts and the roster naming them is lost. They are not in the
+/// call here, so an assistant that speaks to the group does not reach them.
+/// Once a roster names them, the group the assistant spoke to has ended.
+#[test]
+fn a_lost_join_gives_no_presence_and_keeps_the_group() {
+    let (f, original) = setup();
+    let joiner = other(&f, &original);
+    let mut before = roster(&f, &original, 2);
+    let state = |next: &mut crate::RuntimeRoster, state: &str| {
+        let member = next
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == joiner)
+            .unwrap();
+        member.state = state.into();
+    };
+    state(&mut before, "invited");
+    f.store.publish_runtime_roster(before).unwrap();
+    let speaking = present(&f, &original, &original.participant);
+    let group = f.store.assistant_group(&original.session).unwrap();
+    f.store.lose_next_runtime_roster_for_test();
+    assert!(f
+        .store
+        .publish_runtime_roster(roster(&f, &original, 3))
+        .is_err());
+    for saved in [true, false] {
+        f.store
+            .lose_runtime_roster(&original.session, Some(roster(&f, &original, 3)), saved)
+            .unwrap();
+        assert!(absent(&f, &original, &joiner));
+        assert!(speaking.current() && group.current());
+    }
+    f.store
+        .publish_runtime_roster(roster(&f, &original, 4))
+        .unwrap();
+    assert!(!absent(&f, &original, &joiner));
+    assert!(speaking.current() && !group.current());
+}
+
+/// A person who got in after the change was computed is not in it. An
+/// assistant that spoke to somebody who is lost has to start again.
+#[test]
+fn a_person_the_lost_roster_does_not_know_loses_too() {
+    let (f, original) = setup();
+    let late = other(&f, &original);
+    let grant = present(&f, &original, &late);
+    let stays = present(&f, &original, &original.participant);
+    let group = f.store.assistant_group(&original.session).unwrap();
+    let mut next = roster(&f, &original, 2);
+    next.members.retain(|m| m.member.participant_id != late);
+    f.store
+        .lose_runtime_roster(&original.session, Some(next), true)
+        .unwrap();
+    assert!(!grant.current() && absent(&f, &original, &late));
+    assert!(stays.current() && !group.current());
+}
+
+/// A writer still holds everybody suspended while a change is lost. Its
+/// release wakes the others, never the person who lost.
+#[test]
+fn a_lost_person_stays_silent_when_a_held_writer_releases() {
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let other = other(&f, &original);
+    let gone = present(&f, &original, &original.participant);
+    let stays = present(&f, &original, &other);
+    let mut held = Default::default();
+    owner
+        .memberships
+        .suspend(
+            &[crate::media_authorization::established::Key::new(
+                "conversation",
+                &original.conversation,
+                None,
+            )]
+            .into(),
+            &mut held,
+        )
+        .unwrap();
+    assert!(!gone.current() && !stays.current());
+    let demoted = |revision| {
+        let mut next = roster(&f, &original, revision);
+        actor_member(&mut next, &original).role = "observer".into();
+        next
+    };
+    f.store
+        .lose_runtime_roster(&original.session, Some(demoted(2)), true)
+        .unwrap();
+    owner
+        .memberships
+        .settle(&f.store.connection().unwrap(), held, true);
+    assert!(!gone.current() && gone.terminal() && !stays.terminal());
+    f.store.publish_runtime_roster(demoted(3)).unwrap();
+    assert!(!gone.current() && stays.current());
+}
+
 #[test]
 fn a_role_change_wakes_only_the_frozen_membership_generation() {
     use std::{

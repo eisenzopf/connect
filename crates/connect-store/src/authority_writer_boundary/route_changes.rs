@@ -19,17 +19,20 @@ pub(crate) fn install_endpoint_triggers(connection: &Connection) -> Result<()> {
     credential::install_signed_metadata(connection)?;
     let verified =
         "NEW.verification_state='verified' AND NEW.transport IN ('quic','webtransport','webrtc')";
-    let stage =
-        format!("SELECT {CHANGE}('native-endpoint:' || NEW.transport, NEW.id, NEW.device_id);");
+    let stage = format!(
+        "SELECT {CHANGE}('native-endpoint:' || NEW.transport, NEW.id,
+                json_array(NEW.device_id,NEW.tenant_id,NEW.identity_id));"
+    );
     connection
         .execute_batch(&format!(
             "CREATE TEMP TRIGGER IF NOT EXISTS connect_native_endpoint_insert
          AFTER INSERT ON main.endpoints WHEN {verified}
          BEGIN {stage} END;
          CREATE TEMP TRIGGER IF NOT EXISTS connect_native_endpoint_verify
-         AFTER UPDATE OF verification_state,device_id,transport,id ON main.endpoints
+         AFTER UPDATE OF verification_state,device_id,tenant_id,identity_id,transport,id ON main.endpoints
          WHEN {verified} AND (OLD.verification_state!='verified' OR OLD.id IS NOT NEW.id
-         OR OLD.device_id IS NOT NEW.device_id OR OLD.transport IS NOT NEW.transport)
+         OR OLD.device_id IS NOT NEW.device_id OR OLD.tenant_id IS NOT NEW.tenant_id
+         OR OLD.identity_id IS NOT NEW.identity_id OR OLD.transport IS NOT NEW.transport)
          BEGIN {stage} END;"
         ))
         .map_err(|_| Error::storage())
@@ -187,6 +190,12 @@ impl State {
         self.stage_journal_change(established::Key::new("connection", id, None))
     }
 
+    /// The Session gains or loses a live connection on the older path. No row
+    /// trigger reports that, and no handoff owner depends on this key.
+    pub(crate) fn stage_native_enrollment(&self, session: &str) -> Result<()> {
+        self.stage_journal_change(established::Key::new("native-enrollment", session, None))
+    }
+
     /// A first verification can make previously unique native selection
     /// ambiguous even though the endpoint has no prior verified entry.
     pub(crate) fn stage_native_profile(
@@ -194,12 +203,16 @@ impl State {
         profile: &str,
         endpoint: &str,
         device: &str,
+        tenant: &str,
+        identity: &str,
     ) -> Result<()> {
         if matches!(profile, "quic" | "webtransport" | "webrtc") {
+            // The same shape as the row trigger's json_array.
+            let subject = serde_json::json!([device, tenant, identity]).to_string();
             self.stage_journal_change(established::Key::new(
                 &format!("native-endpoint:{profile}"),
                 endpoint,
-                Some(device),
+                Some(&subject),
             ))?;
         }
         Ok(())
@@ -299,13 +312,19 @@ impl State {
     /// History access changes must wake authorization readers on commit.
     /// No participant generation changed, so the current Session and its
     /// native media remain valid. Rollback clears the pending notice.
-    pub(crate) fn stage_history_access(&self) -> Result<()> {
+    pub(crate) fn stage_history_access(&self, cid: &str) -> Result<()> {
+        self.stage_given_content(cid)?;
         let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
         if !slot.active || slot.failed || slot.owner.is_none() {
             return Err(Error::storage());
         }
         slot.pending_changes.session_authority = true;
         Ok(())
+    }
+
+    /// A model may lose something it was already given in this Conversation.
+    pub(crate) fn stage_given_content(&self, cid: &str) -> Result<()> {
+        self.stage_journal_change(established::Key::given_content(cid))
     }
 
     /// The installed grant reducer has no participant UPDATE to trigger these
@@ -342,6 +361,11 @@ impl State {
             return Ok(());
         };
         self.stage_journal_change(key)
+    }
+
+    /// What a public assistant was given, or how its provider call stands.
+    pub(crate) fn stage_assistant_context(&self, instance: &str) -> Result<()> {
+        self.stage_journal_change(established::Key::assistant_context(instance))
     }
 
     /// The commit that opens a private consultation also ends every installed
@@ -406,8 +430,21 @@ impl State {
             // Before the new state can be seen, not after.
             slot.state_change = Some(crate::authority_facts::Change::begin(slot.owner.clone()));
         }
-        if let Some(order) = slot.journal_order() {
-            if order.propose(slot.connection).is_err() {
+        let rooms = match slot.journal_order() {
+            Some(order) => {
+                if order.propose(slot.connection).is_err() {
+                    return true;
+                }
+                let Ok(rooms) = order.take_lost(slot.connection) else {
+                    return true;
+                };
+                rooms
+            }
+            None => Vec::new(),
+        };
+        for room in rooms {
+            let key = established::Key::room_content(room);
+            if !record_key(&mut slot.established_changes, key) {
                 return true;
             }
         }

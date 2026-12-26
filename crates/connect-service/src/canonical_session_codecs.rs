@@ -58,6 +58,7 @@ impl Runtime {
                 rehold,
                 self.membership_catalog.clone(),
                 self.end_holds.clone(),
+                crate::canonical_consultation::live::LiveConsultations::of(self),
                 self.stop.child_token(),
             );
             let observer:Arc<dyn connect_store::RuntimeSessionMedia>=owner.clone();
@@ -66,6 +67,10 @@ impl Runtime {
                 self.stop.cancel();
             }
             let _ = self.replacer.set(replacer);
+            if let Err(error)=self.install_consultation_owner_of_store(){
+                tracing::error!(target:"connect_service::membership",code=%error.code,"Failed to register the Session's consultation decisions");
+                self.stop.cancel();
+            }
             if let Err(error)=crate::canonical_transitions::library::install(self){
                 tracing::error!(target:"connect_service::membership",code=%error.code,"Failed to register direct replacement admission");
                 self.stop.cancel();

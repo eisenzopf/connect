@@ -383,3 +383,37 @@ impl crate::canonical_runtime::Runtime {
         .map_err(|_| Error::storage())?
     }
 }
+
+#[cfg(feature = "test-support")]
+impl crate::Service {
+    /// What the issuer of a Session-owned command reads about it. The
+    /// Store alone cannot answer for one that is still running.
+    pub fn session_operation_for_test(
+        &self,
+        credential_id: &str,
+        operation: &str,
+    ) -> Result<Option<connect_protocol::transitions::OperationRecord>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?;
+        let meta = runtime.media.store.credential_metadata(credential_id)?;
+        let (tenant, principal) = meta.durable_keys.ok_or_else(Error::forbidden)?;
+        let key = crate::session_runtime::durable_sink::OperationKey {
+            tenant: meta.tenant_id,
+            owner: meta.actor.identity_id,
+            operation: operation.into(),
+            keys: connect_session_runtime::binding::DurableKeys { tenant, principal },
+        };
+        let Some(RuntimeObservation::Offer(original)) = replacer.classify_operation(&key)? else {
+            return Ok(runtime.session_operation(&key.owner, operation));
+        };
+        let claim = PeerOperationClaim {
+            action: OperationAction::Get {
+                operation_id: operation.into(),
+            },
+            conversation_id: None,
+            session_id: None,
+            connection_id: None,
+        };
+        original.respond(&claim).map(Some)
+    }
+}

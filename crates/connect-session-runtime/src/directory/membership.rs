@@ -257,7 +257,11 @@ impl Runtime {
         result: MembershipWrite,
     ) -> Result<Option<Decision>, Refusal> {
         self.membership_turn(stamp.slot(), now, |owner, session| {
-            owner.finish(session, stamp, result)
+            let mut done = owner.finish(session, stamp, result)?;
+            if let Some(decision) = &mut done {
+                decision.effects.extend(session.consultations_changed());
+            }
+            Ok(done)
         })
     }
 
@@ -270,7 +274,10 @@ impl Runtime {
         revocation: &Revocation,
     ) -> Result<Vec<Effect>, Refusal> {
         self.membership_turn(slot, now, |owner, session| {
-            owner.fence_now(session, revocation)
+            let mut effects = owner.fence_now(session, revocation)?;
+            // This may be somebody a private consultation can't go on without.
+            effects.extend(session.consultations_changed());
+            Ok(effects)
         })
     }
 
@@ -286,7 +293,9 @@ impl Runtime {
             if session.closing_epochs.is_some() {
                 return Err(Refusal::Unavailable);
             }
-            owner.revoke(session, revocation)
+            let mut decision = owner.revoke(session, revocation)?;
+            decision.effects.extend(session.consultations_changed());
+            Ok(decision)
         })
     }
 

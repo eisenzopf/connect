@@ -1,8 +1,17 @@
 //! Controlled Store origins only; no physical provider/media claim.
 use super::*;
 use std::sync::Arc;
+mod media_route;
 mod observation_sources;
 mod phases;
+/// The first person the Session invited, as the Rust owner publishes it.
+fn first_invitee(f: &Fixture) -> String {
+    let c = f.store.connection().unwrap();
+    let actor = crate::identity::actor_from_connection(&c, &f.keys[0]).unwrap();
+    crate::sessions::authorize_binding(&c, &actor, "session")
+        .unwrap()
+        .participant_id
+}
 fn setup(with_context: bool) -> (Fixture, Arc<crate::NativeMediaOrigin>, String, usize) {
     let (f, endpoint_id, target_actor) = setup_without_offer(with_context);
     let request = f.native_request_for(target_actor, 600, &format!("consult-{target_actor}"));
@@ -16,8 +25,8 @@ fn setup_without_offer(with_context: bool) -> (Fixture, String, usize) {
         vec!["audio".into()],
         [IdentityKind::Ai, IdentityKind::Ai, IdentityKind::System],
     );
-    // The Session initiator now comes from the Rust owner's projection.
-    let first: String = f.runtime_session().initiator_identity.clone();
+    // The first invitee comes from the Rust owner's projection.
+    let first = first_invitee(&f);
     let target_actor = if f.store.revalidate(&f.keys[1]).unwrap().identity_id != first {
         1
     } else {
@@ -112,8 +121,8 @@ fn native_assistant_context_uses_exact_ai_incarnation_and_every_current_listener
         f.pids[target_actor]
     );
     assert_eq!(read.audience().len(), 4);
-    // The Session initiator now comes from the Rust owner's projection.
-    let first: String = f.runtime_session().initiator_identity.clone();
+    // The first invitee comes from the Rust owner's projection.
+    let first = first_invitee(&f);
     let ai = f
         .store
         .revalidate(&f.keys[target_actor])
@@ -306,6 +315,13 @@ fn assistant_provider_binds_the_destination_readiness_and_rejects_a_later_retire
 
 #[test]
 fn assistant_provider_preserves_one_creation_original_selection_and_exact_ack() {
+    for unknown_first in [true, false] {
+        one_creation_original_selection_and_exact_ack(unknown_first);
+    }
+}
+/// One admitted end is confirmed at once, or first reported as unknown and
+/// confirmed later. A confirmed end never becomes unknown.
+fn one_creation_original_selection_and_exact_ack(unknown_first: bool) {
     let (f, target, endpoint, _) = setup(true);
     f.store
         .execute(
@@ -418,13 +434,23 @@ fn assistant_provider_preserves_one_creation_original_selection_and_exact_ack() 
         .store
         .try_native_assistant_memory_read(&context, &applied)
         .is_err());
-    f.store.native_assistant_end_uncertain(&end).unwrap();
-    assert!(f.store.begin_native_assistant_end(&created).is_err());
+    if unknown_first {
+        f.store.native_assistant_end_uncertain(&end).unwrap();
+        let before = Store::inspect_snapshot(f.store.path()).unwrap();
+        f.store.native_assistant_end_uncertain(&end).unwrap();
+        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+        assert!(f.store.begin_native_assistant_end(&created).is_err());
+    }
     let closed = end.closed();
     f.store.record_native_assistant_closed(&closed).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     f.store.record_native_assistant_closed(&closed).unwrap();
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    assert!(f
+        .store
+        .try_native_assistant_memory_read(&context, &applied)
+        .is_err());
+    assert!(f.store.begin_native_assistant_end(&created).is_err());
     let original_generation = target.generation();
     f.retire_offer(&target);
     let Outcome::ContextDeliveries(page) = f
@@ -456,7 +482,7 @@ fn assistant_provider_preserves_one_creation_original_selection_and_exact_ack() 
     let lifecycle = receipt.lifecycle.as_ref().unwrap();
     assert!(lifecycle.creation_confirmed && lifecycle.delivery_confirmed && lifecycle.closed);
     assert_eq!(lifecycle.cleanup_admitted, Some(true));
-    assert_eq!(lifecycle.cleanup_uncertain, Some(true));
+    assert_eq!(lifecycle.cleanup_uncertain, Some(false));
 }
 #[test]
 fn assistant_provider_captured_observation_survives_revocation_but_never_authorizes_more_io() {
@@ -622,8 +648,8 @@ fn assistant_provider_recovery_never_repeats_possible_effects_or_changes_logical
 #[test]
 fn assistant_provider_cannot_adopt_old_pair_memory_even_when_its_new_selection_is_public() {
     let (f, target, endpoint, _) = setup(true);
-    // The Session initiator now comes from the Rust owner's projection.
-    let first: String = f.runtime_session().initiator_identity.clone();
+    // The first invitee comes from the Rust owner's projection.
+    let first = first_invitee(&f);
     let first_actor = f
         .keys
         .iter()
@@ -1158,12 +1184,30 @@ fn context_delivery_begin_and_finish_drain_current_readers_without_provider_io()
         "actual historical delivery completion must drain current readers"
     );
     finished.unwrap();
-    let (state, reference, count): (String, String, u64) = f.store.connection().unwrap().query_row(
-        "SELECT state,provider_ref,(SELECT COUNT(*) FROM context_deliveries WHERE id=?1) FROM context_deliveries WHERE id=?1", [&delivery], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-    ).unwrap();
+    let Outcome::ContextDeliveries(page) = f
+        .store
+        .execute(
+            &f.keys[0],
+            &Operation::ContextDeliveries {
+                conversation_id: f.cid.clone(),
+                before: None,
+                limit: 100,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("receipts")
+    };
     assert_eq!(
-        (state.as_str(), reference.as_str(), count),
-        ("delivered", "original-private-instance", 1)
+        page.deliveries
+            .iter()
+            .map(|d| (d.id.as_str(), d.state.as_str(), d.provider_ref.as_deref()))
+            .collect::<Vec<_>>(),
+        [(
+            delivery.as_str(),
+            "delivered",
+            Some("original-private-instance")
+        )]
     );
     assert_eq!(
         f.store

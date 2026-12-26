@@ -142,11 +142,9 @@ pub(crate) async fn observe_and_join(
         .unwrap();
     assert_eq!(initial.state, OperationState::Preparing);
     assert!(initial.result.is_none());
-    assert_eq!(initial.effects.len(), 5);
-    assert!(initial
-        .effects
-        .iter()
-        .all(|e| e.attempt == 1 && e.state == EffectState::Confirmed));
+    // The journal holds the setup steps; the public record lists no effects.
+    let steps = movement_steps(&f, &command.operation_id);
+    confirmed_setup(&steps, 3);
     let service = Arc::downgrade(&f.server.service);
     let session = {
         let current = f
@@ -163,7 +161,7 @@ pub(crate) async fn observe_and_join(
         .await
         .unwrap();
     assert_eq!(after.state, OperationState::Preparing);
-    assert_eq!(after.effects, initial.effects);
+    assert_eq!(movement_steps(&f, &command.operation_id), steps);
     assert!(
         after.result.is_none(),
         "observation alone must not acknowledge readiness"

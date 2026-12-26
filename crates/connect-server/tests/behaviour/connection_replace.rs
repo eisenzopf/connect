@@ -258,6 +258,92 @@ async fn replace_moves_call_to_new_device_without_disturbing_retained_audio() {
     }
 }
 
+/// Everybody in the call is asked about at the cut, not only the two people
+/// whose audio moves. The third person keeps hearing the remote party and
+/// never hears the moved device, which they never subscribed to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_move_completes_with_a_third_person_in_the_call() {
+    let host = Host::start("EdDSA").await;
+    let (mut call, mut third, _) = three_person_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-with-third", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    let done = drive_move(&mut controller, &mut target, &command).await;
+    assert_eq!(state_of(&done), "completed", "{:?}", done.problem);
+    let mut moved = target.party();
+    assert!(hears(&mut call.remote, &mut moved).await, "remote→moved");
+    assert!(hears(&mut moved, &mut call.remote).await, "moved→remote");
+    assert!(hears(&mut call.remote, &mut third).await, "remote→third");
+    drain(&mut third).await;
+    assert!(!hears(&mut moved, &mut third).await, "moved→third");
+    // The move counted once for them. Their next command goes on from there.
+    subscribe(
+        &mut third.client,
+        &call.cid,
+        THIRD,
+        "third-hears-moved",
+        3,
+        "replacement-voice",
+    )
+    .await;
+    assert!(
+        hears(&mut moved, &mut third).await,
+        "moved→third, asked for"
+    );
+    assert!(hears(&mut call.remote, &mut third).await, "remote→third");
+    let _ = moved.client.shutdown().await;
+    let _ = third.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+/// The third person is revoked while the move is being prepared. They are
+/// cut off, and nobody else is: the move still completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoking_a_third_person_during_a_device_move_cuts_only_them() {
+    let host = Host::start("EdDSA").await;
+    let (mut call, mut third, third_token) = three_person_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-revoke-third", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    controller.http.transition(command.clone()).await.unwrap();
+    let prepared = wait_preparing(&mut controller, &command).await;
+    target
+        .allocate_when_prepared(&mut controller, &command, &prepared)
+        .await;
+    target.begin_media(&command, &prepared).await;
+    target.decode_private_audio().await;
+    host.revoke(&third_token).await;
+    target.confirm_ready().await.unwrap();
+    let done = wait_terminal(&mut controller, &command).await;
+    drain(&mut third).await;
+    assert!(!hears(&mut call.remote, &mut third).await, "revoked third");
+    assert_eq!(state_of(&done), "completed", "{:?}", done.problem);
+    let mut moved = target.party();
+    assert!(hears(&mut call.remote, &mut moved).await, "remote→moved");
+    assert!(hears(&mut moved, &mut call.remote).await, "moved→remote");
+    let _ = moved.client.shutdown().await;
+    let _ = third.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
 /// Media continuity measured strictly: across the whole preparation (target
 /// allocation, media start, private decode, readiness) the retained audio at
 /// the old device never has a gap above MAX_PRE_CUT_GAP.
@@ -1527,6 +1613,8 @@ async fn strict_replace_cancel_replies_only_requested_and_finishes_cancelled() {
     host.finish().await;
 }
 
+#[path = "moved_device_ends.rs"]
+mod moved_device_ends;
 #[path = "replacement_candidate.rs"]
 mod replacement_candidate;
 

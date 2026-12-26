@@ -256,6 +256,30 @@ impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
         Ok((target, signal))
     }
 
+    /// A status record with the live facts it describes. The move can finish
+    /// between the two reads. Its facts are then sealed in the finished
+    /// record, so a record from before that never leaves without them.
+    pub(crate) fn observed_with<T>(
+        &self,
+        replay: &ReplacementObservation,
+        key: &OperationKey,
+        permitted: &str,
+        live: impl FnOnce() -> Option<T>,
+    ) -> Result<(connect_protocol::transitions::OperationRecord, Option<T>)> {
+        use connect_protocol::transitions::OperationState;
+        let record = self.observed_record(replay, key, permitted, false)?;
+        let live = live();
+        if live.is_none()
+            && matches!(
+                record.state,
+                OperationState::Preparing | OperationState::Ready | OperationState::Committing
+            )
+        {
+            return Ok((self.observed_record(replay, key, permitted, false)?, None));
+        }
+        Ok((record, live))
+    }
+
     pub(crate) fn observed_record(
         &self,
         replay: &ReplacementObservation,
