@@ -4260,7 +4260,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-replacement-carries-exact-audio.patch",
-      "sha256": "7bd859c2fcecf329b9386890b61c7a09cf9836c913350110d572999b67001538",
+      "sha256": "7ca34d00dce7fd65271e5136d0cdb3667a48d07a9f356c4e3916435d7b06ba93",
       "source": "Name each audio direction a device replacement would give the new device, and let the policy owner carry an exact subset of them. A direction left out is removed with the old device at the switch, and the outcome names the ones that moved."
     }
   ]

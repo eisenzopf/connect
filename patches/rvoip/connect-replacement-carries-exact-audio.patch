@@ -274,3 +274,57 @@
              },
              AudioDeviceReplacementHandle {
                  audience,
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement.rs
+@@ -1310,3 +1310,51 @@
+ }
+ 
+ mod consumed_probe;
++/// A host that carries only some selections moves exactly those. A selection
++/// the plan never named is refused, and one left out is not heard afterwards.
++#[tokio::test]
++async fn replacement_carries_exactly_the_named_audio_selections() {
++    let pairs = |plan: &AudioDeviceReplacementPlan| {
++        plan.selected_audio()
++            .iter()
++            .map(|edge| (edge.receiver.clone(), edge.source.clone()))
++            .collect::<BTreeSet<_>>()
++    };
++    let mut f = Move::new(false).await;
++    f.io().await;
++    f.confirm().await;
++    let plan = f.plan().unwrap();
++    let all = pairs(&plan);
++    let device = ConnectionId::from_string("device");
++    let lost = (ConnectionId::from_string("public"), device.clone());
++    assert!(all.contains(&lost), "{all:?}");
++    assert!(
++        all.iter().all(|(receiver, source)| {
++            receiver.as_str() != "other" && source.as_str() != "other"
++        }),
++        "the mover's own second device is no selection of somebody else: {all:?}"
++    );
++
++    let mut unnamed = all.clone();
++    unnamed.insert((device.clone(), ConnectionId::from_string("nobody")));
++    assert!(matches!(
++        f.plan().unwrap().carrying_audio(&unnamed),
++        Err(StreamControlError::Authority)
++    ));
++
++    let mut kept = all.clone();
++    kept.remove(&lost);
++    let plan = plan.carrying_audio(&kept).unwrap();
++    assert_eq!(pairs(&plan), kept);
++    let (outcome, _handle) = f.commit(plan).await.unwrap();
++    assert!(outcome.carried_audio().is_subset(&kept));
++    assert!(!outcome.carried_audio().contains(&lost));
++
++    f.room.publish("device", 5200).unwrap();
++    f.room.tick();
++    f.room.heard("bob", 5200).await;
++    f.room.silent(&["public", "alice"]);
++    f.room.publish("bob", 2400).unwrap();
++    f.room.tick();
++    f.room.heard("device", 2400).await;
++}
