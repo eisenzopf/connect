@@ -518,18 +518,6 @@
       }
     },
     {
-      "response_kind": "call",
-      "sample": {
-        "call_id": "schema-sample",
-        "conversation_id": "schema-sample",
-        "op": "call_release",
-        "release": {
-          "attestation": "schema-sample"
-        },
-        "request_id": "schema-sample"
-      }
-    },
-    {
       "response_kind": null,
       "sample": {
         "conversation_id": "schema-sample",
@@ -606,18 +594,6 @@
       "sample": {
         "conversation_id": "schema-sample",
         "op": "sip_end",
-        "request_id": "schema-sample",
-        "sip_leg_id": "schema-sample"
-      }
-    },
-    {
-      "response_kind": "sip_leg",
-      "sample": {
-        "conversation_id": "schema-sample",
-        "op": "sip_release",
-        "release": {
-          "attestation": "schema-sample"
-        },
         "request_id": "schema-sample",
         "sip_leg_id": "schema-sample"
       }
@@ -752,6 +728,30 @@
       "response_kind": "health",
       "sample": {
         "op": "health"
+      }
+    },
+    {
+      "response_kind": "call",
+      "sample": {
+        "call_id": "schema-sample",
+        "conversation_id": "schema-sample",
+        "op": "call_release",
+        "release": {
+          "attestation": "schema-sample"
+        },
+        "request_id": "schema-sample"
+      }
+    },
+    {
+      "response_kind": "sip_leg",
+      "sample": {
+        "conversation_id": "schema-sample",
+        "op": "sip_release",
+        "release": {
+          "attestation": "schema-sample"
+        },
+        "request_id": "schema-sample",
+        "sip_leg_id": "schema-sample"
       }
     }
   ],
@@ -1017,7 +1017,7 @@
     }
   ],
   "inputs": {
-    "Cargo.lock": "366ea6a9e4043ff78963d0008fde1c0c0a512eff4f9f000ccf106d26411ec69f",
+    "Cargo.lock": "34f25e67b8476ae0258ddca8bb72a7d4961007159f327d00663370de49c34b58",
     "Cargo.toml": "bed92c6ea55daf35da71dc04a4270df55fdd5655f9286f3b76a105ea5f77e121",
     "contracts/openapi-canonical-http.json": "c41644b7d3157430ab9696b1b11e35876fa953d023885c53481b4a50944fdd25",
     "crates/connect-protocol/Cargo.toml": "e222e677546e09429ca7d50b285cfec158386fb9ef5b7d861e3d00f81225f257",
@@ -1038,7 +1038,7 @@
     "crates/connect-protocol/src/events/provider_call.rs": "f16ef81dc64621dc05a5cedf49112ea9f0a71bf6cbd10273e6ab8c091ca6a9bd",
     "crates/connect-protocol/src/events.rs": "a76885015a3ec51f74462cb310788f13caca44cc39dc0ad5b916729632ed8012",
     "crates/connect-protocol/src/incoming_contacts.rs": "f46b4702132ea27213a09c66a9e2ebf91fce2607090e0f006456812cdca3485d",
-    "crates/connect-protocol/src/lib.rs": "b1851bb0619070afbdccad5cd39e0a37ff8c952db4ef1041021ae25404e13479",
+    "crates/connect-protocol/src/lib.rs": "cef144ae29b55af724b794283d64f8ed4e3f79591925a452897fcba922bad88b",
     "crates/connect-protocol/src/media_diagnostics.rs": "5dc1e277f7d606b3b14a559421d257456ff8a531c35d33aa8f000e457ed3a553",
     "crates/connect-protocol/src/media_profile.rs": "76f11be195ae22cb3b1e4fed25804af14e73ff2f6a8512664cafb024dd7efc54",
     "crates/connect-protocol/src/membership.rs": "2d090361c2f18774b5f191a2a65492e6caa2e3d433dc138426030877f952d247",
@@ -1078,7 +1078,7 @@
     "crates/connect-protocol/src/tasks/principal.rs": "15fd3964780deb097cbdb6ca8cce6410b9856e20a6e59a76594352a169a59548",
     "crates/connect-protocol/src/tasks/request.rs": "9def8ad3c4297b05fdfaab0824f2e077dc0d58840b7d09f01ae64323ddb82018",
     "crates/connect-protocol/src/tasks/validation.rs": "2e39602776e6da4850a94c4ea803b5ebdbdb8252377b791d48a35e871a053197",
-    "crates/connect-protocol/src/transitions.rs": "e3f07439432df96b977c8f787d02e9502027766abc6d4bf6b9c2e786b45b474e",
+    "crates/connect-protocol/src/transitions.rs": "7475b38b1ba6d4d9d4ea37fba19c4e2437b1c3e02c9469989245f8be3d8e1008",
     "crates/connect-protocol/src/user_delegation.rs": "208746e9ffac0bae03bdd6fa2177a9801d7dca273f56458c820e2e656e22b35a",
     "crates/connect-protocol/src/video_profile.rs": "d1b626fb37196a0c4eb974d7db12aa6c11031a94a51bddca478d388cd65c356c",
     "crates/connect-protocol/src/webrtc_ice_restart/offer/negotiated.rs": "cc07caa3e052cdd26056fe90bf968cf7618b07fa2ace343449b3714eb335e7e0",

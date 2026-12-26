@@ -238,13 +238,6 @@ pub enum Operation {
         conversation_id: String,
         call_id: String,
     },
-    /// End the hold on a call that another copy of this installation accepted.
-    CallRelease {
-        request_id: String,
-        conversation_id: String,
-        call_id: String,
-        release: transitions::CopiedCallRelease,
-    },
     SessionInvite {
         request_id: String,
         conversation_id: String,
@@ -291,13 +284,6 @@ pub enum Operation {
         request_id: String,
         conversation_id: String,
         sip_leg_id: String,
-    },
-    /// End the hold on a SIP leg that another copy of this installation accepted.
-    SipRelease {
-        request_id: String,
-        conversation_id: String,
-        sip_leg_id: String,
-        release: transitions::CopiedCallRelease,
     },
     ContextView {
         conversation_id: String,
@@ -377,6 +363,23 @@ pub enum Operation {
         artifact_id: String,
     },
     Health {},
+    // New operations go at the end. The published HTTP reference numbers the
+    // operations by their place in this list, and a published number is never
+    // given to another operation.
+    /// End the hold on a call that another copy of this installation accepted.
+    CallRelease {
+        request_id: String,
+        conversation_id: String,
+        call_id: String,
+        release: transitions::CopiedCallRelease,
+    },
+    /// End the hold on a SIP leg that another copy of this installation accepted.
+    SipRelease {
+        request_id: String,
+        conversation_id: String,
+        sip_leg_id: String,
+        release: transitions::CopiedCallRelease,
+    },
 }
 
 impl std::fmt::Debug for Operation {
