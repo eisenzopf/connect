@@ -565,7 +565,9 @@ pub enum ReconcileOutcome {
     Completed,
     Cancelled,
     Failed,
-    /// The recorded outcome stays. Only what the server holds ends.
+    // The recorded outcome stays. Only what the server holds ends. Keep this
+    // an ordinary comment and the value last: a documented value changes the
+    // shape of the published list, and the published values keep their places.
     Unresolved,
 }
 impl ReconcileOutcome {

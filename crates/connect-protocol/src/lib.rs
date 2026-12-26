@@ -83,6 +83,9 @@ impl Request {
     }
 }
 
+// New operations go at the end of this list. The published HTTP reference
+// numbers the operations by their place in it, and a published number is
+// never given to another operation.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -238,13 +241,6 @@ pub enum Operation {
         conversation_id: String,
         call_id: String,
     },
-    /// End the hold on a call that another copy of this installation accepted.
-    CallRelease {
-        request_id: String,
-        conversation_id: String,
-        call_id: String,
-        release: transitions::CopiedCallRelease,
-    },
     SessionInvite {
         request_id: String,
         conversation_id: String,
@@ -291,13 +287,6 @@ pub enum Operation {
         request_id: String,
         conversation_id: String,
         sip_leg_id: String,
-    },
-    /// End the hold on a SIP leg that another copy of this installation accepted.
-    SipRelease {
-        request_id: String,
-        conversation_id: String,
-        sip_leg_id: String,
-        release: transitions::CopiedCallRelease,
     },
     ContextView {
         conversation_id: String,
@@ -377,6 +366,20 @@ pub enum Operation {
         artifact_id: String,
     },
     Health {},
+    /// End the hold on a call that another copy of this installation accepted.
+    CallRelease {
+        request_id: String,
+        conversation_id: String,
+        call_id: String,
+        release: transitions::CopiedCallRelease,
+    },
+    /// End the hold on a SIP leg that another copy of this installation accepted.
+    SipRelease {
+        request_id: String,
+        conversation_id: String,
+        sip_leg_id: String,
+        release: transitions::CopiedCallRelease,
+    },
 }
 
 impl std::fmt::Debug for Operation {
