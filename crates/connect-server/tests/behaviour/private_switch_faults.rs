@@ -573,6 +573,36 @@ async fn a_return_before_the_completion_of_a_recorded_switch_is_asked_again() {
     scene.close(call).await;
 }
 
+/// The consultation is completed at its switch, and the consulted person has
+/// said nothing yet. Nobody is handed a caller before they were heard once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handoff_is_refused_until_the_consulted_person_was_heard() {
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        let leg = s.ask(&call, "consult").await;
+        s.desk.settled(&call, "consult").await;
+        let refused = s.desk.try_hand_off(&call, &leg, "handoff").await;
+        let refused = refused.expect_err("a handoff to somebody nobody has heard");
+        assert!(refused.contains("not-ready"), "{refused}");
+        assert_eq!(live(&call, &leg.record), Some("private"));
+
+        s.private(&leg, PRIVATE, "the first sound").await;
+        // The sound is recorded as a fact of its own, shortly after it is heard.
+        let until = Instant::now() + SOON;
+        while let Err(refused) = s.desk.try_hand_off(&call, &leg, "handoff").await {
+            assert!(refused.contains("not-ready"), "{refused}");
+            assert!(Instant::now() < until, "{refused}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        s.desk.settled(&call, "handoff").await;
+    })
+    .await;
+    scene.close(call).await;
+}
+
 /// The key that asked for the talk is revoked after the switch and before the
 /// record. The record says what happened, so it is not refused for that, and
 /// another key of the agent can go on with the call.
