@@ -173,12 +173,12 @@ AGGREGATE_METHODS=['session.update','operation.status','operation.cancel']
 AGGREGATE_BINDINGS={
     'sdk/python/connect_sdk/sdk_sessions.py:123':'def codec_reconciliation(',
     'sdk/typescript/src/node_sessions.ts:194':'codecReconciliation(',
-    'sdk/typescript/src/browser_sdk.ts:3260':'codecReconciliation(',
+    'sdk/typescript/src/browser_sdk.ts:3314':'codecReconciliation(',
     SDK+'operation.rs:182':'session_codec_reconcile:',
-    'sdk/python/connect_sdk/client.py:364':'session_codec_reconcile:',
-    'sdk/typescript/src/node_sdk.ts:839':'session_codec_reconcile:',
-    'sdk/typescript/src/browser_sdk.ts:851':'session_codec_reconcile:',
-    SERVICE+'canonical_session_codecs/aggregate.rs:369':'fn record(',
+    'sdk/python/connect_sdk/client.py:378':'session_codec_reconcile:',
+    'sdk/typescript/src/node_sdk.ts:846':'session_codec_reconcile:',
+    'sdk/typescript/src/browser_sdk.ts:853':'session_codec_reconcile:',
+    SERVICE+'canonical_session_codecs/aggregate.rs:370':'fn record(',
     SERVICE+'canonical_session_codecs/aggregate/journal.rs:402':'fn cancel(',
 }
 
@@ -240,6 +240,11 @@ def graph():
     inventory['contracts/fixtures/problem-status-kinds.json']={
         'kind':'SDK problem and certainty vectors',
         'target_owner':'Canonical HTTP problems and the Rust, Node, browser and Python SDKs'}
+    # PR 21: the attested release of a telephone call or SIP leg, with its refused form.
+    for name in ('call_release','sip_release'):
+        for folder in ('','negative/'):
+            inventory[f'contracts/fixtures/{folder}{name}.json']={
+                'kind':'example-or-negative-fixture', 'target_owner':'Proof.fixture'}
     require(set(files)==inventory.keys(),'Review new or retired contract files')
     rows={}
     pinned=set(files)|{SUPERSEDED}
@@ -302,11 +307,11 @@ def graph():
             add(f'{key}/{i:02d}','Call · '+x['layer'],x['fn'],x['ref'],[key],[flow],
                 'Source',x['note'],[x['ref'], *x.get('branch_refs', [])])
     for label,refs in [
-        ('Node managed',['sdk/typescript/src/node_sdk.ts:954','sdk/typescript/src/sdk_helper.ts:116']),
-        ('Python managed',['sdk/python/connect_sdk/client.py:643','sdk/python/connect_sdk/_sdk_helper.py:145']),
-        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:139',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:350',SDK+'helper.rs:270']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2245','sdk/typescript/src/browser_sdk.ts:2270','sdk/typescript/src/browser_sdk.ts:1257']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:680','sdk/typescript/src/browser_sdk.ts:3864']),
+        ('Node managed',['sdk/typescript/src/node_sdk.ts:961','sdk/typescript/src/sdk_helper.ts:116']),
+        ('Python managed',['sdk/python/connect_sdk/client.py:657','sdk/python/connect_sdk/_sdk_helper.py:145']),
+        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:139',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:350',SDK+'helper.rs:274']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2296','sdk/typescript/src/browser_sdk.ts:2321','sdk/typescript/src/browser_sdk.ts:1259']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:694','sdk/typescript/src/browser_sdk.ts:3918']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -475,7 +480,7 @@ def graph():
             bound,flows,state=[],[],'Local'
         elif name=='__aenter__':
             note='Python context-manager entry has no independent wire command.'
-            refs=['sdk/python/connect_sdk/client.py:698']
+            refs=['sdk/python/connect_sdk/client.py:712']
             bound,flows,state=[],[],'Local'
         else:
             note='No verified counterpart in the Rust handle index.'
@@ -484,10 +489,10 @@ def graph():
         if alias in ('Operation.wait', 'Operation.wait_until_ready'):
             ready = alias == 'Operation.wait_until_ready'
             if lang == 'typescript':
-                refs = [*refs, 'sdk/typescript/src/node_sdk.ts:' + ('1922' if ready else '1941'),
-                        'sdk/typescript/src/browser_sdk.ts:' + ('1645' if ready else '1614')]
+                refs = [*refs, 'sdk/typescript/src/node_sdk.ts:' + ('1929' if ready else '1948'),
+                        'sdk/typescript/src/browser_sdk.ts:' + ('1651' if ready else '1620')]
             elif lang == 'python':
-                refs = [*refs, 'sdk/python/connect_sdk/client.py:' + ('202' if ready else '210')]
+                refs = [*refs, 'sdk/python/connect_sdk/client.py:' + ('204' if ready else '212')]
         add('Decl/'+path+'.'+name,'SDK declaration' ,owner+'.'+name,ref,bound,flows,state,note,refs)
     for name,ref in [('BrowserConnection','browser_sdk.ts:3885'),('BrowserVoiceSession','browser_voice.ts:488'),
                      ('BrowserVideoSession','browser_video.ts:34')]:
@@ -582,10 +587,10 @@ def graph():
                 refs=rows['Rust/Session.codec_reconciliation']['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3889']
+                refs=['sdk/typescript/src/browser_sdk.ts:3943']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
-                refs=[SDK+'operation.rs:249',SDK+'operation.rs:547',SDK+'decisions.rs:56']
+                refs=[SDK+'operation.rs:249',SDK+'operation.rs:557',SDK+'decisions.rs:61']
             elif group=='rules':
                 dest=rows.get('Rust/'+policy.get(k,''))
                 if dest:
@@ -775,7 +780,7 @@ def graph():
         ('durable_operation_outcomes',DURABLE+'operations.rs:275',[]),
         ('durable_external_effects',DURABLE+'external_effects.rs:233',[]),
         ('journal',STORE+'journal_append.rs:134',['member','room','message','handoff','consult','offer','control','select','replace']),
-        ('journal',STORE+'transitions/rows.rs:741',['decision'])]:
+        ('journal',STORE+'transitions/rows.rs:743',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
         record(ref,related(targets)+(['session.end'] if t.startswith('durable_journal_') else
                                      ['connection.end'] if t=='journal' and 'append.rs' in ref else []))
@@ -923,9 +928,9 @@ def verify(rows):
                 token=token.replace('~1','/').replace('~0','~')
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
-    for kind,n in {'SDK declaration':295,'SDK method':28,'SDK type':285,'Wire':70,'SQL table':168,
-                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':257,'Historical rule':33,'Artifact':170,
-                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':180}.items():
+    for kind,n in {'SDK declaration':298,'SDK method':28,'SDK type':287,'Wire':70,'SQL table':168,
+                   'Rust SDK':143,'Action':21,'Requirement':63,'YAML v3':263,'Historical rule':35,'Artifact':174,
+                   'UCTP clause':207,'HTTP variant':102,'Transaction':27,'Contract section':180}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 

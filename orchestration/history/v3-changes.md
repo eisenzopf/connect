@@ -457,7 +457,9 @@ it are separate facts, so no row here assigns `Operation.effect`.
   `restart-connected-released` and `restart-unknown-released` keep a release
   at every later restart.
 
-`custody-release` and both `restart-connected` rows have no caller in the
+`custody-release` is stepped by the call settlement crate
+([release.rs](../../crates/connect-call-settlement/src/release.rs)) for the
+service's custody release. Both `restart-connected` rows have no caller in the
 product yet. The [lost call test](../../crates/connect-orchestration/tests/lost_calls.rs)
 checks every guard and shows that an `unknown` hold has no other way out.
 

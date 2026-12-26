@@ -49,7 +49,7 @@ footer{padding:20px 0 48px}.ledger{background:#e2f1eb;padding:16px;border-left:4
 <p class="ledger"><b>Plan status</b> · @@status@@ <a href="#sqlite-cutover">See current test results</a>. The case names below are proposed tests. The <a href="connect-orchestration-verification.html">orchestration ledger</a> records qualification.</p>
 <h3>Acceptance sequence</h3>
 <p>Prove one complete path from authorized invitation through <a href="#TX-012">closing a conversation with two active Sessions</a>, including withdrawal, lost acknowledgement, restart and client recovery. Start at <a href="#EDIT-01">EDIT-01</a>. Fix dependencies for the open P1 findings before independent lower-priority work. Repeat the same acceptance checks for every transaction.</p>
-<p><a href="connect-voip3-uctp-design.html#VC-D05">VoIP 3</a> → <a href="../../contracts/connect-uctp.md">UCTP</a> and <a href="../../contracts/connect-operations.md#L226">operations</a> → <a href="../../orchestration/connect.yaml">YAML v3</a> → <a href="connect-session-runtime-proposal.md">Rust owners</a> → <a href="connect-durable-schema.md">journal</a> → <a href="connect-contract-master.html#sdk">server and SDK routes</a> → <a href="#proof">proof</a></p>
+<p><a href="connect-voip3-uctp-design.html#VC-D05">VoIP 3</a> → <a href="../../contracts/connect-uctp.md">UCTP</a> and <a href="../../contracts/connect-operations.md#L229">operations</a> → <a href="../../orchestration/connect.yaml">YAML v3</a> → <a href="connect-session-runtime-proposal.md">Rust owners</a> → <a href="connect-durable-schema.md">journal</a> → <a href="connect-contract-master.html#sdk">server and SDK routes</a> → <a href="#proof">proof</a></p>
 </section>
 <section id="transactions">
 <h2>Transaction map</h2>
@@ -85,7 +85,7 @@ footer{padding:20px 0 48px}.ledger{background:#e2f1eb;padding:16px;border-left:4
 </section>
 <section id="waits">
 <h2>Replace polling with event waits</h2>
-<p>Apply <a href="validation/storage.html#OPS-010">OPS-010</a> and the <a href="../../contracts/connect-operations.md#L217">wait contract</a>. Start with the <a href="../../crates/connect-service/src/canonical_subscriptions.rs#L407">existing subscriber</a>. The inventory below identifies concrete changes. Inspect all caller and adapter branches for the same behavior.</p>
+<p>Apply <a href="validation/storage.html#OPS-010">OPS-010</a> and the <a href="../../contracts/connect-operations.md#L220">wait contract</a>. Start with the <a href="../../crates/connect-service/src/canonical_subscriptions.rs#L407">existing subscriber</a>. The inventory below identifies concrete changes. Inspect all caller and adapter branches for the same behavior.</p>
 <article>
 <ol>
 <li>Register for the exact key and peer generation, including revocation and shutdown. Capture a monotonically increasing notice generation before the authorized read. A readiness signal can change while the operation revision stays constant.</li>

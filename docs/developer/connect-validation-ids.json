@@ -169,7 +169,11 @@
     "contracts/webrtc-public-video-precut-bridge.md",
     "contracts/webrtc-public-video.md",
     "contracts/sdk-api/rust/participant_surface.rs",
-    "contracts/fixtures/problem-status-kinds.json"
+    "contracts/fixtures/problem-status-kinds.json",
+    "contracts/fixtures/call_release.json",
+    "contracts/fixtures/negative/call_release.json",
+    "contracts/fixtures/negative/sip_release.json",
+    "contracts/fixtures/sip_release.json"
   ],
   "SDK": [
     "SDK/conversation.create",
@@ -1842,7 +1846,15 @@
     "ORCH-RETURN/restored-remote-alone-consultant-gone",
     "ORCH-HANDOFF/begin-linked-heard",
     "ORCH-HANDOFF/begin-linked-ephemeral-heard",
-    "ORCH-HANDOFF/switch-lost"
+    "ORCH-HANDOFF/switch-lost",
+    "ORCH-OPERATION/capacity-release-known",
+    "ORCH-OPERATION/capacity-live-started",
+    "ORCH-OPERATION/restart-unknown-released",
+    "ORCH-OPERATION/restart-connected",
+    "ORCH-OPERATION/restart-connected-released",
+    "ORCH-OPERATION/custody-release",
+    "ORCH-OPERATION/custody-release-copy",
+    "ORCH-OPERATION/custody-release-unanswered"
   ],
   "RUST": [
     "Rust/RequestOptions.new",
@@ -1986,7 +1998,8 @@
     "Rust/HistoryCursor.as_str",
     "Rust/Conversation.close",
     "Rust/Conversation.history",
-    "Rust/Conversation.report_read"
+    "Rust/Conversation.report_read",
+    "Rust/Operation.release_lost_call"
   ],
   "C152": [
     "Type/rust/Json",
@@ -2184,7 +2197,10 @@
     "Decl/rust/OperationKinds.stream_subscribe",
     "Decl/rust/OperationKinds.stream_unsubscribe",
     "Decl/rust/OperationKinds.operation_cancel",
-    "Decl/rust/OperationKinds.operation_reconcile"
+    "Decl/rust/OperationKinds.operation_reconcile",
+    "Type/rust/CallCustody",
+    "Type/rust/CustodyRelease",
+    "Decl/rust/Operation.release_lost_call"
   ],
   "C149": [
     "Type/python/Json",
@@ -2398,7 +2414,8 @@
     "Type/python/CodecReconciliationOutcome",
     "Decl/python/Session.codec_reconciliation",
     "Decl/python/OperationKinds.session_codec_reconcile",
-    "Decl/python/Cancellation.wait_cancelled"
+    "Decl/python/Cancellation.wait_cancelled",
+    "Decl/python/Operation.release_lost_call"
   ],
   "C156": [
     "Type/typescript/Id",
@@ -2572,7 +2589,8 @@
     "Decl/typescript/OperationKinds.stream_unsubscribe",
     "Decl/typescript/OperationKinds.operation_cancel",
     "Decl/typescript/OperationKinds.operation_reconcile",
-    "Type/typescript/ConnectError"
+    "Type/typescript/ConnectError",
+    "Decl/typescript/Operation.releaseLostCall"
   ],
   "VAR": [
     "ICE/BrowserConnection",
@@ -2948,7 +2966,9 @@
     "Item/application-http-dispatch/inputs/crates~1connect-protocol~1src~1webrtc_public_video_bridge.rs",
     "Item/application-http-dispatch/inputs/crates~1connect-protocol~1src~1webrtc_public_video_phase.rs",
     "Item/application-http-dispatch/inputs/crates~1connect-protocol~1src~1webrtc_video_receive_reservation.rs",
-    "Item/application-http-dispatch/inputs/crates~1connect-protocol~1tests~1public_error_codes.rs"
+    "Item/application-http-dispatch/inputs/crates~1connect-protocol~1tests~1public_error_codes.rs",
+    "Item/application-http-dispatch/cases/69",
+    "Item/application-http-dispatch/cases/70"
   ],
   "C003": [
     "CSEC-atomic-media-subscriptions-000",
@@ -6710,7 +6730,81 @@
     "Field/openapi-application-http/components/schemas/AdmissionProblem/properties/category/enum/9",
     "Field/openapi-application-http/components/schemas/AdmissionProblem/properties/category/enum/10",
     "Field/openapi-application-http/components/schemas/AdmissionProblem/properties/category/enum/11",
-    "Field/openapi-application-http/components/schemas/Output_SessionAppearance/properties/alone"
+    "Field/openapi-application-http/components/schemas/Output_SessionAppearance/properties/alone",
+    "API/openapi-application-http/components/schemas/Input_CopiedCallRelease",
+    "API/openapi-application-http/components/schemas/Input_CustodyRelease",
+    "API/openapi-application-http/components/schemas/Output_CallCustody",
+    "API/openapi-application-http/components/schemas/Output_CustodyRelease",
+    "API/openapi-application-http/components/schemas/Request_call_release",
+    "API/openapi-application-http/components/schemas/Request_sip_release",
+    "HTTP/executeNamedApplicationOperation/call_release",
+    "HTTP/executeNamedApplicationOperation/sip_release",
+    "Field/openapi-application-http/components/schemas/Input_CopiedCallRelease/properties/accepted_by_unknown",
+    "Field/openapi-application-http/components/schemas/Input_CopiedCallRelease/properties/attestation",
+    "Field/openapi-application-http/components/schemas/Input_CopiedCallRelease/properties/call_over",
+    "Field/openapi-application-http/components/schemas/Input_CopiedCallRelease/properties/original_stopped",
+    "Field/openapi-application-http/components/schemas/Input_CopiedCallRelease/properties/without_ring_limit",
+    "Field/openapi-application-http/components/schemas/Input_CustodyRelease/properties/attestation",
+    "Field/openapi-application-http/components/schemas/Input_CustodyRelease/properties/expected_revision",
+    "Field/openapi-application-http/components/schemas/Input_CustodyRelease/properties/without_ring_limit",
+    "Field/openapi-application-http/components/schemas/Input_OperationAction/oneOf/2/properties/release",
+    "Field/openapi-application-http/components/schemas/Input_OperationAction/oneOf/2/properties/release/anyOf/0",
+    "Field/openapi-application-http/components/schemas/Input_OperationAction/oneOf/2/properties/release/anyOf/1",
+    "Field/openapi-application-http/components/schemas/Input_ReconcileOutcome/enum/3",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/59",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/60",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/59/properties/call_id",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/59/properties/conversation_id",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/59/properties/op",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/59/properties/release",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/59/properties/request_id",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/60/properties/conversation_id",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/60/properties/op",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/60/properties/release",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/60/properties/request_id",
+    "Field/openapi-application-http/components/schemas/Input_Operation/oneOf/60/properties/sip_leg_id",
+    "Field/openapi-application-http/components/schemas/Output_Call/properties/custody",
+    "Field/openapi-application-http/components/schemas/Output_Call/properties/custody/anyOf/0",
+    "Field/openapi-application-http/components/schemas/Output_Call/properties/custody/anyOf/1",
+    "Field/openapi-application-http/components/schemas/Output_CallCustody/oneOf/0",
+    "Field/openapi-application-http/components/schemas/Output_CallCustody/oneOf/1",
+    "Field/openapi-application-http/components/schemas/Output_CustodyRelease/properties/attestation",
+    "Field/openapi-application-http/components/schemas/Output_CustodyRelease/properties/expected_revision",
+    "Field/openapi-application-http/components/schemas/Output_CustodyRelease/properties/without_ring_limit",
+    "Field/openapi-application-http/components/schemas/Output_OperationAction/oneOf/2/properties/release",
+    "Field/openapi-application-http/components/schemas/Output_OperationAction/oneOf/2/properties/release/anyOf/0",
+    "Field/openapi-application-http/components/schemas/Output_OperationAction/oneOf/2/properties/release/anyOf/1",
+    "Field/openapi-application-http/components/schemas/Output_OperationRecord/properties/custody",
+    "Field/openapi-application-http/components/schemas/Output_OperationRecord/properties/custody/anyOf/0",
+    "Field/openapi-application-http/components/schemas/Output_OperationRecord/properties/custody/anyOf/1",
+    "Field/openapi-application-http/components/schemas/Output_ReconcileOutcome/enum/3",
+    "Field/openapi-application-http/components/schemas/Output_SipLeg/properties/custody",
+    "Field/openapi-application-http/components/schemas/Output_SipLeg/properties/custody/anyOf/0",
+    "Field/openapi-application-http/components/schemas/Output_SipLeg/properties/custody/anyOf/1",
+    "Field/openapi-application-http/components/schemas/Request_call_release/properties/call_id",
+    "Field/openapi-application-http/components/schemas/Request_call_release/properties/conversation_id",
+    "Field/openapi-application-http/components/schemas/Request_call_release/properties/op",
+    "Field/openapi-application-http/components/schemas/Request_call_release/properties/release",
+    "Field/openapi-application-http/components/schemas/Request_call_release/properties/request_id",
+    "Field/openapi-application-http/components/schemas/Request_sip_release/properties/conversation_id",
+    "Field/openapi-application-http/components/schemas/Request_sip_release/properties/op",
+    "Field/openapi-application-http/components/schemas/Request_sip_release/properties/release",
+    "Field/openapi-application-http/components/schemas/Request_sip_release/properties/request_id",
+    "Field/openapi-application-http/components/schemas/Request_sip_release/properties/sip_leg_id",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/59",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/60",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/59/properties/call_id",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/59/properties/conversation_id",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/59/properties/op",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/59/properties/release",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/59/properties/request_id",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/60/properties/conversation_id",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/60/properties/op",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/60/properties/release",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/60/properties/request_id",
+    "Field/openapi-application-http/components/schemas/WireOperation/oneOf/60/properties/sip_leg_id",
+    "Field/openapi-application-http/components/schemas/ApplicationOperation/oneOf/36",
+    "Field/openapi-application-http/components/schemas/ApplicationOperation/oneOf/37"
   ],
   "C125": [
     "API/openapi-attachments/attachmentsAndReceiptsControl",
@@ -7421,7 +7515,8 @@
     "Field/openapi-canonical-http/components/schemas/Problem/properties/code/enum/13",
     "Field/openapi-canonical-http/components/schemas/Problem/properties/category/enum/9",
     "Field/openapi-canonical-http/components/schemas/Problem/properties/category/enum/10",
-    "Field/openapi-canonical-http/components/schemas/Problem/properties/category/enum/11"
+    "Field/openapi-canonical-http/components/schemas/Problem/properties/category/enum/11",
+    "API/openapi-canonical-http/components/schemas/WireOperationRelease"
   ],
   "C127": [
     "API/openapi-context/readContextOrDeliveries",
@@ -9464,7 +9559,19 @@
     "Field/openapi-operations/components/schemas/ReplacementVideo/anyOf/0",
     "Field/openapi-operations/components/schemas/ReplacementVideo/anyOf/1",
     "Field/openapi-operations/components/schemas/ReplacementVideo/anyOf/0/properties/publications",
-    "Field/openapi-operations/components/schemas/ReplacementVideo/anyOf/1/properties/receivers"
+    "Field/openapi-operations/components/schemas/ReplacementVideo/anyOf/1/properties/receivers",
+    "Field/openapi-operations/components/schemas/OperationAction/oneOf/3",
+    "Field/openapi-operations/components/schemas/OperationAction/oneOf/3/properties/action",
+    "Field/openapi-operations/components/schemas/OperationAction/oneOf/3/properties/operation_id",
+    "Field/openapi-operations/components/schemas/OperationAction/oneOf/3/properties/target_operation_id",
+    "Field/openapi-operations/components/schemas/OperationAction/oneOf/3/properties/outcome",
+    "Field/openapi-operations/components/schemas/OperationAction/oneOf/3/properties/release",
+    "Field/openapi-operations/components/schemas/OperationAction/oneOf/3/properties/release/properties/expected_revision",
+    "Field/openapi-operations/components/schemas/OperationAction/oneOf/3/properties/release/properties/attestation",
+    "Field/openapi-operations/components/schemas/OperationAction/oneOf/3/properties/release/properties/without_ring_limit",
+    "Field/openapi-operations/components/schemas/OperationRecord/properties/custody",
+    "Field/openapi-operations/components/schemas/OperationRecord/properties/custody/enum/0",
+    "Field/openapi-operations/components/schemas/OperationRecord/properties/custody/enum/1"
   ],
   "C135": [
     "API/openapi-protected-http/issueScopedCredential",
@@ -10582,7 +10689,8 @@
     "Item/schemas/uctp-envelope-2.schema/allOf/68",
     "Item/schemas/uctp-envelope-2.schema/allOf/69",
     "Item/schemas/uctp-envelope-2.schema/allOf/70",
-    "Item/schemas/uctp-envelope-2.schema/allOf/71"
+    "Item/schemas/uctp-envelope-2.schema/allOf/71",
+    "Item/schemas/uctp-envelope-2.schema/$defs/OperationRelease"
   ],
   "C146": [
     "Item/schemas/webrtc-public-video-1.schema/$schema",
@@ -11237,7 +11345,18 @@
     "Item/uctp-vectors/gate6-envelope/vectors/325",
     "Item/uctp-vectors/gate6-envelope/vectors/326",
     "Item/uctp-vectors/gate6-envelope/vectors/327",
-    "Item/uctp-vectors/gate6-envelope/vectors/328"
+    "Item/uctp-vectors/gate6-envelope/vectors/328",
+    "Item/uctp-vectors/gate6-envelope/vectors/329",
+    "Item/uctp-vectors/gate6-envelope/vectors/330",
+    "Item/uctp-vectors/gate6-envelope/vectors/331",
+    "Item/uctp-vectors/gate6-envelope/vectors/332",
+    "Item/uctp-vectors/gate6-envelope/vectors/333",
+    "Item/uctp-vectors/gate6-envelope/vectors/334",
+    "Item/uctp-vectors/gate6-envelope/vectors/335",
+    "Item/uctp-vectors/gate6-envelope/vectors/336",
+    "Item/uctp-vectors/gate6-envelope/vectors/337",
+    "Item/uctp-vectors/gate6-envelope/vectors/338",
+    "Item/uctp-vectors/gate6-envelope/vectors/339"
   ],
   "C164": [
     "Item/uctp-vectors/gate6-sdk-api/schema",
@@ -11871,7 +11990,13 @@
     "events/return.applied:remote-alone-consultant-gone",
     "events/session.handoff:linked-heard",
     "events/session.handoff:linked-ephemeral-heard",
-    "events/handoff.switch-lost"
+    "events/handoff.switch-lost",
+    "events/capacity.release:known",
+    "events/capacity.live:started",
+    "events/operation.restart:connected",
+    "events/custody.release",
+    "events/custody.release:copy",
+    "events/custody.release:unanswered"
   ],
   "GRD": [
     "guards/currentAuthority",
@@ -11955,7 +12080,15 @@
     "guards/remoteAlone",
     "guards/notRemoteAlone",
     "guards/holdEndedHere",
-    "guards/privateAudioHeard"
+    "guards/privateAudioHeard",
+    "guards/lostCall",
+    "guards/ringingOver",
+    "guards/attributedEvidence",
+    "guards/acceptedElsewhere",
+    "guards/callOver",
+    "guards/originalStopped",
+    "guards/unanswered",
+    "guards/dialledHere"
   ],
   "EFF": [
     "effects/journal.create",
@@ -12046,7 +12179,8 @@
     "effects/authority.withdrawSessionPermit",
     "effects/journal.acceptSoloIntent",
     "effects/journal.reserveClose",
-    "effects/journal.recordContactPairing"
+    "effects/journal.recordContactPairing",
+    "effects/journal.recordCustodyRelease"
   ],
   "REG": [
     "regions/Conversation.lifecycle",
@@ -12141,7 +12275,12 @@
     "facts/remoteAlone",
     "facts/notRemoteAlone",
     "facts/holdEndedHere",
-    "facts/privateAudioHeard"
+    "facts/privateAudioHeard",
+    "facts/lostCall",
+    "facts/ringingDeadline",
+    "facts/acceptedElsewhere",
+    "facts/unanswered",
+    "facts/dialledHere"
   ],
   "TYPE": [
     "types/token",
@@ -13873,7 +14012,10 @@
     "crates/connect-service/src/canonical_native_streams/selection.rs#Selection<'_>::perform_native",
     "crates/connect-service/src/canonical_native_dtmf/wait.rs#metadata",
     "crates/connect-service/src/canonical_invitations/callers.rs#crate::canonical_runtime::Runtime::relay_session_decision",
-    "crates/connect-service/src/canonical_native_streams/engine.rs#Runtime::rtc_command_installed"
+    "crates/connect-service/src/canonical_native_streams/engine.rs#Runtime::rtc_command_installed",
+    "crates/connect-client/src/sdk/decisions.rs#Operation<T>::release_lost_call",
+    "crates/connect-store/src/voice/journal/commands.rs#prepare",
+    "crates/connect-store/src/sip_legs/commands.rs#decide"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",
@@ -14038,7 +14180,9 @@
     "sdk/typescript/src/node_sdk.ts#SdkOperation.waitUntilReady",
     "sdk/typescript/src/browser_voice.ts#BrowserVoiceSession.end",
     "sdk/typescript/src/browser_webrtc_replacement.ts#BrowserWebRtcReplacement.reservedStatus",
-    "sdk/typescript/src/browser_webrtc_replacement.ts#BrowserWebRtcReplacement.checkPreparedTarget"
+    "sdk/typescript/src/browser_webrtc_replacement.ts#BrowserWebRtcReplacement.checkPreparedTarget",
+    "sdk/typescript/src/operations.ts#Operations.callRelease",
+    "sdk/typescript/src/operations.ts#Operations.sipRelease"
   ],
   "PY": [
     "sdk/python/connect_sdk/client.py#Conversations.create",
@@ -14136,7 +14280,9 @@
     "sdk/tests/test_python_http.py#TypedPythonHttp.test_problem_statuses_map_to_the_shared_kind_and_certainty_table",
     "sdk/python/connect_sdk/client.py#Operation.wait",
     "sdk/python/connect_sdk/client.py#Operation.wait_until_ready",
-    "sdk/python/connect_sdk/_sdk_readers.py#_Reader._wait"
+    "sdk/python/connect_sdk/_sdk_readers.py#_Reader._wait",
+    "sdk/python/connect_sdk/operations.py#Operations.call_release",
+    "sdk/python/connect_sdk/operations.py#Operations.sip_release"
   ],
   "ADR": [
     "Decision/docs/decisions/018-orchestration-handoff-and-file-contracts.md"
@@ -15650,7 +15796,22 @@
     "Regression/crates/connect-server/tests/behaviour_consult_after_handoff.rs#ask_return_ask_and_hand_over_after_a_consulted_handoff",
     "Regression/crates/connect-server/tests/behaviour_consult_after_handoff.rs#ask_return_ask_and_hand_over_after_the_consulting_agent_left",
     "Regression/crates/connect-session-runtime/tests/model.rs#a_late_cut_outcome_keeps_a_later_topology_and_switches_once",
-    "Regression/crates/connect-session-runtime/tests/model.rs#physical_publication_advances_topology_once_without_rewriting_the_original"
+    "Regression/crates/connect-session-runtime/tests/model.rs#physical_publication_advances_topology_once_without_rewriting_the_original",
+    "Regression/crates/connect-service/src/canonical_media/streams/session/capture.rs#source_capture_waits_for_each_holder_that_follows_the_last",
+    "Regression/crates/connect-service/src/canonical_handoff.rs#a_plan_that_found_the_scene_in_use_is_made_again",
+    "Regression/crates/connect-service/src/canonical_handoff.rs#a_core_lock_that_refuses_a_plan_on_its_worker_names_its_release",
+    "Regression/crates/connect-service/src/canonical_handoff.rs#a_handoff_refused_by_the_role_turn_waits_for_that_turn",
+    "Regression/crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs#a_started_handoff_keeps_audio_asked_until_its_next_try",
+    "Regression/crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs#a_started_handoff_on_session_held_ports_keeps_audio_asked_until_its_next_try",
+    "Regression/crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs#a_handoff_that_begins_keeps_audio_asked_until_its_next_try",
+    "Regression/crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs#a_given_up_wait_for_the_lock_leaves_audio_reading",
+    "Regression/crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs#a_try_that_got_its_locks_ends_the_earlier_request",
+    "Regression/crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs#a_try_refused_before_any_lock_keeps_the_earlier_request",
+    "Regression/crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs#a_begin_that_got_its_locks_ends_the_earlier_request",
+    "Regression/crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/audio_readers.rs#a_started_handoff_of_a_session_owner_keeps_audio_asked_until_its_next_try",
+    "Regression/crates/connect-store/src/authority_fences/tests/admissions.rs#an_owner_that_gave_up_its_wait_tells_a_refused_reader_of_its_close",
+    "Regression/crates/connect-store/src/authority_fences/tests/admissions.rs#the_late_helper_of_a_given_up_wait_tells_a_refused_reader_of_its_close",
+    "Regression/crates/connect-store/src/authority_fences/tests/admissions.rs#bounded_identity_metadata_eviction_cannot_unlock_an_independent_owner"
   ],
   "PCHECK": [
     "PreparationCheck/crates/connect-client/src/canonical/private_audio.rs#fn only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait(",
@@ -15695,5 +15856,17 @@
     "Field/SDK/problem/503/state/temporarily_unavailable",
     "Field/SDK/problem/503/storage/record_delivery_unavailable",
     "Field/SDK/problem/503/state/operation_pending"
+  ],
+  "C171": [
+    "Fixture/fixtures/call_release"
+  ],
+  "C172": [
+    "Fixture/fixtures/negative/call_release"
+  ],
+  "C173": [
+    "Fixture/fixtures/negative/sip_release"
+  ],
+  "C174": [
+    "Fixture/fixtures/sip_release"
   ]
 }

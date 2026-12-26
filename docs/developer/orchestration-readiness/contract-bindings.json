@@ -23708,7 +23708,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_connection_prepare_00"
@@ -23727,7 +23727,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_session_control_01"
@@ -23746,7 +23746,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_session_decision_02"
@@ -23765,7 +23765,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_session_observations_03"
@@ -23784,7 +23784,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_conversation_snapshot_04"
@@ -23803,7 +23803,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_conversation_events_05"
@@ -23822,7 +23822,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_transition_06"
@@ -23841,7 +23841,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_durable_operation_07"
@@ -23860,7 +23860,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/participant_routes.rs",
@@ -23883,7 +23883,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/contacts.rs",
@@ -23906,7 +23906,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/contacts.rs",
@@ -23929,7 +23929,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/contacts.rs",
@@ -23952,7 +23952,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/contacts.rs",
@@ -23976,7 +23976,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_create_13"
@@ -23994,7 +23994,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_resolve_14"
@@ -24012,7 +24012,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_capabilities_15"
@@ -24031,7 +24031,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_browser_binding_16"
@@ -24050,7 +24050,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_context_deliveries_17"
@@ -24069,7 +24069,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_create_18"
@@ -24088,7 +24088,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_add_19"
@@ -24107,7 +24107,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_invite_20",
@@ -24128,7 +24128,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_join_21",
@@ -24149,7 +24149,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_decline_22",
@@ -24170,7 +24170,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_cancel_invitation_23",
@@ -24191,7 +24191,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_leave_24",
@@ -24212,7 +24212,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_remove_25"
@@ -24231,7 +24231,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_update_role_26"
@@ -24250,7 +24250,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_share_history_27",
@@ -24271,7 +24271,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_revoke_history_share_28",
@@ -24292,7 +24292,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_snapshot_29"
@@ -24311,7 +24311,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_membership_invitations_30"
@@ -24330,7 +24330,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_conversations_31"
@@ -24349,7 +24349,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_send_32"
@@ -24368,7 +24368,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_message_receipts_33"
@@ -24387,7 +24387,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_message_receipt_delivered_34"
@@ -24406,7 +24406,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_message_receipt_read_35"
@@ -24425,7 +24425,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_receipt_preferences_get_36"
@@ -24444,7 +24444,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_receipt_preferences_set_37",
@@ -24466,7 +24466,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_history_38"
@@ -24484,7 +24484,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_inbox_39"
@@ -24503,7 +24503,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_request_status_40"
@@ -24522,7 +24522,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_close_41"
@@ -24540,7 +24540,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_provider_status_42"
@@ -24559,7 +24559,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_call_start_43"
@@ -24577,7 +24577,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_call_status_44"
@@ -24596,7 +24596,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_call_end_45"
@@ -24615,7 +24615,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_session_invite_46"
@@ -24634,7 +24634,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_session_accept_47"
@@ -24653,7 +24653,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_session_reject_48"
@@ -24672,7 +24672,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_session_cancel_49"
@@ -24691,7 +24691,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_session_end_50"
@@ -24710,7 +24710,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_session_get_51"
@@ -24729,7 +24729,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_sip_dial_52"
@@ -24747,7 +24747,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_sip_status_53"
@@ -24766,7 +24766,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_sip_end_54"
@@ -24785,7 +24785,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_context_view_55"
@@ -24803,7 +24803,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/availability.rs",
@@ -24826,7 +24826,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/availability.rs",
@@ -24849,7 +24849,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_artifact_begin_58"
@@ -24867,7 +24867,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_artifact_append_59"
@@ -24885,7 +24885,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_artifact_finish_60"
@@ -24904,7 +24904,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/artifacts.rs",
@@ -24928,7 +24928,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/artifacts.rs",
@@ -24952,7 +24952,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/artifact_links.rs",
@@ -24976,7 +24976,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/artifact_links.rs",
@@ -25000,7 +25000,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/artifact_links.rs",
@@ -25023,7 +25023,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": {
         "path": "crates/connect-store/src/artifact_links.rs",
@@ -25046,7 +25046,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_artifact_delete_67"
@@ -25064,13 +25064,51 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_health_68"
     },
     {
       "case_index": 69,
+      "operation": "call_release",
+      "variant": null,
+      "sample_sha256": "5a29c594e205499a816dba377fad07ad4f0c528b5f3d7e30633dc5c866920931",
+      "rules": [
+        "ORCH-OPERATION",
+        "BOUND-AUTH"
+      ],
+      "expected_dispatch": "allowed-named-extension",
+      "production_classifier": {
+        "path": "crates/connect-protocol/src/application_api.rs",
+        "symbol": "response_kind",
+        "line": 3,
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
+      },
+      "supporting_owner": null,
+      "planned_case": "application_dispatch_call_release_69"
+    },
+    {
+      "case_index": 70,
+      "operation": "sip_release",
+      "variant": null,
+      "sample_sha256": "1f7166ef45a1094c21cc1fa4ed302994715fd9e3cd026a825fa69b96e7caa2d0",
+      "rules": [
+        "ORCH-OPERATION",
+        "BOUND-AUTH"
+      ],
+      "expected_dispatch": "allowed-named-extension",
+      "production_classifier": {
+        "path": "crates/connect-protocol/src/application_api.rs",
+        "symbol": "response_kind",
+        "line": 3,
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
+      },
+      "supporting_owner": null,
+      "planned_case": "application_dispatch_sip_release_70"
+    },
+    {
+      "case_index": 71,
       "operation": "task",
       "variant": "create",
       "sample_sha256": "a1768b744e218443a362489c57635430ad9a3c2a1d8f8badef124ca6c1c140a2",
@@ -25083,13 +25121,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_create_69"
     },
     {
-      "case_index": 70,
+      "case_index": 72,
       "operation": "task",
       "variant": "get",
       "sample_sha256": "acbcbd7e174eec813e02c17281ede1f193222a277d1525040a27e9c67fe60098",
@@ -25102,13 +25140,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_get_70"
     },
     {
-      "case_index": 71,
+      "case_index": 73,
       "operation": "task",
       "variant": "cancel",
       "sample_sha256": "d72bc8ceddd99178e852dca33743d6bbde8785dade29f073f7be8c3c4a87e26d",
@@ -25121,13 +25159,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_cancel_71"
     },
     {
-      "case_index": 72,
+      "case_index": 74,
       "operation": "task",
       "variant": "transition",
       "sample_sha256": "fe2880b4c242516b6dd57b475a9aea545e591b88269c00d3c021458d73261c8f",
@@ -25140,13 +25178,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_transition_72"
     },
     {
-      "case_index": 73,
+      "case_index": 75,
       "operation": "task",
       "variant": "replies",
       "sample_sha256": "250c950d18e9780b0a4c8a362c8aaaaf7dc39a2b73a2a4620ad366586bdc5472",
@@ -25159,13 +25197,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_replies_73"
     },
     {
-      "case_index": 74,
+      "case_index": 76,
       "operation": "task",
       "variant": "assign_reply",
       "sample_sha256": "ac52e5db673912230649456abb4450227489602e1562a0de1ff75bd053e52325",
@@ -25178,13 +25216,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_assign_reply_74"
     },
     {
-      "case_index": 75,
+      "case_index": 77,
       "operation": "task",
       "variant": "reply",
       "sample_sha256": "68d2528e4f8109074e98ff54149595421a9df4767ccbc5aa70e3604f7e7fe739",
@@ -25197,13 +25235,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_reply_75"
     },
     {
-      "case_index": 76,
+      "case_index": 78,
       "operation": "task",
       "variant": "inbox",
       "sample_sha256": "889100e54913a37beb60ee6dcdaa57094e547ddc8bd611ea914df4d1303ec9cd",
@@ -25216,13 +25254,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_inbox_76"
     },
     {
-      "case_index": 77,
+      "case_index": 79,
       "operation": "task",
       "variant": "consume_reply",
       "sample_sha256": "945f8d7758c9f61696ea17ba5f55239627319cf96276dfbec6a9e2fff97afa7d",
@@ -25235,13 +25273,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_consume_reply_77"
     },
     {
-      "case_index": 78,
+      "case_index": 80,
       "operation": "task",
       "variant": "invoke",
       "sample_sha256": "41cda8c0c34a818a22cb5583b528a019da062ef7420b631addf724dd9b47362a",
@@ -25254,13 +25292,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_invoke_78"
     },
     {
-      "case_index": 79,
+      "case_index": 81,
       "operation": "task",
       "variant": "recall",
       "sample_sha256": "0558d3bd9ad3f8fd6fd984a5259fb80f3b4b2a9af4d03ee37809727c6bf810a6",
@@ -25273,13 +25311,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_recall_79"
     },
     {
-      "case_index": 80,
+      "case_index": 82,
       "operation": "task",
       "variant": "wait",
       "sample_sha256": "e412b7e9f5d4ed0ecf11589bea5f12e7d2524898196020093a2c642029303638",
@@ -25292,13 +25330,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_wait_80"
     },
     {
-      "case_index": 81,
+      "case_index": 83,
       "operation": "task",
       "variant": "effect_get",
       "sample_sha256": "5c30208f14ccf5edbd7962f709379d288f45cc914030da9f9800a8386ed44e61",
@@ -25311,13 +25349,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_effect_get_81"
     },
     {
-      "case_index": 82,
+      "case_index": 84,
       "operation": "task",
       "variant": "claim",
       "sample_sha256": "0382736017b57498e6fb6b7b1068bb229dabcd754b44df35d0bf3e06ffa4e473",
@@ -25330,13 +25368,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_claim_82"
     },
     {
-      "case_index": 83,
+      "case_index": 85,
       "operation": "task",
       "variant": "claim_get",
       "sample_sha256": "c84e500390b5fbfdfc0ab2544db3208c63d4372b4b1451bd3118c399c53cff75",
@@ -25349,13 +25387,13 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_claim_get_83"
     },
     {
-      "case_index": 84,
+      "case_index": 86,
       "operation": "task",
       "variant": "release_claim",
       "sample_sha256": "f6dcf91cdc6aaa40acd7051f9dafbc4e55761fd18b9aead798fd6ec642ed6beb",
@@ -25368,7 +25406,7 @@
         "path": "crates/connect-protocol/src/application_api.rs",
         "symbol": "response_kind",
         "line": 3,
-        "file_sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        "file_sha256": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346"
       },
       "supporting_owner": null,
       "planned_case": "application_dispatch_task_release_claim_84"

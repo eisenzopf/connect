@@ -65,7 +65,7 @@ CITED_AS = {
     'contracts/connect-audiences.md:44': 34,
     'contracts/connect-audiences.md:52': 42,
     'contracts/connect-audiences.md:66': 56,
-    'contracts/connect-control-v1.md:219': 204,
+    'contracts/connect-control-v1.md:221': 204,
     'contracts/connect-events.md:14': 11,
     'contracts/connect-events.md:16': 13,
     'contracts/connect-events.md:28': 20,
@@ -73,7 +73,7 @@ CITED_AS = {
     'contracts/connect-events.md:95': 39,
     'contracts/connect-events.md:160': 98,
     'contracts/connect-events.md:165': 103,
-    'contracts/connect-operations.md:193': 133,
+    'contracts/connect-operations.md:196': 133,
     'contracts/connect-transitions.md:61': 49,
     'contracts/connect-transitions.md:68': 56,
     'contracts/connect-transitions.md:147': 128,
@@ -1033,8 +1033,8 @@ def check_index(index):
                 actual = [index.items[k]['source'] for k in links['SDK implementation']]
                 require(any('/browser' in x for x in actual) and any('/node_' in x for x in actual),
                         'Require browser and Node sources '+key)
-    for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',257),('Historical rule',33),
-                   ('Transaction',27),('Journal path',67),('Contract file',170),('Gate acceptance',93),
+    for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',263),('Historical rule',35),
+                   ('Transaction',27),('Journal path',67),('Contract file',174),('Gate acceptance',93),
                    ('Wire',70),('HTTP route',29),('Requirement',63)]:
         require(counts[kind]==n, f'Review {kind} inventory {counts[kind]}')
     return counts

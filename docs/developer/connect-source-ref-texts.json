@@ -1072,11 +1072,11 @@
    "pub(crate) async fn confirm_native_setup(&self, ticket: Ticket) -> Result<()> {": 1
   },
   "crates/connect-service/src/session_runtime/replace_submit.rs": {
+   "\"reconciliation_required\"\n} else {\nreturn Err(Error::new(": 1,
    "effects: record.effects.clone(),": 1,
    "pub(crate) fn refusal(refused: ReplaceRefusal) -> Error {": 1,
-   "pub(super) fn decision_id(cancel: &str, target: &str) -> String {": 1,
-   "target.state,": 1,
-   "} else {": 1
+   "pub(super) fn decision_id(command: &str, operation: &str, target: &str) -> String {": 1,
+   "target.state,": 1
   },
   "crates/connect-service/src/session_runtime/replace_submit_tests.rs": {
    "crate::provision_identity_durable_keys_offline(&store, &alice).unwrap();": 1,
@@ -3496,12 +3496,12 @@
    "pub(crate) async fn confirm_native_setup(&self, ticket: Ticket) -> Result<()> {": 4
   },
   "crates/connect-service/src/session_runtime/replace_submit.rs": {
+   "\"reconciliation_required\"\n} else {\nreturn Err(Error::new(": 1,
    "effects: record.effects.clone(),": 3,
    "fn finish_fields(": 1,
    "pub(crate) fn refusal(refused: ReplaceRefusal) -> Error {": 2,
-   "pub(super) fn decision_id(cancel: &str, target: &str) -> String {": 3,
-   "target.state,": 3,
-   "} else {": 1
+   "pub(super) fn decision_id(command: &str, operation: &str, target: &str) -> String {": 3,
+   "target.state,": 3
   },
   "crates/connect-service/src/session_runtime/replace_wiring.rs": {
    "/// inside tokio.": 2,
@@ -6340,8 +6340,8 @@
    "pub(crate) async fn begin_native_setup(": 1
   },
   "crates/connect-service/src/session_runtime/replace_submit.rs": {
-   "connection_id: None,": 1,
-   "} else {": 1
+   "\"reconciliation_required\"\n} else {\nreturn Err(Error::new(": 1,
+   "connection_id: None,": 1
   },
   "crates/connect-session-runtime/src/connection/control.rs": {
    "// The End wire command may omit its revision. Use the exact reserved": 1,
@@ -7475,7 +7475,9 @@
   "crates/connect-store/src/operations/mod.rs": {
    "Operation::ArtifactBegin { .. }": 1,
    "Operation::ArtifactBegin { .. }\n| Operation::ArtifactAppend { .. }\n| Operation::ArtifactLinkAppend { .. }": 2,
+   "Operation::CallStart { .. } | Operation::CallEnd { .. } | Operation::CallRelease { .. }": 1,
    "Operation::ContactPairingStart { .. }\n| Operation::ContactPairingComplete { .. }\n| Operation::ContactPairingRevoke { .. }": 1,
+   "Operation::SipDial { .. } | Operation::SipEnd { .. } | Operation::SipRelease { .. }": 1,
    "if let (Operation::Membership { request }, Some(origin), Some(grants)) = (\noperation,\nmembership_origin.as_ref(),": 7,
    "operation,\nOperation::ContactPairingStart { .. }\n| Operation::ContactPairingComplete { .. }": 1,
    "| Operation::ArtifactAppend { .. }\n| Operation::ArtifactLinkAppend { .. }\n| Operation::ArtifactFinish { .. }": 2,
@@ -7521,7 +7523,8 @@
    "pub(crate) fn status(c: &Connection, conversation_id: &str, id: &str) -> Result<SipLeg> {": 1
   },
   "crates/connect-store/src/sip_legs/commands.rs": {
-   "pub(crate) fn stage(": 1
+   "pub(crate) fn stage(": 1,
+   "}\nOperation::SipRelease {\nconversation_id,": 1
   },
   "crates/connect-store/src/tasks/effects/journal/session.rs": {
    "if saved.effect.state != EffectState::Succeeded {": 2
@@ -7544,6 +7547,9 @@
   },
   "crates/connect-store/src/user_delegation.rs": {
    "pub fn issue_user_delegation(": 2
+  },
+  "crates/connect-store/src/voice/journal/commands.rs": {
+   "Operation::CallRelease {": 1
   },
   "orchestration/connect.yaml": {
    "\"id\": \"ORCH-CLOSE/accept-owned\",": 1,
@@ -7626,6 +7632,7 @@
    "def availability_get(self, identity_id):": 1,
    "def availability_set(self, request_id, state, expires_at, preferred_route=None):": 1,
    "def browser_binding(self, conversation_id=None, session_id=None):": 1,
+   "def call_release(self, request_id, conversation_id, call_id, attestation,": 1,
    "def call_status(self, conversation_id, call_id):": 1,
    "def capabilities(self, address, conversation_id=None):": 1,
    "def change_membership(self,request: MembershipRequest) -> MembershipOutcome:": 7,
@@ -7646,6 +7653,7 @@
    "def resolve(self, address):": 1,
    "def session_observations(self, conversation_id, session_id, query=None):": 1,
    "def set_receipt_preferences(self, request_id, conversation_id, delivery, read):": 1,
+   "def sip_release(self, request_id, conversation_id, sip_leg_id, attestation,": 1,
    "def sip_status(self, conversation_id, sip_leg_id):": 1
   },
   "sdk/python/connect_sdk/sdk_http.py": {
@@ -7695,6 +7703,7 @@
    "availabilityGet(identity_id: string) {": 1,
    "availabilitySet(": 1,
    "browserBinding(conversation_id?: string, session_id?: string) {": 1,
+   "callRelease(": 1,
    "callStatus(conversation_id: string, call_id: string) {": 1,
    "capabilities(address: string, conversation_id: string | null = null) {": 1,
    "contactPairingComplete(": 1,
@@ -7714,6 +7723,7 @@
    "resolve(address: string) {": 1,
    "sessionObservations(": 1,
    "setReceiptPreferences(": 1,
+   "sipRelease(": 1,
    "sipStatus(conversation_id: string, sip_leg_id: string) {": 1
   },
   "sdk/typescript/src/task_operations.ts": {

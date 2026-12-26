@@ -125,7 +125,9 @@ def dispatch(source, old):
     tasks = [r['properties']['action']['const'] for r in api['components']['schemas']['Input_TaskCommand']['oneOf']]
     exact([r['task_action'] for r in old['application_cases'] if r['task_action']],
           ['create', *tasks], 'task samples incl. repeated create')
-    exact([(selector(r['sample']),r['response_kind']) for r in old['application_cases'] if not r['task_action']],
+    # The first audit is a fixed record of its commit. Selectors added since are named here.
+    later = [('call_release','call'), ('sip_release','sip_leg')]  # PR 21, attested release
+    exact([(selector(r['sample']),r['response_kind']) for r in old['application_cases'] if not r['task_action']]+later,
           [(k,v) for k,v in kinds.items() if k!='task'], 'non-task examples')
     rows = []
     for key, response in kinds.items():
@@ -135,7 +137,7 @@ def dispatch(source, old):
             target += para(' · '.join(map(escape,tasks)))
         rows.append(('', [escape(key), escape(response or '—'), target,
                           bindings(operation['implementation']) if operation else 'No canonical fallback']))
-    require(len(rows)==69 and len(active)==42 and len(tasks)==16, 'Review application selector changes')
+    require(len(rows)==71 and len(active)==44 and len(tasks)==16, 'Review application selector changes')
     return table(['POST /v1/operations','Result','Transaction and task actions','Code'],rows)
 
 
@@ -313,13 +315,13 @@ def generate():
     add('</section>')
     add(section('http','07   HTTP and other entry points',
         'All 29 registered method and path pairs are cross-checked against the server inventory. '
-        'The 100 route variants include overlapping access to the same transaction. Application fallback refusals are intentional.'))
+        'The 102 route variants include overlapping access to the same transaction. Application fallback refusals are intentional.'))
     rows=[]
     for route in source['http']:
         actions = '<br>'.join(escape(v['name'])+' → '+anchor(v['flow']) for v in route['operations'])
         rows.append(('',[escape(route['method']+' '+route['path'])+para(ref(route['openapi'].split('#')[0],route['operationId'])),
                     bindings(route['handler'])+para(bindings(route['service'])),bindings(route.get('client') or route.get('no_sdk_reason')),actions]))
-    require(sum(len(x['operations']) for x in source['http'])==100,'Review route variant changes')
+    require(sum(len(x['operations']) for x in source['http'])==102,'Review route variant changes')
     add(table(['Route / OpenAPI','Handler / service','Client','Variants'], rows))
     for other in source['extra']:
         add(para('<b>'+escape(other['transport'])+'</b> · '+bindings(other['registration'])+' · '+
@@ -327,8 +329,8 @@ def generate():
     for block in source['unsupported']:
         add(para('<b>'+escape(block['path'])+'</b> · '+escape(block['reason'])+' '+escape(', '.join(block['selectors']))))
     add('<h3>Named application dispatch</h3>')
-    add(para('The current OpenAPI and dispatch samples contain 69 selectors, including 42 supported and 27 refused. '
-             'Expanding task to 16 actions yields 84 distinct cases. The historical audit counted task.create twice in its 85 samples. '
+    add(para('The current OpenAPI and dispatch samples contain 71 selectors, including 44 supported and 27 refused. '
+             'Expanding task to 16 actions yields 86 distinct cases. The historical audit counted task.create twice in its 85 samples and precedes the two release selectors. '
              'These counts describe dispatch, without proving business admission.'))
     add(dispatch(source,old))
     add('</section>')
@@ -338,6 +340,10 @@ def generate():
     artifacts[witness]={'sha256':None, 'target_owner':'Added for ALIGN-045, shared and native Rust SDK consumers'}
     artifacts['contracts/fixtures/problem-status-kinds.json'] = {
         'sha256': None, 'target_owner': 'Shared public problem kinds for Rust, Node, browser and Python'}
+    for name in ('call_release','sip_release'):  # PR 21, with the refused form of each
+        for folder in ('','negative/'):
+            artifacts[f'contracts/fixtures/{folder}{name}.json'] = {
+                'sha256': None, 'target_owner': 'Proof.fixture, added with the attested telephone release'}
     exact(files, list(artifacts), 'review added or removed contracts')
     changed = {name for name in files if artifacts[name]['sha256']!=digest(name)}
     add(section('inventory','08   Contract currency',

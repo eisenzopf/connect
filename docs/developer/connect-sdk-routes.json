@@ -76,7 +76,7 @@
       {
         "layer": "store",
         "fn": "Store::execute_runtime_composed",
-        "ref": "crates/connect-store/src/conversations.rs:269",
+        "ref": "crates/connect-store/src/conversations.rs:272",
         "note": "Pass the held authority and chosen creation ID to execute_prepared in the Store transaction."
       },
       {
@@ -135,7 +135,7 @@
       }
     ],
     "gap": "Mounted creation records the original, roster, appearance epochs and receipt together. Verify no duplicate creation or disclosure on a changed request, lost response, restart or revoked identity. Check YAML-001 admission and YAML-002 settlement at commit and recovery.",
-    "managed": "crates/connect-client/src/sdk/helper.rs:336"
+    "managed": "crates/connect-client/src/sdk/helper.rs:340"
   },
   "message.private": {
     "chain": [
@@ -244,7 +244,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_application",
-        "ref": "crates/connect-durable/src/movement.rs:322",
+        "ref": "crates/connect-durable/src/movement.rs:334",
         "note": "Insert a single fact batch and at most one delivery batch. Check the source, deadline and current installation before commit.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:311",
@@ -270,7 +270,7 @@
       }
     ],
     "gap": "The receipt proves local acceptance. Connection-scoped data and later provider outcomes have separate routes.",
-    "managed": "crates/connect-client/src/sdk/helper.rs:387"
+    "managed": "crates/connect-client/src/sdk/helper.rs:391"
   },
   "conversation.snapshot": {
     "chain": [
@@ -390,7 +390,7 @@
       }
     ],
     "gap": "Initial capture still joins SQL and Rust data. Continuation pages use a bounded snapshot with renewed authorization.",
-    "managed": "crates/connect-client/src/sdk/helper.rs:419"
+    "managed": "crates/connect-client/src/sdk/helper.rs:423"
   },
   "participant.add": {
     "chain": [
@@ -481,7 +481,7 @@
       {
         "layer": "store",
         "fn": "Store::execute_runtime_composed",
-        "ref": "crates/connect-store/src/conversations.rs:269",
+        "ref": "crates/connect-store/src/conversations.rs:272",
         "note": "Select the membership branch without a Conversation creation ID."
       },
       {
@@ -552,7 +552,7 @@
       }
     ],
     "gap": "Conversation membership does not establish Session participation or physical presence.",
-    "managed": "crates/connect-client/src/sdk/helper.rs:435"
+    "managed": "crates/connect-client/src/sdk/helper.rs:439"
   },
   "participant.update": {
     "chain": [
@@ -643,7 +643,7 @@
       {
         "layer": "store",
         "fn": "Store::execute_runtime_composed",
-        "ref": "crates/connect-store/src/conversations.rs:269",
+        "ref": "crates/connect-store/src/conversations.rs:272",
         "note": "Select the membership branch without a Conversation creation ID."
       },
       {
@@ -714,7 +714,7 @@
       }
     ],
     "gap": "This changes the conversation default. It grants no credential scope or immediate Session role.",
-    "managed": "crates/connect-client/src/sdk/helper.rs:453"
+    "managed": "crates/connect-client/src/sdk/helper.rs:457"
   },
   "participant.remove": {
     "chain": [
@@ -805,7 +805,7 @@
       {
         "layer": "store",
         "fn": "Store::execute_runtime_composed",
-        "ref": "crates/connect-store/src/conversations.rs:269",
+        "ref": "crates/connect-store/src/conversations.rs:272",
         "note": "Select the membership branch without a Conversation creation ID."
       },
       {
@@ -882,7 +882,7 @@
       }
     ],
     "gap": "The signed removal fixes the retired appearance. Its receipt alone cannot demonstrate dependent Session withdrawal or physical release.",
-    "managed": "crates/connect-client/src/sdk/helper.rs:464"
+    "managed": "crates/connect-client/src/sdk/helper.rs:468"
   },
   "session.invite": {
     "chain": [
@@ -955,7 +955,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:517",
+        "ref": "crates/connect-server/src/canonical.rs:526",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -1057,7 +1057,7 @@
       {
         "layer": "service",
         "fn": "Runtime::run_member_command",
-        "ref": "crates/connect-service/src/canonical_sessions.rs:859",
+        "ref": "crates/connect-service/src/canonical_sessions.rs:860",
         "note": "Normalize input, activate memberships, and acquire the Store proof."
       },
       {
@@ -1087,7 +1087,7 @@
       {
         "layer": "service",
         "fn": "Views::allows",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:247",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
         "note": "Check the issuer’s current audience and resource access."
       },
       {
@@ -1364,7 +1364,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:998",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -1535,7 +1535,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:517",
+        "ref": "crates/connect-server/src/canonical.rs:526",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -1637,7 +1637,7 @@
       {
         "layer": "service",
         "fn": "Runtime::run_member_command",
-        "ref": "crates/connect-service/src/canonical_sessions.rs:859",
+        "ref": "crates/connect-service/src/canonical_sessions.rs:860",
         "note": "Normalize input, activate memberships, and acquire the Store proof."
       },
       {
@@ -1673,7 +1673,7 @@
       {
         "layer": "service",
         "fn": "Views::allows",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:247",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
         "note": "Check the issuer’s current audience and resource access."
       },
       {
@@ -1947,7 +1947,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:998",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -2061,7 +2061,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:517",
+        "ref": "crates/connect-server/src/canonical.rs:526",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -2163,7 +2163,7 @@
       {
         "layer": "service",
         "fn": "Runtime::run_member_command",
-        "ref": "crates/connect-service/src/canonical_sessions.rs:859",
+        "ref": "crates/connect-service/src/canonical_sessions.rs:860",
         "note": "Normalize input, activate memberships, and acquire the Store proof."
       },
       {
@@ -2199,7 +2199,7 @@
       {
         "layer": "service",
         "fn": "Views::allows",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:247",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
         "note": "Check the issuer’s current audience and resource access."
       },
       {
@@ -2473,7 +2473,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:998",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -2587,7 +2587,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:517",
+        "ref": "crates/connect-server/src/canonical.rs:526",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -2689,7 +2689,7 @@
       {
         "layer": "service",
         "fn": "Runtime::run_member_command",
-        "ref": "crates/connect-service/src/canonical_sessions.rs:859",
+        "ref": "crates/connect-service/src/canonical_sessions.rs:860",
         "note": "Normalize input, activate memberships, and acquire the Store proof."
       },
       {
@@ -2719,7 +2719,7 @@
       {
         "layer": "service",
         "fn": "Views::allows",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:247",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
         "note": "Check the issuer’s current audience and resource access."
       },
       {
@@ -2975,7 +2975,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:998",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -3184,11 +3184,11 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:312",
+        "ref": "crates/connect-durable/src/movement.rs:324",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
-          "crates/connect-durable/src/movement.rs:124"
+          "crates/connect-durable/src/movement.rs:136"
         ]
       },
       {
@@ -3393,11 +3393,11 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:312",
+        "ref": "crates/connect-durable/src/movement.rs:324",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
-          "crates/connect-durable/src/movement.rs:124"
+          "crates/connect-durable/src/movement.rs:136"
         ]
       },
       {
@@ -3444,7 +3444,7 @@
       }
     ],
     "gap": "A return must match the private parent. Verify continued remote audio and the exact retired leg through release and restart.",
-    "managed": "crates/connect-client/src/sdk/helper.rs:323"
+    "managed": "crates/connect-client/src/sdk/helper.rs:327"
   },
   "session.handoff": {
     "chain": [
@@ -3517,13 +3517,13 @@
       {
         "layer": "service",
         "fn": "Runtime::queue_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:261",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:320",
         "note": "Schedule the compatible original under its existing record ID."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:563",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:622",
         "note": "Plan the takeover. A Session owner selects the owned reservation path."
       },
       {
@@ -3535,7 +3535,7 @@
       {
         "layer": "service",
         "fn": "Runtime::commit_prepared_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff/managed_final.rs:294",
+        "ref": "crates/connect-service/src/canonical_handoff/managed_final.rs:310",
         "note": "Stage the managed cut, begin the bound attempt and obtain the final role grant."
       },
       {
@@ -3547,7 +3547,7 @@
       {
         "layer": "service",
         "fn": "Runtime::settle_original_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:1104",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:1163",
         "note": "Record the applied attempt and request the final operation result."
       },
       {
@@ -3596,11 +3596,11 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:312",
+        "ref": "crates/connect-durable/src/movement.rs:324",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
-          "crates/connect-durable/src/movement.rs:124"
+          "crates/connect-durable/src/movement.rs:136"
         ]
       },
       {
@@ -3714,7 +3714,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:517",
+        "ref": "crates/connect-server/src/canonical.rs:526",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -3816,7 +3816,7 @@
       {
         "layer": "service",
         "fn": "Runtime::run_member_command",
-        "ref": "crates/connect-service/src/canonical_sessions.rs:859",
+        "ref": "crates/connect-service/src/canonical_sessions.rs:860",
         "note": "Normalize input, activate memberships, and acquire the Store proof."
       },
       {
@@ -3846,7 +3846,7 @@
       {
         "layer": "service",
         "fn": "Views::allows",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:247",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
         "note": "Check the issuer’s current audience and resource access."
       },
       {
@@ -4158,7 +4158,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:998",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -4272,7 +4272,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:517",
+        "ref": "crates/connect-server/src/canonical.rs:526",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -4374,7 +4374,7 @@
       {
         "layer": "service",
         "fn": "Runtime::run_member_command",
-        "ref": "crates/connect-service/src/canonical_sessions.rs:859",
+        "ref": "crates/connect-service/src/canonical_sessions.rs:860",
         "note": "Normalize input, activate memberships, and acquire the Store proof."
       },
       {
@@ -4404,7 +4404,7 @@
       {
         "layer": "service",
         "fn": "Views::allows",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:247",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
         "note": "Check the issuer’s current audience and resource access."
       },
       {
@@ -4416,7 +4416,7 @@
       {
         "layer": "service",
         "fn": "Runtime::run_admitted_member_command",
-        "ref": "crates/connect-service/src/canonical_sessions.rs:997",
+        "ref": "crates/connect-service/src/canonical_sessions.rs:998",
         "note": "Detach the end command so caller cancellation does not abandon a fenced slot."
       },
       {
@@ -4717,7 +4717,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:998",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -6041,13 +6041,13 @@
       {
         "layer": "client",
         "fn": "Operation<T>::status",
-        "ref": "crates/connect-client/src/sdk/operation.rs:547",
+        "ref": "crates/connect-client/src/sdk/operation.rs:557",
         "note": "Make one observation and return the snapshot."
       },
       {
         "layer": "client",
         "fn": "Operation<T>::observe",
-        "ref": "crates/connect-client/src/sdk/operation.rs:395",
+        "ref": "crates/connect-client/src/sdk/operation.rs:397",
         "note": "Send operation.get in the saved scope and require the matching operation.updated."
       },
       {
@@ -6107,7 +6107,7 @@
       {
         "layer": "service",
         "fn": "Service::canonical_operation_held",
-        "ref": "crates/connect-service/src/canonical_operations.rs:117",
+        "ref": "crates/connect-service/src/canonical_operations.rs:129",
         "note": "Try Session membership first, then runtime observations. Only an unclaimed operation proceeds to the Store ledger."
       },
       {
@@ -6180,20 +6180,20 @@
       }
     ],
     "gap": "A membership hit ends in Rust after authorization. Store-backed status may recover a stale transition. A single status request differs from repeated wait calls.",
-    "managed": "crates/connect-client/src/sdk/helper.rs:570"
+    "managed": "crates/connect-client/src/sdk/helper.rs:574"
   },
   "operation.cancel": {
     "chain": [
       {
         "layer": "client",
         "fn": "Operation<T>::cancel",
-        "ref": "crates/connect-client/src/sdk/decisions.rs:56",
+        "ref": "crates/connect-client/src/sdk/decisions.rs:61",
         "note": "Submit operation.cancel with a separate decision ID."
       },
       {
         "layer": "client",
         "fn": "Operation<T>::decide",
-        "ref": "crates/connect-client/src/sdk/decisions.rs:83",
+        "ref": "crates/connect-client/src/sdk/decisions.rs:111",
         "note": "Assert the target scope on submission. Omit connection ID on the new decision handle and verify target and evidence on reply."
       },
       {
@@ -6253,7 +6253,7 @@
       {
         "layer": "service",
         "fn": "Service::canonical_operation_held",
-        "ref": "crates/connect-service/src/canonical_operations.rs:117",
+        "ref": "crates/connect-service/src/canonical_operations.rs:129",
         "note": "Try Session membership first, then runtime observations. Only an unclaimed operation proceeds to the Store ledger."
       },
       {
@@ -6277,7 +6277,7 @@
       {
         "layer": "runtime",
         "fn": "offer_journal::Observation::prepare_cancel",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/observation.rs:223",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/observation.rs:224",
         "note": "Capture the original offer or control observation and prepare a guarded signal. Defer signaling until the decision commits."
       },
       {
@@ -6289,7 +6289,7 @@
       {
         "layer": "runtime",
         "fn": "Replacer::decide",
-        "ref": "crates/connect-service/src/session_runtime/replace/decisions.rs:419",
+        "ref": "crates/connect-service/src/session_runtime/replace/decisions.rs:491",
         "note": "Derive the decision receipt under the cancellation ID. Append the immutable target link once under the final guard and only then signal a live target."
       },
       {
@@ -6313,31 +6313,31 @@
       {
         "layer": "store",
         "fn": "Store::execute_operation_action_inner",
-        "ref": "crates/connect-store/src/transitions/actions.rs:683",
+        "ref": "crates/connect-store/src/transitions/actions.rs:732",
         "note": "Classify installed commands before historical actions. For a live movement use the YAML cancellation decision and retain a possibly submitted attempt.",
         "branch_refs": [
-          "crates/connect-store/src/transitions/actions.rs:561",
-          "crates/connect-store/src/transitions/actions.rs:659",
-          "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1256"
+          "crates/connect-store/src/transitions/actions.rs:579",
+          "crates/connect-store/src/transitions/actions.rs:708",
+          "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1257"
         ]
       },
       {
         "layer": "store",
         "fn": "native_control::settle",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1350",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1351",
         "note": "Stage the decision ID, target and exact disposition together. A finished application original uses its own typed receipt.",
         "branch_refs": [
-          "crates/connect-store/src/transitions/actions.rs:693",
-          "crates/connect-store/src/transitions/actions.rs:739"
+          "crates/connect-store/src/transitions/actions.rs:742",
+          "crates/connect-store/src/transitions/actions.rs:788"
         ]
       },
       {
         "layer": "store",
         "fn": "Pending::commit",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1473",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1474",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
-          "crates/connect-durable/src/movement.rs:322",
+          "crates/connect-durable/src/movement.rs:334",
           "crates/connect-durable/src/session_journal.rs:1256"
         ]
       },
@@ -6350,13 +6350,13 @@
       {
         "layer": "client",
         "fn": "sdk::decisions::decode",
-        "ref": "crates/connect-client/src/sdk/decisions.rs:22",
+        "ref": "crates/connect-client/src/sdk/decisions.rs:27",
         "note": "Require the target operation, observed state and disposition in the completed decision result."
       },
       {
         "layer": "runtime",
         "fn": "Book::route",
-        "ref": "crates/connect-service/src/canonical_session_codecs/aggregate.rs:399",
+        "ref": "crates/connect-service/src/canonical_session_codecs/aggregate.rs:400",
         "note": "Resolve the codec aggregate under the current issuer and the original logical operation."
       },
       {
@@ -6380,10 +6380,10 @@
       {
         "layer": "runtime",
         "fn": "decisions::append",
-        "ref": "crates/connect-service/src/session_runtime/replace/decisions.rs:514",
+        "ref": "crates/connect-service/src/session_runtime/replace/decisions.rs:616",
         "note": "For a fresh offer, control or replacement cancellation, require the original target and retain the current authority guard.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/replace/decisions.rs:540",
+          "crates/connect-service/src/session_runtime/replace/decisions.rs:642",
           "crates/connect-durable/src/session_journal.rs:1460"
         ]
       },
@@ -6407,20 +6407,20 @@
       }
     ],
     "gap": "A new runtime cancellation records its own decision ID, the observed disposition and the target record. Replay requires current access to that original target. Verify cancellation through the live replacement adapter across restart.",
-    "managed": "crates/connect-client/src/sdk/helper.rs:581"
+    "managed": "crates/connect-client/src/sdk/helper.rs:585"
   },
   "operation.reconcile": {
     "chain": [
       {
         "layer": "client",
         "fn": "Operation<T>::reconcile",
-        "ref": "crates/connect-client/src/sdk/decisions.rs:65",
+        "ref": "crates/connect-client/src/sdk/decisions.rs:70",
         "note": "Submit operation.reconcile with outcome and evidence ID."
       },
       {
         "layer": "client",
         "fn": "Operation<T>::decide",
-        "ref": "crates/connect-client/src/sdk/decisions.rs:83",
+        "ref": "crates/connect-client/src/sdk/decisions.rs:111",
         "note": "Assert the target scope on submission. Omit connection ID on the new decision handle and verify target and evidence on reply."
       },
       {
@@ -6480,7 +6480,7 @@
       {
         "layer": "service",
         "fn": "Service::canonical_operation_held",
-        "ref": "crates/connect-service/src/canonical_operations.rs:117",
+        "ref": "crates/connect-service/src/canonical_operations.rs:129",
         "note": "Try Session membership first, then runtime observations. Only an unclaimed operation proceeds to the Store ledger."
       },
       {
@@ -6522,7 +6522,7 @@
       {
         "layer": "store",
         "fn": "Store::execute_operation_action_inner",
-        "ref": "crates/connect-store/src/transitions/actions.rs:595",
+        "ref": "crates/connect-store/src/transitions/actions.rs:614",
         "note": "Require the same terminal outcome and evidence bound to that exact original. Reject an unsupported live native reconciliation.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology/attempts/control/evidence.rs:56"
@@ -6531,26 +6531,26 @@
       {
         "layer": "store",
         "fn": "Store::execute_operation_action_inner",
-        "ref": "crates/connect-store/src/transitions/actions.rs:673",
+        "ref": "crates/connect-store/src/transitions/actions.rs:722",
         "note": "Only confirm a supported disposition. A terminal match leaves the original physical result unchanged."
       },
       {
         "layer": "store",
         "fn": "native_control::settle",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1350",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1351",
         "note": "Stage the decision ID, target and exact disposition together. A finished application original uses its own typed receipt.",
         "branch_refs": [
-          "crates/connect-store/src/transitions/actions.rs:693",
-          "crates/connect-store/src/transitions/actions.rs:739"
+          "crates/connect-store/src/transitions/actions.rs:742",
+          "crates/connect-store/src/transitions/actions.rs:788"
         ]
       },
       {
         "layer": "store",
         "fn": "Pending::commit",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1473",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1474",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
-          "crates/connect-durable/src/movement.rs:322",
+          "crates/connect-durable/src/movement.rs:334",
           "crates/connect-durable/src/session_journal.rs:1256"
         ]
       },
@@ -6563,12 +6563,12 @@
       {
         "layer": "client",
         "fn": "sdk::decisions::decode",
-        "ref": "crates/connect-client/src/sdk/decisions.rs:22",
+        "ref": "crates/connect-client/src/sdk/decisions.rs:27",
         "note": "Require the target operation, observed state and disposition in the completed decision result."
       }
     ],
     "gap": "This path covers Store evidence decisions. It cannot force a native media outcome or revise a settled Session command.",
-    "managed": "crates/connect-client/src/sdk/helper.rs:589"
+    "managed": "crates/connect-client/src/sdk/helper.rs:593"
   },
   "events": {
     "chain": [
@@ -6723,13 +6723,13 @@
       {
         "layer": "client",
         "fn": "SdkConversation.close",
-        "ref": "sdk/typescript/src/node_sdk.ts:1717",
+        "ref": "sdk/typescript/src/node_sdk.ts:1724",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
         "layer": "client",
         "fn": "NodeClient.[mutateConversation]",
-        "ref": "sdk/typescript/src/node_sdk.ts:1317",
+        "ref": "sdk/typescript/src/node_sdk.ts:1324",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -6741,13 +6741,13 @@
       {
         "layer": "client",
         "fn": "Conversation.close",
-        "ref": "sdk/python/connect_sdk/client.py:561",
+        "ref": "sdk/python/connect_sdk/client.py:575",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
         "layer": "client",
         "fn": "Client._submit",
-        "ref": "sdk/python/connect_sdk/client.py:664",
+        "ref": "sdk/python/connect_sdk/client.py:678",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -6774,7 +6774,7 @@
       {
         "layer": "client",
         "fn": "execute",
-        "ref": "crates/connect-client/src/sdk/helper.rs:339",
+        "ref": "crates/connect-client/src/sdk/helper.rs:343",
         "note": "Managed clients select conversation_close and call the Rust handle once."
       },
       {
@@ -6816,25 +6816,25 @@
       {
         "layer": "client",
         "fn": "BrowserConversation.close",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2636",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2690",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2171",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2222",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1247",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1249",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2285",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2336",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7009,7 +7009,7 @@
       {
         "layer": "client",
         "fn": "execute",
-        "ref": "crates/connect-client/src/sdk/helper.rs:530",
+        "ref": "crates/connect-client/src/sdk/helper.rs:534",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
@@ -7021,7 +7021,7 @@
       {
         "layer": "client",
         "fn": "Operation<T>::restore",
-        "ref": "crates/connect-client/src/sdk/operation.rs:376",
+        "ref": "crates/connect-client/src/sdk/operation.rs:378",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
@@ -7033,25 +7033,25 @@
       {
         "layer": "client",
         "fn": "run",
-        "ref": "crates/connect-client/src/sdk/helper.rs:563",
+        "ref": "crates/connect-client/src/sdk/helper.rs:567",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
         "layer": "client",
         "fn": "Operation<T>::wait",
-        "ref": "crates/connect-client/src/sdk/operation.rs:550",
+        "ref": "crates/connect-client/src/sdk/operation.rs:560",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
         "layer": "client",
         "fn": "Operation<T>::observe",
-        "ref": "crates/connect-client/src/sdk/operation.rs:395",
+        "ref": "crates/connect-client/src/sdk/operation.rs:397",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
         "layer": "client",
         "fn": "Operation<T>::observe",
-        "ref": "crates/connect-client/src/sdk/operation.rs:432",
+        "ref": "crates/connect-client/src/sdk/operation.rs:434",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
@@ -7067,7 +7067,7 @@
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       }
     ],
-    "managed": "crates/connect-client/src/sdk/helper.rs:339",
+    "managed": "crates/connect-client/src/sdk/helper.rs:343",
     "gap": "The installed close owner joins captured Sessions before publishing. Sealed close evidence preserves 64-bit child generations and binds each recipient. Verify provider release, child retries, withdrawal and restart on both routes."
   },
   "message.history": {
@@ -7075,13 +7075,13 @@
       {
         "layer": "client",
         "fn": "SdkConversation.history",
-        "ref": "sdk/typescript/src/node_sdk.ts:1728",
+        "ref": "sdk/typescript/src/node_sdk.ts:1735",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
         "layer": "client",
         "fn": "NodeClient.[readHistory]",
-        "ref": "sdk/typescript/src/node_sdk.ts:1306",
+        "ref": "sdk/typescript/src/node_sdk.ts:1313",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7093,7 +7093,7 @@
       {
         "layer": "client",
         "fn": "Conversation.history",
-        "ref": "sdk/python/connect_sdk/client.py:565",
+        "ref": "sdk/python/connect_sdk/client.py:579",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7120,7 +7120,7 @@
       {
         "layer": "client",
         "fn": "execute",
-        "ref": "crates/connect-client/src/sdk/helper.rs:361",
+        "ref": "crates/connect-client/src/sdk/helper.rs:365",
         "note": "Managed clients select message_history and call the Rust handle once."
       },
       {
@@ -7162,19 +7162,19 @@
       {
         "layer": "client",
         "fn": "BrowserConversation.history",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2653",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2707",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1247",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1249",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserConversation.history",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2673",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2727",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7279,7 +7279,7 @@
         "note": "Check reply kind, scope and result before returning the page or operation."
       }
     ],
-    "managed": "crates/connect-client/src/sdk/helper.rs:361",
+    "managed": "crates/connect-client/src/sdk/helper.rs:365",
     "gap": "Exercise the signed SDK, browser peer and separate HTTP route through restart and revocation."
   },
   "message.read": {
@@ -7287,13 +7287,13 @@
       {
         "layer": "client",
         "fn": "SdkConversation.reportRead",
-        "ref": "sdk/typescript/src/node_sdk.ts:1738",
+        "ref": "sdk/typescript/src/node_sdk.ts:1745",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
         "layer": "client",
         "fn": "NodeClient.[mutateConversation]",
-        "ref": "sdk/typescript/src/node_sdk.ts:1317",
+        "ref": "sdk/typescript/src/node_sdk.ts:1324",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7305,13 +7305,13 @@
       {
         "layer": "client",
         "fn": "Conversation.report_read",
-        "ref": "sdk/python/connect_sdk/client.py:569",
+        "ref": "sdk/python/connect_sdk/client.py:583",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
         "layer": "client",
         "fn": "Client._submit",
-        "ref": "sdk/python/connect_sdk/client.py:664",
+        "ref": "sdk/python/connect_sdk/client.py:678",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7338,7 +7338,7 @@
       {
         "layer": "client",
         "fn": "execute",
-        "ref": "crates/connect-client/src/sdk/helper.rs:348",
+        "ref": "crates/connect-client/src/sdk/helper.rs:352",
         "note": "Managed clients select message_read and call the Rust handle once."
       },
       {
@@ -7380,25 +7380,25 @@
       {
         "layer": "client",
         "fn": "BrowserConversation.reportRead",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2680",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2734",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2171",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2222",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1247",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1249",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2285",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2336",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7464,7 +7464,7 @@
       {
         "layer": "store",
         "fn": "Store::execute_runtime_composed",
-        "ref": "crates/connect-store/src/conversations.rs:266",
+        "ref": "crates/connect-store/src/conversations.rs:269",
         "note": "Select the mounted message owner for the authorized report. The issuer cannot advance another participant’s read position."
       },
       {
@@ -7494,7 +7494,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_application",
-        "ref": "crates/connect-durable/src/movement.rs:322",
+        "ref": "crates/connect-durable/src/movement.rs:334",
         "note": "Append the signed decision with at most one batch of eligible deliveries. Suppressed or unchanged rank does not emit a new report.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:311",
@@ -7557,7 +7557,7 @@
       {
         "layer": "client",
         "fn": "execute",
-        "ref": "crates/connect-client/src/sdk/helper.rs:532",
+        "ref": "crates/connect-client/src/sdk/helper.rs:536",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
@@ -7569,7 +7569,7 @@
       {
         "layer": "client",
         "fn": "Operation<T>::restore",
-        "ref": "crates/connect-client/src/sdk/operation.rs:376",
+        "ref": "crates/connect-client/src/sdk/operation.rs:378",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
@@ -7581,25 +7581,25 @@
       {
         "layer": "client",
         "fn": "run",
-        "ref": "crates/connect-client/src/sdk/helper.rs:563",
+        "ref": "crates/connect-client/src/sdk/helper.rs:567",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
         "layer": "client",
         "fn": "Operation<T>::wait",
-        "ref": "crates/connect-client/src/sdk/operation.rs:550",
+        "ref": "crates/connect-client/src/sdk/operation.rs:560",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
         "layer": "client",
         "fn": "Operation<T>::observe",
-        "ref": "crates/connect-client/src/sdk/operation.rs:395",
+        "ref": "crates/connect-client/src/sdk/operation.rs:397",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
         "layer": "client",
         "fn": "Operation<T>::observe",
-        "ref": "crates/connect-client/src/sdk/operation.rs:432",
+        "ref": "crates/connect-client/src/sdk/operation.rs:434",
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       },
       {
@@ -7615,7 +7615,7 @@
         "note": "Only a subsequent restore or status request takes this path. Validate the original command independently of the supplied result type."
       }
     ],
-    "managed": "crates/connect-client/src/sdk/helper.rs:348",
+    "managed": "crates/connect-client/src/sdk/helper.rs:352",
     "gap": "Exercise the signed SDK, browser peer and separate HTTP route through restart and revocation."
   }
 }

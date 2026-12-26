@@ -83,6 +83,7 @@ def scan():
         (rust('R/membership/conversation'), 'invalid.append'),
         (rust('D/transition_capacity'), 'budget.append'),
         (rust('authority_writer_boundary'), 'self.confirmed.append'),  # BTreeSet of withdrawal keys
+        (rust('release_wait'), 'requests_of(&self.0).append'),  # Vec of the media readers' requests, in memory
         (rust('D/movement_ledger'), 'fact.append_bytes'),
         (rust('D/session_journal'), 'fact.append_bytes'),
         (rust('S/session_runtime/membership_journal/recovery'), 'repair.append_bytes'),
@@ -237,7 +238,7 @@ EMITTERS = {
     52:'messages/journal/task',
     53:'tasks/grants/journal',
     54:'protected_sdp/parent',
-    55:'transitions/private_execution transitions/private_execution/links transitions/private_execution/provider transitions/private_execution/sip',
+    55:'transitions/private_execution transitions/private_execution/links transitions/private_execution/provider transitions/private_execution/sip transitions/private_execution/sip/unanswered',
     # finished: 9ba179632 journals the answer to a late cancel of a finished command (needs independent review).
     56:'runtime_membership/topology/attempts/control runtime_membership/topology/attempts/control/finished',
     57:'transitions/native_command',

@@ -141,7 +141,7 @@
     {
       "area": "Operation status",
       "sources": [
-        "crates/connect-client/src/sdk/operation.rs:579"
+        "crates/connect-client/src/sdk/operation.rs:589"
       ],
       "edit": "Rust now arms a keyed wait before the first Get. Verify same-revision progress, refusal, reconnect, expiry, cancellation and queue saturation on a signed physical route."
     },
@@ -209,8 +209,8 @@
       "sources": [
         "sdk/typescript/src/operation_watch.ts:45",
         "sdk/typescript/src/operation_watch.ts:121",
-        "sdk/typescript/src/browser_sdk.ts:1588",
-        "sdk/typescript/src/browser_sdk.ts:2823"
+        "sdk/typescript/src/browser_sdk.ts:1593",
+        "sdk/typescript/src/browser_sdk.ts:2877"
       ],
       "edit": "Browser status and pre-cut video readiness now use registered notices, decoder events, disconnects and actual deadlines. Verify zero idle probes and bounded cancellation."
     },

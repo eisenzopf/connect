@@ -17,7 +17,7 @@
     },
     "footprints_sha256": "093d02c542052738eafefdcfeb258355f1e62f8495a33f61944f2ab41d07a80b"
   },
-  "modules": 1260,
+  "modules": 1265,
   "transactions": {
     "TX-001": "Invite or reinvite",
     "TX-002": "Accept, reject or cancel an invitation",
@@ -334,15 +334,15 @@
           "symbol": "Tx<'_>::flush_moves"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:301",
+          "source": "crates/connect-durable/src/movement.rs:313",
           "symbol": "Durable::append_confirmed_movement"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:263",
+          "source": "crates/connect-durable/src/movement.rs:275",
           "symbol": "MovementTransaction<'c>::commit"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:177",
+          "source": "crates/connect-durable/src/movement.rs:189",
           "symbol": "Sequence::commit_group"
         },
         {
@@ -362,11 +362,11 @@
           "symbol": "Limits::rollback_deliveries"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:509",
+          "source": "crates/connect-durable/src/movement.rs:521",
           "symbol": "Durable::append_store_group"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:339",
+          "source": "crates/connect-durable/src/movement.rs:351",
           "symbol": "Durable::append_application_group"
         },
         {
@@ -384,7 +384,7 @@
       ],
       "readers": [
         {
-          "source": "crates/connect-durable/src/movement.rs:134",
+          "source": "crates/connect-durable/src/movement.rs:146",
           "symbol": "Sequence::adopt"
         },
         {
@@ -420,7 +420,7 @@
           "symbol": "application_recovery"
         },
         {
-          "source": "crates/connect-store/src/operations/application.rs:323",
+          "source": "crates/connect-store/src/operations/application.rs:324",
           "symbol": "snapshot_ids"
         },
         {
@@ -511,7 +511,7 @@
       "responsibility": "Hold the current issuer, exact membership epoch and recipient set. The Session owner stages a proposal, joins physical release for end and publishes only after the correlated commit. Withdrawal fences access immediately. A private End issue freezes its audience and any delegated Task draft. Release must be proven before settlement, including at restart. Disclosure checks the caller again.",
       "owners": [
         {
-          "source": "crates/connect-service/src/canonical_sessions.rs:859",
+          "source": "crates/connect-service/src/canonical_sessions.rs:860",
           "symbol": "crate::canonical_runtime::Runtime::run_member_command"
         },
         {
@@ -571,7 +571,7 @@
           "symbol": "Catalog::load_installed_with"
         },
         {
-          "source": "crates/connect-service/src/canonical_sessions.rs:888",
+          "source": "crates/connect-service/src/canonical_sessions.rs:889",
           "symbol": "crate::canonical_runtime::Runtime::run_admitted_member_command"
         },
         {
@@ -679,21 +679,21 @@
       "responsibility": "Private decision evidence pins the target operation. Replay checks the same original and current authority. No public inbox row is implied.",
       "owners": [
         {
-          "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:514",
+          "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:616",
           "symbol": "append"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:419",
+          "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:491",
           "symbol": "Replacer<DurableBinding, M>::decide"
         }
       ],
       "readers": [
         {
-          "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:400",
+          "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:467",
           "symbol": "Replacer<DurableBinding, M>::recorded_decision"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:311",
+          "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:363",
           "symbol": "ReplaceCarriers<S, M>::install_decisions"
         }
       ],
@@ -1024,11 +1024,11 @@
           "symbol": "Store::check_idle_conversation_waiting"
         },
         {
-          "source": "crates/connect-store/src/authority_fences.rs:902",
+          "source": "crates/connect-store/src/authority_fences.rs:928",
           "symbol": "Manager::try_idle_writer"
         },
         {
-          "source": "crates/connect-store/src/authority_fences.rs:925",
+          "source": "crates/connect-store/src/authority_fences.rs:951",
           "symbol": "Manager::wait_idle_writer"
         }
       ],
@@ -1304,7 +1304,7 @@
           "symbol": "settle"
         },
         {
-          "source": "crates/connect-store/src/operations/application.rs:266",
+          "source": "crates/connect-store/src/operations/application.rs:267",
           "symbol": "Originals::install"
         },
         {
@@ -1330,11 +1330,11 @@
           "symbol": "exists"
         },
         {
-          "source": "crates/connect-store/src/operations/application.rs:370",
+          "source": "crates/connect-store/src/operations/application.rs:371",
           "symbol": "row"
         },
         {
-          "source": "crates/connect-store/src/operations/application.rs:323",
+          "source": "crates/connect-store/src/operations/application.rs:324",
           "symbol": "snapshot_ids"
         },
         {
@@ -1505,7 +1505,7 @@
           "symbol": "reserve"
         },
         {
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1547",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1566",
           "symbol": "Store::record_native_handoff_applied"
         },
         {
@@ -1619,25 +1619,25 @@
       "responsibility": "Keep telephone answer evidence, publication and cleanup separate from native setup. Retain installation route import and detect unresolved historical calls and SIP legs. WR-066 owns mounted voice and SIP commands.",
       "owners": [
         {
-          "source": "crates/connect-store/src/transitions/initial_telephone.rs:478",
+          "source": "crates/connect-store/src/transitions/initial_telephone.rs:484",
           "symbol": "Store::prepare_initial_telephone"
         },
         {
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:509",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:515",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
-          "source": "crates/connect-store/src/voice.rs:67",
+          "source": "crates/connect-store/src/voice.rs:75",
           "symbol": "Store::configure_voice_route"
         }
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:347",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:353",
           "symbol": "Store::telephone_route_projection"
         },
         {
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:275",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:281",
           "symbol": "Store::try_telephone_media_read"
         },
         {
@@ -1645,7 +1645,7 @@
           "symbol": "Directory::bootstrap"
         },
         {
-          "source": "crates/connect-store/src/voice/journal.rs:585",
+          "source": "crates/connect-store/src/voice/journal.rs:659",
           "symbol": "recover"
         },
         {
@@ -1834,7 +1834,7 @@
           "symbol": "Store::try_native_assistant_update_read"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/assistant.rs:371",
+          "source": "crates/connect-store/src/runtime_membership/assistant.rs:372",
           "symbol": "Store::assistant_join"
         },
         {
@@ -1990,7 +1990,7 @@
           "symbol": "Reads<'_>::operation"
         },
         {
-          "source": "crates/connect-durable/src/external_effects.rs:319",
+          "source": "crates/connect-durable/src/external_effects.rs:331",
           "symbol": "Reads<'_>::unfinished_effects"
         },
         {
@@ -2221,7 +2221,7 @@
           "symbol": "Receipt::start"
         },
         {
-          "source": "crates/connect-store/src/session_signal/cancel.rs:62",
+          "source": "crates/connect-store/src/session_signal/cancel.rs:63",
           "symbol": "Receipt::cancel"
         },
         {
@@ -2239,7 +2239,7 @@
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/session_signal/read.rs:152",
+          "source": "crates/connect-store/src/session_signal/read.rs:153",
           "symbol": "Receipt::authorize"
         },
         {
@@ -2247,11 +2247,11 @@
           "symbol": "Receipt::record"
         },
         {
-          "source": "crates/connect-store/src/session_signal/read.rs:217",
+          "source": "crates/connect-store/src/session_signal/read.rs:218",
           "symbol": "Store::signal_claim"
         },
         {
-          "source": "crates/connect-store/src/session_signal/read.rs:287",
+          "source": "crates/connect-store/src/session_signal/read.rs:288",
           "symbol": "Store::signal_get"
         },
         {
@@ -2346,7 +2346,7 @@
           "symbol": "PendingMovement::commit"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:312",
+          "source": "crates/connect-durable/src/movement.rs:324",
           "symbol": "Durable::append_confirmed_movement_group"
         }
       ],
@@ -2392,7 +2392,7 @@
           "symbol": "Receipt::advance_in"
         },
         {
-          "source": "crates/connect-store/src/protected_sdp/journal/cancel.rs:61",
+          "source": "crates/connect-store/src/protected_sdp/journal/cancel.rs:62",
           "symbol": "Receipt::cancel"
         },
         {
@@ -2410,7 +2410,7 @@
           "symbol": "Receipt::authorize"
         },
         {
-          "source": "crates/connect-store/src/protected_sdp/journal/read.rs:146",
+          "source": "crates/connect-store/src/protected_sdp/journal/read.rs:147",
           "symbol": "Store::ice_candidate"
         },
         {
@@ -3648,11 +3648,11 @@
       "responsibility": "Hold the selected plan and physical phase in Rust. Address progress only to its original issuer and merge the signed journal position with the causal history.",
       "owners": [
         {
-          "source": "crates/connect-store/src/transitions/private_execution.rs:717",
+          "source": "crates/connect-store/src/transitions/private_execution.rs:720",
           "symbol": "stage"
         },
         {
-          "source": "crates/connect-store/src/transitions/private_execution.rs:1062",
+          "source": "crates/connect-store/src/transitions/private_execution.rs:1065",
           "symbol": "commit_if"
         },
         {
@@ -3700,21 +3700,21 @@
       "responsibility": "Reserve the logical identity, authorize the handoff and settle a decision against its recorded basis. Reconstruct original IDs and current issuer progress before reading snapshots.",
       "owners": [
         {
-          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1202",
+          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1203",
           "symbol": "admit"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1448",
+          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1449",
           "symbol": "Pending::commit"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1350",
+          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1351",
           "symbol": "settle"
         }
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:748",
+          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:749",
           "symbol": "State::replay"
         },
         {
@@ -3722,7 +3722,7 @@
           "symbol": "Original::row"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:893",
+          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:894",
           "symbol": "snapshot_ids"
         }
       ],
@@ -3754,21 +3754,21 @@
       "responsibility": "Apply the exact native command and observed stream to its original session generation. Recover committed command identities and stream deadlines.",
       "owners": [
         {
-          "source": "crates/connect-store/src/transitions/native_command.rs:910",
+          "source": "crates/connect-store/src/transitions/native_command.rs:911",
           "symbol": "commit"
         }
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/transitions/native_command.rs:793",
+          "source": "crates/connect-store/src/transitions/native_command.rs:794",
           "symbol": "Index::replay_into"
         },
         {
-          "source": "crates/connect-store/src/transitions/native_command.rs:1628",
+          "source": "crates/connect-store/src/transitions/native_command.rs:1629",
           "symbol": "recover"
         },
         {
-          "source": "crates/connect-store/src/transitions/native_command.rs:1678",
+          "source": "crates/connect-store/src/transitions/native_command.rs:1679",
           "symbol": "capture"
         },
         {
@@ -4199,7 +4199,7 @@
           "symbol": "Store::configure_route"
         },
         {
-          "source": "crates/connect-store/src/voice.rs:67",
+          "source": "crates/connect-store/src/voice.rs:75",
           "symbol": "Store::configure_voice_route"
         },
         {
@@ -4347,31 +4347,31 @@
       "responsibility": "Seal voice and SIP decisions with their original recipient epochs. Publish only after commit. A SIP claim precedes a single local wire admission. Preserve connection identity on uncertain cleanup and resolve late authoritative ends without redispatch. Keep private command receipts separate from addressed voice deliveries.",
       "owners": [
         {
-          "source": "crates/connect-store/src/voice/journal/commands.rs:159",
+          "source": "crates/connect-store/src/voice/journal/commands.rs:175",
           "symbol": "stage"
         },
         {
-          "source": "crates/connect-store/src/voice/journal.rs:733",
+          "source": "crates/connect-store/src/voice/journal.rs:810",
           "symbol": "Index::commit"
         },
         {
-          "source": "crates/connect-store/src/voice/journal.rs:497",
+          "source": "crates/connect-store/src/voice/journal.rs:571",
           "symbol": "Rows::publish"
         },
         {
-          "source": "crates/connect-store/src/voice.rs:383",
+          "source": "crates/connect-store/src/voice.rs:391",
           "symbol": "Store::configure_voice_ingress"
         },
         {
-          "source": "crates/connect-store/src/voice.rs:463",
+          "source": "crates/connect-store/src/voice.rs:471",
           "symbol": "Store::import_voice_call"
         },
         {
-          "source": "crates/connect-store/src/voice.rs:431",
+          "source": "crates/connect-store/src/voice.rs:439",
           "symbol": "Store::complete_voice_scan"
         },
         {
-          "source": "crates/connect-store/src/voice/jobs.rs:378",
+          "source": "crates/connect-store/src/voice/jobs.rs:381",
           "symbol": "Store::claim_voice_job"
         },
         {
@@ -4383,31 +4383,31 @@
           "symbol": "Store::record_voice_dispatch"
         },
         {
-          "source": "crates/connect-store/src/voice.rs:215",
+          "source": "crates/connect-store/src/voice.rs:223",
           "symbol": "Store::finish_voice_result"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/commands.rs:260",
+          "source": "crates/connect-store/src/sip_legs/commands.rs:332",
           "symbol": "stage"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/journal.rs:557",
+          "source": "crates/connect-store/src/sip_legs/journal.rs:609",
           "symbol": "Index::stage"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/journal.rs:578",
+          "source": "crates/connect-store/src/sip_legs/journal.rs:630",
           "symbol": "Index::commit"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/journal.rs:341",
+          "source": "crates/connect-store/src/sip_legs/journal.rs:392",
           "symbol": "Rows::publish"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/worker.rs:163",
+          "source": "crates/connect-store/src/sip_legs/worker.rs:169",
           "symbol": "Store::claim_sip_leg_job"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/worker.rs:211",
+          "source": "crates/connect-store/src/sip_legs/worker.rs:217",
           "symbol": "Store::prepare_sip_leg"
         },
         {
@@ -4415,7 +4415,7 @@
           "symbol": "Store::sip_dispatch_allowed"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/worker.rs:238",
+          "source": "crates/connect-store/src/sip_legs/worker.rs:244",
           "symbol": "Store::finish_sip_leg_job"
         },
         {
@@ -4429,15 +4429,15 @@
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/voice/journal.rs:585",
+          "source": "crates/connect-store/src/voice/journal.rs:659",
           "symbol": "recover"
         },
         {
-          "source": "crates/connect-store/src/voice/journal.rs:657",
+          "source": "crates/connect-store/src/voice/journal.rs:734",
           "symbol": "Store::check_telephone"
         },
         {
-          "source": "crates/connect-store/src/voice/journal.rs:387",
+          "source": "crates/connect-store/src/voice/journal.rs:456",
           "symbol": "Rows::validate"
         },
         {
@@ -4445,7 +4445,7 @@
           "symbol": "Store::recover_voice_calls"
         },
         {
-          "source": "crates/connect-store/src/voice.rs:405",
+          "source": "crates/connect-store/src/voice.rs:413",
           "symbol": "Store::voice_ingresses"
         },
         {
@@ -4457,15 +4457,15 @@
           "symbol": "saved"
         },
         {
-          "source": "crates/connect-store/src/voice/journal/commands.rs:238",
+          "source": "crates/connect-store/src/voice/journal/commands.rs:268",
           "symbol": "original"
         },
         {
-          "source": "crates/connect-store/src/voice/journal/commands.rs:251",
+          "source": "crates/connect-store/src/voice/journal/commands.rs:281",
           "symbol": "event"
         },
         {
-          "source": "crates/connect-store/src/voice/journal/commands.rs:302",
+          "source": "crates/connect-store/src/voice/journal/commands.rs:332",
           "symbol": "inbox"
         },
         {
@@ -4473,15 +4473,15 @@
           "symbol": "Index::effect"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/journal.rs:485",
+          "source": "crates/connect-store/src/sip_legs/journal.rs:537",
           "symbol": "Index::recover"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/journal.rs:228",
+          "source": "crates/connect-store/src/sip_legs/journal.rs:273",
           "symbol": "Rows::plan"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/journal.rs:462",
+          "source": "crates/connect-store/src/sip_legs/journal.rs:514",
           "symbol": "Index::effect"
         },
         {
@@ -4489,7 +4489,7 @@
           "symbol": "Row::allowed"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/worker.rs:150",
+          "source": "crates/connect-store/src/sip_legs/worker.rs:156",
           "symbol": "Store::sip_work_ready"
         },
         {
@@ -4501,15 +4501,15 @@
           "symbol": "status"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/commands.rs:330",
+          "source": "crates/connect-store/src/sip_legs/commands.rs:412",
           "symbol": "saved"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/commands.rs:346",
+          "source": "crates/connect-store/src/sip_legs/commands.rs:428",
           "symbol": "original"
         },
         {
-          "source": "crates/connect-store/src/sip_legs/commands.rs:363",
+          "source": "crates/connect-store/src/sip_legs/commands.rs:445",
           "symbol": "members"
         }
       ],
@@ -4892,7 +4892,7 @@
       "name": "connect_private_calls_v1",
       "group": "WR-055",
       "responsibility": "Resolve the current private call.",
-      "source": "crates/connect-store/src/transitions/private_execution/sip.rs:1837",
+      "source": "crates/connect-store/src/transitions/private_execution/sip.rs:1954",
       "symbol": "register"
     },
     {
@@ -5052,7 +5052,7 @@
     {
       "group": "WR-003",
       "method": "append",
-      "source": "crates/connect-service/src/session_runtime/replace_recovery.rs:245",
+      "source": "crates/connect-service/src/session_runtime/replace_recovery.rs:283",
       "symbol": "recover_with_cost"
     },
     {
@@ -5142,31 +5142,31 @@
     {
       "group": "WR-004",
       "method": "append_confirmed_movement_group",
-      "source": "crates/connect-durable/src/movement.rs:306",
+      "source": "crates/connect-durable/src/movement.rs:318",
       "symbol": "Durable::append_confirmed_movement"
     },
     {
       "group": "WR-004",
       "method": "append_store_group",
-      "source": "crates/connect-durable/src/movement.rs:317",
+      "source": "crates/connect-durable/src/movement.rs:329",
       "symbol": "Durable::append_confirmed_movement_group"
     },
     {
       "group": "WR-004",
       "method": "append_application_group",
-      "source": "crates/connect-durable/src/movement.rs:323",
+      "source": "crates/connect-durable/src/movement.rs:335",
       "symbol": "Durable::append_application"
     },
     {
       "group": "WR-004",
       "method": "append_store_group",
-      "source": "crates/connect-durable/src/movement.rs:478",
+      "source": "crates/connect-durable/src/movement.rs:490",
       "symbol": "Durable::append_application_group"
     },
     {
       "group": "WR-004",
       "method": "append",
-      "source": "crates/connect-durable/src/movement.rs:824",
+      "source": "crates/connect-durable/src/movement.rs:850",
       "symbol": "Durable::append_store_group"
     },
     {
@@ -5384,13 +5384,13 @@
     {
       "group": "WR-008",
       "method": "append",
-      "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:489",
-      "symbol": "Replacer<DurableBinding, M>::decide"
+      "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:585",
+      "symbol": "Replacer<DurableBinding, M>::commit"
     },
     {
       "group": "WR-008",
       "method": "append_session_facts",
-      "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:525",
+      "source": "crates/connect-service/src/session_runtime/replace/decisions.rs:627",
       "symbol": "append"
     },
     {
@@ -5462,13 +5462,13 @@
     {
       "group": "WR-013",
       "method": "append_all",
-      "source": "crates/connect-store/src/conversations.rs:429",
+      "source": "crates/connect-store/src/conversations.rs:432",
       "symbol": "insert_events"
     },
     {
       "group": "WR-014",
       "method": "append_all",
-      "source": "crates/connect-store/src/conversations.rs:472",
+      "source": "crates/connect-store/src/conversations.rs:475",
       "symbol": "insert_artifact_events"
     },
     {
@@ -5486,7 +5486,7 @@
     {
       "group": "WR-017",
       "method": "append",
-      "source": "crates/connect-store/src/transitions/rows.rs:741",
+      "source": "crates/connect-store/src/transitions/rows.rs:743",
       "symbol": "event_linked"
     },
     {
@@ -5498,7 +5498,7 @@
     {
       "group": "WR-018",
       "method": "append_all",
-      "source": "crates/connect-store/src/conversations.rs:451",
+      "source": "crates/connect-store/src/conversations.rs:454",
       "symbol": "insert_session_events"
     },
     {
@@ -5624,19 +5624,19 @@
     {
       "group": "WR-022",
       "method": "append_all",
-      "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1133",
+      "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1167",
       "symbol": "emit_connection"
     },
     {
       "group": "WR-022",
       "method": "stage_confirmed_topology",
-      "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:648",
+      "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:654",
       "symbol": "Store::prepare_telephone_publication"
     },
     {
       "group": "WR-022",
       "method": "append_all",
-      "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:839",
+      "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:845",
       "symbol": "emit"
     },
     {
@@ -5762,7 +5762,7 @@
     {
       "group": "WR-032",
       "method": "append",
-      "source": "crates/connect-store/src/session_signal/cancel.rs:130",
+      "source": "crates/connect-store/src/session_signal/cancel.rs:131",
       "symbol": "Receipt::cancel"
     },
     {
@@ -5822,7 +5822,7 @@
     {
       "group": "WR-035",
       "method": "append",
-      "source": "crates/connect-store/src/protected_sdp/journal/cancel.rs:118",
+      "source": "crates/connect-store/src/protected_sdp/journal/cancel.rs:119",
       "symbol": "Receipt::cancel"
     },
     {
@@ -5978,7 +5978,7 @@
     {
       "group": "WR-054",
       "method": "stage_application",
-      "source": "crates/connect-store/src/conversations.rs:288",
+      "source": "crates/connect-store/src/conversations.rs:291",
       "symbol": "Store::execute_runtime_composed"
     },
     {
@@ -5990,7 +5990,7 @@
     {
       "group": "WR-055",
       "method": "append_application",
-      "source": "crates/connect-store/src/transitions/private_execution.rs:1080",
+      "source": "crates/connect-store/src/transitions/private_execution.rs:1083",
       "symbol": "commit_if"
     },
     {
@@ -6008,26 +6008,32 @@
     {
       "group": "WR-055",
       "method": "append_application",
-      "source": "crates/connect-store/src/transitions/private_execution/sip.rs:1309",
+      "source": "crates/connect-store/src/transitions/private_execution/sip.rs:1424",
       "symbol": "commit_if"
+    },
+    {
+      "group": "WR-055",
+      "method": "append_application_group",
+      "source": "crates/connect-store/src/transitions/private_execution/sip/unanswered.rs:202",
+      "symbol": "Store::free_batch"
     },
     {
       "group": "WR-056",
       "method": "append_application",
-      "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1473",
+      "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1474",
       "symbol": "Pending::commit"
     },
     {
       "group": "WR-056",
       "method": "append_application",
-      "source": "crates/connect-store/src/runtime_membership/topology/attempts/control/finished.rs:368",
+      "source": "crates/connect-store/src/runtime_membership/topology/attempts/control/finished.rs:369",
       "symbol": "finish",
       "review": "Needs independent review: caller added by 9ba179632."
     },
     {
       "group": "WR-057",
       "method": "append_application_group",
-      "source": "crates/connect-store/src/transitions/native_command.rs:1113",
+      "source": "crates/connect-store/src/transitions/native_command.rs:1114",
       "symbol": "commit_with_history"
     },
     {
@@ -6141,25 +6147,25 @@
     {
       "group": "WR-066",
       "method": "stage_application",
-      "source": "crates/connect-store/src/sip_legs/journal.rs:570",
+      "source": "crates/connect-store/src/sip_legs/journal.rs:622",
       "symbol": "Index::stage"
     },
     {
       "group": "WR-066",
       "method": "append_application",
-      "source": "crates/connect-store/src/sip_legs/journal.rs:604",
+      "source": "crates/connect-store/src/sip_legs/journal.rs:656",
       "symbol": "Index::commit"
     },
     {
       "group": "WR-066",
       "method": "append_application",
-      "source": "crates/connect-store/src/voice/journal.rs:752",
+      "source": "crates/connect-store/src/voice/journal.rs:829",
       "symbol": "Index::commit"
     },
     {
       "group": "WR-066",
       "method": "stage_application",
-      "source": "crates/connect-store/src/voice/journal/commands.rs:201",
+      "source": "crates/connect-store/src/voice/journal/commands.rs:231",
       "symbol": "stage"
     }
   ],
@@ -6426,7 +6432,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:633",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:639",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
@@ -6471,12 +6477,12 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/connection_control/sip_consultation.rs:495",
+          "source": "crates/connect-store/src/connection_control/sip_consultation.rs:496",
           "symbol": "Store::reserve_sip_consultation_leg"
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/initial_telephone.rs:614",
+          "source": "crates/connect-store/src/transitions/initial_telephone.rs:622",
           "symbol": "Store::prepare_initial_telephone"
         },
         {
@@ -6486,12 +6492,12 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:629",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:635",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/connection_control/sip_consultation.rs:558",
+          "source": "crates/connect-store/src/connection_control/sip_consultation.rs:559",
           "symbol": "Store::retire_unused_sip_consultation_reservation"
         },
         {
@@ -6521,13 +6527,8 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1291",
+          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1325",
           "symbol": "Store::abandon_initial_telephone_unstarted"
-        },
-        {
-          "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:478",
-          "symbol": "Store::record_initial_telephone_answer_with_mode"
         },
         {
           "action": "UPDATE",
@@ -6536,17 +6537,22 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:655",
+          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:543",
+          "symbol": "Store::record_initial_telephone_answer_with_mode"
+        },
+        {
+          "action": "UPDATE",
+          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:689",
           "symbol": "Store::record_initial_telephone_audience_revision"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1040",
+          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1074",
           "symbol": "Store::record_initial_telephone_connected_inner"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1376",
+          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1414",
           "symbol": "Store::settle_initial_telephone_cleanup"
         },
         {
@@ -6561,7 +6567,7 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1685",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1704",
           "symbol": "Store::record_native_handoff_applied"
         },
         {
@@ -6621,12 +6627,12 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:646",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:652",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:778",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:784",
           "symbol": "Store::settle_telephone_connection_cleanup"
         },
         {
@@ -7428,22 +7434,22 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:455",
+          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:486",
           "symbol": "Store::record_initial_telephone_answer_with_mode"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:516",
+          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:550",
           "symbol": "Store::record_initial_telephone_answer_with_mode"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1041",
+          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1075",
           "symbol": "Store::record_initial_telephone_connected_inner"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1377",
+          "source": "crates/connect-store/src/transitions/initial_telephone/media.rs:1415",
           "symbol": "Store::settle_initial_telephone_cleanup"
         },
         {
@@ -7491,12 +7497,12 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/initial_telephone.rs:623",
+          "source": "crates/connect-store/src/transitions/initial_telephone.rs:631",
           "symbol": "Store::prepare_initial_telephone"
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/initial_telephone/private.rs:263",
+          "source": "crates/connect-store/src/transitions/initial_telephone/private.rs:264",
           "symbol": "Store::prepare_private_initial_telephone"
         },
         {
@@ -7601,7 +7607,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/lib.rs:494",
+          "source": "crates/connect-store/src/lib.rs:496",
           "symbol": "Store::initialize_database"
         },
         {
@@ -8409,12 +8415,12 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1298",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1313",
           "symbol": "Store::begin_selected_native_handoff"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1607",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1626",
           "symbol": "Store::record_native_handoff_applied"
         }
       ],
@@ -9137,7 +9143,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/actions.rs:909",
+          "source": "crates/connect-store/src/transitions/actions.rs:958",
           "symbol": "Store::execute_operation_action_inner"
         },
         {
@@ -9147,7 +9153,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/workers.rs:846",
+          "source": "crates/connect-store/src/transitions/workers.rs:847",
           "symbol": "Store::reconcile_transition_commit"
         }
       ],
@@ -9269,7 +9275,7 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/actions.rs:821",
+          "source": "crates/connect-store/src/transitions/actions.rs:870",
           "symbol": "Store::execute_operation_action_inner"
         },
         {
@@ -9304,17 +9310,17 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1308",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1323",
           "symbol": "Store::begin_selected_native_handoff"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1611",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1630",
           "symbol": "Store::record_native_handoff_applied"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1529",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1548",
           "symbol": "Store::settle_native_handoff_attempt"
         },
         {
@@ -9545,12 +9551,12 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/initial_telephone.rs:632",
+          "source": "crates/connect-store/src/transitions/initial_telephone.rs:640",
           "symbol": "Store::prepare_initial_telephone"
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/initial_telephone/private.rs:277",
+          "source": "crates/connect-store/src/transitions/initial_telephone/private.rs:278",
           "symbol": "Store::prepare_private_initial_telephone"
         }
       ],
@@ -9604,12 +9610,12 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/initial_telephone.rs:626",
+          "source": "crates/connect-store/src/transitions/initial_telephone.rs:634",
           "symbol": "Store::prepare_initial_telephone"
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/initial_telephone/private.rs:266",
+          "source": "crates/connect-store/src/transitions/initial_telephone/private.rs:267",
           "symbol": "Store::prepare_private_initial_telephone"
         },
         {
@@ -9658,7 +9664,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1717",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1736",
           "symbol": "Store::record_native_handoff_applied"
         },
         {
@@ -9811,12 +9817,12 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/actions.rs:780",
+          "source": "crates/connect-store/src/transitions/actions.rs:829",
           "symbol": "Store::execute_operation_action_inner"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/actions.rs:955",
+          "source": "crates/connect-store/src/transitions/actions.rs:1004",
           "symbol": "Store::purge_transition_results_before"
         },
         {
@@ -9881,7 +9887,7 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1538",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1557",
           "symbol": "Store::settle_native_handoff_attempt"
         },
         {
@@ -10006,17 +10012,17 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:728",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:734",
           "symbol": "Store::complete_telephone_route_publication"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:653",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:659",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:766",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:772",
           "symbol": "Store::settle_telephone_connection_cleanup"
         },
         {
@@ -10071,12 +10077,12 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/rows.rs:669",
+          "source": "crates/connect-store/src/transitions/rows.rs:671",
           "symbol": "change_with_reason"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/rows.rs:672",
+          "source": "crates/connect-store/src/transitions/rows.rs:674",
           "symbol": "change_with_reason"
         },
         {
@@ -11069,7 +11075,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/connection_control/sip_consultation.rs:496",
+          "source": "crates/connect-store/src/connection_control/sip_consultation.rs:497",
           "symbol": "Store::reserve_sip_consultation_leg"
         }
       ],
@@ -11322,12 +11328,12 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:662",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:668",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:776",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:782",
           "symbol": "Store::settle_telephone_connection_cleanup"
         }
       ],
@@ -11454,7 +11460,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:658",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:664",
           "symbol": "Store::prepare_telephone_publication"
         }
       ],
@@ -11576,12 +11582,12 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/voice.rs:168",
+          "source": "crates/connect-store/src/voice.rs:176",
           "symbol": "Store::configure_voice_route"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/voice.rs:161",
+          "source": "crates/connect-store/src/voice.rs:169",
           "symbol": "Store::configure_voice_route"
         }
       ],

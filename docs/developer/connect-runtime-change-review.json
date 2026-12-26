@@ -7541,6 +7541,10 @@
         [
           "crates/connect-server/tests/gate3_webrtc_security.rs",
           "other_valid_credentials_cannot_assume_the_configured_browser_route"
+        ],
+        [
+          "crates/connect-service/src/canonical_media/streams/session/capture.rs",
+          "source_capture_waits_for_each_holder_that_follows_the_last"
         ]
       ],
       "remaining": "Qualify erasure, loss, release and delayed confirmations with the live transports."
@@ -14433,6 +14437,62 @@
         [
           "crates/connect-session-runtime/tests/model.rs",
           "physical_publication_advances_topology_once_without_rewriting_the_original"
+        ],
+        [
+          "crates/connect-service/src/canonical_handoff.rs",
+          "a_plan_that_found_the_scene_in_use_is_made_again"
+        ],
+        [
+          "crates/connect-service/src/canonical_handoff.rs",
+          "a_core_lock_that_refuses_a_plan_on_its_worker_names_its_release"
+        ],
+        [
+          "crates/connect-service/src/canonical_handoff.rs",
+          "a_handoff_refused_by_the_role_turn_waits_for_that_turn"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs",
+          "a_started_handoff_keeps_audio_asked_until_its_next_try"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs",
+          "a_started_handoff_on_session_held_ports_keeps_audio_asked_until_its_next_try"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs",
+          "a_handoff_that_begins_keeps_audio_asked_until_its_next_try"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs",
+          "a_given_up_wait_for_the_lock_leaves_audio_reading"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs",
+          "a_try_that_got_its_locks_ends_the_earlier_request"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs",
+          "a_try_refused_before_any_lock_keeps_the_earlier_request"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/handoff_custody/audio_readers.rs",
+          "a_begin_that_got_its_locks_ends_the_earlier_request"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/audio_readers.rs",
+          "a_started_handoff_of_a_session_owner_keeps_audio_asked_until_its_next_try"
+        ],
+        [
+          "crates/connect-store/src/authority_fences/tests/admissions.rs",
+          "an_owner_that_gave_up_its_wait_tells_a_refused_reader_of_its_close"
+        ],
+        [
+          "crates/connect-store/src/authority_fences/tests/admissions.rs",
+          "the_late_helper_of_a_given_up_wait_tells_a_refused_reader_of_its_close"
+        ],
+        [
+          "crates/connect-store/src/authority_fences/tests/admissions.rs",
+          "bounded_identity_metadata_eviction_cannot_unlock_an_independent_owner"
         ]
       ],
       "remaining": "Qualify decoded continuity, withheld acknowledgements and rollback across the approved device and transport profiles."
@@ -20398,6 +20458,45 @@
         "RTEST-155": "transitions::tests::decision_journal"
       },
       "inputs_sha256": "fd7a6be584d93d000275fe5e2f2ed5660203995cced0dd61e2ed380ddbcff4f2"
+    },
+    "handoff_audio": {
+      "runner": "cargo",
+      "scope": "No run recorded yet · handoff audio series and source capture repair, named Dec 26 · exact selectors",
+      "cases": {
+        "RTEST-1413": "Unrun",
+        "RTEST-1414": "Unrun",
+        "RTEST-1415": "Unrun",
+        "RTEST-1416": "Unrun",
+        "RTEST-1417": "Unrun",
+        "RTEST-1418": "Unrun",
+        "RTEST-1419": "Unrun",
+        "RTEST-1420": "Unrun",
+        "RTEST-1421": "Unrun",
+        "RTEST-1422": "Unrun",
+        "RTEST-1423": "Unrun",
+        "RTEST-1424": "Unrun",
+        "RTEST-1425": "Unrun",
+        "RTEST-1426": "Unrun",
+        "RTEST-1427": "Unrun"
+      },
+      "modules": {
+        "RTEST-1413": "canonical_media::streams::session::capture::tests",
+        "RTEST-1414": "canonical_handoff::tests",
+        "RTEST-1415": "canonical_handoff::tests",
+        "RTEST-1416": "canonical_handoff::tests",
+        "RTEST-1417": "connection_control::tests::handoff_custody::audio_readers",
+        "RTEST-1418": "connection_control::tests::handoff_custody::audio_readers",
+        "RTEST-1419": "connection_control::tests::handoff_custody::audio_readers",
+        "RTEST-1420": "connection_control::tests::handoff_custody::audio_readers",
+        "RTEST-1421": "connection_control::tests::handoff_custody::audio_readers",
+        "RTEST-1422": "connection_control::tests::handoff_custody::audio_readers",
+        "RTEST-1423": "connection_control::tests::handoff_custody::audio_readers",
+        "RTEST-1424": "connection_control::tests::consultation_audiences::session_owner::audio_readers",
+        "RTEST-1425": "authority_fences::tests::admissions",
+        "RTEST-1426": "authority_fences::tests::admissions",
+        "RTEST-1427": "authority_fences::tests::admissions"
+      },
+      "inputs_sha256": "adec1679c61786d12cd30c00b89bc204ecac171a9798e2d403063c21b7a6929a"
     }
   },
   "unchanged_inputs": {
