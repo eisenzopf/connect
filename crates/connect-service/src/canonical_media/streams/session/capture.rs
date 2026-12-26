@@ -46,32 +46,39 @@ async fn sources<T>(
         current(deadline, stops)?;
         Ok(value)
     };
-    let ((result, mut store), metadata) =
-        metadata_release::recording(|| connect_store::Store::contended_attempt(&mut capture));
-    let refusal = match result {
-        // UCTP translates catalog lock contention to busy. A capacity,
-        // negotiation or installation refusal without a lock witness is final.
-        Err(error) if error.code == "busy" && !metadata.is_empty() => error,
-        Err(error)
-            if error.code == "authority-busy" && (store.blocked() || !metadata.is_empty()) =>
-        {
-            error
+    // Several holders can follow each other closely: two people who choose
+    // what to receive at the same moment each plan, check and commit over the
+    // same Session state. Every refusal that names its holder waits for that
+    // holder's release and reads again. The request's own deadline and its
+    // stops are the only other ways out; no timer asks again.
+    loop {
+        let ((result, mut store), metadata) =
+            metadata_release::recording(|| connect_store::Store::contended_attempt(&mut capture));
+        let refusal = match result {
+            // UCTP translates catalog lock contention to busy. A capacity,
+            // negotiation or installation refusal without a lock witness is final.
+            Err(error) if error.code == "busy" && !metadata.is_empty() => error,
+            Err(error)
+                if error.code == "authority-busy" && (store.blocked() || !metadata.is_empty()) =>
+            {
+                error
+            }
+            other => return other,
+        };
+        // No partial source reads survive this point, and no lock is held
+        // across the wait. Wait only for the holder that refused the read.
+        // The signed command, plan and deadline are fixed. Enrollment, plan
+        // binding, adapter preparation and durable settlement all belong to
+        // the caller outside this boundary.
+        tokio::select! { biased;
+            _ = stops[0].cancelled() => return Err(Error::forbidden()),
+            _ = stops[1].cancelled() => return Err(Error::forbidden()),
+            _ = stops[2].cancelled() => return Err(Error::forbidden()),
+            _ = tokio::time::sleep_until(deadline) => return Err(refusal),
+            _ = store.released(), if store.blocked() => {},
+            _ = metadata.released(), if !metadata.is_empty() => {},
         }
-        other => return other,
-    };
-    // No partial source reads survive this point. Wait only for the holder
-    // that refused the read. The signed command, plan and deadline are fixed.
-    tokio::select! { biased;
-        _ = stops[0].cancelled() => return Err(Error::forbidden()),
-        _ = stops[1].cancelled() => return Err(Error::forbidden()),
-        _ = stops[2].cancelled() => return Err(Error::forbidden()),
-        _ = tokio::time::sleep_until(deadline) => return Err(refusal),
-        _ = store.released(), if store.blocked() => {},
-        _ = metadata.released(), if !metadata.is_empty() => {},
     }
-    // At most one fresh read. Enrollment, plan binding, adapter preparation
-    // and durable settlement all belong to the caller outside this boundary.
-    capture()
 }
 
 #[cfg(test)]
@@ -245,6 +252,46 @@ mod tests {
         .unwrap_err();
         assert_eq!(refused.code, "authority-busy");
         assert_eq!(calls, 3);
+    }
+
+    // Two people choose what to receive at the same moment: the catalog is
+    // held while the first read plans, and the source metadata is held when
+    // the read is repeated. Both holders let go within the request's time.
+    #[tokio::test(start_paused = true)]
+    async fn source_capture_waits_for_each_holder_that_follows_the_last() {
+        let catalog = metadata_release::ReleaseRwLock::new(());
+        let source = metadata_release::ReleaseRwLock::new(());
+        let catalog_held = catalog.write().unwrap();
+        let stop = CancellationToken::new();
+        let calls = Cell::new(0);
+        let work = sources(Instant::now() + Duration::from_secs(5), [&stop; 3], || {
+            calls.set(calls.get() + 1);
+            let _catalog = catalog
+                .try_read()
+                .map_err(|_| Error::new("authority-busy", "catalog"))?;
+            let _source = source
+                .try_read()
+                .map_err(|_| Error::new("authority-busy", "source metadata"))?;
+            Ok(calls.get())
+        });
+        tokio::pin!(work);
+        tokio::select! { biased;
+            _ = &mut work => panic!("capture finished under the catalog's holder"),
+            _ = std::future::ready(()) => {},
+        }
+        assert_eq!(calls.get(), 1);
+        // The next holder takes the source metadata before the first lets go.
+        let source_held = source.write().unwrap();
+        drop(catalog_held);
+        tokio::select! { biased;
+            result = &mut work => panic!("capture ended under the second holder: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+        }
+        assert_eq!(calls.get(), 2);
+        drop(source_held);
+        assert_eq!(work.await.unwrap(), 3);
+        // Nothing asked again on a timer while a holder was known.
+        assert_eq!(calls.get(), 3);
     }
 
     #[tokio::test(start_paused = true)]
