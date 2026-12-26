@@ -272,18 +272,12 @@ async fn submitted(algorithm: &str) {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let original:(String,String,String,String,String,u64)=db.query_row(
-        "SELECT o.operation_id,o.record_id,o.connection_id,i.sip_call_id,e.id,e.attempt FROM operations o JOIN initial_telephone_operations i ON i.operation_record_id=o.record_id JOIN external_operation_effects e ON e.id=i.effect_id WHERE i.signaling_started=1 AND o.state='preparing' AND e.state='submitting'",[],
-        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();
-    assert_eq!(original.5, 1);
-    assert_eq!(peer.calls.lock().unwrap()[0], original.3);
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM initial_telephone_answers", [], |r| {
-            r.get::<_, u64>(0)
-        })
-        .unwrap(),
-        0
-    );
+    // The one attempt is on record while nobody knows its outcome.
+    let original = journal::attempt(&db).unwrap();
+    assert_eq!(original.state, "preparing");
+    assert_eq!(original.signals, 1);
+    assert_eq!(original.codec, None);
+    assert_eq!(peer.calls.lock().unwrap()[0], original.allocated.1);
     child.0.kill().unwrap();
     let death = child.0.wait().unwrap();
     assert_eq!(death.signal(), Some(9));
@@ -322,22 +316,17 @@ async fn submitted(algorithm: &str) {
         ..Default::default()
     };
     let old = http
-        .operation_get(&original.0, scope.clone())
+        .operation_get(&original.operation, scope.clone())
         .await
         .unwrap();
     assert_eq!(old.state, rvoip_uctp::v2::payloads::OperationState::Unknown);
-    assert_eq!(old.record_id.as_ref().unwrap().as_str(), original.1);
-    let physical:(String,u64,Option<String>,Option<String>)=db.query_row("SELECT state,generation,observed_runtime_id,readiness_json FROM connections WHERE id=?1",[&original.2],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-    assert_eq!(physical.0, "unknown");
-    assert!(physical.1 > 1 && physical.2.is_none() && physical.3.is_none());
-    let effect: (String, u64) = db
-        .query_row(
-            "SELECT state,attempt FROM external_operation_effects WHERE id=?1",
-            [&original.4],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(effect, ("unknown".into(), 1));
+    assert_eq!(old.record_id.as_ref().unwrap().as_str(), original.record);
+    // The restart invents neither an answer nor an end for that call.
+    let restarted = journal::attempt(&db).unwrap();
+    assert_eq!(restarted.allocated, original.allocated);
+    assert_eq!(restarted.signals, 1);
+    assert_eq!(restarted.codec, None);
+    assert!(!restarted.accepted && !restarted.ready && restarted.retired.is_none());
     let receipt: Value =
         serde_json::from_slice(&std::fs::read(temp.path().join("submitted.json")).unwrap())
             .unwrap();
@@ -359,7 +348,7 @@ async fn submitted(algorithm: &str) {
         &actor.credential_id,
         connect_protocol::transitions::OperationAction::Reconcile {
             operation_id: "crash-sip-false-reconcile".into(),
-            target_operation_id: original.0.clone(),
+            target_operation_id: original.operation.clone(),
             outcome: connect_protocol::transitions::ReconcileOutcome::Completed,
             evidence_id: "caller-declared-completion".into(),
             release: None,
@@ -379,11 +368,11 @@ async fn submitted(algorithm: &str) {
         .unwrap();
     let refusal = operator_http.request(
         serde_json::from_value(json!({"type":"operation.reconcile","payload":{
-            "operation_id":original.0,"outcome":"completed","evidence_id":"caller-declared-completion"
+            "operation_id":original.operation,"outcome":"completed","evidence_id":"caller-declared-completion"
         }})).unwrap(),
         CommandScope {operation_id:Some("crash-sip-operator-wire-review".into()),
             conversation_id:Some(prepared.invitation.conversation_id.clone()),
-            session_id:Some(prepared.invitation.session_id.clone()), connection_id:Some(original.2.clone()),
+            session_id:Some(prepared.invitation.session_id.clone()), connection_id:Some(original.connection.clone()),
             ..Default::default()},
     ).await.unwrap();
     assert_eq!(
@@ -392,7 +381,7 @@ async fn submitted(algorithm: &str) {
     );
     let refusal = refusal.ack();
     assert!(
-        matches!(refusal,Err(ClientError::Application(error)) if error.code=="conflict"),
+        matches!(refusal,Err(ClientError::Application(error)) if error.code=="reconciliation-required"),
         "authorized public reconciliation must report unresolved physical custody"
     );
 
@@ -408,40 +397,24 @@ async fn submitted(algorithm: &str) {
         1,
         "successor/replay sent another INVITE"
     );
-    let after = http.operation_get(&original.0, scope).await.unwrap();
+    let after = http
+        .operation_get(&original.operation, scope)
+        .await
+        .unwrap();
     assert_eq!(
         serde_json::to_value(&old).unwrap(),
         serde_json::to_value(after).unwrap()
     );
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM initial_telephone_operations",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM initial_telephone_answers", [], |r| {
-            r.get::<_, u64>(0)
-        })
-        .unwrap(),
-        0
-    );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM session_started_facts", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
+    // Neither the replay nor the second invitation recorded another call.
+    assert_eq!(journal::attempt(&db), Some(restarted));
+    assert!(activation::starts(&db, &prepared.invitation.conversation_id).is_empty());
     let runtime = server.service.canonical_runtime_snapshot().unwrap();
     assert_eq!(runtime.connections, 0);
     assert_eq!(runtime.media_readers, 0);
     if let Some(prefix) = std::env::var_os("CONNECT_G6_SIP_CRASH_CAPTURE") {
         let prefix = std::path::PathBuf::from(prefix);
         assert!(prefix.is_absolute() && prefix.starts_with(workspace.join(".local/gate-6")));
-        std::fs::write(prefix.with_extension(format!("{algorithm}.json")),serde_json::to_vec_pretty(&json!({"algorithm":algorithm,"phase":"submitted","killed_signal":death.signal(),"external_peer_still_live":true,"unique_external_calls":peer.unique(),"original_effect_attempt":effect.1,"original_effect_state":effect.0,"operation_state":old.state,"physical_after_restart":physical,"new_epoch_same_installation":true,"replay_preserved_receipt_and_original_operation":true,"unresolved_conflict_did_not_redial":true,"caller_declared_completion_refused":true,"session_started_facts":0,"runtime_connections":0,"runtime_media_readers":0})).unwrap()).unwrap();
+        std::fs::write(prefix.with_extension(format!("{algorithm}.json")),serde_json::to_vec_pretty(&json!({"algorithm":algorithm,"phase":"submitted","killed_signal":death.signal(),"external_peer_still_live":true,"unique_external_calls":peer.unique(),"signalling_attempts":original.signals,"operation_state":old.state,"new_epoch_same_installation":true,"replay_preserved_receipt_and_original_operation":true,"unresolved_conflict_did_not_redial":true,"caller_declared_completion_refused":true,"session_started_facts":0,"runtime_connections":0,"runtime_media_readers":0})).unwrap()).unwrap();
     }
     drop(http);
     drop(db);

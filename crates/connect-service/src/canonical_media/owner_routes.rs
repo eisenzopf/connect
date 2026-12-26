@@ -1,6 +1,6 @@
 //! Each directed selection has its own lifetime. Capturing an audio
 //! permission must never grant video or resurrect a withdrawn receiver.
-use super::owner_move::NativeMove;
+use super::{owner_move::NativeMove, owner_others::Others};
 use crate::canonical_runtime::Runtime;
 use connect_protocol::{Error, Result};
 use connect_session_runtime::{ConnectionId, DirectedEdgeWitness, Session, SlotRef, TrackId};
@@ -10,6 +10,8 @@ pub(super) struct Directions {
     remote: ConnectionId,
     from_remote: Selected,
     to_remote: Selected,
+    // Everybody else, captured anew for each preparation and each plan.
+    others: arc_swap::ArcSwap<Others>,
 }
 
 struct Selected {
@@ -53,8 +55,20 @@ impl Directions {
                 remote: remote.clone(),
                 from_remote: Selected::capture(s, remote, old),
                 to_remote: Selected::capture(s, old, remote),
+                others: arc_swap::ArcSwap::from_pointee(Others::capture(s, old, remote)),
             })
             .map_err(|_| Error::forbidden())
+    }
+
+    /// The device that this move replaces.
+    pub(super) fn replaced(&self) -> &ConnectionId {
+        &self.old
+    }
+    pub(super) fn others(&self) -> std::sync::Arc<Others> {
+        self.others.load_full()
+    }
+    pub(super) fn set_others(&self, others: Others) {
+        self.others.store(std::sync::Arc::new(others));
     }
 
     pub(super) fn remote_current(&self) -> bool {

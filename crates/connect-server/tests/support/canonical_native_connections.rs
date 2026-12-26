@@ -60,6 +60,8 @@ mod joint_packet_isolation;
 mod journey;
 #[path = "canonical_native_connections/lifecycle.rs"]
 mod lifecycle;
+#[path = "canonical_native_connections/lost_change.rs"]
+mod lost_change;
 #[path = "canonical_native_connections/multiparty.rs"]
 mod multiparty;
 #[path = "canonical_native_connections/negotiation.rs"]
@@ -378,9 +380,9 @@ async fn session_with_peer(
             capabilities: capabilities.clone(),
         },
     };
-    let caller = if let Some(source) = source {
+    let sent = signed_invite(client, &invite).await;
+    if let Some(source) = source {
         use sha2::{Digest, Sha256};
-        let sent = signed_invite(client, &invite).await;
         let incoming = source.receive_session_invitation().await.unwrap();
         let wire = incoming.original();
         let issuer = room
@@ -399,11 +401,7 @@ async fn session_with_peer(
         assert_eq!(wire["payload"]["from"], issuer.participant_id);
         assert_eq!(wire["payload"]["to"], json!([peer]));
         assert_eq!(wire["payload"]["capabilities_offer"], capabilities);
-        Some(sent.request)
-    } else {
-        client.session_command(invite.clone()).await.unwrap();
-        None
-    };
+    }
     let mut config = canonical_http_config(f);
     config.credential = key.token;
     let mut http = CanonicalHttpClient::open(config).await.unwrap();
@@ -419,9 +417,9 @@ async fn session_with_peer(
     })
     .await
     .unwrap();
-    if let Some(id) = caller {
-        acceptance_relay(client, &invite, &peer, &accepted, vec![id]).await;
-    }
+    // The peer accepts over HTTP. The caller hears of it either way, also
+    // when nobody's app was there to receive the invitation.
+    acceptance_relay(client, &invite, &peer, &accepted, vec![sent.request]).await;
     room.id
 }
 
@@ -920,24 +918,23 @@ async fn six_native_slots(check_audio: bool, remove_membership: bool) {
                 .clone()
         })
         .collect::<Vec<_>>();
-    clients[0]
-        .session_command(Request {
-            operation_id: "native-six-invite".into(),
-            conversation_id: room.id.clone(),
-            session_id: "native-session".into(),
-            by_participant: None,
-            expected_revision: None,
-            action: Action::Invite {
-                participants: pids[1..].to_vec(),
-                medium: "voice".into(),
-                intent: "conference".into(),
-                capabilities: json!({"audio":["g.711-mu"]}),
-            },
-        })
-        .await
-        .unwrap();
-    for (index, client) in clients.iter_mut().enumerate().skip(1) {
-        client
+    let accepted = json!({"audio":["g.711-mu"]});
+    let invitation = Request {
+        operation_id: "native-six-invite".into(),
+        conversation_id: room.id.clone(),
+        session_id: "native-session".into(),
+        by_participant: None,
+        expected_revision: None,
+        action: Action::Invite {
+            participants: pids[1..].to_vec(),
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: accepted.clone(),
+        },
+    };
+    let invited = signed_invite(&mut clients[0], &invitation).await;
+    for index in 1..clients.len() {
+        clients[index]
             .session_command(Request {
                 operation_id: format!("native-six-accept-{index}"),
                 conversation_id: room.id.clone(),
@@ -945,11 +942,20 @@ async fn six_native_slots(check_audio: bool, remove_membership: bool) {
                 by_participant: None,
                 expected_revision: Some(index as u64 - 1),
                 action: Action::Accept {
-                    capabilities: json!({"audio":["g.711-mu"]}),
+                    capabilities: accepted.clone(),
                 },
             })
             .await
             .unwrap();
+        // The inviter hears of each acceptance before anything else.
+        acceptance_relay(
+            &mut clients[0],
+            &invitation,
+            &pids[index],
+            &accepted,
+            vec![invited.request.clone()],
+        )
+        .await;
     }
     let mut setups = Vec::new();
     for (index, actor) in [0, 0, 1, 1, 2, 3].into_iter().enumerate() {
@@ -1148,40 +1154,36 @@ async fn six_native_slots(check_audio: bool, remove_membership: bool) {
             .await
             .unwrap();
     }
-    assert!(clients[0]
-        .close_conversation("native-close-while-live", &room.id, Default::default())
+    // Closing the Conversation ends a live Session itself. Without a call it
+    // only closes. Either way nobody keeps a connection.
+    if !remove_membership {
+        clients[0]
+            .session_command(Request {
+                operation_id: "native-end-before-close".into(),
+                conversation_id: room.id.clone(),
+                session_id: "native-session".into(),
+                by_participant: None,
+                expected_revision: Some(4),
+                action: Action::End {
+                    reason_code: 0,
+                    reason: "explicit Session end before Conversation close".into(),
+                },
+            })
+            .await
+            .unwrap();
+        wait_slots(&f, 0).await;
+    }
+    let revision = http
+        .conversation_snapshot(&room.id, serde_json::from_value(json!({})).unwrap())
         .await
-        .is_err());
-    wait_slots(&f, 5).await;
-    clients[0]
-        .session_command(Request {
-            operation_id: "native-end-before-close".into(),
-            conversation_id: room.id.clone(),
-            session_id: "native-session".into(),
-            by_participant: None,
-            expected_revision: Some(if remove_membership { 3 } else { 4 }),
-            action: Action::End {
-                reason_code: 0,
-                reason: "explicit Session end before Conversation close".into(),
-            },
-        })
-        .await
-        .unwrap();
-    wait_slots(&f, 0).await;
+        .unwrap()
+        .revision;
     clients[0]
         .close_conversation(
             "native-close-conversation",
             &room.id,
             connect_client::conversations::CloseOptions {
-                expected_revision: Some(
-                    http.conversation_snapshot(
-                        &room.id,
-                        serde_json::from_value(json!({})).unwrap(),
-                    )
-                    .await
-                    .unwrap()
-                    .revision,
-                ),
+                expected_revision: Some(revision),
                 ..Default::default()
             },
         )
@@ -1200,6 +1202,24 @@ async fn six_native_slots(check_audio: bool, remove_membership: bool) {
         .iter()
         .filter(|v| v["kind"] == "connection")
         .all(|v| v["data"]["state"] == "retired"));
+    let sessions = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["kind"] == "session")
+        .map(|v| v["data"]["state"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(sessions, ["ended"]);
+    // A closed Conversation takes no new message.
+    assert!(clients[0]
+        .send_message(
+            "native-after-close",
+            &room.id,
+            "native-after-close-message",
+            connect_client::messages::MessageDraft::text_all("closed")
+        )
+        .await
+        .is_err());
     for client in &clients {
         client.close()
     }

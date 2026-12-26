@@ -1,7 +1,8 @@
-//! Faults inside or just after one real media switch, for tests of what the
-//! operation says afterwards. Compiled only with test-support.
+//! Faults inside or just after one real media switch, and in the server's own
+//! end of a Session, for tests of what a caller is told afterwards. Compiled
+//! only with test-support.
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// What happens to the next consultation, return or handoff switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub struct SwitchFaults {
     /// How many more outcomes can be saved, if that is limited.
     savable: Mutex<Option<usize>>,
     refused: AtomicBool,
+    unsaved_ends: AtomicUsize,
+    slow_cleanup: Mutex<Option<std::time::Duration>>,
 }
 impl SwitchFaults {
     pub fn arm(&self, fault: SwitchFault) {
@@ -42,6 +45,32 @@ impl SwitchFaults {
     /// True once an outcome was refused for good.
     pub fn refused_an_outcome(&self) -> bool {
         self.refused.load(Ordering::SeqCst)
+    }
+    /// The next `count` records of an end by the server itself are refused.
+    pub fn refuse_own_ends(&self, count: usize) {
+        self.unsaved_ends.store(count, Ordering::SeqCst);
+    }
+    /// How many refusals of `refuse_own_ends` have not happened yet.
+    pub fn refusals_left(&self) -> usize {
+        self.unsaved_ends.load(Ordering::SeqCst)
+    }
+    /// The media of the next Session that the server ends takes this long.
+    pub fn slow_next_cleanup(&self, time: std::time::Duration) {
+        *self.slow_cleanup.lock().unwrap() = Some(time);
+    }
+    pub(crate) async fn clean_up(&self) {
+        let time = self.slow_cleanup.lock().unwrap().take();
+        if let Some(time) = time {
+            tokio::time::sleep(time).await;
+        }
+    }
+    pub(crate) fn save_own_end(&self) -> connect_protocol::Result<()> {
+        let refused = self
+            .unsaved_ends
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            });
+        refused.map_or(Ok(()), |_| Err(connect_protocol::Error::storage()))
     }
     fn take(&self, wanted: impl Fn(SwitchFault) -> bool) -> Option<SwitchFault> {
         let mut next = self.next.lock().unwrap();

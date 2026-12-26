@@ -52,6 +52,9 @@ async fn refused(
             if frame.original()["in_reply_to"] == json!(request)
                 && frame.kind() == "operation.updated"
             {
+                // The acknowledgement follows the result.
+                let ack = client.receive_control().await.unwrap();
+                assert_eq!(ack.kind(), "ack", "{:?}", ack.original());
                 break payload.clone();
             }
         }
@@ -141,6 +144,238 @@ async fn production_a_later_guest_and_a_private_consultation_hear_nothing_of_eac
     .await;
     // The person on hold hears silence.
     probe(&mut peers, GUEST, &[], "guest-beside-the-private-talk").await;
+    end_disjoint_private_fixture(f, peers, cid).await;
+}
+
+/// Somebody who joins while the two others talk privately can choose neither
+/// the private leg, whose offer addresses only the two, nor the other of the
+/// two, and neither of them can choose the guest. After the return everybody can choose everybody.
+#[tokio::test]
+async fn production_a_guest_who_joins_during_a_private_consultation_is_chosen_after_the_return() {
+    const PRIVATE: usize = 2;
+    const GUEST: usize = 3;
+    let (f, mut peers, cid) = public_call().await;
+    let private = enroll(&f, &mut peers[PA].client, &cid, "private-first", 235, false).await;
+    peers.push(private);
+    let group = begin(&f, &mut peers, &cid, "consult-first", PA, RA, PRIVATE).await;
+    probe(&mut peers, PA, &[PRIVATE], "private-before-the-guest").await;
+    probe(
+        &mut peers,
+        PRIVATE,
+        &[PA],
+        "private-answer-before-the-guest",
+    )
+    .await;
+    wait_state(&f, &group.key.id, &group.command.operation_id, true).await;
+    let guest = enroll(
+        &f,
+        &mut peers[PA].client,
+        &cid,
+        "guest-meanwhile",
+        236,
+        true,
+    )
+    .await;
+    peers.push(guest);
+    for (source, name) in [
+        (PRIVATE, "guest-wants-the-private-leg"),
+        (PA, "guest-wants-the-private-speaker"),
+    ] {
+        refused(&f, &mut peers, &cid, GUEST, source, name).await;
+    }
+    for (receiver, name) in [
+        (PA, "private-speaker-wants-the-guest"),
+        (PRIVATE, "private-leg-wants-the-guest"),
+    ] {
+        refused(&f, &mut peers, &cid, receiver, GUEST, name).await;
+    }
+    probe(&mut peers, GUEST, &[], "guest-is-heard-by-nobody").await;
+    probe(&mut peers, PA, &[PRIVATE], "private-beside-the-guest").await;
+    probe(
+        &mut peers,
+        PRIVATE,
+        &[PA],
+        "private-answer-beside-the-guest",
+    )
+    .await;
+    restore(&f, &mut peers, &cid, &group).await;
+    hear(&f, &mut peers, &cid, GUEST, &[RA, PA], "guest-hears-now").await;
+    for (receiver, name) in [(RA, "first-hears-now"), (PA, "second-hears-now")] {
+        let sources = [RA + PA - receiver, GUEST];
+        hear(&f, &mut peers, &cid, receiver, &sources, name).await;
+    }
+    probe(&mut peers, GUEST, &[RA, PA], "guest-after-the-return").await;
+    probe(&mut peers, PA, &[RA, GUEST], "second-after-the-return").await;
+    probe(&mut peers, RA, &[PA, GUEST], "first-after-the-return").await;
+    end_disjoint_private_fixture(f, peers, cid).await;
+}
+
+/// Change the codec of somebody's own microphone and loudspeaker to PCMA.
+async fn change_codec(f: &Fixture, peers: &mut [Peer], cid: &str, who: usize, stream: &str) {
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some("native-session".into()),
+        connection_id: Some(peers[who].id.clone()),
+        operation_id: Some(format!("{stream}-to-pcma")),
+        expected_revision: Some(stream_revision(f, &peers[who].id)),
+    };
+    let change =
+        json!({"action":"codec-renegotiate","streams":[stream],"codec_preferences":["pcma"]});
+    let peer = &mut peers[who];
+    peer.client
+        .send_value("connection.update", change, scope.clone())
+        .await
+        .unwrap();
+    let callback = peer.client.receive_control().await.unwrap();
+    assert_eq!(callback.kind(), "connection.offer", "{callback:?}");
+    codecs::answer(&mut peer.client, &callback, &scope, false).await;
+    codecs::completed(&mut peer.client, "completed").await;
+    peer.handle = handle(&callback);
+}
+
+/// Audio sent now by `source` reaches `receiver`, decoded.
+async fn talks(peers: &mut [Peer], source: usize, receiver: usize, codecs: [u8; 2], from: u32) {
+    let sender = peers[source].handle;
+    let [low, high] = peers
+        .get_disjoint_mut([source.min(receiver), source.max(receiver)])
+        .unwrap();
+    let (source, receiver) = if source < receiver {
+        (low, high)
+    } else {
+        (high, low)
+    };
+    let quiet = Duration::from_millis(40);
+    while tokio::time::timeout(quiet, receiver.client.receive_native_media_datagram())
+        .await
+        .is_ok_and(|packet| {
+            let packet = rvoip_uctp::substrate::unpack_rtp_datagram(&packet.unwrap()).unwrap();
+            packet
+                .rtp
+                .payload
+                .iter()
+                .any(|b| *b & 0x7f != 0x7f && *b & 0x7f != 0x55)
+        })
+    {}
+    let [sent, heard] = codecs;
+    codecs::decoded_audio(
+        &source.client,
+        &mut receiver.client,
+        sender,
+        sent,
+        receiver.handle,
+        heard,
+        from,
+    )
+    .await;
+}
+
+/// Loud audio sent now by `source` reaches none of `receivers` in any codec.
+async fn unheard(peers: &mut [Peer], source: usize, receivers: &[usize]) {
+    let loud = |payload: &[u8]| {
+        payload
+            .iter()
+            .any(|b| *b & 0x7f != 0x7f && *b & 0x7f != 0x55)
+    };
+    let quiet = Duration::from_millis(40);
+    for &receiver in receivers {
+        let client = &mut peers[receiver].client;
+        while tokio::time::timeout(quiet, client.receive_native_media_datagram())
+            .await
+            .is_ok()
+        {}
+    }
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    for frame in 0..40u32 {
+        tick.tick().await;
+        let speaker = &mut peers[source];
+        speaker.sequence += 1;
+        let packet =
+            rvoip_uctp::substrate::pack_rtp_datagram(&rvoip_uctp::substrate::RtpDatagram {
+                flags: 0,
+                stream_local_id: speaker.handle,
+                seq: speaker.sequence,
+                rtp: rvoip_uctp::substrate::RtpMediaPayload {
+                    payload: [0x00u8, 0x80].repeat(80).into(),
+                    payload_type: 0,
+                    sequence_number: speaker.sequence as u16,
+                    timestamp: 900_000 + frame * 160,
+                    ssrc: 0x756e_6865,
+                },
+            })
+            .unwrap();
+        speaker.client.send_native_media_datagram(&packet).unwrap();
+    }
+    for &receiver in receivers {
+        let client = &mut peers[receiver].client;
+        while let Ok(packet) = tokio::time::timeout(
+            Duration::from_millis(200),
+            client.receive_native_media_datagram(),
+        )
+        .await
+        {
+            let packet = rvoip_uctp::substrate::unpack_rtp_datagram(&packet.unwrap()).unwrap();
+            assert!(
+                !loud(&packet.rtp.payload),
+                "receiver {receiver} hears {source}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn production_a_later_guest_and_the_others_hear_each_other_after_codec_changes() {
+    codec_changes(true).await;
+}
+
+/// The same call when nobody has chosen the guest: what a codec change does
+/// without the rule for somebody who joined later.
+#[tokio::test]
+async fn production_people_hear_each_other_after_a_codec_change_beside_a_guest_nobody_chose() {
+    codec_changes(false).await;
+}
+
+async fn codec_changes(chosen: bool) {
+    const PCMU: u8 = 0;
+    const PCMA: u8 = 8;
+    let (f, mut peers, cid) = public_call().await;
+    let mut guest = enroll(&f, &mut peers[PA].client, &cid, "codec-guest", 237, false).await;
+    guest.id = "codec-guest".into();
+    let answer = negotiate_media(
+        &mut guest.client,
+        &cid,
+        "offer-codec-guest",
+        "codec-guest",
+        json!([{"id":"codec-guest-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),
+        codecs::capabilities(),
+    )
+    .await;
+    let credential = guest.config.as_ref().unwrap().credential.clone();
+    wait_native_operation(&f, &credential, &cid, "offer-codec-guest").await;
+    guest.handle = handle(&answer);
+    peers.push(guest);
+    if !chosen {
+        change_codec(&f, &mut peers, &cid, PA, "codec-monitor").await;
+        talks(&mut peers, RA, PA, [PCMU, PCMA], 41_100).await;
+        talks(&mut peers, PA, RA, [PCMA, PCMU], 41_200).await;
+        // The change read its sources anew. It gave nobody the guest.
+        unheard(&mut peers, GUEST, &[RA, PA]).await;
+        end_disjoint_private_fixture(f, peers, cid).await;
+        return;
+    }
+    hear(&f, &mut peers, &cid, GUEST, &[RA, PA], "guest-hears").await;
+    both_hear_the_guest(&f, &mut peers, &cid).await;
+    probe(&mut peers, GUEST, &[RA, PA], "guest-before-the-changes").await;
+
+    change_codec(&f, &mut peers, &cid, PA, "codec-monitor").await;
+    talks(&mut peers, GUEST, PA, [PCMU, PCMA], 41_000).await;
+    talks(&mut peers, RA, PA, [PCMU, PCMA], 41_100).await;
+    talks(&mut peers, PA, GUEST, [PCMA, PCMU], 41_200).await;
+
+    change_codec(&f, &mut peers, &cid, GUEST, "codec-guest-voice").await;
+    talks(&mut peers, GUEST, PA, [PCMA, PCMA], 41_300).await;
+    talks(&mut peers, GUEST, RA, [PCMA, PCMU], 41_400).await;
+    talks(&mut peers, PA, GUEST, [PCMA, PCMA], 41_500).await;
+    talks(&mut peers, RA, GUEST, [PCMU, PCMA], 41_600).await;
     end_disjoint_private_fixture(f, peers, cid).await;
 }
 

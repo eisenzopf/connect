@@ -784,6 +784,86 @@ fn a_lost_roster_ends_only_what_it_would_have_narrowed() {
     assert!(present(&f, &original, &other).current());
 }
 
+/// Somebody is removed during a call, added again, invited and accepts. Each
+/// of these rosters ends only what it withdrew: the person who stayed keeps
+/// one and the same appearance throughout. The old appearance of the person
+/// who comes back stays ended, and nothing of it is carried into the new one.
+#[test]
+fn a_readmission_ends_only_the_old_appearance_of_the_person_who_comes_back() {
+    let (f, original) = setup();
+    let other = other(&f, &original);
+    let stays = present(&f, &original, &original.participant);
+    let before = present(&f, &original, &other);
+    let publish = |revision, change: &dyn Fn(&mut crate::RuntimeRosterMember)| {
+        let mut next = roster(&f, &original, revision);
+        let member = next
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == other);
+        change(member.unwrap());
+        f.store.publish_runtime_roster(next).unwrap();
+    };
+    let kept = || {
+        let now = present(&f, &original, &original.participant);
+        stays.current() && now.current() && now.same(&stays)
+    };
+
+    publish(2, &|member| {
+        member.state = "removed".into();
+        member.member.active = false;
+    });
+    assert!(kept(), "a removal ends only the removed person");
+    assert!(!before.current() && before.terminal());
+    assert!(absent(&f, &original, &other));
+
+    // The same participant at the next membership epoch, not yet answering.
+    publish(3, &|member| {
+        member.state = "invited".into();
+        member.member.membership_epoch += 1;
+        member.accepted = None;
+    });
+    assert!(kept(), "an invitation withdraws nothing from the others");
+    assert!(!before.current() && absent(&f, &original, &other));
+
+    publish(4, &|member| member.member.membership_epoch += 1);
+    assert!(kept(), "an acceptance withdraws nothing from the others");
+    let again = present(&f, &original, &other);
+    assert!(again.current() && !again.same(&before));
+    assert!(!before.current() && before.terminal());
+}
+
+/// The same participant comes straight back under a new membership, and no
+/// roster in between ever showed the removal. The new membership still is a
+/// different appearance: the old one ends, and only that one.
+#[test]
+fn a_new_membership_without_a_removal_in_between_ends_the_old_appearance() {
+    for state in ["present", "invited"] {
+        let (f, original) = setup();
+        let other = other(&f, &original);
+        let stays = present(&f, &original, &original.participant);
+        let before = present(&f, &original, &other);
+        let mut next = roster(&f, &original, 2);
+        let member = next
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == other)
+            .unwrap();
+        member.member.membership_epoch += 1;
+        member.state = state.into();
+        f.store.publish_runtime_roster(next).unwrap();
+
+        assert!(!before.current() && before.terminal(), "{state}");
+        let kept = present(&f, &original, &original.participant);
+        assert!(stays.current() && kept.same(&stays), "{state}");
+        if state == "present" {
+            let again = present(&f, &original, &other);
+            assert!(again.current() && !again.same(&before));
+        } else {
+            assert!(absent(&f, &original, &other));
+        }
+    }
+}
+
 /// A handoff for the whole Conversation can leave the role in the Session as
 /// it was. Whoever loses only the Conversation role loses all the same.
 #[test]

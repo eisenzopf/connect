@@ -1,5 +1,5 @@
 diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
-index 8be3bfc..66019fb 100644
+index f7b44c9..98bbe87 100644
 --- a/crates/sip/rvoip-sip/src/adapter.rs
 +++ b/crates/sip/rvoip-sip/src/adapter.rs
 @@ -50,7 +50,7 @@ use tracing::{debug, warn};
@@ -104,10 +104,10 @@ index 3da79ab..a62ee76 100644
      pub async fn send_cancel(&self, session_id: &SessionId) -> Result<()> {
          self.send_cancel_with_options(session_id, CancelRequestOptions::default())
 diff --git a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
-index 5e8f4b4..453fdd0 100644
+index a074b37..0e8d034 100644
 --- a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
 +++ b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
-@@ -2576,6 +2576,33 @@ impl MediaAdapter {
+@@ -2592,6 +2592,33 @@ impl MediaAdapter {
          result
      }
  
@@ -142,10 +142,10 @@ index 5e8f4b4..453fdd0 100644
          &self,
          session: &mut SessionState,
 diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
-index f053e1c..752fe88 100644
+index b88a355..02498e9 100644
 --- a/crates/sip/rvoip-sip/src/api/unified.rs
 +++ b/crates/sip/rvoip-sip/src/api/unified.rs
-@@ -8173,6 +8173,10 @@ impl UnifiedCoordinator {
+@@ -8207,6 +8207,10 @@ impl UnifiedCoordinator {
          &self.dialog_adapter
      }
  
@@ -157,7 +157,7 @@ index f053e1c..752fe88 100644
      /// can answer a 401/407 challenge.
      pub(crate) async fn send_message_oob_with_optional_auth(
 diff --git a/crates/sip/rvoip-sip/src/lib.rs b/crates/sip/rvoip-sip/src/lib.rs
-index da5aef9..f361c5b 100644
+index 3517c15..dfaf8a6 100644
 --- a/crates/sip/rvoip-sip/src/lib.rs
 +++ b/crates/sip/rvoip-sip/src/lib.rs
 @@ -514,7 +514,7 @@ pub mod types;
@@ -168,9 +168,9 @@ index da5aef9..f361c5b 100644
 +    SipInboundContextPolicyError, SipInitialAnswer, SipInitialAnswerHold, SipInitialCallObservation,
      SipInitialParticipantContext,
  };
- pub use originate::{
+ pub use rvoip_sip_dialog::{DialogPeerPolicy, InvalidPeerNetwork, PeerNetwork};
 diff --git a/crates/sip/sip-dialog/src/manager/core.rs b/crates/sip/sip-dialog/src/manager/core.rs
-index 1c8c33a..6fabeb5 100644
+index 91fde1d..0037107 100644
 --- a/crates/sip/sip-dialog/src/manager/core.rs
 +++ b/crates/sip/sip-dialog/src/manager/core.rs
 @@ -700,6 +700,8 @@ pub struct DialogManager {
@@ -190,7 +190,7 @@ index 1c8c33a..6fabeb5 100644
              invite_failover_attempts: Arc::new(DashMap::with_capacity(
                  retained_attempt_capacity.min(INITIAL_RETAINED_ATTEMPT_INDEX_CAPACITY),
              )),
-@@ -1874,6 +1877,7 @@ impl DialogManager {
+@@ -1876,6 +1879,7 @@ impl DialogManager {
              )),
              active_invite_failover_by_dialog: Arc::new(DashMap::with_capacity(index_capacity)),
              invite_failover_plans_by_dialog: Arc::new(DashMap::with_capacity(index_capacity)),
@@ -198,7 +198,7 @@ index 1c8c33a..6fabeb5 100644
              invite_failover_attempts: Arc::new(DashMap::with_capacity(
                  retained_attempt_capacity.min(INITIAL_RETAINED_ATTEMPT_INDEX_CAPACITY),
              )),
-@@ -2259,7 +2263,7 @@ impl DialogManager {
+@@ -2262,7 +2266,7 @@ impl DialogManager {
          }
      }
  
@@ -207,7 +207,7 @@ index 1c8c33a..6fabeb5 100644
          match &event {
              TransactionEvent::StateChanged {
                  transaction_id,
-@@ -2273,6 +2277,10 @@ impl DialogManager {
+@@ -2276,6 +2280,10 @@ impl DialogManager {
              _ => {}
          }
  
@@ -798,18 +798,18 @@ index 0000000..baea736
 +    soon("the held call", || call.sent(Method::Ack).len() == 2).await;
 +}
 diff --git a/crates/sip/sip-dialog/src/manager/mod.rs b/crates/sip/sip-dialog/src/manager/mod.rs
-index 3f04b4b..a0ad087 100644
+index feca34b..498ddd7 100644
 --- a/crates/sip/sip-dialog/src/manager/mod.rs
 +++ b/crates/sip/sip-dialog/src/manager/mod.rs
-@@ -15,6 +15,7 @@ pub mod unified;
- // Helper modules for dialog operations
+@@ -16,6 +16,7 @@ pub mod unified;
  pub mod dialog_operations;
+ pub(crate) mod dialog_peers;
  pub mod identity_verify;
 +pub mod invite_answer_hold;
  pub mod message_routing;
  pub mod outbound_flow;
  pub mod protocol_handlers;
-@@ -44,6 +45,7 @@ pub use identity_verify::{
+@@ -45,6 +46,7 @@ pub use identity_verify::{
      PassportClaimSummary, SharedSigner, SharedVerifier, SignerErrorKind, VerificationOutcome,
      VerificationPolicy,
  };
@@ -818,10 +818,10 @@ index 3f04b4b..a0ad087 100644
  pub use protocol_handlers::{MethodHandler, ProtocolHandlers};
  pub use request_lifecycle::RequestLifecycle;
 diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
-index 22cd583..8022aad 100644
+index d82c2e9..04e6ce6 100644
 --- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
 +++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
-@@ -3994,6 +3994,22 @@ impl DialogManager {
+@@ -4021,6 +4021,22 @@ impl DialogManager {
          }
      }
  
@@ -844,7 +844,7 @@ index 22cd583..8022aad 100644
      async fn emit_invite_internal_failure(
          &self,
          dialog_id: DialogId,
-@@ -4145,7 +4161,7 @@ impl DialogManager {
+@@ -4172,7 +4188,7 @@ impl DialogManager {
          })
      }
  

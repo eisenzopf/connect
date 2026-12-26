@@ -131,6 +131,7 @@ pub use session_bindings::StoreSessionBindingResolver;
 pub mod readiness;
 pub mod resources;
 pub mod tasks;
+mod telephone_target;
 
 /// Actual private preparation state for bounded isolated downstream controls.
 /// This is metadata only and cannot authorize a packet or publish a route.
@@ -622,6 +623,17 @@ impl Service {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         let hints = runtime.membership_writer()?.delivery.hints.clone();
         Ok(hints.lock_owned().await)
+    }
+
+    /// The queue of committed invitation decisions takes nothing while `full`.
+    #[cfg(feature = "test-support")]
+    pub fn fill_decision_queue_for_test(&self, full: bool) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let delivery = &runtime.membership_writer()?.delivery;
+        delivery
+            .decisions_full
+            .store(full, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     /// Hold only the actual role coordinator for an isolated scheduler-delay

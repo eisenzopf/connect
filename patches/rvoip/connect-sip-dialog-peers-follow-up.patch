@@ -1,0 +1,241 @@
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -4296,6 +4296,17 @@ impl Config {
+     pub fn validate(&self) -> Result<()> {
+         let effective_tls_mode = self.effective_tls_mode();
+ 
++        // A peer policy judges the addresses in `c=` and `a=rtcp:`. With ICE
++        // the candidates of an SDP would be used too, and nobody judges them.
++        if self.dialog_peers.is_some()
++            && !matches!(self.ice, crate::adapters::ice_adapter::SipIcePolicy::Disabled)
++        {
++            return Err(SessionError::ConfigError(
++                "dialog_peers can't be combined with ICE: ICE candidates are not held to the peer policy"
++                    .to_string(),
++            ));
++        }
++
+         if let Some(address) = self.sip_advertised_addr {
+             if address.ip().is_unspecified() || address.port() == 0 {
+                 return Err(SessionError::ConfigError(
+@@ -6848,6 +6859,21 @@ mod config_tests {
+         }
+     }
+ 
++    #[test]
++    fn a_peer_policy_and_ice_are_refused_together() {
++        use crate::adapters::ice_adapter::SipIcePolicy;
++        let mut config = Config::local("alice", 5060);
++        assert!(matches!(config.ice, SipIcePolicy::Disabled));
++        config.dialog_peers = Some(Default::default());
++        config.validate().unwrap();
++        for ice in [SipIcePolicy::Lite, SipIcePolicy::Full] {
++            config.ice = ice;
++            assert!(config.validate().is_err());
++        }
++        config.dialog_peers = None;
++        config.validate().unwrap();
++    }
++
+     #[test]
+     fn transaction_command_channel_default_is_small_and_configurable() {
+         assert_eq!(Config::DEFAULT_SIP_TRANSACTION_COMMAND_CHANNEL_CAPACITY, 32);
+diff --git a/crates/sip/rvoip-sip/tests/dialog_target.rs b/crates/sip/rvoip-sip/tests/dialog_target.rs
+--- a/crates/sip/rvoip-sip/tests/dialog_target.rs
++++ b/crates/sip/rvoip-sip/tests/dialog_target.rs
+@@ -4,6 +4,7 @@
+ use std::net::SocketAddr;
+ use std::time::Duration;
+ 
++use rvoip_media_core::types::AudioFrame;
+ use rvoip_sip::{Config, DialogPeerPolicy, SessionHandle, StreamPeer};
+ use tokio::net::UdpSocket;
+ 
+@@ -15,8 +16,10 @@ struct Caller {
+     sequence: u32,
+     /// Where its SDP asks for audio.
+     audio: &'static str,
++    /// An SDP for the next ACK, as the answer to an INVITE that had none.
++    answer: Option<Vec<u8>>,
+     /// The last final answer.
+-    answer: String,
++    last: String,
+ }
+ 
+ impl Caller {
+@@ -27,7 +30,8 @@ impl Caller {
+             to: "<sip:alice@127.0.0.1>".into(),
+             sequence: 0,
+             audio: "127.0.0.1",
+-            answer: String::new(),
++            answer: None,
++            last: String::new(),
+         }
+     }
+ 
+@@ -40,15 +44,12 @@ impl Caller {
+             self.sequence += 1;
+         }
+         let (own, server, sequence) = (self.address(), self.server, self.sequence);
+-        let body = if method == "INVITE" {
+-            format!(
+-                "v=0\r\no=bob 1 {sequence} IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 {}\r\n\
+-                 t=0 0\r\nm=audio {} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n",
+-                self.audio,
+-                own.port()
+-            )
+-        } else {
+-            String::new()
++        let body = match (method, self.answer.take()) {
++            ("ACK", Some(answer)) => answer,
++            ("INVITE", None) => sdp(sequence, self.audio, own.port()).into_bytes(),
++            // An INVITE that leaves the offer to the other side.
++            ("INVITE", Some(_)) => Vec::new(),
++            _ => Vec::new(),
+         };
+         let kind = if body.is_empty() {
+             ""
+@@ -60,11 +61,12 @@ impl Caller {
+              Via: SIP/2.0/UDP {own};branch=z9hG4bK{method}{sequence}\r\nMax-Forwards: 70\r\n\
+              From: <sip:bob@127.0.0.1>;tag=caller\r\nTo: {}\r\nCall-ID: target-{own}\r\n\
+              CSeq: {sequence} {method}\r\nContact: <sip:bob@{contact}>\r\n{kind}\
+-             Content-Length: {}\r\n\r\n{body}",
++             Content-Length: {}\r\n\r\n",
+             self.to,
+             body.len()
+         );
+-        self.sip.send_to(request.as_bytes(), server).await.unwrap();
++        let request = [request.as_bytes(), &body].concat();
++        self.sip.send_to(&request, server).await.unwrap();
+     }
+ 
+     /// The status of the final answer to the last request.
+@@ -76,7 +78,7 @@ impl Caller {
+             if status >= 200 && answer.contains(&current) {
+                 let to = answer.lines().find(|line| line.starts_with("To: "));
+                 self.to = to.unwrap()["To: ".len()..].to_owned();
+-                self.answer = answer;
++                self.last = answer;
+                 return status;
+             }
+         }
+@@ -99,6 +101,13 @@ impl Caller {
+     }
+ }
+ 
++fn sdp(version: u32, address: &str, port: u16) -> String {
++    format!(
++        "v=0\r\no=bob 1 {version} IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 {address}\r\n\
++         t=0 0\r\nm=audio {port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n"
++    )
++}
++
+ async fn receive(socket: &UdpSocket) -> String {
+     let mut packet = vec![0; 65_535];
+     let read = tokio::time::timeout(Duration::from_secs(5), socket.recv_from(&mut packet));
+@@ -220,9 +229,58 @@ async fn a_hold_without_an_address_is_accepted_and_ends_again() {
+         caller.audio = audio;
+         caller.send("INVITE", contact).await;
+         assert_eq!(caller.status().await, 200, "{audio}");
+-        assert!(caller.answer.contains(direction), "{}", caller.answer);
++        assert!(caller.last.contains(direction), "{}", caller.last);
+         caller.send("ACK", contact).await;
+         tokio::time::sleep(Duration::from_millis(300)).await;
+     }
+     hang_up_reaches(call, &caller.sip).await;
+ }
++
++/// An INVITE without an SDP gets our offer, and its ACK brings the answer
++/// (RFC 3264 section 5). The audio address in an ACK is held to the policy
++/// like any other, also when a wrong byte stands in the SDP.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn audio_follows_the_sdp_of_an_ack_only_to_an_allowed_machine() {
++    for (port, machine, hidden, used) in [
++        (35_497, "127.0.0.1", false, true),
++        (35_499, "127.0.0.2", false, false),
++        (35_501, "127.0.0.2", true, false),
++    ] {
++        let (mut alice, server) = peer(guarded(port)).await;
++        let mut caller = Caller::new(server).await;
++        let audio = UdpSocket::bind((machine, 0)).await.unwrap();
++        let mut answer = sdp(1, machine, audio.local_addr().unwrap().port()).into_bytes();
++        if hidden {
++            let name = answer.windows(3).position(|part| part == b"s=-").unwrap();
++            answer[name + 2] = 0xff;
++        }
++
++        let contact = caller.address();
++        caller.answer = Some(Vec::new());
++        caller.send("INVITE", contact).await;
++        let incoming = tokio::time::timeout(Duration::from_secs(5), alice.wait_for_incoming())
++            .await
++            .expect("the call must arrive")
++            .unwrap();
++        let (call, status) = tokio::join!(incoming.accept(), caller.status());
++        assert_eq!(status, 200);
++        assert!(caller.last.contains("m=audio "), "{}", caller.last);
++        caller.answer = Some(answer);
++        caller.send("ACK", contact).await;
++        tokio::time::sleep(Duration::from_millis(300)).await;
++        let call = call.unwrap();
++
++        let (speak, _listen) = call.audio().await.unwrap().split();
++        for frame in 0..25u32 {
++            let samples = vec![1000; 160];
++            let _ = speak
++                .send(AudioFrame::new(samples, 8000, 1, frame * 160))
++                .await;
++            tokio::time::sleep(Duration::from_millis(20)).await;
++        }
++        let mut packet = [0; 2048];
++        let heard = tokio::time::timeout(Duration::from_millis(500), audio.recv(&mut packet));
++        assert_eq!(heard.await.is_ok(), used, "{machine} hidden={hidden}");
++        hang_up_reaches(call, &caller.sip).await;
++    }
++}
+diff --git a/crates/sip/sip-dialog/src/dialog/peer_policy.rs b/crates/sip/sip-dialog/src/dialog/peer_policy.rs
+--- a/crates/sip/sip-dialog/src/dialog/peer_policy.rs
++++ b/crates/sip/sip-dialog/src/dialog/peer_policy.rs
+@@ -159,12 +159,17 @@ pub(super) fn never_a_peer(address: IpAddr) -> bool {
+ pub(super) fn is_internal(address: IpAddr) -> bool {
+     match address {
+         IpAddr::V4(address) => {
+-            let [first, second, ..] = address.octets();
++            let [first, second, third, _] = address.octets();
+             first == 0
+                 || address.is_loopback()
+                 || address.is_private()
+                 || address.is_link_local()
+                 || (first == 100 && second & 0xc0 == 64)
++                // Protocol assignments, benchmarking and the reserved space:
++                // no carrier is there, but a machine inside may be.
++                || (first, second, third) == (192, 0, 0)
++                || (first == 198 && second & 0xfe == 18)
++                || (first >= 240 && !address.is_broadcast())
+         }
+         IpAddr::V6(address) => {
+             let [first, second, third, ..] = address.segments();
+@@ -316,6 +321,22 @@ mod tests {
+         assert!(!translator.allows(None, ip("64:ff9b::10.0.0.5")));
+     }
+ 
++    #[test]
++    fn ranges_that_no_carrier_uses_are_internal() {
++        for inside in [
++            "198.18.0.1",
++            "198.19.255.254",
++            "192.0.0.8",
++            "240.0.0.1",
++            "254.1.2.3",
++        ] {
++            assert!(is_internal(ip(inside)), "{inside}");
++        }
++        for outside in ["198.17.255.255", "198.20.0.0", "192.0.1.1", "239.1.1.1"] {
++            assert!(!is_internal(ip(outside)), "{outside}");
++        }
++    }
++
+     #[test]
+     fn a_caller_from_inside_needs_a_listing() {
+         let open = policy(&[]);

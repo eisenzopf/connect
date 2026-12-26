@@ -19,7 +19,7 @@ async fn production_native_unfiltered_participant_selection_routes_current_audio
 async fn production_native_es256_unfiltered_participant_selection_preserves_explicit_removal() {
     future_camera(false, true, "ES256").await;
 }
-async fn answer(client: &mut CanonicalClient, offer: &Envelope, stale: bool) {
+pub(super) async fn answer(client: &mut CanonicalClient, offer: &Envelope, stale: bool) {
     let p = &offer.original()["payload"];
     let streams=p["substrate_setup"]["streams"].as_array().unwrap().iter().map(|s|json!({"id":s["strm_id"],"kind":s["kind"],"direction":match s["direction"].as_str().unwrap(){"sendonly"=>"recvonly","recvonly"=>"sendonly",_=>"sendrecv"},"codec":s["codec"]})).collect::<Vec<_>>();
     let mut payload = json!({"by_participant":p["by_participant"],"substrate":"quic","capabilities":av_capabilities(),"streams_answered":streams,"substrate_setup":p["substrate_setup"]});
@@ -365,7 +365,7 @@ async fn future_camera(recording_failure: bool, all_streams: bool, algorithm: &s
     f.server.shutdown().await.unwrap();
 }
 
-async fn assert_vp8_absent(
+pub(super) async fn assert_vp8_absent(
     source: &CanonicalClient,
     target: &mut CanonicalClient,
     sh: u16,
@@ -407,7 +407,7 @@ async fn assert_vp8_absent(
                     // drained, continued fresh video must remain absent.
                     assert!(
                         !(p.stream_local_id == th && start.elapsed() >= Duration::from_millis(300)),
-                        "removed camera still routed"
+                        "a camera that was removed or never granted is routed"
                     );
                 }
                 Ok(Err(error)) => panic!("unsubscribe closed receiver: {error:?}"),

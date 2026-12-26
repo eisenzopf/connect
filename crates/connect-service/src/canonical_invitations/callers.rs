@@ -44,6 +44,8 @@ struct Registration {
     session: String,
     expires: tokio::time::Instant,
     attempted: BTreeSet<String>,
+    /// Everybody whom this request invited.
+    invited: Arc<[Source]>,
 }
 #[derive(Default)]
 pub(crate) struct Callers {
@@ -60,11 +62,12 @@ impl Callers {
     pub(crate) fn register(
         &mut self,
         registry: &ReachabilityRegistry,
-        source: &Source,
+        invited: &Arc<[Source]>,
         caller: &Caller,
         capacity: usize,
     ) -> Result<()> {
         self.prune();
+        let source = invited.first().ok_or_else(Error::forbidden)?;
         if caller.owner.subject != source.offer.issuer.identity
             || caller.operation != source.offer.operation
             || caller.conversation != source.offer.conversation_id
@@ -100,6 +103,7 @@ impl Callers {
                 session: caller.session.clone(),
                 expires: tokio::time::Instant::now() + Duration::from_secs(60),
                 attempted: Default::default(),
+                invited: invited.clone(),
             };
         } else {
             if count >= capacity.saturating_mul(16) || entries.len() >= 64 {
@@ -116,6 +120,7 @@ impl Callers {
                 session: caller.session.clone(),
                 expires: tokio::time::Instant::now() + Duration::from_secs(60),
                 attempted: Default::default(),
+                invited: invited.clone(),
             });
         }
         Ok(())
@@ -132,6 +137,23 @@ impl Callers {
                 && e.scope(Scope::Session) == Some(entry.session.as_str())
                 && entry.route.same_physical_admission(peer)
         })
+    }
+    /// Decisions that some waiting request has not heard of yet.
+    pub(crate) fn unheard(&mut self) -> Vec<Source> {
+        self.prune();
+        let mut found = BTreeMap::new();
+        for entry in self.sources.values().flatten() {
+            for source in entry.invited.iter() {
+                let target = source.target_participant_id();
+                if !entry.attempted.contains(target)
+                    && matches!(source.resolved().as_deref(), Some(Resolution::Decided(_)))
+                {
+                    let key = (source.invitation_id().to_owned(), target.to_owned());
+                    found.entry(key).or_insert_with(|| source.clone());
+                }
+            }
+        }
+        found.into_values().collect()
     }
     fn claim(&mut self, source: &Source) -> Vec<(RouteHandle, String, String)> {
         self.prune();
@@ -156,20 +178,23 @@ impl Callers {
             .collect()
     }
 }
-impl Service {
-    pub(super) async fn relay_session_decision(
-        &self,
-        source: &Source,
-        outcome: &Action,
-    ) -> Result<()> {
-        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
-        let attempts = runtime
+impl crate::canonical_runtime::Runtime {
+    /// Tell everyone who made this invitation how it was decided, wherever
+    /// that happened: in an app, over HTTP or on a phone. Each request hears
+    /// of each invited person once.
+    pub(crate) async fn relay_session_decision(&self, source: &Source) -> Result<()> {
+        let decided = source.resolved();
+        let Some(Resolution::Decided(outcome)) = decided.as_deref() else {
+            return Err(Error::forbidden());
+        };
+        let delivery = &self.membership_writer()?.delivery;
+        let attempts = self
             .invitation_callers
             .lock()
             .map_err(|_| Error::storage())?
             .claim(source);
         for (route, reply_to, operation) in attempts {
-            if runtime.stop.is_cancelled() {
+            if self.stop.is_cancelled() {
                 return Err(Error::forbidden());
             }
             let (kind, payload) = match outcome {
@@ -190,7 +215,7 @@ impl Service {
             let envelope=Envelope::from_value(json!({"v":2,"type":kind,"id":format!("env_{}",uuid::Uuid::new_v4().simple()),"ts":chrono::Utc::now(),"cid":source.offer.conversation_id,"sid":source.offer.session_id,"operation_id":operation,"in_reply_to":reply_to,"payload":payload})).map_err(|_|Error::storage())?;
             // One attempt per caller request/target. Uncertain notification IO
             // never retries a mutation; logical replay gets a new correlation.
-            let _flight = self.delivery_index()?.flight(
+            let _flight = delivery.flight(
                 &source.offer.issuer.identity,
                 &envelope,
                 Visibility::Relay(source.clone()),

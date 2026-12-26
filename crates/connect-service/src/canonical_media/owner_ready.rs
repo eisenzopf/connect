@@ -76,6 +76,19 @@ impl Runtime {
             .get()
             .and_then(|control| control.audio_preparation(original.as_str()))
             .map(Audio);
+        // A person this move carries left while the new device was prepared.
+        // Core's private preparation names that person and is made once, so
+        // the move ends here as refused and the old device keeps the call.
+        let others = root.edges.others();
+        if root.moves_others()
+            && others.iter().next().is_some()
+            && !others.current()
+            && !handle.is_committed()
+            && audio.as_ref().is_some_and(|audio| !audio.0.is_current())
+        {
+            root.refuse_preparation(owner.owner());
+            return Err(Error::forbidden());
+        }
         let facts = ReadyFacts {
             committed: handle.is_committed(),
             cancelled: handle.cancellation().is_cancelled() || root.cancel.is_cancelled(),

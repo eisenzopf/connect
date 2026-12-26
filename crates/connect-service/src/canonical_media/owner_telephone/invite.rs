@@ -74,8 +74,9 @@ impl Invite {
             .map_err(|_| denied())
     }
 
-    // The dialog may follow its Contact URI, but cannot start another initial
-    // request or use a different route, Call-ID or either dialog tag.
+    // The dialog may follow its Contact, which the SIP stack holds to the
+    // route's networks, but cannot start another initial request or use a
+    // different Call-ID or either dialog tag.
     fn in_dialog(
         &self,
         message: &Message,
@@ -93,8 +94,7 @@ impl Invite {
                 .and_then(|to| to.tag())
                 .is_none_or(|tag| tag.is_empty() || !matches_remote(tag))
             || request.from().and_then(|from| from.tag()) != Some(from.as_str())
-            || request.uri.host_port() != self.destination.host_port()
-            || request.uri.scheme != self.destination.scheme
+            || !crate::telephone_target::admits(request, &self.destination)
         {
             return Err(denied());
         }
@@ -228,19 +228,20 @@ mod tests {
         ] {
             assert!(bound(&changed).is_err());
         }
-        for uri in [
-            "sip:101@foreign.invalid",
-            "sip:101@example.invalid:5090",
-            "sips:101@example.invalid",
-        ] {
-            let mut changed = update.clone();
-            let Message::Request(ref mut request) = changed else {
-                unreachable!()
-            };
-            request.uri = uri.parse().unwrap();
-            assert!(bound(&changed).is_err());
-        }
-        bound(&update).unwrap();
+        // Inside the call the answered Contact decides, on another machine too.
+        let mut moved = update.clone();
+        let Message::Request(ref mut inside) = moved else {
+            unreachable!()
+        };
+        inside.uri = "sip:101@other.example.invalid:5090".parse().unwrap();
+        bound(&moved).unwrap();
+        // The dial itself goes nowhere else.
+        let mut strayed = request("INVITE", "101", "local", "alpha", "");
+        let Message::Request(ref mut dial) = strayed else {
+            unreachable!()
+        };
+        dial.uri = "sip:101@other.example.invalid:5090".parse().unwrap();
+        assert!(writer.headers(&strayed).is_err());
     }
     #[test]
     fn first_dial_and_retransmissions_keep_the_same_recorded_call_and_initial_tag() {
