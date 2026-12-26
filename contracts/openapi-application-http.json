@@ -15345,7 +15345,7 @@
     "crates/connect-protocol/src/events/provider_call.rs": "f16ef81dc64621dc05a5cedf49112ea9f0a71bf6cbd10273e6ab8c091ca6a9bd",
     "crates/connect-protocol/src/events.rs": "a76885015a3ec51f74462cb310788f13caca44cc39dc0ad5b916729632ed8012",
     "crates/connect-protocol/src/incoming_contacts.rs": "f46b4702132ea27213a09c66a9e2ebf91fce2607090e0f006456812cdca3485d",
-    "crates/connect-protocol/src/lib.rs": "cef144ae29b55af724b794283d64f8ed4e3f79591925a452897fcba922bad88b",
+    "crates/connect-protocol/src/lib.rs": "7c4519bab67f58a9d318d1afbeee9645f6a09c57db01aec153e7f3150d5d2f42",
     "crates/connect-protocol/src/media_diagnostics.rs": "5dc1e277f7d606b3b14a559421d257456ff8a531c35d33aa8f000e457ed3a553",
     "crates/connect-protocol/src/media_profile.rs": "76f11be195ae22cb3b1e4fed25804af14e73ff2f6a8512664cafb024dd7efc54",
     "crates/connect-protocol/src/membership.rs": "2d090361c2f18774b5f191a2a65492e6caa2e3d433dc138426030877f952d247",

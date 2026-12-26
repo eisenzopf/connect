@@ -83,6 +83,9 @@ impl Request {
     }
 }
 
+// New operations go at the end of this list. The published HTTP reference
+// numbers the operations by their place in it, and a published number is
+// never given to another operation.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -363,9 +366,6 @@ pub enum Operation {
         artifact_id: String,
     },
     Health {},
-    // New operations go at the end. The published HTTP reference numbers the
-    // operations by their place in this list, and a published number is never
-    // given to another operation.
     /// End the hold on a call that another copy of this installation accepted.
     CallRelease {
         request_id: String,
