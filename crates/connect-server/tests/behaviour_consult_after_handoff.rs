@@ -224,6 +224,7 @@ async fn whole_call(taken: Taken, passed: PassedOn) {
                             .await;
                         let public = (&caller, &new_agent);
                         passed_on(&at[0], &at_caller, &at_fourth, &at[1], public).await;
+                        handoff_chain_support::published_once(&call, "handoff-again");
                         if passed == PassedOn::ToOneWhoAsks {
                             let side = fourth.leg().side;
                             let asker = room.fourth();
@@ -257,6 +258,7 @@ async fn whole_call(taken: Taken, passed: PassedOn) {
                         )
                         .await;
                     passed_on(&at[0], &at_caller, &at[2], &at[1], (&caller, &agent[2])).await;
+                    handoff_chain_support::published_once(&call, "handoff-again");
                     if passed == PassedOn::OutOfTheSecondTalkToOneWhoAsks {
                         let (side, colleague) = (third.leg().side, (&mut fourth, room.fourth()));
                         // Agents 1, 2 and 3 have all talked in private before.
@@ -430,11 +432,25 @@ macro_rules! cases {
         }
     )*};
 }
+// The hand-over that ends a private talk. Written out, not through `cases!`,
+// because the validation index binds a test by its `fn` line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_return_ask_and_hand_over_after_a_direct_handoff() {
+    whole_call(Taken::DirectlyAndAlone, PassedOn::OutOfTheSecondTalk).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_return_ask_and_hand_over_beside_an_observer() {
+    whole_call(Taken::DirectlyBesideAnObserver, PassedOn::OutOfTheSecondTalk).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_return_ask_and_hand_over_after_a_consulted_handoff() {
+    whole_call(Taken::AfterAsking, PassedOn::OutOfTheSecondTalk).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_return_ask_and_hand_over_after_the_consulting_agent_left() {
+    whole_call(Taken::AfterAskingAndLeft, PassedOn::OutOfTheSecondTalk).await;
+}
 cases! {
-    ask_return_ask_and_hand_over_after_a_direct_handoff: DirectlyAndAlone, OutOfTheSecondTalk;
-    ask_return_ask_and_hand_over_beside_an_observer: DirectlyBesideAnObserver, OutOfTheSecondTalk;
-    ask_return_ask_and_hand_over_after_a_consulted_handoff: AfterAsking, OutOfTheSecondTalk;
-    ask_return_ask_and_hand_over_after_the_consulting_agent_left: AfterAskingAndLeft, OutOfTheSecondTalk;
     pass_on_after_a_consulted_handoff: AfterAsking, AtOnce;
     pass_on_after_the_consulting_agent_left: AfterAskingAndLeft, AtOnce;
     pass_on_after_a_private_talk: DirectlyAndAlone, AfterTheReturn;

@@ -415,6 +415,30 @@ impl Floor {
             Duration::from_secs(20),
         )
         .await;
+        published_once(call, operation);
         record
     }
+}
+/// The journal holds exactly one result of this handoff. Ask again at the end
+/// of a test: a second result would come after the first.
+pub(crate) fn published_once(call: &Call, operation: &str) {
+    let db = rusqlite::Connection::open_with_flags(
+        call.f.server.store.path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut facts = db
+        .prepare(
+            "SELECT f.seq, f.kind, f.terminal FROM durable_journal_facts f
+             JOIN durable_journal_facts o ON o.seq=f.original_seq
+             WHERE o.mutation_id=?1 AND o.seq=o.original_seq ORDER BY f.seq",
+        )
+        .unwrap();
+    let facts: Vec<(i64, i64, i64)> = facts
+        .query_map([operation], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let results = facts.iter().filter(|fact| fact.2 != 0).count();
+    assert_eq!(results, 1, "{operation} has {results} results in {facts:?}");
 }
