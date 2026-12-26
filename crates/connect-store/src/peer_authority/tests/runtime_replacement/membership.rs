@@ -832,6 +832,38 @@ fn a_readmission_ends_only_the_old_appearance_of_the_person_who_comes_back() {
     assert!(!before.current() && before.terminal());
 }
 
+/// The same participant comes straight back under a new membership, and no
+/// roster in between ever showed the removal. The new membership still is a
+/// different appearance: the old one ends, and only that one.
+#[test]
+fn a_new_membership_without_a_removal_in_between_ends_the_old_appearance() {
+    for state in ["present", "invited"] {
+        let (f, original) = setup();
+        let other = other(&f, &original);
+        let stays = present(&f, &original, &original.participant);
+        let before = present(&f, &original, &other);
+        let mut next = roster(&f, &original, 2);
+        let member = next
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == other)
+            .unwrap();
+        member.member.membership_epoch += 1;
+        member.state = state.into();
+        f.store.publish_runtime_roster(next).unwrap();
+
+        assert!(!before.current() && before.terminal(), "{state}");
+        let kept = present(&f, &original, &original.participant);
+        assert!(stays.current() && kept.same(&stays), "{state}");
+        if state == "present" {
+            let again = present(&f, &original, &other);
+            assert!(again.current() && !again.same(&before));
+        } else {
+            assert!(absent(&f, &original, &other));
+        }
+    }
+}
+
 /// A handoff for the whole Conversation can leave the role in the Session as
 /// it was. Whoever loses only the Conversation role loses all the same.
 #[test]
