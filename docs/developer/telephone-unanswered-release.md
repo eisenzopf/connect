@@ -206,11 +206,19 @@ If step 2 leaves a live call, the rule stays off for that trunk, and a person re
 lost calls as today. The guide says this, and names the reason: after a crash nothing but
 the carrier ends such a call.
 
-The setting is `release_unanswered = true` in the trunk's entry of `telephone.initial`. The
+The setting is `release_unanswered = true` in the trunk's entry of `telephone.initial`.
+
+**It may not be turned on for any trunk yet.** One proof is still owed: in one tree with
+the SIP library's fix for late answers (rvoip patch `connect-sip-late-answer-after-cancel`,
+commit 628a6fd2f), a phone that answers 64 to 90 seconds after its dial was given up must
+get a BYE and no ACK. The hold is built for that and its own tests pass, but the two have
+not run together.
+ The
 check mode of step 1 is `telephone.unanswered_check = ["<route_reference>"]`, a list of
 trunks. No call that the server dials on a listed trunk can be answered, and the other
-trunks work as usual. While the list isn't empty, the server's status shows the component
-`telephone-trunk-check` with the reason `check-on-dialled-calls-unanswerable`. The server
+trunks work as usual. For each listed trunk the server's status shows the component
+`telephone-trunk-check:<route_reference>` with the reason
+`check-on-dialled-calls-unanswerable`. The server
 stays ready, because its other trunks work: `/healthz` reports the server as not ready as
 soon as one component isn't `ready`, so `degraded` here would take every trunk out of
 service. The start also writes a warning to the log. A listed trunk can't have `release_unanswered`

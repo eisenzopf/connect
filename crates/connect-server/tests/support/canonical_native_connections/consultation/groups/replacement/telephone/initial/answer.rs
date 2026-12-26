@@ -160,7 +160,7 @@ async fn production_the_trunk_check_records_and_acknowledges_no_answer() {
     // An operator reads it in the server's status. The other trunks work, so
     // the check itself never makes the server unready.
     assert!(server.service.readiness.snapshot().components.iter().any(|c| {
-        c.component == "telephone-trunk-check"
+        c.component == "telephone-trunk-check:config_initial_callback"
             && c.state == connect_protocol::ReadinessState::Ready
             && c.reason == "check-on-dialled-calls-unanswerable"
     }));

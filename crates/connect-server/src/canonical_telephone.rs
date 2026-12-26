@@ -296,13 +296,16 @@ impl TelephoneTransport {
                 trunks = config.unanswered_check.len(),
                 "Telephone check: no call dialled on these trunks can be answered"
             );
-            // Shown to whoever reads the status. The other trunks work, so
-            // the server stays ready.
-            service.readiness.set(
-                "telephone-trunk-check",
-                connect_protocol::ReadinessState::Ready,
-                "check-on-dialled-calls-unanswerable",
-            );
+            // Shown to whoever reads the status, one entry for each trunk
+            // under check. The other trunks work, so the server stays ready.
+            for trunk in &config.unanswered_check {
+                service.readiness.set_instance(
+                    "telephone-trunk-check",
+                    trunk,
+                    connect_protocol::ReadinessState::Ready,
+                    "check-on-dialled-calls-unanswerable",
+                );
+            }
         }
         if !config.initial.is_empty() {
             service

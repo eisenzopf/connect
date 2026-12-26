@@ -101,6 +101,9 @@ uncertain transport failure rather than generating a new mutation ID.
 `failed` requires known failure. A cancellation or deadline after a possible submission leaves the
 operation open while its exact confirmation can still arrive. When none can arrive it finishes as
 `unknown`. That finish is final: a later observation is evidence and does not change the state.
+A dial that the server itself ended frees what it held at once. It is `failed` only if the far
+end's refusal was received or an answer was recorded; otherwise it is `unknown`. This is not the
+release of a call lost in a restart.
 Retain conflicting reservations across interruption and uncertainty until safe reconciliation or
 an [early release](#reservations-of-an-unknown-operation). Cancel and reconcile have independent
 mutation IDs. Neither rewrites the target operation's intent or digest.
