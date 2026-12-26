@@ -1614,6 +1614,21 @@ pub(crate) struct WriterNotice {
     id: u64,
 }
 impl WriterNotice {
+    /// The locks whose readers this request asks to let go.
+    pub(crate) fn scopes(&self) -> Vec<AuthorityScope> {
+        let Some(registry) = self.registry.upgrade() else {
+            return Vec::new();
+        };
+        let Ok(state) = registry.control.lock() else {
+            return Vec::new();
+        };
+        state
+            .writers
+            .iter()
+            .find(|pending| pending.id == self.id)
+            .map(|pending| pending.scopes.clone())
+            .unwrap_or_default()
+    }
     /// Called while the writer still owns admission. A late reader must
     /// await this notice once instead of repeatedly yielding to it.
     pub(crate) fn defer_for_retry(self) -> Self {

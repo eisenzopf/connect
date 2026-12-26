@@ -343,14 +343,7 @@ impl ReleaseScope {
     /// this scope until the next attempt has ended, so that audio cannot take
     /// the lock again in between. Dropping the scope withdraws the requests.
     pub(crate) fn ask(&self, requests: Vec<crate::media_authorization::WriterNotice>) {
-        let earlier = std::mem::replace(
-            &mut *self
-                .0
-                .asked
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            requests,
-        );
+        let earlier = std::mem::replace(&mut *requests_of(&self.0), requests);
         drop(earlier);
     }
     /// Whether a refused writer of this attempt still asks media readers.
@@ -362,6 +355,42 @@ impl ReleaseScope {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()
     }
+    /// The exact locks that refused this attempt.
+    pub(crate) fn stopped_at(&self) -> Vec<Arc<Signal>> {
+        let exact = self.0.capture.attempt.exact();
+        exact.iter().map(|one| one.signal.clone()).collect()
+    }
+    /// Move the first request of `earlier` that `wanted` picks to this
+    /// attempt, unless it has such a request of its own. See
+    /// `Store::keep_asked`.
+    pub(crate) fn take_over(
+        &self,
+        earlier: &ReleaseScope,
+        wanted: impl Fn(&crate::media_authorization::WriterNotice) -> bool,
+    ) {
+        if Arc::ptr_eq(&self.0, &earlier.0) || requests_of(&self.0).iter().any(&wanted) {
+            return;
+        }
+        let kept = {
+            let mut before = requests_of(&earlier.0);
+            before
+                .iter()
+                .position(&wanted)
+                .map(|found| before.swap_remove(found))
+        };
+        if let Some(kept) = kept {
+            requests_of(&self.0).push(kept);
+        }
+    }
+}
+
+fn requests_of(
+    scope: &ScopeState,
+) -> std::sync::MutexGuard<'_, Vec<crate::media_authorization::WriterNotice>> {
+    scope
+        .asked
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// An async attempt whose every poll runs inside its `ReleaseScope`.

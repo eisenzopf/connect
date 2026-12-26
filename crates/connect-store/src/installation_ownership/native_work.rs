@@ -320,6 +320,31 @@ impl Store {
         result
     }
 
+    /// The attempt `ended` was refused and its caller will try again. Until
+    /// now the attempt before it kept audio asked to let go. A writer asks
+    /// for a lock only once it stands in line for it, so an attempt that was
+    /// stopped at the entry of a lock has not asked for that lock, whether
+    /// it came as the writer or as a read before it. Ending the earlier
+    /// request for it now would let audio take the lock back before the next
+    /// try. So that one request moves on to `ended`. Nothing else does: the
+    /// earlier requests for other locks end with their attempt, so that a
+    /// caller stuck at an earlier lock does not keep audio out for its whole
+    /// wait. At most one request moves; it ends with `ended`, or moves on in
+    /// the same way.
+    pub fn keep_asked(&self, ended: &crate::ReleaseScope, earlier: &crate::ReleaseScope) {
+        let stopped_at = ended.stopped_at();
+        if stopped_at.is_empty() {
+            return;
+        }
+        ended.take_over(earlier, |request| {
+            request.scopes().iter().any(|scope| {
+                self.authority
+                    .entry_signal(scope)
+                    .is_some_and(|entry| stopped_at.iter().any(|lock| Arc::ptr_eq(lock, &entry)))
+            })
+        });
+    }
+
     /// One recorded BEGIN IMMEDIATE, rolled back. Lets a caller's tests make
     /// a recording attempt lose its BEGIN to a Session journal turn.
     #[cfg(any(test, feature = "test-positions"))]

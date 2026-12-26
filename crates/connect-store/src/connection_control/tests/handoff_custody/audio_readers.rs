@@ -64,6 +64,17 @@ fn kept_out(f: &Fixture, handle: &Handle<Heard>) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+/// Run `attempt` while somebody outside holds the entry lock of every one
+/// of these people.
+fn held_people(f: &Fixture, people: &[String], attempt: &mut dyn FnMut()) {
+    let Some((person, rest)) = people.split_first() else {
+        return attempt();
+    };
+    let person = AuthorityScope::identity(person, AuthorityMode::Write).unwrap();
+    f.store
+        .authority
+        .with_external_probe_writer_for_test(&person, || held_people(f, rest, attempt));
+}
 fn wait() -> AuthorityWait {
     AuthorityWait::new(SOON)
 }
@@ -117,6 +128,43 @@ pub(in crate::connection_control::tests) async fn overlapping_audio_gives_way(
     refused(earlier.enter(|| writer(&wait())));
     assert!(earlier.asking());
     kept_out(f, &first);
+    // The next try can be stopped before it stands in line for the
+    // conversation: the watcher's probe, woken by the same release, takes
+    // that entry lock for a moment. Such a try has not asked for the
+    // conversation, so the request before it must stay.
+    let conversation = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
+    let next = f.store.release_scope();
+    f.store
+        .authority
+        .with_external_probe_writer_for_test(&conversation, || {
+            refused(next.enter(|| writer(&wait())))
+        });
+    f.store.keep_asked(&next, &earlier);
+    earlier = next;
+    assert!(earlier.asking());
+    kept_out(f, &first);
+    kept_out(f, &second);
+    // A try that is stopped at an earlier lock, a person's, is another
+    // matter. It may wait there for long, and a request switches audio off
+    // until it ends. The conversation's request ends, and audio reads again.
+    let next = f.store.release_scope();
+    let people = f
+        .keys
+        .iter()
+        .map(|key| f.store.revalidate(key).unwrap().identity_id)
+        .collect::<Vec<_>>();
+    held_people(f, &people, &mut || refused(next.enter(|| writer(&wait()))));
+    f.store.keep_asked(&next, &earlier);
+    earlier = next;
+    reads(f, &second);
+    // The try after that reaches the conversation and asks again.
+    let next = f.store.release_scope();
+    refused(next.enter(|| writer(&wait())));
+    f.store.keep_asked(&next, &earlier);
+    earlier = next;
+    assert!(earlier.asking());
+    kept_out(f, &first);
+    kept_out(f, &second);
     let mut released = earlier.busy();
     drop(packet);
     // As the waiting caller does: wait to be told, try in a new scope, and
@@ -146,6 +194,8 @@ pub(in crate::connection_control::tests) async fn overlapping_audio_gives_way(
         assert!(next.refused(), "no lock of this Store refused the next try");
         assert!(next.asking(), "the request ended with the refused next try");
         released = next.busy();
+        // As the waiting caller does when a try has ended.
+        f.store.keep_asked(&next, &earlier);
         earlier = next;
     }
     // The try has ended, so its caller lets the earlier request go.

@@ -376,6 +376,10 @@ impl LockWaits {
         self.live.store(signals.len(), Ordering::SeqCst);
         signal
     }
+    /// The signal of `name` if somebody keeps it.
+    fn waited(&self, name: &str) -> Option<Arc<crate::wake::Signal>> {
+        self.signals().get(name).and_then(Weak::upgrade)
+    }
     fn released(&self, name: &str) {
         if self.live.load(Ordering::SeqCst) == 0 {
             return;
@@ -887,6 +891,12 @@ impl Manager {
             _ => requests.clear(),
         }
         (result, Refused::by(&mut diagnostic))
+    }
+    /// The release signal of the entry lock of `scope`, if an attempt waits
+    /// for it now.
+    pub(crate) fn entry_signal(&self, scope: &AuthorityScope) -> Option<Arc<crate::wake::Signal>> {
+        let name = self.name(&(scope.kind, scope.id.clone())).ok()?;
+        self.lock_waits.waited(&format!("{name}.admission"))
     }
     /// The release to wait for. `None` means that nothing is held.
     pub(crate) fn refused_signal(&self, refused: &Refused) -> Option<Arc<crate::wake::Signal>> {
