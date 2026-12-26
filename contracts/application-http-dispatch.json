@@ -1036,12 +1036,12 @@
     "crates/connect-protocol/src/enrollment.rs": "944e17240d03b49400f28d8c42f6a947fc69ab753506b4e7d4a8b78cbbe336c5",
     "crates/connect-protocol/src/events/agent.rs": "5edabb2228bd2ad88e6e4e3648ef8c163f45c01ab07e9e807e043c77334a5d86",
     "crates/connect-protocol/src/events/provider_call.rs": "f16ef81dc64621dc05a5cedf49112ea9f0a71bf6cbd10273e6ab8c091ca6a9bd",
-    "crates/connect-protocol/src/events.rs": "1341260e990dc5d91d5ff3a5697c7e01c0ef54de59598086e4fa1bfcb9b6c298",
+    "crates/connect-protocol/src/events.rs": "a76885015a3ec51f74462cb310788f13caca44cc39dc0ad5b916729632ed8012",
     "crates/connect-protocol/src/incoming_contacts.rs": "f46b4702132ea27213a09c66a9e2ebf91fce2607090e0f006456812cdca3485d",
     "crates/connect-protocol/src/lib.rs": "b1851bb0619070afbdccad5cd39e0a37ff8c952db4ef1041021ae25404e13479",
     "crates/connect-protocol/src/media_diagnostics.rs": "5dc1e277f7d606b3b14a559421d257456ff8a531c35d33aa8f000e457ed3a553",
     "crates/connect-protocol/src/media_profile.rs": "76f11be195ae22cb3b1e4fed25804af14e73ff2f6a8512664cafb024dd7efc54",
-    "crates/connect-protocol/src/membership.rs": "269cc2ddfa61382c7744f96436800ac3ca91aa818c77150ec2a74627a4eb2352",
+    "crates/connect-protocol/src/membership.rs": "2d090361c2f18774b5f191a2a65492e6caa2e3d433dc138426030877f952d247",
     "crates/connect-protocol/src/messages.rs": "bcd8a68ef8d6d60e9798688730c7466074d55b01270928523b847f5b7362dba3",
     "crates/connect-protocol/src/native_audience.rs": "29a8733e02f6b24365e7528dcb54f87cf919b44fdea224f89c6f3a35ab8dacd1",
     "crates/connect-protocol/src/native_capabilities/receipt.rs": "ace53b109c58b0a93526ed5b1dbef7706e8d30745474e464801317f45de9176e",
@@ -1055,7 +1055,7 @@
     "crates/connect-protocol/src/native_streams/quality.rs": "72b626a86d6244cfcf0c18962cf25e31092a601cbc6db163bff5a636f822e838",
     "crates/connect-protocol/src/native_streams.rs": "68cb858c5f2e76750bfadfcf91029d96b00092eb77b51eb30cc3358e43da0e5f",
     "crates/connect-protocol/src/operational.rs": "152e9f831e95aedb5a856d5bfc738305a4b445f3c2428b3d02bd0d9bf144e9ed",
-    "crates/connect-protocol/src/provisioning.rs": "60114420e0ae7fe3e52bb77d011194cec681e87f151ebd7d9f59c36d87e33ab8",
+    "crates/connect-protocol/src/provisioning.rs": "71888bee8348d4c9b8dc314294571f6da9e0023684a705bd3328dc22a4e3b94c",
     "crates/connect-protocol/src/readiness.rs": "dd9ffed3628f76e17d7c23b8e5f0cd28cabd3f6f81fe016677d267a9d22da0aa",
     "crates/connect-protocol/src/readiness_tests.rs": "a44649daab4711d37d5391759e34c14ac34aba886afe88eacec767b12247557d",
     "crates/connect-protocol/src/receipts.rs": "def59e827fc0b5b658c0b5e091b45f1591a90401c12972054fccdd4a859d3f6a",
@@ -1095,7 +1095,7 @@
     "crates/connect-protocol/tests/public_error_codes.rs": "e1045c67e9a40ee4f04019d4f9e7289db46e9623761b2530fba6f46b5ccf4215",
     "crates/connect-protocol/tests/task_contract.rs": "27d111e9c826d5d13080b9d7a8fd83bdcf200535d09f220aba149b75f6f3f942",
     "crates/connect-server/src/transports/http.rs": "3ddfcd6c990e3ccbc3d91e6e9a683789edb2526fa7b481a07ec939e95f827cf9",
-    "dependencies/source-lock.json": "5d8830ff4fe3a37df8728c264b6e5b1d94db0696104cf37a80216f48e0431fe7",
+    "dependencies/source-lock.json": "c0f1d69193c8070e106ca3af2a234549a9cd4b315c0a7a4adc5d76ac0eff8b9c",
     "scripts/generate-application-http-openapi.py": "446f18f31b5d737b61e5efd84bd0a6cbe7cc7729ac0ec73741efc6725db9c026"
   }
 }
