@@ -745,7 +745,7 @@ async fn a_call_that_we_may_not_ask_about_shows_in_the_status() {
     let mut host = Host::start("EdDSA").await;
     let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
     let mut call = establish_call(&host).await;
-    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "unasked-transfer").await;
+    let (transfer, _) = transfer_to_phone(&host, &call, &route, "unasked-transfer").await;
     let mut owner = CanonicalClient::open(transfer.reader.clone())
         .await
         .unwrap();
@@ -767,8 +767,8 @@ async fn a_call_that_we_may_not_ask_about_shows_in_the_status() {
     assert_eq!(session_check(&host), "no-check-held-back");
     shows(&host, "calls-not-checked", 60).await;
     assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
-    let state = connection_state(&transfer.reader, &call.cid, &phone).await;
-    assert_eq!(state.map(|s| s.0).as_deref(), Some("ready"));
+    let seen = route.phone.methods.lock().unwrap().clone();
+    assert!(!seen.contains(&Method::Bye), "the call goes on");
     let asked = route.phone.refreshed.lock().unwrap().clone();
     assert_eq!(asked, [(Method::Update, 405)], "no re-INVITE left us");
     route.phone.hang_up().await;
