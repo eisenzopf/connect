@@ -228,3 +228,49 @@ async fn device_requires_a_provisioned_tenant_at_admission_and_recovery() {
     d.close();
     assert!(Durable::open(&path, config()).is_err());
 }
+
+/// The record of a device operation lists its attempt as soon as it is
+/// issued, live and after a restart.
+#[tokio::test]
+async fn a_device_operation_lists_its_attempt_live_and_after_a_restart() {
+    let path = db("device-attempts");
+    let d = installed(&path);
+    let fx = fixture(&d).await;
+    let h = accepted(
+        d.write(move |tx| admit(tx, fx, "op", DIGEST, false))
+            .await
+            .unwrap()
+            .value,
+    );
+    let op = h.op();
+    async fn listed(d: &Durable, op: OpKey) -> Vec<(EffectKey, Provider, EffectState)> {
+        d.read(move |r| r.operation_by_key(op))
+            .await
+            .unwrap()
+            .value
+            .unwrap()
+            .attempts
+            .iter()
+            .map(|a| (a.effect, a.provider, a.state))
+            .collect()
+    }
+    assert_eq!(listed(&d, op).await, []);
+    let (_, effect) = d
+        .write(move |tx| {
+            tx.begin_effect_kept(
+                &h,
+                EffectIntent {
+                    provider: Provider::DeviceSignal,
+                    provider_ref: None,
+                },
+            )
+        })
+        .await
+        .unwrap()
+        .value;
+    let submitting = [(effect, Provider::DeviceSignal, EffectState::Submitting)];
+    assert_eq!(listed(&d, op).await, submitting);
+    d.close();
+    let d = installed(&path);
+    assert_eq!(listed(&d, op).await, submitting);
+}
