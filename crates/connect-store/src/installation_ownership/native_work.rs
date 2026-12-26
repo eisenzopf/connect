@@ -294,6 +294,32 @@ impl Store {
         result
     }
 
+    /// The same writer for an attempt that waits through its `ReleaseScope`,
+    /// such as a handoff. Media readers are asked to let go and stay asked
+    /// while the caller keeps that scope. Outside a scope nobody waits, so
+    /// nothing stays asked for.
+    #[track_caller]
+    pub(crate) fn try_scoped_writer(
+        &self,
+        scopes: &[crate::AuthorityScope],
+    ) -> Result<Arc<crate::AuthorityGuardSet>> {
+        let Some(scope) = crate::ReleaseScope::current().filter(|_| !recording()) else {
+            return self.try_recording_writer(scopes);
+        };
+        let mut requests = Vec::new();
+        let result = recheck_lock(
+            self.authority.try_acquire_refused(scopes),
+            self.authority.release_signal(),
+            |refused| self.authority.refused_signal(refused),
+            || self.authority.try_acquire_asking(scopes, &mut requests),
+        );
+        if !is_busy(&result) {
+            requests.clear();
+        }
+        scope.ask(requests);
+        result
+    }
+
     /// One recorded BEGIN IMMEDIATE, rolled back. Lets a caller's tests make
     /// a recording attempt lose its BEGIN to a Session journal turn.
     #[cfg(any(test, feature = "test-positions"))]

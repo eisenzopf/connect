@@ -1216,7 +1216,16 @@ impl Store {
             let drain = wait.bounded(BEGIN_AUTHORITY_DRAIN).on_unlock();
             let held = match self.acquire_authority(&scopes, &drain) {
                 Ok(held) => held,
-                Err(error) if error.code == "authority-busy" => return Ok(None),
+                // The drain is over. Leave the audio readers asked for while
+                // the caller waits in its scope, or they share the lock again
+                // before the next try.
+                Err(error) if error.code == "authority-busy" => {
+                    match self.try_scoped_writer(&scopes) {
+                        Ok(held) => held,
+                        Err(error) if error.code == "authority-busy" => return Ok(None),
+                        Err(error) => return Err(error),
+                    }
+                }
                 Err(error) => return Err(error),
             };
             wait.check()?;
@@ -1380,7 +1389,9 @@ impl Store {
                 .prepared_writer_scopes
                 .as_deref()
                 .ok_or_else(Error::forbidden)?;
-            let held = self.try_acquire_authority(scopes)?;
+            // Audio renews its reads all the time. A refused try asks it to
+            // let go and stays asked while the caller waits in its scope.
+            let held = self.try_scoped_writer(scopes)?;
             let c = self.snapshot_reader.take_for_handoff_cut(Some(&wait))?;
             // The same installation-scoped Rust projections as the cut
             // reader below: the original's current check reads them.
@@ -1411,7 +1422,9 @@ impl Store {
             scopes
         };
         wait.check()?;
-        let held = self.try_acquire_authority(&scopes)?;
+        // As above: a refused try leaves the audio readers asked for. The
+        // reader and the facts end with this call, before the caller waits.
+        let held = self.try_scoped_writer(&scopes)?;
         let tx = reader.transaction().map_err(|_| Error::storage())?;
         let mut read = self.native_handoff_read_for_attempt(
             &tx,

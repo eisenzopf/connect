@@ -924,9 +924,37 @@ pub(super) enum MovementWait<'a> {
         rechecked: bool,
         refused: rvoip_core::staged_streams::metadata_release::Refused,
         release: Option<connect_store::ReleaseScope>,
+        /// The scopes of the last two attempts. What a refused writer asked
+        /// of audio readers lives in its scope and must stay asked until the
+        /// next attempt has ended. Nothing else is kept alive by them.
+        asked: [Option<Asked>; 2],
     },
     #[cfg(test)]
     Inject(bool),
+}
+/// One attempt's scope, kept for what its refused writer asked of audio
+/// readers. Says how long they stayed asked when the request ends.
+pub(super) struct Asked {
+    scope: connect_store::ReleaseScope,
+    since: tokio::time::Instant,
+}
+impl Asked {
+    fn new(scope: connect_store::ReleaseScope) -> Self {
+        Self {
+            scope,
+            since: tokio::time::Instant::now(),
+        }
+    }
+}
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if self.scope.asking() {
+            tracing::debug!(
+                asked_us = self.since.elapsed().as_micros() as u64,
+                "Audio readers were asked to let go until the waiting writer's next try ended"
+            );
+        }
+    }
 }
 impl<'a> MovementWait<'a> {
     pub(super) fn new(store: &'a connect_store::Store) -> Self {
@@ -936,19 +964,36 @@ impl<'a> MovementWait<'a> {
             rechecked: false,
             refused: Default::default(),
             release: None,
+            asked: Default::default(),
         }
     }
     /// Capture immediately before one attempt. Run each part of the attempt
     /// that touches the Store, on any thread, inside the returned scope.
     pub(super) fn release_scope(&mut self) -> Option<connect_store::ReleaseScope> {
         match self {
-            Self::Store { store, release, .. } => {
+            Self::Store {
+                store,
+                release,
+                asked,
+                ..
+            } => {
                 let scope = store.release_scope();
                 *release = Some(scope.clone());
+                // The attempt before the last one is over for good.
+                *asked = [asked[1].take(), Some(Asked::new(scope.clone()))];
                 Some(scope)
             }
             #[cfg(test)]
             Self::Inject(_) => None,
+        }
+    }
+    /// The attempt taken with `release_scope` has ended, so what the attempt
+    /// before it asked of audio readers is withdrawn.
+    fn attempt_ended(&mut self) {
+        match self {
+            Self::Store { asked, .. } => asked[0] = None,
+            #[cfg(test)]
+            Self::Inject(_) => (),
         }
     }
     /// Wait for the refusal of this attempt, whose scope was taken elsewhere.
@@ -987,6 +1032,7 @@ impl<'a> MovementWait<'a> {
             #[cfg(test)]
             Self::Inject(_) => (),
         }
+        self.attempt_ended();
         value
     }
     pub(super) async fn turn<F: std::future::Future>(&mut self, call: F) -> F::Output {
@@ -1000,6 +1046,7 @@ impl<'a> MovementWait<'a> {
             #[cfg(test)]
             Self::Inject(_) => (),
         }
+        self.attempt_ended();
         value
     }
     pub(super) async fn changed(&mut self, contention: bool) {
@@ -1010,6 +1057,7 @@ impl<'a> MovementWait<'a> {
                 rechecked,
                 refused,
                 release,
+                ..
             } => {
                 // One capture serves exactly one attempt. It is used only when
                 // a Store lock refused that attempt: such an attempt holds no

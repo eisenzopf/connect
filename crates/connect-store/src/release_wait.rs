@@ -280,6 +280,9 @@ pub struct ReleaseScope(Arc<ScopeState>);
 struct ScopeState {
     capture: Capture,
     entered: AtomicBool,
+    /// What a refused writer of this attempt asked of media readers. They
+    /// stay asked while the scope lives. They hold no lock and no SQL handle.
+    asked: Mutex<Vec<crate::media_authorization::WriterNotice>>,
 }
 
 thread_local! {
@@ -335,6 +338,29 @@ impl ReleaseScope {
     /// Arm after the busy refusal returned and its guards were dropped.
     pub fn busy(&self) -> StoreReleaseWait {
         self.0.capture.arm()
+    }
+    /// Keep what the attempt's refused writer asked of media readers. Keep
+    /// this scope until the next attempt has ended, so that audio cannot take
+    /// the lock again in between. Dropping the scope withdraws the requests.
+    pub(crate) fn ask(&self, requests: Vec<crate::media_authorization::WriterNotice>) {
+        let earlier = std::mem::replace(
+            &mut *self
+                .0
+                .asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            requests,
+        );
+        drop(earlier);
+    }
+    /// Whether a refused writer of this attempt still asks media readers.
+    pub fn asking(&self) -> bool {
+        !self
+            .0
+            .asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
     }
 }
 
@@ -394,6 +420,7 @@ impl crate::Store {
         ReleaseScope(Arc::new(ScopeState {
             capture: Capture::store(self),
             entered: AtomicBool::new(false),
+            asked: Mutex::default(),
         }))
     }
 }

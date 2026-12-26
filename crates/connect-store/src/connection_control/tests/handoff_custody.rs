@@ -625,6 +625,7 @@ fn handoff_begin_refuses_expired_original_control_without_started_effect() {
     assert!(!started);
 }
 
+mod audio_readers;
 mod cold_metadata;
 mod final_admission;
 mod status_poll;
