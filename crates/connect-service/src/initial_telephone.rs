@@ -215,6 +215,7 @@ impl Service {
                 route: InitialTelephoneRoute {
                     originate: crate::telephone_target::bounded(route.originate),
                     policy: route.policy,
+                    withhold_ack: route.withhold_ack,
                 },
             });
         }
