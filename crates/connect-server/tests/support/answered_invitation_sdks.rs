@@ -1,13 +1,14 @@
 //! Invite, be answered, prepare audio: the first thing every application does,
 //! through the Rust, Node and Python SDKs against the real canonical server.
 //! The server tells the inviting device of each answer on the same stream that
-//! carries the replies (U6-REQ-0081, U6-REQ-0187). Evidence for ALIGN-034.
+//! carries the replies (U6-REQ-0081, U6-REQ-0187). Each call
+//! brings at least three pieces of news (its answer, its end and its record), so
+//! there are more here than the 128 frames that one client may keep unread. Evidence for ALIGN-034.
 use super::*;
 use connect_client::sdk;
 use std::path::{Path, PathBuf};
 
-/// One person may have 32 open Sessions.
-const INVITATIONS: usize = 30;
+const INVITATIONS: usize = 70;
 
 fn options() -> sdk::RequestOptions {
     sdk::RequestOptions::new(Duration::from_secs(20)).unwrap()
@@ -63,6 +64,23 @@ async fn rust(owner: CanonicalClientConfig, peer: CanonicalClientConfig, spec: &
             .wait(options())
             .await
             .unwrap();
+        if index > 0 {
+            // One person may have 32 open Sessions. The first one stays.
+            let ending = session(&owner, index);
+            let current = ending.refresh(options()).await.unwrap();
+            ending
+                .end(
+                    200,
+                    "complete".into(),
+                    current.topology_revision,
+                    mutation(format!("rust-end-{index}")),
+                )
+                .await
+                .unwrap()
+                .wait(options())
+                .await
+                .unwrap();
+        }
     }
     let connection = session(&owner, 0)
         .offer_connection(

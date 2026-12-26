@@ -16,6 +16,10 @@ async function round(index){
  const invited=session(peer,index),current=await invited.refresh(opts);
  await (await invited.accept({capabilities,expectedTopologyRevision:current.topologyRevision},mutation('accept-'+index))).wait(opts);
  answered++;
+ if(index===0)return;
+ // One person may have 32 open Sessions. The first one stays.
+ const ending=session(owner,index),open=await ending.refresh(opts);
+ await (await ending.end({reasonCode:200,reason:'complete',expectedTopologyRevision:open.topologyRevision},mutation('end-'+index))).wait(opts);
 }
 try{
  for(let index=0;index<spec.invitations;index++)await round(index);

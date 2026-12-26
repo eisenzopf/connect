@@ -5,13 +5,16 @@ mod catch_up;
 mod extensions;
 
 const COUNT: usize = MAX_BATCH_FRAMES + 2;
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 9] = [
     "capability.advertise",
     "stream.opened",
     "connection.ready",
     "connection.quality",
     "session.participant.joined",
     "session.started",
+    "session.participant.left",
+    "session.ended",
+    "recording.vcon-ready",
 ];
 
 #[derive(Clone, Copy)]
@@ -72,12 +75,21 @@ fn notice(index: usize) -> Value {
         "session.started" => {
             json!({"started_at":chrono::Utc::now(),"participants_present":["part_source"],"active_connections":[{"connid":"source_one","participant_id":"part_source","transport":"quic"}],"negotiated_capabilities":{}})
         }
+        "session.participant.left" => {
+            json!({"participant_id":"part_source","left_at":chrono::Utc::now(),"reason":"left"})
+        }
+        "session.ended" => {
+            json!({"ended_at":chrono::Utc::now(),"by":"part_source","reason_code":200,"reason":"complete"})
+        }
+        "recording.vcon-ready" => {
+            json!({"vcon_handle":{"uuid":"bbfcea44-501f-87b8-9092-345d2cdcba22","revision":1},"encrypted":false,"signed_by":[]})
+        }
         _ => unreachable!(),
     };
     let mut value = envelope(kind, payload);
     value["cid"] = json!("conv_one");
     value["sid"] = json!("session_one");
-    if !kind.starts_with("session.") {
+    if !kind.starts_with("session.") && kind != "recording.vcon-ready" {
         value["connid"] = json!("source_one");
     }
     value

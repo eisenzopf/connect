@@ -40,6 +40,13 @@ async def main(spec):
         accepted = await invited.accept(CAPS, current.topology_revision, mutation(f"accept-{index}"))
         await accepted.wait(OPTIONS)
         answered += 1
+        if index == 0:
+            return
+        # One person may have 32 open Sessions. The first one stays.
+        ending = session(owner, index)
+        current = await ending.refresh(OPTIONS)
+        ended = await ending.end(200, "complete", current.topology_revision, mutation(f"end-{index}"))
+        await ended.wait(OPTIONS)
 
     try:
         for index in range(spec["invitations"]):

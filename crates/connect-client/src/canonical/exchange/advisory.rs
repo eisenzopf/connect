@@ -160,6 +160,14 @@ pub(super) fn consumed(frame: &Envelope) -> bool {
                     ],
                 )
         }
+        (None, "session.participant.left") => only(p, &["participant_id", "left_at", "reason"]),
+        // The end and its record are journal facts. The SDK reads those facts;
+        // these copies only tell a direct reader sooner.
+        (None, "session.ended") => only(p, &["ended_at", "by", "reason_code", "reason"]),
+        (None, "recording.vcon-ready") => {
+            only(p, &["vcon_handle", "encrypted", "signed_by"])
+                && only(&p["vcon_handle"], &["uuid", "revision"])
+        }
         (None, "session.started") => {
             only(
                 p,
