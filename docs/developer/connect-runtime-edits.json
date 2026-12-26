@@ -148,17 +148,17 @@
     {
       "area": "Native authority and media",
       "sources": [
-        "crates/connect-service/src/canonical_native.rs:372",
-        "crates/connect-service/src/canonical_native_lifecycle.rs:191",
-        "crates/connect-service/src/canonical_native_dtmf.rs:196",
-        "crates/connect-service/src/canonical_native_dtmf.rs:616"
+        "crates/connect-service/src/canonical_native.rs:370",
+        "crates/connect-service/src/canonical_native_lifecycle.rs:211",
+        "crates/connect-service/src/canonical_native_dtmf.rs:210",
+        "crates/connect-service/src/canonical_native_dtmf.rs:659"
       ],
       "edit": "Replace 5 and 10 ms retries with affected-grant, route-ready and writer-available signals. Bind the physical generation and retire on cancellation. A captured tone outcome may retry recording on recovery, never physical execution."
     },
     {
       "area": "Assistant adapter",
       "sources": [
-        "crates/connect-server/src/assistant_vapi.rs:355"
+        "crates/connect-server/src/assistant_vapi.rs:410"
       ],
       "edit": "Replace the 20 ms current-context loop with a generation-scoped revocation listener armed before I/O. Race completion against withdrawal and actual expiry. Check disclosure authority before returning."
     },

@@ -31,6 +31,15 @@ def require(ok, message):
 # Registry keys are permanent. The recovered index removed even the first
 # SQL read from RTEST-255, so only the new zero-read test may prove it.
 TEST_RENAMES = {
+    # ee848bc09 removed the ledger path. A wrong or forged result before ready is refused in exercise().
+    'Regression/crates/connect-store/src/connection_control/tests/native_wire/webrtc_continuation.rs#original_native_ready_publication_rejects_read_before_observing_a_core_result':
+        'only_signed_committed_dispatch_binds_media_and_retirement_fences_reads',
+    # a03dcc758 moved the keeping of an outcome into canonical_recording.rs.
+    'Regression/crates/connect-service/src/canonical_consultation_return.rs#original_return_capture_stays_owned_through_temporary_recording_pressure':
+        'an_outcome_is_kept_through_temporary_recording_pressure',
+    # a03dcc758. The stop half. The permanent refusal is a_definite_refusal_is_not_repeated in the same file, declared beside it in the change review.
+    'Regression/crates/connect-service/src/canonical_consultation_return.rs#return_recording_stops_on_runtime_stop_or_permanent_refusal':
+        'a_stopping_server_asks_again_and_then_gives_up_within_its_drain',
     'Regression/sdk/tests/browser_webrtc_replacement.test.mjs#RTC replacement cannot change SDP or logical ports after allocation':
         'RTC replacement cannot change ${field} after allocation',
     # A bound writer now excludes standalone replacement before the host mounts.
@@ -56,6 +65,12 @@ TEST_RENAMES = {
 # Keep the original RTEST when an installed adapter takes ownership of a
 # Store fixture. Both the source resolver and the reverse graph use this map.
 TEST_MOVES = {
+    'Regression/crates/connect-store/src/connection_control/tests/native_wire/webrtc_continuation.rs#original_native_ready_publication_rejects_read_before_observing_a_core_result':
+        'crates/connect-store/src/connection_control/tests/native_wire/session_dispatch.rs',
+    'Regression/crates/connect-service/src/canonical_consultation_return.rs#original_return_capture_stays_owned_through_temporary_recording_pressure':
+        'crates/connect-service/src/canonical_recording.rs',
+    'Regression/crates/connect-service/src/canonical_consultation_return.rs#return_recording_stops_on_runtime_stop_or_permanent_refusal':
+        'crates/connect-service/src/canonical_recording.rs',
     'Regression/crates/connect-store/tests/decision_journal.rs#active_cancel_links_only_the_final_target_event_at_insert':
         'crates/connect-store/src/transitions/tests/decision_journal.rs',
     'Regression/crates/connect-store/tests/decision_journal.rs#interrupted_and_terminal_reconcile_keep_one_original_link_each_across_restart':
@@ -73,12 +88,49 @@ TEST_MOVES = {
 }
 
 
+# A retired test keeps its published number, which is never given to another
+# test. A rename would carry the old test's recorded outcome to a test that
+# asserts something else, so a retirement says instead:
+#   reason      why the test could not stay,
+#   successors  the tests that took over its claims, or
+#   gone        the sentence that the property it proved no longer exists,
+#   ruled       who ruled on the retirement and when. The commit that adds the
+#               entry carries this line, so no number is retired unseen.
+RETIRED_TESTS = {
+    'Regression/crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/native_finish.rs#installed_webrtc_finish_bounds_each_append_and_rolls_back_crossed_ready': {
+        'reason': "A browser offer's finish no longer appends in the Store: Attempt::Session finishes "
+                  'in one durable Writer transaction (session_runtime/offer_journal/finish.rs). '
+                  'The bound on its statements and the end of an answered offer are asserted by the successors.',
+        'ruled': 'Independent validator, 2026-12-26. Covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option "Only these three cases", recorded 2026-12-26T01:24:53Z.',
+        'successors': [
+            ('crates/connect-store/src/connection_control/tests/native_wire/session_dispatch/sql.rs',
+             'ordinary_offer_reads_during_admission_and_not_during_media_or_publication'),
+            ('crates/connect-store/src/connection_control/tests/native_wire/session_dispatch/browser.rs',
+             'every_withdrawal_ends_the_answered_offer'),
+        ],
+    },
+}
+
+
+def retired(register):
+    """The published numbers of retired tests, with their reason and successors."""
+    found = {f'RTEST-{i:03}': RETIRED_TESTS[key]
+             for i, key in enumerate(register['RTEST'], 1) if key in RETIRED_TESTS}
+    require(len(found) == len(RETIRED_TESTS), 'A retired test never had a published number')
+    for ref, entry in found.items():
+        require(set(entry) <= {'reason', 'successors', 'gone', 'ruled'}, 'Unknown field in the retirement of ' + ref)
+        require(entry.get('reason', '').strip(), 'A retired test needs a reason: ' + ref)
+        require(bool(entry.get('successors')) != bool(entry.get('gone', '').strip()),
+                'A retired test needs successors, or the sentence that its property no longer exists: ' + ref)
+        require(entry.get('ruled', '').strip(), 'A retirement names who ruled on it: ' + ref)
+    return found
+
+
 def regression_key(path, case):
-    for key, current in TEST_MOVES.items():
-        if current == path and key.split('#', 1)[1] == case:
-            return key
-    for key, current in TEST_RENAMES.items():
-        if current == case and key.split('#')[0] == 'Regression/' + path:
+    # A test can be moved, renamed, or both.
+    for key in TEST_MOVES.keys() | TEST_RENAMES.keys():
+        former_path, former_case = key.removeprefix('Regression/').split('#', 1)
+        if TEST_MOVES.get(key, former_path) == path and TEST_RENAMES.get(key, former_case) == case:
             return key
     return 'Regression/' + path + '#' + case
 
@@ -86,7 +138,7 @@ def regression_key(path, case):
 def references(register):
     return {f'RTEST-{i:03}': (TEST_MOVES.get(key, key.removeprefix('Regression/').split('#', 1)[0]),
                                 TEST_RENAMES.get(key, key.split('#', 1)[1]))
-            for i, key in enumerate(register['RTEST'], 1)}
+            for i, key in enumerate(register['RTEST'], 1) if key not in RETIRED_TESTS}
 
 
 def review_digest(cases, register, manifest):

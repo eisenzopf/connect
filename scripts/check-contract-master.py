@@ -151,7 +151,7 @@ def normalize(owner,name):
 def supplemental():
     return {
        'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:74','OwnedReads::receipts'),
-           (SERVICE+'lib.rs:1403','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
+           (SERVICE+'lib.rs:1450','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:48','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:194','execute_provisioning_with_authority')]),
@@ -616,6 +616,12 @@ def graph():
                 # Source locations below always use the actual heading position.
                 anchors={('contracts/connect-operations.md','Runtime ownership and journal checkpoints'):166,
                          ('contracts/connect-events.md','Returning during reconnect grace'):131,
+                         ('contracts/connect-events.md','Who is alone'):29,
+                         ('contracts/private-consultation.md','When someone is gone'):103,
+                         ('contracts/private-consultation.md','Read an earlier private transcript'):180,
+                         ('contracts/connect-operations.md','Ringing time of outgoing calls'):343,
+                         ('contracts/connect-operations.md','Reservations of an unknown operation'):363,
+                         ('contracts/connect-transitions.md','Consulting after a handoff'):361,
                          ('contracts/connect-operations.md','Operation notices'):144,
                          ('contracts/connect-transitions.md','Session membership during negotiation'):338,
                          ('contracts/connectors/profile-v2.md','Replacement route lifetime'):115}
@@ -760,8 +766,8 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:1191',['invite','reply','change','handoff','consult','decision','offer','control','select','replace']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1261',['invite','reply','change','handoff','consult','offer','control','select','replace']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:1256',['invite','reply','change','handoff','consult','decision','offer','control','select','replace']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1326',['invite','reply','change','handoff','consult','offer','control','select','replace']),
         # Inventory the unmounted writer as a boundary. The installed
         # transition sink writes to the two append sites above. Function
         # scans still expose any shared helper that mentions these tables.
@@ -919,7 +925,7 @@ def verify(rows):
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':295,'SDK method':28,'SDK type':285,'Wire':70,'SQL table':168,
                    'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':257,'Historical rule':33,'Artifact':170,
-                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':177}.items():
+                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':180}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 

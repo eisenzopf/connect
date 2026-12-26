@@ -644,6 +644,7 @@
    "fn authorize(": 1
   },
   "crates/connect-service/src/canonical_native_dtmf/wait.rs": {
+   "pub(crate) async fn metadata<T>(": 1,
    "pub(crate) async fn record<T>(": 1,
    "pub(crate) async fn released(": 1
   },
@@ -683,7 +684,6 @@
   "crates/connect-service/src/canonical_received_dtmf.rs": {
    "async fn acquire_native(": 1,
    "async fn deliver_received_dtmf(": 1,
-   "async fn metadata<T>(": 1,
    "async fn received_dtmf_worker(": 1,
    "fn acquire_native_body<'a>(": 1
   },
@@ -907,9 +907,9 @@
   },
   "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs": {
    "/// Only the current directory can supply a name for a new appearance.": 1,
-   "async fn expire(": 1,
    "display_name: self.accepted[&m.participant].display_name.clone(),": 1,
    "fn cause(&self, pid: &str, epoch: u64) -> Option<Departure> {": 1,
+   "fn expire(": 1,
    "fn from_member(directory: &Directory, member: &Member, role: &str) -> Result<Self, Refusal> {": 1,
    "pub(super) fn joined_label(&self, member: &Member) -> Result<&str, Refusal> {": 1,
    "pub(super) fn left(": 1,
@@ -1072,7 +1072,7 @@
    "pub(crate) async fn confirm_native_setup(&self, ticket: Ticket) -> Result<()> {": 1
   },
   "crates/connect-service/src/session_runtime/replace_submit.rs": {
-   "problem,\neffects: Vec::new(),\ncausal_event_ids: Vec::new(),": 1,
+   "effects: record.effects.clone(),": 1,
    "pub(crate) fn refusal(refused: ReplaceRefusal) -> Error {": 1,
    "pub(super) fn decision_id(cancel: &str, target: &str) -> String {": 1,
    "target.state,": 1,
@@ -1229,7 +1229,7 @@
   "crates/connect-store/src/authority_writer_boundary/route_changes.rs": {
    "let session = established::Key::new(\"owner-session\", sid, None);": 2,
    "pub(crate) fn before_commit(&self) -> bool {": 2,
-   "pub(crate) fn stage_history_access(&self) -> Result<()> {": 1,
+   "pub(crate) fn stage_history_access(&self, cid: &str) -> Result<()> {": 1,
    "pub(crate) fn stage_membership(&self, cid: &str, affected: &[&str]) -> Result<()> {": 1
   },
   "crates/connect-store/src/authority_writer_boundary/store_changes.rs": {
@@ -1529,7 +1529,7 @@
    "pub(in crate::peer_authority::connection_media) fn signal_current(&self) -> bool {": 1
   },
   "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs": {
-   "fn selected_session_sources(": 1
+   "fn selected_session_sources(&self, receiver: &Arc<NativeMediaOrigin>) -> Result<Sources> {": 1
   },
   "crates/connect-store/src/peer_authority/connection_projection/delivery.rs": {
    "pub fn issuance_current(&self) -> bool {": 1
@@ -1836,7 +1836,7 @@
   "crates/connect-store/src/transitions/native_consultations.rs": {
    "None,": 1,
    "expires: origin.request.expires_at,": 1,
-   "retained_connection_ids: retained,": 1
+   "let result = completed(": 1
   },
   "crates/connect-store/src/transitions/native_handoffs.rs": {
    "let pending = self.stage_confirmed_topology(": 1,
@@ -2211,7 +2211,7 @@
    "pub(crate) fn invalidate_before_cut_receipt(&self, sid: &str) {": 1
   },
   "crates/connect-service/src/session_runtime/membership_journal/receipt.rs": {
-   "mut batch: Vec<Fact>,\ncurrent: impl Fn() -> bool + Send + 'static,\npublish: impl FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static,": 1,
+   "admission: Option<connect_durable::SessionCharge>,\ncurrent: impl Fn() -> bool + Send + 'static,\npublish: impl FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static,": 1,
    "pub(super) async fn submit_group(": 1
   },
   "crates/connect-service/src/session_runtime/membership_journal/replacement.rs": {
@@ -3005,6 +3005,7 @@
    "fn authorize(": 1
   },
   "crates/connect-service/src/canonical_native_dtmf/wait.rs": {
+   "pub(crate) async fn metadata<T>(": 4,
    "pub(crate) async fn record<T>(": 1,
    "pub(crate) async fn released(": 1
   },
@@ -3066,7 +3067,6 @@
   "crates/connect-service/src/canonical_received_dtmf.rs": {
    "async fn acquire_native(": 4,
    "async fn deliver_received_dtmf(": 4,
-   "async fn metadata<T>(": 4,
    "async fn received_dtmf_worker(": 1,
    "fn acquire_native_body<'a>(": 4
   },
@@ -3292,8 +3292,8 @@
    "pub(super) fn fold(&self, live: &mut Live) -> Result<(), Refusal> {": 1
   },
   "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs": {
-   "async fn expire(": 3,
    "fn cause(&self, pid: &str, epoch: u64) -> Option<Departure> {": 3,
+   "fn expire(": 3,
    "fn from_member(directory: &Directory, member: &Member, role: &str) -> Result<Self, Refusal> {": 2,
    "pub(super) fn joined_label(&self, member: &Member) -> Result<&str, Refusal> {": 2,
    "pub(super) fn left(": 3,
@@ -3496,8 +3496,8 @@
    "pub(crate) async fn confirm_native_setup(&self, ticket: Ticket) -> Result<()> {": 4
   },
   "crates/connect-service/src/session_runtime/replace_submit.rs": {
+   "effects: record.effects.clone(),": 3,
    "fn finish_fields(": 1,
-   "problem,\neffects: Vec::new(),\ncausal_event_ids: Vec::new(),": 3,
    "pub(crate) fn refusal(refused: ReplaceRefusal) -> Error {": 2,
    "pub(super) fn decision_id(cancel: &str, target: &str) -> String {": 3,
    "target.state,": 3,
@@ -3676,7 +3676,7 @@
   "crates/connect-store/src/authority_writer_boundary/route_changes.rs": {
    "let session = established::Key::new(\"owner-session\", sid, None);": 1,
    "pub(crate) fn before_commit(&self) -> bool {": 1,
-   "pub(crate) fn stage_history_access(&self) -> Result<()> {": 1,
+   "pub(crate) fn stage_history_access(&self, cid: &str) -> Result<()> {": 1,
    "pub(crate) fn stage_membership(&self, cid: &str, affected: &[&str]) -> Result<()> {": 1
   },
   "crates/connect-store/src/authority_writer_boundary/store_changes.rs": {
@@ -3964,7 +3964,7 @@
    "pub(in crate::peer_authority::connection_media) fn signal_current(&self) -> bool {": 2
   },
   "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs": {
-   "fn selected_session_sources(": 1
+   "fn selected_session_sources(&self, receiver: &Arc<NativeMediaOrigin>) -> Result<Sources> {": 1
   },
   "crates/connect-store/src/peer_authority/connection_media/session_offer/successor/publication.rs": {
    "pub fn confirm_runtime_successor(self: &Arc<Self>, proof: SuccessorPublication) -> Result<()> {": 1
@@ -4307,8 +4307,8 @@
   "crates/connect-store/src/transitions/native_consultations.rs": {
    "expires: origin.request.expires_at,": 1,
    "let pending = self.stage_confirmed_topology(": 1,
-   "pending.commit(tx, || {})?;": 1,
-   "retained_connection_ids: retained,": 1
+   "let result = completed(": 1,
+   "pending.commit(tx, || {})?;": 1
   },
   "crates/connect-store/src/transitions/native_handoffs.rs": {
    "fn begin_native_handoff_in(": 1,
@@ -4605,7 +4605,7 @@
    "let (result, core) = metadata_release::recording(&mut read);": 1
   },
   "crates/connect-service/src/canonical_native_dtmf.rs": {
-   "if self.stop.is_cancelled() {\nreturn Err(DtmfWriteError::Refused);\n}": 1,
+   "async fn prepare_original_dtmf_route(": 1,
    "tracing::debug!(code=%error.code, \"Native DTMF settlement awaits recovery\");": 1
   },
   "crates/connect-service/src/canonical_native_lifecycle.rs": {
@@ -4911,7 +4911,7 @@
   "crates/connect-service/src/canonical_consultation.rs": {
    ".start_private_consultation_with_held(": 1,
    "async fn apply_consultation(": 1,
-   "async fn settle_consultation(&self, record: &str) -> Result<()> {": 1,
+   "async fn settle_consultation(self: &Arc<Self>, record: &str) -> Result<()> {": 1,
    "pub(crate) fn queue_consultation(": 1
   },
   "crates/connect-service/src/canonical_consultation_return.rs": {
@@ -5501,8 +5501,8 @@
   },
   "crates/connect-store/src/transitions/native_consultations.rs": {
    "// before decoded-media waiting or historical recording.": 1,
-   "Some((": 1,
-   "retained_connection_ids: retained,": 1,
+   "Some((&row.digest, result)),": 1,
+   "let result = completed(": 1,
    "|| row.generation >= 9_007_199_254_740_990\n{\nreturn Err(conflict());": 1
   },
   "crates/connect-store/src/transitions/native_handoffs.rs": {
@@ -5948,7 +5948,7 @@
   },
   "crates/connect-service/src/canonical_consultation.rs": {
    ".start_private_consultation_with_held(": 1,
-   "async fn settle_consultation(&self, record: &str) -> Result<()> {": 1,
+   "async fn settle_consultation(self: &Arc<Self>, record: &str) -> Result<()> {": 1,
    "if let connect_protocol::transitions::TransitionIntent::Consult {": 1,
    "if self.stop.is_cancelled() {\nreturn Err(Error::forbidden());\n}": 1,
    "pub(crate) fn queue_consultation(": 1
@@ -6026,7 +6026,7 @@
    "let mut negotiation: OriginalWorker<'_, Reply> = Box::pin(self.native_start(": 1
   },
   "crates/connect-service/src/canonical_native_streams.rs": {
-   "if physical.binding.transport() == rvoip_core::Transport::WebSocket": 4,
+   "if physical.binding.transport() == rvoip_core::Transport::WebSocket {": 4,
    "if proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {": 4,
    "self.ledger_stream_worker(a, physical, credential, tx).await;": 4
   },
@@ -6063,7 +6063,7 @@
   "crates/connect-service/src/canonical_native_streams/update.rs": {
    "Update::Codecs(invocation) => {": 1,
    "Update::Gates(invocation) => {": 1,
-   "Update::Quality(policy) => match native.configure_native_quality(&id, &signed, &policy)": 1,
+   "Update::Quality(policy) => match engine": 1,
    "fn prepare(&self, armed: &mut Armed) -> Result<Update> {": 1
   },
   "crates/connect-service/src/canonical_operations.rs": {
@@ -6730,8 +6730,8 @@
   "crates/connect-store/src/transitions/native_consultations.rs": {
    "// before decoded-media waiting or historical recording.": 1,
    "None,": 1,
-   "Some((": 1,
-   "retained_connection_ids: retained,": 1,
+   "Some((&row.digest, result)),": 1,
+   "let result = completed(": 1,
    "|| row.generation >= 9_007_199_254_740_990\n{\nreturn Err(conflict());": 1
   },
   "crates/connect-store/src/transitions/native_handoffs.rs": {
@@ -7249,7 +7249,7 @@
    "async fn resolved_invitation(": 1
   },
   "crates/connect-service/src/canonical_invitations/callers.rs": {
-   "pub(super) async fn relay_session_decision(": 2
+   "pub(crate) async fn relay_session_decision(&self, source: &Source) -> Result<()> {": 2
   },
   "crates/connect-service/src/canonical_invitations/delivery.rs": {
    "async fn run_session_invitation(": 1,
@@ -7283,6 +7283,9 @@
   },
   "crates/connect-service/src/canonical_native_streams/end.rs": {
    "pub(super) async fn session_end(": 1
+  },
+  "crates/connect-service/src/canonical_native_streams/engine.rs": {
+   "pub(super) fn rtc_command_installed(a: &AuthorizedEnvelope) -> Result<()> {": 5
   },
   "crates/connect-service/src/canonical_native_streams/ledger.rs": {
    "pub(super) async fn ledger_stream_worker(": 5
@@ -7364,9 +7367,6 @@
   },
   "crates/connect-service/src/canonical_webrtc.rs": {
    "async fn webrtc_start(": 2
-  },
-  "crates/connect-service/src/canonical_webrtc/streams.rs": {
-   "pub(crate) async fn webrtc_stream(": 5
   },
   "crates/connect-service/src/identity_access.rs": {
    "pub async fn execute_canonical_identity(": 1
@@ -7989,6 +7989,8 @@
   },
   "contracts/connect-transitions.md": {
    "## Session membership during negotiation": 1,
+   "`role_scope` defaults to `conversation`; require an additional": 1,
+   "`session.handoff` names source and target participants, retained remote connection,": 1,
    "| Device replace | Conversation, main Session, Participant, remote Connection | Participant endpoint Connection and its physical streams |": 1,
    "| Media reconnect in grace | Conversation, Session, Participant | Lost Connection and physical stream bindings |": 1,
    "| Session end | Conversation and authorized history | Live resources terminate; outcome record emitted |": 1

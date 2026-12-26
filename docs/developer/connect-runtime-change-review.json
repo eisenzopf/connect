@@ -6724,8 +6724,12 @@
           "native_cost_never_counts_a_write_bearing_cte_as_a_read"
         ],
         [
-          "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/native_finish.rs",
-          "installed_webrtc_finish_bounds_each_append_and_rolls_back_crossed_ready"
+          "crates/connect-store/src/connection_control/tests/native_wire/session_dispatch/sql.rs",
+          "ordinary_offer_reads_during_admission_and_not_during_media_or_publication"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/native_wire/session_dispatch/browser.rs",
+          "every_withdrawal_ends_the_answered_offer"
         ],
         [
           "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/native_finish.rs",
@@ -14159,8 +14163,8 @@
           "a_contended_installation_is_busy_and_never_forbidden"
         ],
         [
-          "crates/connect-store/src/connection_control/tests/native_wire/webrtc_continuation.rs",
-          "original_native_ready_publication_rejects_read_before_observing_a_core_result"
+          "crates/connect-store/src/connection_control/tests/native_wire/session_dispatch.rs",
+          "only_signed_committed_dispatch_binds_media_and_retirement_fences_reads"
         ],
         [
           "crates/connect-store/src/connection_control/tests/native_wire/webrtc_continuation.rs",
@@ -14235,12 +14239,16 @@
           "fresh_and_retained_returns_record_once_before_retirement"
         ],
         [
-          "crates/connect-service/src/canonical_consultation_return.rs",
-          "original_return_capture_stays_owned_through_temporary_recording_pressure"
+          "crates/connect-service/src/canonical_recording.rs",
+          "an_outcome_is_kept_through_temporary_recording_pressure"
         ],
         [
-          "crates/connect-service/src/canonical_consultation_return.rs",
-          "return_recording_stops_on_runtime_stop_or_permanent_refusal"
+          "crates/connect-service/src/canonical_recording.rs",
+          "a_stopping_server_asks_again_and_then_gives_up_within_its_drain"
+        ],
+        [
+          "crates/connect-service/src/canonical_recording.rs",
+          "a_definite_refusal_is_not_repeated"
         ],
         [
           "crates/connect-store/src/connection_control/tests/consultation_returns.rs",
@@ -14401,6 +14409,30 @@
         [
           "crates/connect-server/tests/behaviour/telephone.rs",
           "a_phone_account_without_listen_permission_is_never_dialled"
+        ],
+        [
+          "crates/connect-server/tests/behaviour_consult_after_handoff.rs",
+          "ask_return_ask_and_hand_over_after_a_direct_handoff"
+        ],
+        [
+          "crates/connect-server/tests/behaviour_consult_after_handoff.rs",
+          "ask_return_ask_and_hand_over_beside_an_observer"
+        ],
+        [
+          "crates/connect-server/tests/behaviour_consult_after_handoff.rs",
+          "ask_return_ask_and_hand_over_after_a_consulted_handoff"
+        ],
+        [
+          "crates/connect-server/tests/behaviour_consult_after_handoff.rs",
+          "ask_return_ask_and_hand_over_after_the_consulting_agent_left"
+        ],
+        [
+          "crates/connect-session-runtime/tests/model.rs",
+          "a_late_cut_outcome_keeps_a_later_topology_and_switches_once"
+        ],
+        [
+          "crates/connect-session-runtime/tests/model.rs",
+          "physical_publication_advances_topology_once_without_rewriting_the_original"
         ]
       ],
       "remaining": "Qualify decoded continuity, withheld acknowledgements and rollback across the approved device and transport profiles."
@@ -16643,18 +16675,14 @@
       "runner": "cargo",
       "modules": {
         "RTEST-001": "",
-        "RTEST-002": "transitions::tests::decision_journal",
         "RTEST-044": "",
         "RTEST-055": "",
-        "RTEST-155": "transitions::tests::decision_journal",
         "RTEST-177": ""
       },
       "cases": {
         "RTEST-001": "Passed",
-        "RTEST-002": "Passed",
         "RTEST-044": "Passed",
         "RTEST-055": "Passed",
-        "RTEST-155": "Passed",
         "RTEST-177": "Passed"
       },
       "inputs_sha256": "1e6d0f35e89e158ddc67102eaca53651191be24afcad482c76b888215e25cd8d",
@@ -17419,20 +17447,20 @@
       "scope": "Local macOS arm64 · Dec 21 · durable126 · exact selectors",
       "runner": "cargo",
       "modules": {
-        "RTEST-067": "connection::signal::tests",
         "RTEST-070": "membership::lifecycle::tests",
         "RTEST-264": "",
         "RTEST-265": "handoff::tests",
         "RTEST-348": "idle",
-        "RTEST-464": "membership::lifecycle::staging::tests"
+        "RTEST-464": "membership::lifecycle::staging::tests",
+        "RTEST-067": "connection::signal::tests"
       },
       "cases": {
-        "RTEST-067": "Passed",
         "RTEST-070": "Passed",
         "RTEST-264": "Passed",
         "RTEST-265": "Passed",
         "RTEST-348": "Passed",
-        "RTEST-464": "Passed"
+        "RTEST-464": "Passed",
+        "RTEST-067": "Passed"
       },
       "inputs_sha256": "ab9e07ebd411b7ea79a75a55f0acdac0179a990fd26f560d12a1322eb6bb4749",
       "log_sha256": "97d3d79c6cd859d8cdc9c3cb613f422f6b0325487c7011c950302473c0f693ac",
@@ -17879,7 +17907,6 @@
         "RTEST-635": "Passed",
         "RTEST-612": "Passed",
         "RTEST-641": "Passed",
-        "RTEST-624": "Passed",
         "RTEST-625": "Passed",
         "RTEST-568": "Passed",
         "RTEST-569": "Passed",
@@ -18183,7 +18210,6 @@
         "RTEST-635": "transitions::handoff_control::fences::tests",
         "RTEST-612": "transitions::native_command::writes::tests",
         "RTEST-641": "connection_control::tests::native_stream_authority::signal_fixture::native_finish",
-        "RTEST-624": "connection_control::tests::native_stream_authority::signal_fixture::native_finish",
         "RTEST-625": "connection_control::tests::native_stream_authority::signal_fixture::native_finish",
         "RTEST-568": "transitions::native_command::tests",
         "RTEST-569": "transitions::native_command::tests",
@@ -18821,7 +18847,6 @@
         "RTEST-1202": "Unrun",
         "RTEST-1203": "Passed",
         "RTEST-1204": "Passed",
-        "RTEST-1205": "Passed",
         "RTEST-1206": "Passed",
         "RTEST-1207": "Passed",
         "RTEST-1208": "Passed",
@@ -18886,7 +18911,6 @@
         "RTEST-1281": "Passed",
         "RTEST-1282": "Passed",
         "RTEST-1283": "Unrun",
-        "RTEST-1284": "Passed",
         "RTEST-1285": "Passed",
         "RTEST-1286": "Unrun",
         "RTEST-1287": "Unrun",
@@ -19188,7 +19212,6 @@
         "RTEST-1202": "canonical_native_streams::subscription_resources::staging_tests",
         "RTEST-1203": "runtime_membership::topology::attempts::control::tests",
         "RTEST-1204": "runtime_membership::topology::attempts::occupancy::tests",
-        "RTEST-1205": "runtime_membership::topology::attempts::occupancy::tests",
         "RTEST-1206": "runtime_membership::topology::completed::tests",
         "RTEST-1207": "peer_authority::connection_media::handoff_lifetime::private_floor",
         "RTEST-1208": "transitions::private_execution::links::media",
@@ -19253,7 +19276,6 @@
         "RTEST-1281": "connection_control::tests::native_wire::webrtc_continuation",
         "RTEST-1282": "connection_control::tests::native_wire::webrtc_continuation",
         "RTEST-1283": "canonical_native_streams::selection::refusal_codes",
-        "RTEST-1284": "connection_control::tests::native_wire::webrtc_continuation",
         "RTEST-1285": "connection_control::tests::native_wire::webrtc_continuation",
         "RTEST-1286": "canonical_media::owner_adoption::tests",
         "RTEST-1287": "canonical_media::owner_adoption::tests",
@@ -19852,8 +19874,8 @@
       },
       "modules": {
         "RTEST-1310": "canonical_consultation_return::return_recording_tests",
-        "RTEST-1311": "canonical_consultation_return::return_recording_tests",
-        "RTEST-1312": "canonical_consultation_return::return_recording_tests"
+        "RTEST-1311": "canonical_recording::tests",
+        "RTEST-1312": "canonical_recording::tests"
       },
       "inputs_sha256": "414896aba388f74fd745dd2d402a78005afb540f2a02c2803d719ebef5cb7a14",
       "log_sha256": null,
@@ -20341,6 +20363,41 @@
       "inputs_sha256": "bb9efb6187a63b3b1632f5157565ef6f0a55472c35fac97a9f71e9a5db58752c",
       "log_sha256": null,
       "logs": []
+    },
+    "successors": {
+      "runner": "cargo",
+      "scope": "No run yet · successors of removed tests, named Dec 26 · exact selectors",
+      "cases": {
+        "RTEST-1284": "Unrun",
+        "RTEST-1404": "Unrun",
+        "RTEST-1405": "Unrun",
+        "RTEST-1406": "Unrun",
+        "RTEST-1407": "Unrun",
+        "RTEST-1408": "Unrun",
+        "RTEST-1409": "Unrun",
+        "RTEST-1410": "Unrun",
+        "RTEST-1411": "Unrun",
+        "RTEST-1412": "Unrun",
+        "RTEST-1205": "Unrun",
+        "RTEST-002": "Unrun",
+        "RTEST-155": "Unrun"
+      },
+      "modules": {
+        "RTEST-1284": "connection_control::tests::native_wire::session_dispatch",
+        "RTEST-1404": "connection_control::tests::native_wire::session_dispatch::sql",
+        "RTEST-1405": "connection_control::tests::native_wire::session_dispatch::browser",
+        "RTEST-1406": "canonical_recording::tests",
+        "RTEST-1407": "",
+        "RTEST-1408": "",
+        "RTEST-1409": "",
+        "RTEST-1410": "",
+        "RTEST-1411": "",
+        "RTEST-1412": "",
+        "RTEST-1205": "runtime_membership::topology::attempts::occupancy::tests",
+        "RTEST-002": "transitions::tests::decision_journal",
+        "RTEST-155": "transitions::tests::decision_journal"
+      },
+      "inputs_sha256": "fd7a6be584d93d000275fe5e2f2ed5660203995cced0dd61e2ed380ddbcff4f2"
     }
   },
   "unchanged_inputs": {

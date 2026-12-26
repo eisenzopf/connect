@@ -522,7 +522,8 @@
       "RTEST-612",
       "RTEST-613",
       "RTEST-622",
-      "RTEST-624",
+      "RTEST-1404",
+      "RTEST-1405",
       "RTEST-625",
       "RTEST-626",
       "RTEST-639",
@@ -661,6 +662,7 @@
       "RTEST-1310",
       "RTEST-1311",
       "RTEST-1312",
+      "RTEST-1406",
       "RTEST-1313",
       "RTEST-1314",
       "RTEST-1315",
@@ -754,7 +756,10 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": "Verification"
+    "next": "Verification",
+    "former": [
+      "RTEST-624"
+    ]
   },
   "ALIGN-012": {
     "title": "Movement",
@@ -1203,6 +1208,7 @@
       "RTEST-1310",
       "RTEST-1311",
       "RTEST-1312",
+      "RTEST-1406",
       "RTEST-1313",
       "RTEST-1314",
       "RTEST-1315",
@@ -1295,9 +1301,18 @@
       "RTEST-1395",
       "RTEST-1396",
       "RTEST-1397",
-      "RTEST-462"
+      "RTEST-462",
+      "RTEST-1407",
+      "RTEST-1408",
+      "RTEST-1409",
+      "RTEST-1410",
+      "RTEST-1411",
+      "RTEST-1412"
     ],
-    "next": "Verification"
+    "next": "Verification",
+    "former": [
+      "RTEST-758"
+    ]
   },
   "ALIGN-051": {
     "title": "Protected custody",
@@ -2209,6 +2224,7 @@
       "RTEST-1310",
       "RTEST-1311",
       "RTEST-1312",
+      "RTEST-1406",
       "RTEST-1313",
       "RTEST-1314",
       "RTEST-1315",
@@ -2301,9 +2317,18 @@
       "RTEST-1395",
       "RTEST-1396",
       "RTEST-1397",
-      "RTEST-462"
+      "RTEST-462",
+      "RTEST-1407",
+      "RTEST-1408",
+      "RTEST-1409",
+      "RTEST-1410",
+      "RTEST-1411",
+      "RTEST-1412"
     ],
-    "next": "Verification"
+    "next": "Verification",
+    "former": [
+      "RTEST-758"
+    ]
   },
   "ALIGN-020": {
     "title": "Live authority",
@@ -5592,7 +5617,8 @@
       "RTEST-571",
       "RTEST-613",
       "RTEST-626",
-      "RTEST-624",
+      "RTEST-1404",
+      "RTEST-1405",
       "RTEST-631",
       "RTEST-632",
       "RTEST-639",
@@ -5678,9 +5704,19 @@
       "RTEST-1298",
       "RTEST-1304",
       "RTEST-1305",
-      "RTEST-1306"
+      "RTEST-1306",
+      "RTEST-1407",
+      "RTEST-1408",
+      "RTEST-1409",
+      "RTEST-1410",
+      "RTEST-1411",
+      "RTEST-1412"
     ],
-    "next": "Verification"
+    "next": "Verification",
+    "former": [
+      "RTEST-624",
+      "RTEST-758"
+    ]
   },
   "ALIGN-049": {
     "title": "Restored decisions",

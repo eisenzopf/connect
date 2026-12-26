@@ -3030,7 +3030,8 @@
     "Citation/contracts/connect-operations.md:70",
     "Citation/contracts/connect-operations.md:133",
     "Section/connect-operations.md/343",
-    "Section/connect-operations.md/363"
+    "Section/connect-operations.md/363",
+    "Section/connect-operations.md/88"
   ],
   "C010": [
     "CSEC-connect-records-000",
@@ -10141,7 +10142,9 @@
     "CSEC-private-consultation-004",
     "CSEC-private-consultation-005",
     "Section/private-consultation.md/103",
-    "Section/private-consultation.md/180"
+    "Section/private-consultation.md/180",
+    "Section/private-consultation.md/216",
+    "Section/private-consultation.md/230"
   ],
   "C142": [
     "Item/schemas/enrollment-1.schema/$schema",
@@ -13864,7 +13867,13 @@
     "crates/connect-service/src/canonical_capability_delivery.rs#Policy::acquire_body",
     "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs#Subject<'a>::resident_grant",
     "crates/connect-orchestration/src/typed/signal.rs#select",
-    "crates/connect-service/src/session_runtime/offer_journal/delivery.rs#Open::retire_with"
+    "crates/connect-service/src/session_runtime/offer_journal/delivery.rs#Open::retire_with",
+    "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs#Proposal::check_written",
+    "crates/connect-service/src/canonical_media/owner_execution.rs#Completion::attempt",
+    "crates/connect-service/src/canonical_native_streams/selection.rs#Selection<'_>::perform_native",
+    "crates/connect-service/src/canonical_native_dtmf/wait.rs#metadata",
+    "crates/connect-service/src/canonical_invitations/callers.rs#crate::canonical_runtime::Runtime::relay_session_decision",
+    "crates/connect-service/src/canonical_native_streams/engine.rs#Runtime::rtc_command_installed"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",
@@ -15632,7 +15641,16 @@
     "Regression/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/credential_refresh.rs#production_private_credential_rotation_preserves_pair_return_and_exact_revocation",
     "Regression/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/handoff.rs#production_handoff_retries_its_own_switch_after_a_busy_session_model",
     "Regression/crates/connect-server/tests/behaviour/connection_replace.rs#a_device_without_listen_permission_cannot_take_over_the_call",
-    "Regression/crates/connect-server/tests/behaviour/telephone.rs#a_phone_account_without_listen_permission_is_never_dialled"
+    "Regression/crates/connect-server/tests/behaviour/telephone.rs#a_phone_account_without_listen_permission_is_never_dialled",
+    "Regression/crates/connect-store/src/connection_control/tests/native_wire/session_dispatch/sql.rs#ordinary_offer_reads_during_admission_and_not_during_media_or_publication",
+    "Regression/crates/connect-store/src/connection_control/tests/native_wire/session_dispatch/browser.rs#every_withdrawal_ends_the_answered_offer",
+    "Regression/crates/connect-service/src/canonical_recording.rs#a_definite_refusal_is_not_repeated",
+    "Regression/crates/connect-server/tests/behaviour_consult_after_handoff.rs#ask_return_ask_and_hand_over_after_a_direct_handoff",
+    "Regression/crates/connect-server/tests/behaviour_consult_after_handoff.rs#ask_return_ask_and_hand_over_beside_an_observer",
+    "Regression/crates/connect-server/tests/behaviour_consult_after_handoff.rs#ask_return_ask_and_hand_over_after_a_consulted_handoff",
+    "Regression/crates/connect-server/tests/behaviour_consult_after_handoff.rs#ask_return_ask_and_hand_over_after_the_consulting_agent_left",
+    "Regression/crates/connect-session-runtime/tests/model.rs#a_late_cut_outcome_keeps_a_later_topology_and_switches_once",
+    "Regression/crates/connect-session-runtime/tests/model.rs#physical_publication_advances_topology_once_without_rewriting_the_original"
   ],
   "PCHECK": [
     "PreparationCheck/crates/connect-client/src/canonical/private_audio.rs#fn only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait(",

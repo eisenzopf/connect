@@ -26,6 +26,39 @@ HISTORICAL_ASSIGNMENTS = {
 }
 
 
+# Reviewed files that an accepted commit deleted since. An old round still
+# counts with them. Only tests and test support may stand here: a deleted
+# product source needs its successor named and read. Each entry names the
+# commit and the ruling that accepted it; a missing file without one is refused.
+# This one case is covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option "Only these three cases", recorded 2026-12-26T01:24:53Z.
+# A further entry needs a new decision of the project's owner.
+REMOVED_SOURCES = {
+    'crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs': {
+        'commit': '5cdfb63f5',
+        'accepted': 'PR 19, accepted by both validators. Ruled by the independent validator, 2026-12-26. '
+                    'Covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option "Only these three cases", recorded 2026-12-26T01:24:53Z.',
+    },
+}
+
+# The former tests of a finding that an old round may still count with.
+ALLOWED_FORMER = {'RTEST-624', 'RTEST-758'}
+
+
+def removed_source(path):
+    """The accepted removal of a reviewed test file, or None."""
+    entry = REMOVED_SOURCES.get(path)
+    if entry is None:
+        return None
+    parts = path.split('/')
+    if not ('tests' in parts or parts[-1] == 'tests.rs'):
+        raise ValueError(f'Only a test or test support can be listed as removed: {path}')
+    if set(entry) != {'commit', 'accepted'} or not all(isinstance(v, str) and v.strip() for v in entry.values()):
+        raise ValueError(f'A removed source names its commit and the accepting ruling: {path}')
+    if (ROOT / path).exists():
+        raise ValueError(f'Listed as removed but present: {path}')
+    return entry
+
+
 def check_snapshot(name, review):
     expected = HISTORICAL_ASSIGNMENTS.get(name)
     if expected is None:
@@ -132,7 +165,17 @@ These findings describe the reviewed code. Use the active batch for current acce
                 # and none of those may disappear from the active finding.
                 complete = expected <= covered
                 if name not in current and name in HISTORICAL_ASSIGNMENTS:
-                    complete = bool(covered) and covered <= expected
+                    # A test this finding once had still counts for the round
+                    # that signed it. The top-down check limits that list to
+                    # retired tests and tests of code the server does not call.
+                    # RTEST-624 and RTEST-758 are covered by decision card
+                    # cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option
+                    # "Only these three cases", recorded 2026-12-26T01:24:53Z.
+                    # A further former test needs a new decision of the project's owner.
+                    former = set(entry.get('former', ()))
+                    if not former <= ALLOWED_FORMER:
+                        raise ValueError(f'A former test of {code} was not allowed: {sorted(former - ALLOWED_FORMER)}')
+                    complete = bool(covered) and covered <= expected | former
                 if name.casefold() in authors or not complete:
                     raise ValueError(f'Authorship or evidence mismatch for {code} by {name}')
                 if name in current and any(index[k]['status'] != 'Passed' for k in entry['checks']):
@@ -149,6 +192,11 @@ These findings describe the reviewed code. Use the active batch for current acce
                 out.append(f'<a href="{escape(page)}" title="{escape(record["title"])}">{key}</a>')
             out.append('</div><details><summary>Reviewed files</summary>')
             for path in item['paths']:
+                gone = removed_source(path)
+                if gone:
+                    out.append(f'<span>{escape(path)} · removed by {escape(gone["commit"])} · '
+                               f'{escape(gone["accepted"])}</span>')
+                    continue
                 if not (ROOT / path).is_file() or ROOT not in (ROOT / path).resolve().parents:
                     raise ValueError(f'Missing source for {code} at {path}')
                 out.append(f'<a href="../../{escape(path)}">{escape(path)}</a>')

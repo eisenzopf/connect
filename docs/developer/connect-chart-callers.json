@@ -20,7 +20,6 @@
   "events": {
     "invite.accept-committed": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "session.acceptance-recorded": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "public-connection-ready": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "session-leave": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "target-owned-preparation": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "prepared-resources": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
@@ -42,7 +41,6 @@
     "session.participant-revoked": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "membership.identity-revoked": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "session.permit": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "session.permit-withdrawn": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "handoff.switch-lost": "The server ends such a Session through its own shutdown (commit 242a30a47, not merged here yet). It doesn't ask this rule by name."
+    "session.permit-withdrawn": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart."
   }
 }
