@@ -292,6 +292,11 @@ impl Session {
             owner.live.interrupt(s)
         })
     }
+    /// False once this roster must be recovered. No end can be recorded then.
+    pub fn member_roster_current(&mut self) -> bool {
+        self.with_membership(|owner, _| owner.current().map(|_| ()))
+            .is_ok()
+    }
     pub fn member_interruption_joined(
         &mut self,
         interruption: &Interruption,

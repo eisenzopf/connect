@@ -25,10 +25,10 @@ use tokio::sync::Notify;
 mod departure;
 use departure::Departure;
 pub(crate) use departure::EndClaim;
-#[path = "lifecycle/interrupted.rs"]
-mod interrupted;
 #[path = "lifecycle/journal.rs"]
 mod journal;
+#[path = "lifecycle/own_end.rs"]
+mod own_end;
 #[path = "lifecycle/receipt.rs"]
 mod receipt;
 #[path = "lifecycle/reconcile.rs"]
@@ -128,8 +128,8 @@ pub(super) struct Live {
     // Only updated after confirmed commit.
     started: bool,
     grace: Option<(u64, i64)>,
-    /// A handoff stopped half way, and `interrupted.rs` ends this Session.
-    interrupted: bool,
+    /// The server fenced this Session, and `own_end.rs` records its end.
+    own_end: bool,
     terminal: bool,
     generation: u64,
     /// Attempts in a row the journal provably did not keep.
@@ -572,11 +572,11 @@ impl DeliveryIndex {
 
     /// The end of this Session belongs to one task now. False if it already
     /// did, or if the Session has ended.
-    fn interrupted(&self, sid: &str) -> bool {
+    fn claim_own_end(&self, sid: &str) -> bool {
         self.events.get().is_some_and(|events| {
             let mut queue = events.lock();
             queue.sessions.get_mut(sid).is_some_and(|live| {
-                !live.terminal && !std::mem::replace(&mut live.interrupted, true)
+                !live.terminal && !std::mem::replace(&mut live.own_end, true)
             })
         })
     }

@@ -272,3 +272,28 @@ pub(crate) fn session_role(f: &Fixture, participant: &str) -> String {
         })
         .unwrap_or_else(|| panic!("no Session participant {participant}"))
 }
+
+/// This connection as the people in the room see it now, while it is listed.
+pub(crate) fn connection_now(
+    f: &Fixture,
+    id: &str,
+) -> Option<connect_protocol::events::ConnectionState> {
+    use connect_protocol::events::SnapshotItem;
+    let (credential, room) = reader(f);
+    f.server
+        .store
+        .conversation_snapshot(&credential, &room, Default::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            SnapshotItem::Connection(c) if c.connection_id == id => Some(c),
+            _ => None,
+        })
+}
+
+/// One more change saved by the journal's own writer, which touches nobody's
+/// call: a new identity. An end that is still owed is written again after it.
+pub(crate) async fn another_saved_change(f: &Fixture) {
+    f.server.durable_identity("another-saved-change").await;
+}

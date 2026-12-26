@@ -624,6 +624,17 @@ impl Service {
         Ok(hints.lock_owned().await)
     }
 
+    /// The queue of committed invitation decisions takes nothing while `full`.
+    #[cfg(feature = "test-support")]
+    pub fn fill_decision_queue_for_test(&self, full: bool) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let delivery = &runtime.membership_writer()?.delivery;
+        delivery
+            .decisions_full
+            .store(full, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
     /// Hold only the actual role coordinator for an isolated scheduler-delay
     /// fixture. This grants no authority and does not hold a packet IO fence.
     #[cfg(feature = "test-support")]

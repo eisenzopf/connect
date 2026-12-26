@@ -251,6 +251,40 @@ async fn solo_session(fail_flow_storage: bool) {
     }
 }
 
+/// How many people each recorded start of the Session is addressed to.
+fn recorded_starts(db: &rusqlite::Connection) -> Vec<usize> {
+    let mut query = db
+        .prepare(
+            "SELECT f.body,COUNT(d.recipient_k),COUNT(DISTINCT d.recipient_k)
+             FROM durable_journal_facts f LEFT JOIN durable_journal_deliveries d ON d.seq=f.seq
+             WHERE f.subject_kind=8 GROUP BY f.seq ORDER BY f.seq",
+        )
+        .unwrap();
+    query
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, usize>(1)?,
+                r.get::<_, usize>(2)?,
+            ))
+        })
+        .unwrap()
+        .filter_map(|row| {
+            let (body, deliveries, people) = row.unwrap();
+            let mut fact: Value = serde_json::from_slice(&body).unwrap();
+            let data = serde_json::from_value(fact["data"].take()).unwrap();
+            matches!(
+                data,
+                connect_protocol::events::JournalData::SessionStarted(_)
+            )
+            .then(|| {
+                assert_eq!(deliveries, people);
+                people
+            })
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn production_session_started_multicasts_original_snapshot_without_recipient_media_and_denies_narrow_scope(
 ) {
@@ -292,12 +326,7 @@ async fn production_session_started_multicasts_original_snapshot_without_recipie
             .cursor;
 
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM session_started_facts", [], |r| r
-                .get::<_, u64>(0))
-                .unwrap(),
-            0
-        );
+        assert!(recorded_starts(&db).is_empty());
         for seq in 1..=30 {
             source
                 .send_native_media_datagram(
@@ -318,7 +347,13 @@ async fn production_session_started_multicasts_original_snapshot_without_recipie
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let other = recipient.receive().await.unwrap();
+        let other = loop {
+            let frame = recipient.receive().await.unwrap();
+            // The people in the call are announced one by one before it starts.
+            if frame.kind() != "session.participant.joined" {
+                break frame;
+            }
+        };
         assert_eq!(other.kind(), "session.started", "{:?}", other.original());
         assert_eq!(other.original()["cid"], cid);
         assert_eq!(other.original()["sid"], "native-session");
@@ -351,33 +386,38 @@ async fn production_session_started_multicasts_original_snapshot_without_recipie
         let ack = restricted.receive().await.unwrap();
         assert_eq!(ack.kind(), "ack");
         assert_eq!(ack.original()["in_reply_to"], barrier);
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM connections WHERE identity_id=?1 AND id<>'accepted-peer-bootstrap'",
-                [&f.peer.identity_id],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
+        let items = source
+            .conversation_snapshot(&cid, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap()
+            .items;
+        let recipient_id = items
+            .iter()
+            .find(|item| {
+                item["kind"] == "participant" && item["data"]["identity_id"] == f.peer.identity_id
+            })
+            .unwrap()["data"]["participant_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let connections = items
+            .into_iter()
+            .filter(|item| item["kind"] == "connection")
+            .map(|item| {
+                let of = |key: &str| item["data"][key].as_str().unwrap().to_owned();
+                (of("participant_id"), of("connection_id"))
+            })
+            .collect::<Vec<_>>();
+        assert!(connections.iter().any(|(_, id)| id == "started-connection"));
+        assert!(
+            connections
+                .iter()
+                .all(|(who, id)| *who != recipient_id || id == "accepted-peer-bootstrap"),
+            "a hint must not create media for its recipient: {connections:?}"
         );
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM journal WHERE kind='session_started'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            2
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "active"
-        );
+        // One start, addressed to each of the two participants once.
+        assert_eq!(recorded_starts(&db), [2]);
+        assert_eq!(session_now(&f).state, "active");
         let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
             .await
             .unwrap();
@@ -437,15 +477,7 @@ async fn production_session_started_multicasts_original_snapshot_without_recipie
                 .timestamp(),
             started.started_at
         );
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "ended"
-        );
+        assert_eq!(session_now(&f).state, "ended");
         if let Some(directory) = std::env::var_os("CONNECT_G6_SESSION_STARTED_SAMPLES") {
             let directory = std::path::PathBuf::from(directory);
             std::fs::create_dir_all(&directory).unwrap();
