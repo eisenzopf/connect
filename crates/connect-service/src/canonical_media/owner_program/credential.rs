@@ -342,6 +342,8 @@ impl RtpCredentialOwner {
                 expires,
             };
             Ok(Arc::new(Program {
+                replaced: p.replaced.clone(),
+                others: p.others.clone(),
                 sip: None,
                 principal: if phone_target {
                     p.principal.clone()

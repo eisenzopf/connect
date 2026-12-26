@@ -1,7 +1,7 @@
 //! Custody of one native switch from the issued Session token through
 //! physical publication and installation. No task can send a second cut
 //! because it lost an answer to the first.
-use super::{owner_move::NativeMove, owner_turn::Outcome, *};
+use super::{owner_cut::Unprepared, owner_move::NativeMove, owner_turn::Outcome, *};
 use crate::session_runtime::{replace::ProjectionResult, replace_wiring::ServiceReplacer};
 use connect_session_runtime::{CutOutcome, CutPlan};
 use rvoip_core::orchestrator::participant_control::ManagedCutPostCompletion;
@@ -21,10 +21,15 @@ struct Completion {
     plan: CutPlan,
     possible: bool,
     answered: bool,
+    /// The Session decides again and may dispatch another cut of this move.
+    again: bool,
 }
 
 impl Drop for Completion {
     fn drop(&mut self) {
+        if self.again {
+            return;
+        }
         self.root.watch.finish();
         if self.answered {
             return;
@@ -56,17 +61,71 @@ impl Completion {
     // invocation releases the incumbent's projection guard. Only the
     // exact successor registration may stay pinned during settlement.
     async fn run(mut self) -> Option<PublishedMove> {
-        let root = &self.root;
-        let Ok(prepared) = root.prepare_cut(&self.plan).await else {
-            tracing::warn!(stage = "private-preparation", "Replacement cut refused");
-            return None;
+        let moved = self.attempt().await;
+        if moved.is_none() && !self.possible && !self.answered && !self.again {
+            self.plan_again_if_changed().await;
+        }
+        moved
+    }
+
+    /// Core has published nothing. If somebody else in the call changed since
+    /// the plan was made, the Session may issue another one. That change is the
+    /// only reason, and the operation keeps its original deadline.
+    async fn plan_again_if_changed(&mut self) {
+        let Ok(runtime) = self.root.current() else {
+            return;
         };
+        if self.root.others_changed(&runtime).await {
+            self.issue_again(&runtime, None).await;
+        }
+    }
+
+    async fn issue_again(
+        &mut self,
+        runtime: &crate::canonical_runtime::Runtime,
+        behind: Option<Arc<Connection>>,
+    ) {
+        let owner = self.owner.owner();
+        if !self.root.plan_again(owner, &self.plan) {
+            tracing::warn!(stage = "plan-again", "The Session no longer holds this cut");
+            return;
+        }
+        // The attempt is closed as not made. A selection reaches the Session
+        // only while no cut is in flight.
+        self.answered = true;
+        if let Some(person) = behind {
+            if !self.root.catch_up(runtime, &person).await {
+                self.root.refuse_preparation(owner);
+                return;
+            }
+        }
+        self.again = true;
+        self.root.reconsider(owner);
+    }
+
+    async fn attempt(&mut self) -> Option<PublishedMove> {
+        let root = self.root.clone();
+        let root = &root;
+        let prepared = match root.prepare_cut(&self.plan).await {
+            Ok(prepared) => prepared,
+            Err(Unprepared::Behind(person)) => {
+                if let Ok(runtime) = root.current() {
+                    self.issue_again(&runtime, Some(person)).await;
+                }
+                return None;
+            }
+            Err(Unprepared::Refused) => {
+                tracing::warn!(stage = "private-preparation", "Replacement cut refused");
+                return None;
+            }
+        };
+        self.plan = prepared.issued.clone();
         let Ok(successor) = prepared.successor() else {
             tracing::warn!(stage = "successor", "Replacement cut refused");
             return None;
         };
         let runtime = prepared.runtime.clone();
-        let attempt = &self.plan.attempt;
+        let attempt = &self.plan.attempt.clone();
         // Core may close OLD inside commit. Protect only its Session
         // entry until we project the answer, never its physical route.
         let Some(_projection) = root.source.physical_retirement.before_projection() else {
@@ -212,7 +271,12 @@ impl Completion {
                         let root = &movement;
                         tokio::select! {
                             biased;
-                            answer = confirmed => if !matches!(answer, Ok(false)) { return; },
+                            answer = confirmed => if !matches!(answer, Ok(false)) {
+                                if matches!(answer, Ok(true)) {
+                                    root.hand_over_others(&runtime).await;
+                                }
+                                return;
+                            },
                             _ = runtime.stop.cancelled() => return,
                         }
                         let stopped = successor
@@ -304,6 +368,7 @@ impl NativeMove {
             plan,
             possible: false,
             answered: false,
+            again: false,
         };
         if let Ok(runtime) = self.current() {
             // A rejected submission drops the same completion guard.

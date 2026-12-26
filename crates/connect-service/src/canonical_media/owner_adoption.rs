@@ -20,6 +20,43 @@ pub(super) struct Successor {
     retained: std::sync::OnceLock<Arc<crate::session_runtime::publications::RetainedReceiver>>,
 }
 
+/// Tell one uninvolved person's own transport about the completed switch, and
+/// record the revision that their own streams have now. They hear and send
+/// what they did before. Nothing on their side takes the move back.
+pub(super) fn observe_other(runtime: &Runtime, id: &ConnectionId, publication: &Publication) {
+    let observe = || -> Result<()> {
+        let commit = publication.handle.audience().commit();
+        runtime
+            .observe_native_audio_audience_commit(id, commit)
+            .map_err(|_| Error::forbidden())?;
+        let controller = runtime.connection_media_controller(id)?;
+        let (before, after) = commit
+            .revisions_for(&controller)
+            .map_err(|_| Error::forbidden())?;
+        let entry = runtime
+            .media
+            .entries
+            .lock()
+            .map_err(|_| Error::storage())?
+            .get(id)
+            .cloned()
+            .ok_or_else(Error::forbidden)?;
+        if entry.origin.session_offer_live().is_some() {
+            let gates = crate::canonical_runtime::changed_gates(commit, id)?;
+            entry.origin.observe_other_move(before, after, gates)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = observe() {
+        if runtime.native_connection_live(id) {
+            tracing::error!(
+                code = error.code,
+                "A completed move left another person's stream revision behind"
+            );
+        }
+    }
+}
+
 impl Prepared {
     pub(super) fn successor(&self) -> Result<Successor> {
         let root = &self.held.root;
@@ -275,6 +312,13 @@ impl Successor {
                 {
                     return Err(Error::forbidden());
                 }
+                continue;
+            }
+            if publication.others_before.contains_key(id) {
+                if !publication.kept(id) {
+                    return Err(Error::forbidden());
+                }
+                observe_other(runtime, id, publication);
                 continue;
             }
             if id != &publication.observed.replaced {

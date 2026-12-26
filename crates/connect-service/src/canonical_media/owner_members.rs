@@ -113,6 +113,13 @@ impl NativeMove {
         id == &self.candidate || self.incumbent(id).is_ok() || self.phone(id).is_some()
     }
 
+    /// Somebody whose own current subscription [`Self::hears`] may confirm.
+    /// In an ordinary call that is anyone still in it. The held remote of a
+    /// private consultation hears nobody here.
+    pub(super) fn hearing_member(&self, id: &ConnectionId) -> bool {
+        self.private.is_none() || self.native_media_member(id)
+    }
+
     /// The moved device or the person it is talking to.
     pub(super) fn incumbent(&self, id: &ConnectionId) -> ControlResult<&Arc<Connection>> {
         [&self.source, &self.retained]
@@ -152,6 +159,16 @@ impl NativeMove {
         Ok(entry)
     }
 
+    /// The Session's own word that this person may listen and not speak. The
+    /// caller has already matched `source` to a current member.
+    pub(super) fn listens_only(&self, source: &MediaParticipantSource) -> Option<u64> {
+        let runtime = self.runtime.upgrade()?;
+        runtime
+            .session_owner
+            .get()?
+            .listens_only_at(self.slot, source)
+    }
+
     /// The member `to` hears `from` at this moment. An edge of the moved
     /// device must be the one that the original move selected.
     pub(super) fn hears(
@@ -186,6 +203,8 @@ impl NativeMove {
         let from = Attachment::new(from.as_str()).map_err(denied)?;
         let to = Attachment::new(to.as_str()).map_err(denied)?;
         let track = TrackId::new(kind(medium)).map_err(denied)?;
+        let old = Attachment::new(self.source.origin.runtime_connection_id()).map_err(denied)?;
+        let new = Attachment::new(self.candidate.as_str()).map_err(denied)?;
         let current = runtime
             .session_owner
             .get()
@@ -202,6 +221,17 @@ impl NativeMove {
                             "Private replacement direction refused");
                     }
                     selected && permitted
+                } else if from == new || to == new {
+                    // The new device takes over what the replaced one had with
+                    // this person. A choice without a stream admits nothing.
+                    if medium != Medium::Audio || !self.moves_others() {
+                        return false;
+                    }
+                    let others = self.edges.others();
+                    let was = |id: &Attachment| if id == &new { &old } else { id }.clone();
+                    others.chose(&from, &to)
+                        || (others.holds(s, &was(&from), &was(&to))
+                            && s.permits_replacement_receive(&self.original, &from, &to, &track))
                 } else {
                     s.directed_witness(&from, &to, &track)
                         .is_some_and(|edge| edge.current())

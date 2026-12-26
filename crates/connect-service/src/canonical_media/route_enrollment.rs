@@ -26,6 +26,11 @@ impl EnrollmentGeneration {
         }
     }
 
+    /// Every route selected at this generation has been observed.
+    pub(crate) fn completed(&self, selection: u64) -> bool {
+        selection != u64::MAX && self.0.load(Ordering::Acquire) == selection
+    }
+
     pub(crate) fn invalidate(&self) {
         self.0.store(u64::MAX, Ordering::Release);
     }

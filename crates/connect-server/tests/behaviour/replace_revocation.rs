@@ -8,6 +8,8 @@
 mod replace_harness;
 #[path = "replace_reserved_name.rs"]
 mod replace_reserved_name;
+#[path = "replace_third_person.rs"]
+mod replace_third_person;
 #[path = "replace_twice.rs"]
 mod replace_twice;
 use replace_harness::*;

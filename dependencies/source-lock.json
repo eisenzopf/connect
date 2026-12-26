@@ -4316,6 +4316,24 @@
       "path": "patches/rvoip/connect-next-route.patch",
       "sha256": "40beb8782ac95fab50a03f00c17363d1b5cdde19aa5712d335e4b529a8ef0992",
       "source": "Let the application wait for the next live route of one Identity. A notice that found nobody connected is then sent when a client is back, without asking on a timer."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-survives-departures.patch",
+      "sha256": "d956d1abfb145727337621bac9cab4f27e8a8281ae0a1b3929f3535915171f2e",
+      "source": "Keep a prepared device replacement valid when only other connections ended since. Still refuse any other participant change, and the loss of the source, the retained peer or the target."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-listen-only-audio-preparation.patch",
+      "sha256": "ae1e4414a41692d2ff2dbe7d072e11a3f725561a4da77d2fd4d7286a1a40ea9e",
+      "source": "Prepare no audio of a saved source whose current role only listens. The policy states that role as a fact with its generation; every refusal still stops the preparation."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-carries-exact-audio.patch",
+      "sha256": "7bd859c2fcecf329b9386890b61c7a09cf9836c913350110d572999b67001538",
+      "source": "Name each audio direction a device replacement would give the new device, and let the policy owner carry an exact subset of them. A direction left out is removed with the old device at the switch, and the outcome names the ones that moved."
     }
   ]
 }
