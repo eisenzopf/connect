@@ -1,7 +1,7 @@
 //! Controlled signed QUIC responses for the actual public audio SDK method.
 use super::*;
 
-async fn read(reader: &mut quinn::RecvStream) -> Option<Envelope> {
+pub(super) async fn read(reader: &mut quinn::RecvStream) -> Option<Envelope> {
     let mut prefix = [0; 4];
     reader.read_exact(&mut prefix).await.ok()?;
     let size = u32::from_be_bytes(prefix) as usize;
@@ -10,7 +10,7 @@ async fn read(reader: &mut quinn::RecvStream) -> Option<Envelope> {
     reader.read_exact(&mut bytes).await.ok()?;
     Some(Envelope::parse(&bytes).unwrap())
 }
-async fn write(
+pub(super) async fn write(
     writer: &mut quinn::SendStream,
     signer: &Sig9421Signer,
     request: &Envelope,
