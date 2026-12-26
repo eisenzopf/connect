@@ -583,3 +583,95 @@ fn cold_identity_publication_rechecks_a_concurrent_replacement() {
             .expect("stale open overwrote the newer namespace identity"),
     );
 }
+
+/// A writer's bounded wait for the resource that runs out, as a handoff's
+/// begin has it.
+fn give_up(resource: &LockFile) {
+    let drain = AuthorityWait::new(Duration::from_millis(10)).on_unlock();
+    assert_eq!(
+        lock_with(resource.file(), Some((&drain, Some(resource))))
+            .unwrap_err()
+            .code,
+        "authority-busy"
+    );
+}
+fn told(wait: crate::release_wait::StoreReleaseWait) -> bool {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .is_ok()
+        })
+}
+/// The helper of a given-up wait got the lock and left it with the owner's
+/// description. A reader that this lock refuses is told its name, and is
+/// told when the owner closes it. From the adversarial validator.
+#[test]
+fn an_owner_that_gave_up_its_wait_tells_a_refused_reader_of_its_close() {
+    let f = Fixture::new();
+    let scope = f.scope(AuthorityMode::Read);
+    let name = name(&f, &scope, "resource");
+    let blocker = f.store.authority.file(&name).unwrap();
+    lock_with(&blocker, None).unwrap();
+    let owner = f
+        .store
+        .authority
+        .own_lock_file(f.store.authority.file(&name).unwrap(), &name);
+    give_up(&owner);
+    drop(blocker);
+    // The helper now takes the lock and leaves it with the owner.
+    let until = Instant::now() + Duration::from_secs(2);
+    while bounded_unlock::parked_for_test() != 0 {
+        assert!(Instant::now() < until, "the helper never got the lock");
+        std::thread::yield_now();
+    }
+    let attempt = f.store.release_scope();
+    let refused = attempt
+        .enter(|| f.store.try_acquire_authority(&[scope.clone()]))
+        .unwrap_err();
+    assert_eq!(refused.code, "authority-busy");
+    assert_eq!(
+        attempt.stopped_at().len(),
+        1,
+        "the lock in use is not named"
+    );
+    let wait = attempt.busy();
+    assert!(!wait.already_released(), "told before the release");
+    drop(owner);
+    assert!(told(wait), "the owner's close was not reported");
+    f.store.try_acquire_authority(&[scope]).unwrap();
+}
+/// The owner is gone and only the helper of its given-up wait closes the
+/// lock, late. A reader that it refuses is told of that close too.
+#[test]
+fn the_late_helper_of_a_given_up_wait_tells_a_refused_reader_of_its_close() {
+    let f = Fixture::new();
+    let scope = f.scope(AuthorityMode::Read);
+    let name = name(&f, &scope, "resource");
+    let blocker = f.store.authority.file(&name).unwrap();
+    lock_with(&blocker, None).unwrap();
+    let owner = f
+        .store
+        .authority
+        .own_lock_file(f.store.authority.file(&name).unwrap(), &name);
+    give_up(&owner);
+    drop(owner);
+    let attempt = f.store.release_scope();
+    let refused = attempt
+        .enter(|| f.store.try_acquire_authority(&[scope.clone()]))
+        .unwrap_err();
+    assert_eq!(refused.code, "authority-busy");
+    assert_eq!(
+        attempt.stopped_at().len(),
+        1,
+        "the lock in use is not named"
+    );
+    let wait = attempt.busy();
+    // The plain blocker reports nothing itself; only the helper closes last.
+    drop(blocker);
+    assert!(told(wait), "the helper's late close was not reported");
+    f.store.try_acquire_authority(&[scope]).unwrap();
+}
