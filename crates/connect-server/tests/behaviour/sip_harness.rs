@@ -26,7 +26,11 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{net::UdpSocket, time::Instant};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UdpSocket,
+    time::Instant,
+};
 
 pub const PHONE_NUMBER: &str = "+14155550123";
 pub const ROUTE_REFERENCE: &str = "behaviour_phone_route";
@@ -610,6 +614,79 @@ impl Phone {
     }
 }
 
+/// A carrier that is reached over TCP, in front of a phone. Dropping it closes
+/// its connection and its port, as a carrier does that breaks down.
+pub struct Trunk {
+    pub address: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Trunk {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl Trunk {
+    pub async fn to(phone: SocketAddr) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let wire = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let (mut received, mut data) = (Vec::new(), [0; 16384]);
+            loop {
+                let (mut read, mut write) = stream.split();
+                tokio::select! {
+                    n = read.read_buf(&mut received) => {
+                        if !matches!(n, Ok(1..)) {
+                            return;
+                        }
+                        while let Some(length) = framed(&received) {
+                            let message: Vec<_> = received.drain(..length).collect();
+                            let _ = wire.send_to(&message, phone).await;
+                        }
+                    }
+                    Ok((n, _)) = wire.recv_from(&mut data) => {
+                        // The phone knows only its own address over UDP.
+                        let message = String::from_utf8_lossy(&data[..n])
+                            .replace(
+                                &format!("<sip:phone@{phone}>"),
+                                &format!("<sip:phone@{address};transport=tcp>"),
+                            )
+                            .replace("SIP/2.0/UDP", "SIP/2.0/TCP");
+                        if write.write_all(message.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        Self { address, task }
+    }
+    /// The route to it. Its account is never asked for.
+    pub fn outbound(&self) -> connect_server::config::SipOutboundConfig {
+        const PASSWORD: &str = "CONNECT_BEHAVIOUR_TRUNK_PASSWORD";
+        std::env::set_var(PASSWORD, "loopback-only");
+        connect_server::config::SipOutboundConfig {
+            registrar_uri: None,
+            proxy_uri: format!("sip:{};transport=tcp;lr", self.address),
+            identity_uri: "sip:connect@127.0.0.1".into(),
+            auth_username: "connect".into(),
+            auth_password_env: PASSWORD.into(),
+        }
+    }
+}
+
+/// The length of the first complete SIP message in a stream.
+fn framed(received: &[u8]) -> Option<usize> {
+    let head = received.windows(4).position(|end| end == b"\r\n\r\n")? + 4;
+    let body = std::str::from_utf8(&received[..head])
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length:"))
+        .map_or(0, |length| length.trim().parse().unwrap());
+    (received.len() >= head + body).then_some(head + body)
+}
+
 /// How a carrier refreshes a call that is still up.
 #[derive(Clone, Copy, Debug)]
 pub enum Refresh {
@@ -688,6 +765,21 @@ pub struct PhoneRoute {
 /// `establish_call`: a restart ends live calls.
 pub async fn configure_phone(host: &mut Host, phone: Phone) -> PhoneRoute {
     configure_phone_as(host, phone, Scope::operator()).await
+}
+
+/// As above, for a phone that is reached through a carrier over TCP.
+pub async fn configure_phone_behind(host: &mut Host, phone: Phone, trunk: &Trunk) -> PhoneRoute {
+    let owner = host.owner.identity_id.clone();
+    let (endpoint, route_key) = provision_phone(host, &owner, Scope::operator());
+    let route = replacement_route(&route_key.id, trunk.address);
+    let outbound = Some(trunk.outbound());
+    let sip_bind = load_telephone(host, vec![route], vec![], outbound, phone.asked_every).await;
+    PhoneRoute {
+        phone,
+        endpoint,
+        route_token: route_key.token,
+        sip_bind,
+    }
 }
 
 /// As above, with the exact permissions of the route's own account.

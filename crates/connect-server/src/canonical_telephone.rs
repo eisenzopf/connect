@@ -207,6 +207,7 @@ pub(crate) struct TelephoneTransport {
     service: Weak<Service>,
     coordinator: Option<Arc<UnifiedCoordinator>>,
     registration: Option<crate::registration_monitor::Monitor>,
+    checks: Option<crate::session_checks::Monitor>,
 }
 impl TelephoneTransport {
     pub(crate) async fn start(
@@ -254,6 +255,10 @@ impl TelephoneTransport {
             service: Arc::downgrade(service),
             coordinator: Some(coordinator.clone()),
             registration: None,
+            checks: Some(crate::session_checks::Monitor::start(
+                coordinator.unchecked_calls(),
+                service.readiness.clone(),
+            )),
         };
         if let Some(outbound) = &config.outbound {
             if let Some(handle) =
@@ -316,6 +321,10 @@ impl TelephoneTransport {
             Some(monitor) => monitor.shutdown().await,
             None => Ok(()),
         };
+        let checks = match self.checks.take() {
+            Some(monitor) => monitor.shutdown().await,
+            None => Ok(()),
+        };
         let signalling = match self.coordinator.take() {
             Some(coordinator) => coordinator
                 .shutdown_gracefully(Some(Duration::from_secs(5)))
@@ -324,12 +333,14 @@ impl TelephoneTransport {
             None => Ok(()),
         };
         registration?;
+        checks?;
         signalling
     }
 }
 impl Drop for TelephoneTransport {
     fn drop(&mut self) {
         self.registration.take();
+        self.checks.take();
         if let Some(coordinator) = self.coordinator.take() {
             let service = self.service.upgrade();
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {

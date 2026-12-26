@@ -1,0 +1,72 @@
+diff --git a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+index 48238a2..d3dfc00 100644
+--- a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
++++ b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+@@ -4337,6 +4337,26 @@ impl SessionCrossCrateEventHandler {
+         if initial_snapshot.session_refresh_phase
+             == crate::session_store::state::SessionRefreshPhase::ReinviteInFlight
+         {
++            // The dialog layer leaves the ACK of an answer with SDP to us. The
++            // peer repeats its 2xx until it has the ACK, and may then hang up
++            // (RFC 3261 section 13.3.1.4).
++            if let Some((response, transaction_id)) = parsed_response
++                .as_ref()
++                .zip(response_transaction.as_ref())
++                .filter(|(response, _)| !response.body().is_empty())
++            {
++                if let Err(error) = self
++                    .dialog_adapter
++                    .send_invite_2xx_ack_exact(handle, transaction_id, response)
++                    .await
++                {
++                    warn!(
++                        session_id = %session_id,
++                        %error,
++                        "could not ACK the answer to a refresh; its repetition is ACKed"
++                    );
++                }
++            }
+             if let Err(error) = self
+                 .state_machine
+                 .process_session_refresh_exact(handle, SessionRefreshStateInput::ReinviteSucceeded)
+diff --git a/crates/sip/rvoip-sip/tests/session_refresh_invite_headers.rs b/crates/sip/rvoip-sip/tests/session_refresh_invite_headers.rs
+index ed9a222..1ccd80c 100644
+--- a/crates/sip/rvoip-sip/tests/session_refresh_invite_headers.rs
++++ b/crates/sip/rvoip-sip/tests/session_refresh_invite_headers.rs
+@@ -35,3 +35,36 @@ async fn a_caller_that_offered_timers_refreshes_by_invite() {
+     }
+     panic!("the refresh by re-INVITE never arrived");
+ }
++
++/// The peer repeats its answer until it has our ACK, and may then hang up
++/// (RFC 3261 section 13.3.1.4).
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn the_answer_to_a_refresh_is_acknowledged_at_once() {
++    let peer = SessionTimerPeer::bind("12;refresher=uac").await;
++    let mut config = Config::local("alice", 35_529);
++    config.session_timer_secs = Some(90);
++    let mut caller = StreamPeer::with_config(config).await.expect("start caller");
++    let call = caller.invite(peer.uri()).send().await.expect("call");
++    peer.accept_call().await;
++    caller.wait_for_answered(&call).await.expect("answered");
++
++    while let Some((request, from)) = peer.next(Duration::from_secs(8)).await {
++        if request.starts_with("UPDATE ") {
++            let refuse = Answer::Refuse("405 Method Not Allowed");
++            peer.answer(&request, from, refuse).await;
++        } else if request.starts_with("INVITE ") {
++            peer.answer(&request, from, Answer::Accept).await;
++            let (ack, _) = peer.next(Duration::from_secs(2)).await.expect("an ACK");
++            assert!(ack.starts_with("ACK "), "{ack}");
++            assert_eq!(sequence(&ack), sequence(&request));
++            return;
++        }
++    }
++    panic!("the refresh by re-INVITE never arrived");
++}
++
++fn sequence(request: &str) -> &str {
++    let line = request.lines().find(|line| line.starts_with("CSeq: "));
++    line.and_then(|line| line.split_whitespace().nth(1))
++        .expect("CSeq")
++}

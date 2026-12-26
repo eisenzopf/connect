@@ -4322,6 +4322,18 @@
       "path": "patches/rvoip/connect-sip-session-refresh-not-sent.patch",
       "sha256": "ff401fbee48f883ad29e94bf0bb330c5fc24a98537f04a12d7767e681f819536",
       "source": "A refresh that could not be sent is no sign of life: it leaves the end of the call in place, or counts like a silence. A call that is over is reported as ended although its BYE can't be sent."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-ack.patch",
+      "sha256": "d679ac2c8b394a07902cf0733610296cb9fa064b6a9da7e80a9b9375c5a74c84",
+      "source": "Acknowledge the answer to a refresh re-INVITE at once (RFC 3261 section 13.2.2.4), not only when the peer repeats it."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-unchecked.patch",
+      "sha256": "054a532311c25d261d2526c3c6badddefa895ae4ff8acd565aa71474597420fa",
+      "source": "Count the running calls whose session question our own write policy holds back, and publish the count, so that such a call never passes for one that is checked."
     }
   ]
 }

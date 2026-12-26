@@ -694,6 +694,85 @@ async fn a_carrier_without_session_times_that_lost_the_call_ends_it() {
         host.finish().await;
     }
 }
+/// The connection to the carrier and its port are gone, so no question can be
+/// sent and no BYE either. The call still ends: at the agreed end, or at the
+/// second question of our own timer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_that_can_no_longer_be_reached_ends_the_call() {
+    for (session_expires, asked_every, within) in [(Some(60), 900, 60), (None, 45, 100)] {
+        let carrier = Carrier {
+            session_expires,
+            asked_every,
+            ..Carrier::default()
+        };
+        let mut host = Host::start("EdDSA").await;
+        let phone = Phone::behind(true, carrier).await;
+        let trunk = Trunk::to(phone.address).await;
+        let route = configure_phone_behind(&mut host, phone, &trunk).await;
+        let mut call = establish_call(&host).await;
+        let (transfer, phone) = transfer_to_phone(&host, &call, &route, "cut-transfer").await;
+        assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+        assert!(!route.phone.received(Method::Update), "nothing asked yet");
+        drop(trunk);
+        let gone = Instant::now();
+        let after = wait_connection(
+            &transfer.reader,
+            &call.cid,
+            &phone,
+            "retired",
+            Duration::from_secs(within),
+        )
+        .await;
+        observe(
+            "carrier-gone",
+            format!("{session_expires:?} {:?} {after:?}", gone.elapsed()),
+        );
+        assert_eq!(after.map(|s| s.0), Some("retired".into()));
+        assert!(!route.phone.received(Method::Update));
+        close(call).await;
+        host.finish().await;
+    }
+}
+/// The carrier moved its Contact and takes no UPDATE, so our own write policy
+/// holds the question back. The call goes on, and the status says that it is
+/// not being checked until it ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_we_may_not_ask_about_shows_in_the_status() {
+    let carrier = Carrier {
+        asked_every: 45,
+        update: 405,
+        moved_contact: true,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "unasked-transfer").await;
+    assert_eq!(session_check(&host), "no-check-held-back");
+    shows(&host, "calls-not-checked", 60).await;
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    let state = connection_state(&transfer.reader, &call.cid, &phone).await;
+    assert_eq!(state.map(|s| s.0).as_deref(), Some("ready"));
+    let asked = route.phone.refreshed.lock().unwrap().clone();
+    assert_eq!(asked, [(Method::Update, 405)], "no re-INVITE left us");
+    route.phone.hang_up().await;
+    shows(&host, "no-check-held-back", 10).await;
+    close(call).await;
+    host.finish().await;
+}
+fn session_check(host: &Host) -> String {
+    let status = host.server().service.readiness.snapshot();
+    let mut components = status.components.into_iter();
+    let check = components.find(|c| c.component == "sip-session-check");
+    check.expect("a telephone listener").reason
+}
+async fn shows(host: &Host, reason: &str, within: u64) {
+    let until = Instant::now() + Duration::from_secs(within);
+    while session_check(host) != reason {
+        assert!(Instant::now() < until, "the status never said {reason}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
 /// A phone on hold stays on hold when we refresh with an INVITE.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn our_refresh_by_invite_keeps_a_held_phone_on_hold() {
