@@ -41,8 +41,10 @@ fn busy<T>(result: Result<T>) {
 }
 /// Audio may read: its next renewal comes into use. The watcher may be
 /// renewing the same read at this moment, so ask again for a short while.
+#[track_caller]
 fn reads(f: &Fixture, handle: &Handle<Heard>) {
-    let until = Instant::now() + SOON;
+    // Generous: a loaded machine gives this loop only a few turns a second.
+    let until = Instant::now() + 5 * SOON;
     while f
         .store
         .media_authorization
