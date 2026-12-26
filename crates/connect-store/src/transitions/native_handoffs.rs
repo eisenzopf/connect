@@ -1242,6 +1242,12 @@ impl Store {
             let c = self.connection_with_authority(&held)?;
             (held, c)
         };
+        // This try got its locks, also when the bounded wait and not the
+        // scoped try took them. A caller that waited in a scope must not
+        // carry an earlier request to audio past it.
+        if let Some(scope) = crate::ReleaseScope::current() {
+            scope.writer_admitted();
+        }
         let tx = match c.transaction_with_behavior(TransactionBehavior::Immediate) {
             Ok(tx) => tx,
             Err(error)

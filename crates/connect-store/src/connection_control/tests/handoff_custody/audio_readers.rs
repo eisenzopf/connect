@@ -478,3 +478,47 @@ async fn a_try_refused_before_any_lock_keeps_the_earlier_request() {
     drop(next);
     reads(&f, &first);
 }
+
+/// A begin that was refused keeps audio asked. The next begin gets its
+/// locks inside its own short wait, not by the scoped try. It takes the
+/// earlier request over no more than any other try that got its locks:
+/// audio reads again once the begin has let go. Found by the adversarial
+/// validator.
+#[tokio::test]
+async fn a_begin_that_got_its_locks_ends_the_earlier_request() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let begin = |wait: &AuthorityWait| {
+        let planning = f.store.native_handoff_attempt_read(&lease)?;
+        let until = planning.expires_at();
+        f.store
+            .try_begin_native_handoff_with_wait(&lease, planning, until, wait)
+    };
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    let first = audio(&f);
+    reads(&f, &first);
+    let packet = first.admit().unwrap();
+    let earlier = asks(&f, None, &mut |next| {
+        assert!(next.enter(|| begin(&wait())).unwrap().is_none())
+    });
+    assert!(earlier.asking());
+    kept_out(&f, &first);
+    drop(packet);
+    let next = f.store.release_scope();
+    let until = Instant::now() + 5 * SOON;
+    let begun = loop {
+        if let Some(begun) = next.enter(|| begin(&wait())).unwrap() {
+            break begun;
+        }
+        assert!(Instant::now() < until, "the begin never got its locks");
+    };
+    // As the waiting caller does when a try has ended.
+    f.store.keep_asked(&next, &earlier);
+    drop(earlier);
+    assert!(
+        !next.asking(),
+        "a request outlived the begin that succeeded"
+    );
+    drop(begun);
+    reads(&f, &first);
+}
