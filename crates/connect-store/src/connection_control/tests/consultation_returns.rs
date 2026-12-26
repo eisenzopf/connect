@@ -1414,3 +1414,68 @@ fn the_record_says_where_a_consultation_stands_and_every_state_opens_again() {
         assert!(next.store.connection().is_ok(), "{stage}");
     }
 }
+
+/// That a consultation was already returned is its state. A party of the
+/// talk is told so; another member who holds its record ID and may return
+/// consultations is refused like any stranger.
+#[test]
+fn a_finished_return_is_told_only_to_a_party_of_the_talk() {
+    let (f, command, key, _, sources) = fixture_full();
+    let (lease, _) = prepared(&f, command.clone(), &key, &sources);
+    let plan = lease.plan().unwrap();
+    let read = f
+        .store
+        .native_consultation_return_attempt_read(&lease)
+        .unwrap();
+    let (attempt, read) = f
+        .store
+        .begin_native_consultation_return(lease, read)
+        .unwrap();
+    drop(read);
+    let receipt = attempt
+        .applied(
+            (observation(&plan)).clone(),
+            crate::native_stream_projection::unchanged_audience_metadata_for_test(
+                &(observation(&plan)),
+            ),
+        )
+        .unwrap();
+    f.store
+        .record_native_consultation_return_applied(&receipt)
+        .unwrap();
+    let mut again = command.clone();
+    again.operation_id = "return-again".into();
+    assert_eq!(
+        f.store
+            .admit_transition_command(&key, again.clone())
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    let own = f.store.revalidate(&key).unwrap().identity_id;
+    let mut others = 0;
+    for other in &f.keys {
+        let identity = f.store.revalidate(other).unwrap().identity_id;
+        if identity == own {
+            continue;
+        }
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.push("session.consult.return".into());
+        let outsider = f
+            .store
+            .issue(&identity, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        again.operation_id = format!("return-by-another-{others}");
+        assert_eq!(
+            f.store
+                .admit_transition_command(&outsider, again.clone())
+                .unwrap_err()
+                .code,
+            "forbidden",
+            "{identity}"
+        );
+        others += 1;
+    }
+    assert!(others >= 2, "{others}");
+}

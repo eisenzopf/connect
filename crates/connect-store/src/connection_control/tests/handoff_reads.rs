@@ -574,6 +574,38 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
         owner.admit_sources(&signer, &stale).err().unwrap().code,
         "conflict"
     );
+    // The same signer with a credential that does not reach one of the
+    // people is refused, and a stale revision does not change that answer:
+    // the state of the call is told only to someone who may ask.
+    let everyone: Vec<String> = f
+        .keys
+        .iter()
+        .map(|key| f.store.revalidate(key).unwrap().identity_id)
+        .collect();
+    let mut narrowed_refusals = 0;
+    for unreachable in &everyone {
+        if unreachable == &signer.identity_id {
+            continue;
+        }
+        let mut narrowed = signer.clone();
+        narrowed.scope.recipients = everyone
+            .iter()
+            .filter(|identity| *identity != unreachable)
+            .cloned()
+            .collect();
+        if owner.admit_sources(&narrowed, &valid).is_ok() {
+            continue;
+        }
+        narrowed_refusals += 1;
+        for request in [&valid, &stale] {
+            assert_eq!(
+                owner.admit_sources(&narrowed, request).err().unwrap().code,
+                "forbidden",
+                "without {unreachable}"
+            );
+        }
+    }
+    assert!(narrowed_refusals >= 2, "{narrowed_refusals}");
     let foreign = f.store.revalidate(&f.keys[2]).unwrap();
     assert_eq!(
         owner.admit_sources(&foreign, &valid).err().unwrap().code,

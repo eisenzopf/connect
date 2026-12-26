@@ -172,9 +172,6 @@ impl NativeSessionOwner {
         {
             return Err(Error::forbidden());
         }
-        if request.expected_revision != frozen.topology {
-            return Err(Error::new("conflict", "Session topology changed"));
-        }
         let state = self.decisions.lock().map_err(|_| Error::storage())?;
         if state.revoked || state.published {
             return Err(Error::forbidden());
@@ -205,6 +202,11 @@ impl NativeSessionOwner {
                 (member.identity_id.clone(), member.membership_epoch),
             );
             connections.insert(source.connection_id().to_owned(), source.generation);
+        }
+        // Whether the revision is current is the call's state: told only
+        // after the caller was found to reach all three devices.
+        if request.expected_revision != frozen.topology {
+            return Err(Error::new("conflict", "Session topology changed"));
         }
         Ok(Sources::from_session_owner(
             members,

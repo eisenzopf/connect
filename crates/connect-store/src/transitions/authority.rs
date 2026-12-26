@@ -866,6 +866,58 @@ pub(super) fn local_result(
 }
 
 /// Known departed slots are metadata, never substitute media grants.
+/// Whether the caller is a party of this consultation: a current member
+/// who reaches every member of the talk, and either the one who asked for it
+/// or the owner of its primary connection. The same conditions the admission
+/// of a return applies below, for the cases where no return can be admitted.
+fn returning_party(
+    c: &Connection,
+    actor: &Actor,
+    r: &TransitionRequest,
+    record: &str,
+) -> Result<bool> {
+    use crate::runtime_membership::topology::attempts::control;
+    let Some(parent) = control::parent(c, record)? else {
+        return Ok(false);
+    };
+    let asked = &parent.progress;
+    if asked.command != "session.consult"
+        || asked.conversation != r.conversation_id
+        || asked.session != r.session_id
+    {
+        return Ok(false);
+    }
+    let Some(admitted) = control::admission(c, record)? else {
+        return Ok(false);
+    };
+    let Ok(own) = crate::audience::member(c, &actor.identity_id, &r.conversation_id, true) else {
+        return Ok(false);
+    };
+    if admitted
+        .members
+        .values()
+        .any(|(identity, _)| !actor.permits_recipient(identity))
+        || admitted.members.get(&own.participant_id)
+            != Some(&(actor.identity_id.clone(), own.membership_epoch))
+    {
+        return Ok(false);
+    }
+    if actor.identity_id == asked.issuer {
+        return Ok(true);
+    }
+    let Some(pair) = super::private_execution::links::applied_lifetime(c, record, false)? else {
+        return Ok(false);
+    };
+    let selected: serde_json::Value =
+        serde_json::from_str(&pair.selection).map_err(|_| Error::storage())?;
+    Ok(selected["private"]
+        .as_array()
+        .and_then(|ports| ports.iter().find(|v| v["connection_id"] == pair.primary))
+        .and_then(|v| v["participant_id"].as_str())
+        .and_then(|participant| admitted.members.get(participant))
+        .is_some_and(|(identity, _)| identity == &actor.identity_id))
+}
+
 fn return_admission(
     c: &Connection,
     actor: &Actor,
@@ -880,7 +932,19 @@ fn return_admission(
     else {
         return Err(Error::forbidden());
     };
-    let target = super::native_returns::target(c, store, consultation_record_id)?;
+    let target = match super::native_returns::target(c, store, consultation_record_id) {
+        Ok(target) => target,
+        // That the talk is over, or was never applied, is its state: told
+        // to a party of the talk, and to nobody else who holds its record ID.
+        Err(state) if matches!(state.code.as_str(), "conflict" | "reconciliation-required") => {
+            return Err(if returning_party(c, actor, r, consultation_record_id)? {
+                state
+            } else {
+                Error::forbidden()
+            });
+        }
+        Err(refused) => return Err(refused),
+    };
     if target.conversation != r.conversation_id
         || target.session != r.session_id
         || r.connection_id.as_deref() != Some(target.primary.as_str())
