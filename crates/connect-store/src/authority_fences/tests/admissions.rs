@@ -58,7 +58,7 @@ fn resource_description_remains_locked_until_the_final_owned_reader() {
             .try_acquire_authority(&[scope.clone()])
             .unwrap_err()
             .code,
-        "authority-unavailable",
+        "authority-busy",
         "new resource bypassed an independent exclusive lock"
     );
     let another = f.store.authority.file(&name).unwrap();
@@ -273,7 +273,7 @@ fn bounded_identity_metadata_eviction_cannot_unlock_an_independent_owner() {
             .try_acquire_authority(&[scope.clone()])
             .unwrap_err()
             .code,
-        "authority-unavailable"
+        "authority-busy"
     );
     drop(independent);
     drop(another);

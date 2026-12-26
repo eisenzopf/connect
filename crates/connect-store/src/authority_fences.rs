@@ -337,6 +337,12 @@ impl LockFile {
     fn file(&self) -> &File {
         &self.file
     }
+    /// A bounded wait on this description was given up while its helper may
+    /// still obtain the lock. Whoever closes the lock last reports it.
+    fn abandoned(&self) -> (Arc<LockWaits>, String) {
+        self.acquired();
+        (self.waits.clone(), self.name.clone())
+    }
 }
 impl Drop for LockFile {
     fn drop(&mut self) {
@@ -769,7 +775,7 @@ impl Manager {
         lock_admission(
             &file,
             AuthorityMode::Write,
-            Some((&AuthorityWait::new(Duration::from_secs(1)), &self.released)),
+            Some((&AuthorityWait::new(Duration::from_secs(1)), None)),
         )
         .unwrap();
         // Same cross-process transport as an administration-only Manager.
@@ -1053,7 +1059,7 @@ impl Manager {
             lock_admission(
                 admission.file(),
                 *mode,
-                wait.map(|wait| (wait, &self.released)),
+                wait.map(|wait| (wait, Some(&admission))),
             )
             .inspect_err(|error| {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1104,7 +1110,7 @@ impl Manager {
                 )?;
                 let resource = self.own_lock_file(resource, &resource_name);
                 diagnostic.stage = "lock-resource";
-                lock_with(resource.file(), wait.map(|wait| (wait, &self.released))).inspect_err(
+                lock_with(resource.file(), wait.map(|wait| (wait, Some(&resource)))).inspect_err(
                     |error| {
                         diagnostic.busy(ImmediateBusy::KernelResource, error);
                         diagnostic.refused_lock = Some(resource_name.clone());
@@ -1128,11 +1134,33 @@ impl Manager {
                 #[cfg(test)]
                 self.observe_file_identity(&name, reader_probe::Phase::Admission as u8);
                 diagnostic.stage = "read-resource";
+                let mut in_use = None;
                 let resource = self
-                    .read_resource(&name, wait, || {
+                    .read_resource(&name, wait, &mut in_use, || {
                         self.lock_file_with_wait(&format!("{name}.resource"), wait, diagnostic)
                     })
-                    .inspect_err(|error| diagnostic.busy(ImmediateBusy::ReaderRegistry, error))?;
+                    .inspect_err(|error| {
+                        let Some(resource) = in_use.take() else {
+                            return diagnostic.busy(ImmediateBusy::ReaderRegistry, error);
+                        };
+                        // Another description holds this resource for a
+                        // moment, such as a bounded writer wait that was
+                        // given up. Name its release like a writer's.
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        if wait.is_none() {
+                            media_unlock::admission(
+                                || AuthorityScope {
+                                    kind: key.0,
+                                    id: key.1.clone(),
+                                    mode: *mode,
+                                },
+                                resource.file(),
+                            );
+                        }
+                        drop(resource);
+                        diagnostic.busy(ImmediateBusy::KernelResource, error);
+                        diagnostic.refused_lock = Some(format!("{name}.resource"));
+                    })?;
                 drop(admission);
                 #[cfg(test)]
                 self.observe_file_identity(&name, reader_probe::Phase::Resource as u8);
@@ -1171,6 +1199,7 @@ impl Manager {
         self: &Arc<Self>,
         name: &str,
         wait: Option<&AuthorityWait>,
+        in_use: &mut Option<LockFile>,
         prepare: impl FnOnce() -> Result<LockFile>,
     ) -> Result<Arc<LockFile>> {
         if let Some(wait) = wait {
@@ -1183,12 +1212,26 @@ impl Manager {
         // This scope's admission remains reserved while file/ACL validation
         // and resource locking run. No shard is locked during filesystem IO.
         let file = prepare()?;
-        FileExt::try_lock_shared(file.file()).map_err(|_| {
-            Error::new(
-                "authority-unavailable",
-                "Authority resource ownership is inconsistent",
-            )
-        })?;
+        match FileExt::try_lock_shared(file.file()) {
+            Ok(()) => {}
+            // The shared admission keeps writers that hold their admission
+            // out, but a writer whose bounded wait ran out has let go of its
+            // admission while its helper may still take this lock for a
+            // moment. That is contention, with a release, not a fault.
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                *in_use = Some(file);
+                return Err(Error::new(
+                    "authority-busy",
+                    "Current authority resource is in use",
+                ));
+            }
+            Err(_) => {
+                return Err(Error::new(
+                    "authority-unavailable",
+                    "Authority resource ownership is inconsistent",
+                ))
+            }
+        }
         file.acquired();
         let resource = Arc::new(file);
         // Another reader can prepare the same name under shared admission.
@@ -1560,7 +1603,7 @@ fn authority_busy() -> Error {
 fn lock_admission(
     file: &File,
     mode: AuthorityMode,
-    wait: Option<(&AuthorityWait, &Arc<crate::wake::Signal>)>,
+    wait: Option<(&AuthorityWait, Option<&LockFile>)>,
 ) -> Result<()> {
     if mode == AuthorityMode::Write {
         return lock_with(file, wait);
@@ -1571,7 +1614,7 @@ fn lock_admission(
     match FileExt::try_lock_shared(file) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            let Some((wait, _)) = wait else {
+            let Some((wait, owner)) = wait else {
                 return Err(authority_busy());
             };
             #[cfg(test)]
@@ -1580,19 +1623,19 @@ fn lock_admission(
             if let Some(signal) = &wait.read_wait_signal {
                 signal.notify();
             }
-            bounded_unlock::acquire(file, AuthorityMode::Read, wait)
+            bounded_unlock::acquire(file, AuthorityMode::Read, wait, owner)
         }
         Err(_) => Err(Error::new("authority-unavailable", "Authority lock failed")),
     }
 }
-fn lock_with(file: &File, wait: Option<(&AuthorityWait, &Arc<crate::wake::Signal>)>) -> Result<()> {
-    if let Some((wait, released)) = wait {
+fn lock_with(file: &File, wait: Option<(&AuthorityWait, Option<&LockFile>)>) -> Result<()> {
+    if let Some((wait, owner)) = wait {
         if wait.kernel_release {
             wait.check()?;
             return FileExt::lock_exclusive(file)
                 .map_err(|_| Error::new("authority-unavailable", "Authority lock failed"));
         }
-        return lock(file, wait, released);
+        return lock(file, wait, owner);
     }
     FileExt::try_lock_exclusive(file).map_err(|error| {
         if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -1602,14 +1645,14 @@ fn lock_with(file: &File, wait: Option<(&AuthorityWait, &Arc<crate::wake::Signal
         }
     })
 }
-fn lock(file: &File, wait: &AuthorityWait, _released: &Arc<crate::wake::Signal>) -> Result<()> {
+fn lock(file: &File, wait: &AuthorityWait, owner: Option<&LockFile>) -> Result<()> {
     wait.check()?;
     match FileExt::try_lock_exclusive(file) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
             #[cfg(test)]
             observe_waited_lock();
-            bounded_unlock::acquire(file, AuthorityMode::Write, wait)
+            bounded_unlock::acquire(file, AuthorityMode::Write, wait, owner)
         }
         Err(_) => Err(Error::new("authority-unavailable", "Authority lock failed")),
     }

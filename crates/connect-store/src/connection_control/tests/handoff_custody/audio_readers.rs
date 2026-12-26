@@ -283,3 +283,41 @@ async fn a_handoff_that_begins_keeps_audio_asked_until_its_next_try() {
         .await;
     }
 }
+
+/// A begin waits at most 10 ms for audio to let go. Its abandoned wait can
+/// still take the lock for a moment afterwards. Audio that meets that lock is
+/// busy and reads again when it is free; the watcher that renews every audio
+/// permission of the installation goes on.
+#[tokio::test]
+async fn a_given_up_wait_for_the_lock_leaves_audio_reading() {
+    let (f, _, _) = fixture(OutgoingDisposition::Observe);
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    let write = [AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap()];
+    let (first, second) = (audio(&f), audio(&f));
+    for round in 0..400 {
+        for handle in [&first, &second] {
+            let until = Instant::now() + 5 * SOON;
+            while f
+                .store
+                .media_authorization
+                .try_prepare_current(handle)
+                .is_err()
+            {
+                assert!(
+                    !f.store.media_authorization.stopped(),
+                    "all audio permissions stopped in round {round}"
+                );
+                assert!(
+                    Instant::now() < until,
+                    "one audio read stayed refused in round {round}"
+                );
+                std::thread::yield_now();
+            }
+        }
+        let packet = first.admit();
+        let drain = wait().bounded(Duration::from_millis(10)).on_unlock();
+        busy(f.store.acquire_authority(&write, &drain));
+        drop(packet);
+    }
+    assert!(!f.store.media_authorization.stopped());
+}

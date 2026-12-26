@@ -36,7 +36,12 @@ fn slot(wait: &AuthorityWait) -> Result<Slot> {
     }
 }
 
-pub(super) fn acquire(file: &File, mode: AuthorityMode, wait: &AuthorityWait) -> Result<()> {
+pub(super) fn acquire(
+    file: &File,
+    mode: AuthorityMode,
+    wait: &AuthorityWait,
+    owner: Option<&LockFile>,
+) -> Result<()> {
     wait.check()?;
     // The Unix flock belongs to the open file description. Only a fresh,
     // unacquired description reaches this point. The caller owns its original
@@ -50,6 +55,10 @@ pub(super) fn acquire(file: &File, mode: AuthorityMode, wait: &AuthorityWait) ->
     let outcome = Arc::new(OnceLock::new());
     let signal = ready.clone();
     let saved = outcome.clone();
+    // Set when the caller gives this wait up. The helper may then still take
+    // the lock for a moment; it reports that release to the file's waiters.
+    let late = Arc::new(OnceLock::<(Arc<LockWaits>, String)>::new());
+    let given_up = late.clone();
     std::thread::Builder::new()
         .name("connect-unlock".into())
         .spawn(move || {
@@ -64,6 +73,9 @@ pub(super) fn acquire(file: &File, mode: AuthorityMode, wait: &AuthorityWait) ->
             drop(slot);
             let _ = saved.set(acquired);
             signal.notify();
+            if let Some((waits, name)) = given_up.get() {
+                waits.released(name);
+            }
         })
         .map_err(|error| {
             // No thread means no wait and no release to record: refuse
@@ -76,7 +88,14 @@ pub(super) fn acquire(file: &File, mode: AuthorityMode, wait: &AuthorityWait) ->
             );
             unavailable()
         })?;
-    wait.block(&ready, seen)?;
+    if let Err(error) = wait.block(&ready, seen) {
+        // The owner reports its own close as a release too: the helper may
+        // have left the lock with it just before this deadline.
+        if let Some(owner) = owner {
+            let _ = late.set(owner.abandoned());
+        }
+        return Err(error);
+    }
     if outcome.get() == Some(&true) {
         Ok(())
     } else {
@@ -107,7 +126,7 @@ mod tests {
         let contender = File::open(&path).unwrap();
         let wait = AuthorityWait::new(Duration::from_secs(2)).on_unlock();
         let join = std::thread::spawn(move || {
-            acquire(&contender, AuthorityMode::Read, &wait).unwrap();
+            acquire(&contender, AuthorityMode::Read, &wait, None).unwrap();
             contender
         });
         FileExt::unlock(&holder).unwrap();
@@ -143,14 +162,15 @@ mod tests {
         let contender = File::open(&path).unwrap();
         let wait = AuthorityWait::new(Duration::from_millis(50)).on_unlock();
         let mut wake = crate::NativeRecoveryWait::default();
-        let refused = wake.recording(|| acquire(&contender, AuthorityMode::Write, &wait));
+        let refused = wake.recording(|| acquire(&contender, AuthorityMode::Write, &wait, None));
         assert_eq!(refused.unwrap_err().code, "authority-busy");
         assert!(wake.blocked(), "the cap's refusal must leave its release");
         // A waiter that finds no slot takes the next one given back, then
         // waits for the kernel lock as usual.
         let wait = AuthorityWait::new(Duration::from_secs(5)).on_unlock();
         let parked = wait.parked.clone();
-        let waiter = std::thread::spawn(move || acquire(&contender, AuthorityMode::Read, &wait));
+        let waiter =
+            std::thread::spawn(move || acquire(&contender, AuthorityMode::Read, &wait, None));
         while parked.lock().unwrap().is_empty() {
             assert!(!waiter.is_finished(), "a full cap must not refuse at once");
             std::thread::yield_now();
@@ -173,7 +193,7 @@ mod tests {
         let contender = File::open(&path).unwrap();
         let wait = AuthorityWait::new(Duration::from_millis(10)).on_unlock();
         assert_eq!(
-            acquire(&contender, AuthorityMode::Write, &wait)
+            acquire(&contender, AuthorityMode::Write, &wait, None)
                 .unwrap_err()
                 .code,
             "authority-busy"
