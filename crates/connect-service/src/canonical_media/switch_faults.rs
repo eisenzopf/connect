@@ -46,6 +46,7 @@ impl SwitchFaults {
     pub fn hold_after_next(&self) {
         self.let_through.store(1, Ordering::SeqCst);
         self.hold_outcomes(true);
+    }
     /// The Store saves this many more outcomes of switches and then refuses
     /// every other one for good.
     pub fn refuse_outcomes_after(&self, saved: usize) {

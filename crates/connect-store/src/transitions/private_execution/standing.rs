@@ -24,14 +24,6 @@ pub(super) fn attempt(previous: Option<&Attempt>) -> Floor {
     let Some(a) = previous else {
         return Floor::Reserving;
     };
-    if a.unchanged {
-        // Its switch never happened. A return leaves the talk private.
-        return if a.origin.restore {
-            Floor::Private
-        } else {
-            Floor::Public
-        };
-    }
     if a.ended.is_some() {
         return Floor::Public;
     }
