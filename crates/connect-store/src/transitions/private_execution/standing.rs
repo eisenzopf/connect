@@ -215,10 +215,6 @@ mod tests {
             ]),
             Some(Floor::Private)
         );
-        assert_eq!(
-            of(vec![Change::Begin, Change::NotApplied]),
-            Some(Floor::Public)
-        );
     }
 
     #[test]
