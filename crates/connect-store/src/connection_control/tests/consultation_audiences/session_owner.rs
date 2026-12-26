@@ -2,6 +2,7 @@
 //! The receipts model adapter observations and make no physical-media claim.
 use super::*;
 use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
+mod audio_readers;
 mod session_held;
 mod successive;
 

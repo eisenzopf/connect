@@ -68,7 +68,7 @@ fn wait() -> AuthorityWait {
 
 /// `writer` tries once and gives back what it took: `Ok(true)` when it had
 /// the lock, `Ok(false)` or busy when it was refused.
-async fn overlapping_audio_gives_way(
+pub(in crate::connection_control::tests) async fn overlapping_audio_gives_way(
     f: &Fixture,
     mut writer: impl FnMut(&AuthorityWait) -> Result<bool>,
 ) {
@@ -111,20 +111,41 @@ async fn overlapping_audio_gives_way(
     drop(next);
 
     // Again, and now the handoff waits until it is told.
-    let earlier = f.store.release_scope();
+    let mut earlier = f.store.release_scope();
     refused(earlier.enter(|| writer(&wait())));
     assert!(earlier.asking());
     kept_out(f, &first);
-    let released = earlier.busy();
+    let mut released = earlier.busy();
     drop(packet);
-    drop(second.admit());
-    tokio::time::timeout(SOON, released).await.unwrap();
-    // Still asked for: audio that comes now cannot take the lock first.
-    kept_out(f, &first);
-    kept_out(f, &second);
-    let next = f.store.release_scope();
-    assert!(next.enter(|| writer(&wait())).unwrap(), "still refused");
-    assert!(!next.asking());
+    // As the waiting caller does: wait to be told, try in a new scope, and
+    // let the request before it go only when that try has ended. Somebody
+    // else may hold the lock for a moment, so a try can be refused once more;
+    // it must then be told again.
+    let until = tokio::time::Instant::now() + 2 * SOON;
+    loop {
+        tokio::time::timeout_at(until, released)
+            .await
+            .expect("the refused try was not told of a release");
+        // Still asked for: audio that comes now cannot take the lock first.
+        kept_out(f, &first);
+        kept_out(f, &second);
+        let next = f.store.release_scope();
+        let admitted = match next.enter(|| writer(&wait())) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                assert_eq!(error.code, "authority-busy");
+                false
+            }
+        };
+        if admitted {
+            assert!(!next.asking());
+            break;
+        }
+        assert!(next.refused(), "no lock of this Store refused the next try");
+        assert!(next.asking(), "the request ended with the refused next try");
+        released = next.busy();
+        earlier = next;
+    }
     // The try has ended, so its caller lets the earlier request go.
     drop(earlier);
     reads(f, &first);
@@ -148,7 +169,9 @@ async fn a_started_handoff_keeps_audio_asked_until_its_next_try() {
     }
 }
 
-/// The same writer on ports that the Session holds, with prepared scopes.
+/// The same writer on ports that the Session holds. Its scopes are read
+/// from SQL too; the Session owner's reservation is covered beside the
+/// Session owner's own tests.
 #[tokio::test]
 async fn a_started_handoff_on_session_held_ports_keeps_audio_asked_until_its_next_try() {
     use native_wire::session_dispatch as held;
