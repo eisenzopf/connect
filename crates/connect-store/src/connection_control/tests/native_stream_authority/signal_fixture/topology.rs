@@ -27,15 +27,18 @@ fn stage(
 ) -> Result<MovementPublication> {
     let journal = crate::transitions::native_streams::witness::writer(&store)?;
     let at = chrono::Utc::now().timestamp_millis();
-    let held = owners.0.lock().map_err(|_| Error::storage())?;
-    let owner = held.get(&change.session).ok_or_else(Error::forbidden)?;
+    let sessions = owners.0.lock().map_err(|_| Error::storage())?;
+    let owner = sessions.get(&change.session).ok_or_else(Error::forbidden)?;
     let directory = owner._directory.clone().ok_or_else(Error::forbidden)?;
-    if !directory.current() {
+    // The switch of a handoff keeps the Session's turn until its record. As in
+    // the service, whoever changes the conversation meanwhile can't refuse it.
+    let held = change.handoff.is_some();
+    if !held && !directory.current() {
         return Err(Error::forbidden());
     }
     let issuer = directory.resolve(&change.issuer)?.clone();
     let roster = owner.published(&directory, at.div_euclid(1000))?;
-    drop(held);
+    drop(sessions);
     let mut session = roster.session;
     if session.conversation_id != change.conversation || session.topology_revision != change.base {
         return Err(Error::new("conflict", "Stale movement"));
@@ -121,8 +124,7 @@ fn stage(
         journal,
         fact,
         precommit: Some(Box::new(move || {
-            directory
-                .current()
+            (held || directory.current())
                 .then_some(())
                 .ok_or_else(Error::forbidden)
         })),

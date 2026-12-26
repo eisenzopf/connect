@@ -279,6 +279,26 @@ impl Index {
         self.inspect_for(session_id, false, read)
     }
 
+    /// Read the last published roster even if the conversation has retired it
+    /// since. It shows who was in the call, and it is never a permission.
+    fn inspect_last<T>(
+        &self,
+        session_id: &str,
+        read: impl FnOnce(&Session) -> Result<T>,
+    ) -> Result<Option<T>> {
+        crate::authority_facts::used_process_state();
+        let busy = |detail| Error::new("authority-busy", detail);
+        let index = self
+            .0
+            .get()
+            .ok_or_else(|| busy("Session membership has not loaded"))?;
+        let directory = index.directory.read().map_err(|_| Error::storage())?;
+        if directory.suspended.contains_key(session_id) {
+            return Err(busy("Session membership is changing"));
+        }
+        directory.sessions.get(session_id).map(read).transpose()
+    }
+
     fn inspect_for<T>(
         &self,
         session_id: &str,

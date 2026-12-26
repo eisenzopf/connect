@@ -554,8 +554,107 @@ impl Writer {
         let generation = command.directory.generation.load(MemoryOrder::Acquire);
         let guard = command.guard(self.clock);
         let freshly_admitted = cut.is_some();
-        let (receipts, cut) = self.close_cut(&command, cut).await?;
-        let reserved = self.reserve_close(&command, &guard, receipts)?;
+        let (cut, hushed) = self.hush_close(&command, &guard, cut).await?;
+        let closed = self
+            .close_admitted(&command, guard, cut, freshly_admitted, generation)
+            .await;
+        if closed.is_err() {
+            self.hang_up(hushed).await;
+        }
+        closed
+    }
+
+    /// A Session whose switch waits to be recorded still owns its revision.
+    /// Its people are silenced now, and only the close itself waits: without
+    /// any Conversation receipt or Store authority, which that record needs.
+    async fn hush_close(
+        &self,
+        command: &Command,
+        guard: &Guard,
+        cut: Option<Arc<connect_store::AuthorityGuardSet>>,
+    ) -> Result<
+        (
+            Option<Arc<connect_store::AuthorityGuardSet>>,
+            Vec<(SessionId, handoff_turn::Following)>,
+        ),
+        Refusal,
+    > {
+        let dir = &command.directory;
+        let mut hushed = Vec::new();
+        let mut turns = Vec::new();
+        if dir.closed
+            || command
+                .options
+                .expected_revision
+                .is_some_and(|r| r != dir.revision())
+            || dir
+                .owner
+                .lock()
+                .map_err(|_| Refusal::Unavailable)?
+                .is_fenced()
+        {
+            return Ok((cut, hushed));
+        }
+        for (session, key) in self.directory_sessions(dir)? {
+            if self.host.switching(session.as_str())?.is_none() {
+                continue;
+            }
+            if !guard() {
+                return Err(Refusal::Forbidden);
+            }
+            if let Some(hush) = self.hush(dir, &command.actor, session.as_str(), None, None)? {
+                turns.extend(self.views.session_turn(dir, key, session.as_str())?);
+                hushed.push((session, hush));
+            }
+        }
+        if turns.is_empty() {
+            return Ok((cut, hushed));
+        }
+        drop(cut);
+        let expires = self
+            .clock
+            .checked_add(std::time::Duration::from_millis(command.deadline))
+            .ok_or(Refusal::Deadline)?;
+        for turn in turns {
+            if let Err(refusal) = await_receipts(self.host.stop(), expires, turn.lock_owned()).await
+            {
+                self.hang_up(hushed).await;
+                return Err(refusal);
+            }
+        }
+        Ok((None, hushed))
+    }
+
+    /// The close failed after it had silenced these calls. End them, so that
+    /// nobody stays in a call without sound.
+    async fn hang_up(&self, hushed: Vec<(SessionId, handoff_turn::Following)>) {
+        let Some(runtime) = self
+            .host
+            .server
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
+            return;
+        };
+        for (session, _hush) in hushed {
+            let sid = rvoip_core::ids::SessionId::from_string(session.as_str().to_owned());
+            let _ = runtime
+                .core
+                .end_session(sid, rvoip_core::adapter::EndReason::Normal)
+                .await;
+        }
+    }
+
+    async fn close_admitted(
+        &self,
+        command: &Command,
+        guard: Guard,
+        cut: Option<Arc<connect_store::AuthorityGuardSet>>,
+        freshly_admitted: bool,
+        generation: u64,
+    ) -> Result<Next, Refusal> {
+        let (receipts, cut) = self.close_cut(command, cut).await?;
+        let reserved = self.reserve_close(command, &guard, receipts)?;
         drop(cut);
         let Work {
             empty,
@@ -567,7 +666,7 @@ impl Writer {
             Ok(work) => work,
             Err(Next::Pending) => {
                 return self
-                    .finish_recovered(&command, guard, freshly_admitted)
+                    .finish_recovered(command, guard, freshly_admitted)
                     .await
             }
             Err(current) => return Ok(current),
@@ -614,7 +713,7 @@ impl Writer {
             };
             return self
                 .finish_children(
-                    &command,
+                    command,
                     guard,
                     Children {
                         reservation,
@@ -632,7 +731,7 @@ impl Writer {
                 )
                 .await;
         }
-        self.publish_terminal(&command, &ticket, sequence, first.occurred_ms)
+        self.publish_terminal(command, &ticket, sequence, first.occurred_ms)
     }
 
     pub(super) async fn finish_children(
@@ -742,6 +841,8 @@ impl Writer {
                     deadline: command.deadline,
                     initial: false,
                     original_request: None,
+                    follows: None,
+                    intervals: None,
                     gateway_digest: None,
                     pending: None,
                     codec: None,

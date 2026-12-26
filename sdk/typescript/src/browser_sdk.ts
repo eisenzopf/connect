@@ -723,6 +723,12 @@ function handoffResult(
         ...(observed.roleChange === undefined
             ? {}
             : { roleChange: observed.roleChange }),
+        ...(observed.conversationRolesNotApplied === undefined
+            ? {}
+            : {
+                  conversationRolesNotApplied:
+                      observed.conversationRolesNotApplied,
+              }),
     });
 }
 function moveResult(

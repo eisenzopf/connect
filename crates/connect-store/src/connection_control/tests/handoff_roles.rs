@@ -84,6 +84,25 @@ fn role(f: &Fixture, sid: &str, pid: &str) -> Option<String> {
         .find(|m| m.participant == pid)
         .map(|m| m.role)
 }
+/// The handoff counts for its own call only, and says so.
+fn kept(result: &serde_json::Value, reason: &str) {
+    assert!(result["conversation_revision"].is_null(), "{result}");
+    assert_eq!(result["conversation_roles"], "not_applied", "{result}");
+    assert_eq!(result["conversation_roles_reason"], reason, "{result}");
+}
+/// The same installation, as a restarted server would open it.
+fn reopened(f: &Fixture) -> (tempfile::TempDir, Store) {
+    let copy = tempfile::tempdir().unwrap();
+    for file in std::fs::read_dir(f._dir.path()).unwrap() {
+        let file = file.unwrap();
+        if file.file_type().unwrap().is_file() {
+            std::fs::copy(file.path(), copy.path().join(file.file_name())).unwrap();
+        }
+    }
+    let path = copy.path().join(f.store.path().file_name().unwrap());
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    (copy, store)
+}
 /// Swap the two roles with the commands a manager sends: in this Session and
 /// in the Conversation's defaults.
 fn swap_roles(f: &Fixture) {
@@ -215,16 +234,30 @@ fn an_ordinary_host_hands_over_the_call_and_a_manager_hands_over_the_conversatio
     assert_eq!(conversation_role(&f, 0), "participant");
     assert_eq!(conversation_role(&f, 2), "participant");
 
-    for demoted in [false, true] {
+    for change in ["none", "demoted", "manages no longer"] {
         let (f, sources, origin) = handoff_reads::fixture(disposition, [0, 1, 2], true);
-        created_by(&f, 3);
-        set_role(&f, "promote", 0, "manager");
+        if change == "manages no longer" {
+            created_by(&f, 0);
+        } else {
+            created_by(&f, 3);
+            set_role(&f, "promote", 0, "manager");
+        }
         let origin = change_scope(&f, &origin, RoleScope::Conversation);
         let receipt = capture(&f, &sources, &origin, disposition);
-        if demoted {
-            // Losing the role after admission leaves the roles unchanged.
-            set_role(&f, "demote", 0, "participant");
-            assert!(f.store.complete_native_handoff(&receipt).unwrap().is_none());
+        if change != "none" {
+            // Losing the role after the switch keeps the roles of the call.
+            let reason = if change == "demoted" {
+                set_role(&f, "demote", 0, "participant");
+                "conversation-changed"
+            } else {
+                // The right went without a change of the conversation.
+                created_by(&f, 3);
+                "requester-not-manager"
+            };
+            let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+            assert_eq!(record.state, OperationState::Completed);
+            kept(&record.result.unwrap(), reason);
+            assert_eq!(role(&f, "session", &f.pids[0]).as_deref(), Some("observer"));
             assert_eq!(conversation_role(&f, 0), "participant");
         } else {
             let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
@@ -239,7 +272,10 @@ fn an_ordinary_host_hands_over_the_call_and_a_manager_hands_over_the_conversatio
 #[test]
 fn a_handoff_journal_opens_whether_or_not_it_names_the_invitations_it_cancelled() {
     use connect_protocol::{membership::*, provisioning::IdentityKind};
-    for old in [false, true] {
+    // One that changed no conversation role cancels nothing.
+    for case in ["cancels them", "older build", "keeps the roles"] {
+        let (old, keeps) = (case == "older build", case == "keeps the roles");
+        let open = old || keeps;
         let disposition = OutgoingDisposition::Observe;
         let (f, sources, origin) = handoff_reads::fixture(disposition, [1, 2, 0], true);
         let cid = f.cid.clone();
@@ -297,31 +333,30 @@ fn a_handoff_journal_opens_whether_or_not_it_names_the_invitations_it_cancelled(
         }
         let origin = change_scope(&f, &origin, RoleScope::Conversation);
         let receipt = capture(&f, &sources, &origin, disposition);
+        if keeps {
+            set_role(&f, "newer", 2, "agent");
+        }
         let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
         assert_eq!(record.state, OperationState::Completed);
-        let expected = if old { "pending" } else { "cancelled" };
+        if keeps {
+            kept(&record.result.unwrap(), "conversation-changed");
+        }
+        let expected = if open { "pending" } else { "cancelled" };
         assert_eq!(state(&f.store, &id), expected);
 
         // Open the same files as a restarted server would.
-        let copy = tempfile::tempdir().unwrap();
-        for file in std::fs::read_dir(f._dir.path()).unwrap() {
-            let file = file.unwrap();
-            if file.file_type().unwrap().is_file() {
-                std::fs::copy(file.path(), copy.path().join(file.file_name())).unwrap();
-            }
-        }
+        let (copy, store) = reopened(&f);
         let path = copy.path().join(f.store.path().file_name().unwrap());
-        let open = || Store::open_owned_for_test(&path, Limits::default()).unwrap();
-        let store = open();
         assert_eq!(state(&store, &id), expected);
         let join = MembershipAction::Join {
             invitation_id: id.clone(),
         };
-        assert_eq!(run(&store, &key, "join", join).is_ok(), old);
+        assert_eq!(run(&store, &key, "join", join).is_ok(), open, "{case}");
         drop(store);
-        // The older build let the invited person join, and that still loads.
-        let expected = if old { "joined" } else { "cancelled" };
-        assert_eq!(state(&open(), &id), expected);
+        // Whoever could still join did, and that loads.
+        let expected = if open { "joined" } else { "cancelled" };
+        let again = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        assert_eq!(state(&again, &id), expected);
     }
 }
 #[test]
@@ -556,82 +591,95 @@ fn handoff_captured_leave_projects_after_exact_native_source_retirement_without_
         assert_eq!(f.count("journal"), events);
     }
 }
+/// A switch happened with the people of its own time. What changes before its
+/// record keeps the last word, and never undoes it.
 #[test]
-fn handoff_captured_projection_never_overwrites_newer_topology_conversation_or_member_epochs() {
-    for change in ["session", "conversation", "member"] {
+fn a_change_right_after_the_switch_never_undoes_it_and_is_never_overwritten() {
+    use connect_protocol::membership::MembershipAction::UpdateRole;
+    let conversation_role = |store: &Store, cid: &str, pid: &str| {
+        let c = store.connection().unwrap();
+        let member = crate::membership::journal::participant(&c, cid, pid).ok()?;
+        member.active.then_some(member.role)
+    };
+    for change in [
+        "outgoing role",
+        "incoming role",
+        "bystander role",
+        "outgoing",
+        "caller",
+        "incoming",
+    ] {
         let (f, sources, origin) = handoff_custody::fixture(OutgoingDisposition::Observe);
         let origin = change_scope(&f, &origin, RoleScope::Conversation);
         let receipt = capture(&f, &sources, &origin, OutgoingDisposition::Observe);
         match change {
-            "session" => {
-                f.session_control(
-                    0,
-                    "newer-session-role",
-                    3,
-                    Action::Role {
-                        participant_id: f.pids[1].clone(),
-                        role: "supervisor".into(),
-                    },
-                )
-                .unwrap();
-            }
-            "conversation" => {
-                f.change_member(
-                    &f.admin,
-                    "newer-default-role".into(),
-                    connect_protocol::membership::MembershipAction::UpdateRole {
-                        participant_id: f.pids[1].clone(),
-                        role: "supervisor".into(),
-                    },
-                );
+            "outgoing role" | "incoming role" | "bystander role" => {
+                let member = match change {
+                    "outgoing role" => 0,
+                    "incoming role" => 2,
+                    _ => 1,
+                };
+                let change = UpdateRole {
+                    participant_id: f.pids[member].clone(),
+                    role: "supervisor".into(),
+                };
+                f.change_member(&f.admin, "newer-default-role".into(), change);
                 f.republish_session();
             }
-            "member" => {
-                // The Session owner answers the removal with its next roster.
-                let mut roster = f
-                    ._session_host
-                    .as_ref()
-                    .unwrap()
-                    .roster_before_removal(&f.keys[0], &f.cid, "session");
-                f.remove_member(2);
-                roster.conversation_revision = f
-                    .store
-                    .membership_snapshot(&f.admin, &f.cid)
-                    .unwrap()
-                    .revision;
-                roster.session.revision += 1;
-                roster.session.topology_revision += 1;
-                let removed = roster
-                    .members
-                    .iter_mut()
-                    .find(|m| m.member.participant_id == f.pids[2])
-                    .unwrap();
-                removed.state = "removed".into();
-                removed.member.active = false;
-                f.store.publish_runtime_roster(roster).unwrap();
-            }
-            _ => unreachable!(),
+            "outgoing" => drop(f.remove_member(0)),
+            "caller" => drop(f.remove_member(1)),
+            _ => drop(f.remove_member(2)),
         }
-        let journal = f.count("journal");
-        assert!(
-            f.store.complete_native_handoff(&receipt).unwrap().is_none(),
-            "{change}"
-        );
-        assert_eq!(f.count("journal"), journal);
-        assert_eq!(
-            role(&f, "session", &f.pids[0]).as_deref(),
-            Some("participant")
-        );
-        let record = f
-            .store
-            .execute_operation_action(
-                &f.admin,
-                OperationAction::Get {
-                    operation_id: origin.request().operation_id.clone(),
-                },
-            )
-            .unwrap();
-        assert!(record.result.is_none());
-        assert_eq!(record.effects[0].state, EffectState::Confirmed);
+        let before: Vec<_> = f.pids[..3]
+            .iter()
+            .map(|pid| conversation_role(&f.store, &f.cid, pid))
+            .collect();
+        let done = f.store.complete_native_handoff(&receipt);
+        let record = done.unwrap_or_else(|error| panic!("{change}: {error}"));
+        let record = record.unwrap_or_else(|| panic!("{change}: not recorded"));
+        assert_eq!(record.state, OperationState::Completed, "{change}");
+        kept(&record.result.unwrap(), "conversation-changed");
+        let after = |store: &Store| -> Vec<_> {
+            f.pids[..3]
+                .iter()
+                .map(|pid| conversation_role(store, &f.cid, pid))
+                .collect()
+        };
+        assert_eq!(after(&f.store), before, "{change}");
+        // What was decided is read back after a restart, not decided again.
+        let (_copy, store) = reopened(&f);
+        assert_eq!(after(&store), before, "{change}: after a restart");
+        let c = store.connection().unwrap();
+        let saved = crate::runtime_membership::topology::settled(&c, origin.record_id()).unwrap();
+        let (state, result) = saved.unwrap().recorded_for_test();
+        assert_eq!(state, OperationState::Completed, "{change}");
+        kept(&result, "conversation-changed");
     }
+}
+/// The switch keeps the Session's turn until its record, so the call itself
+/// can't have changed. If it did, that is a fault, and nothing is guessed.
+#[test]
+fn a_handoff_is_not_recorded_over_a_newer_revision_of_its_own_call() {
+    let (f, sources, origin) = handoff_custody::fixture(OutgoingDisposition::Observe);
+    let origin = change_scope(&f, &origin, RoleScope::Conversation);
+    let receipt = capture(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let newer = Action::Role {
+        participant_id: f.pids[1].clone(),
+        role: "supervisor".into(),
+    };
+    f.session_control(0, "newer-session-role", 3, newer)
+        .unwrap();
+    let journal = f.count("journal");
+    assert!(f.store.complete_native_handoff(&receipt).unwrap().is_none());
+    assert_eq!(f.count("journal"), journal);
+    assert_eq!(
+        role(&f, "session", &f.pids[0]).as_deref(),
+        Some("participant")
+    );
+    let get = OperationAction::Get {
+        operation_id: origin.request().operation_id.clone(),
+    };
+    let record = f.store.execute_operation_action(&f.admin, get).unwrap();
+    assert!(record.result.is_none());
+    assert_eq!(record.effects[0].state, EffectState::Confirmed);
 }

@@ -18,6 +18,8 @@ pub(in crate::canonical) enum Case {
     Duplicate,
     MissingTopology,
     WrongRole,
+    RolesKept,
+    RolesKeptWithoutReason,
     ParentRead,
     ParentRefused,
     Failed,
@@ -38,7 +40,12 @@ fn rev() -> sdk::TopologyRevision {
 fn is_handoff(case: Case) -> bool {
     matches!(
         case,
-        Case::Handoff | Case::WrongRole | Case::ParentRead | Case::ParentRefused
+        Case::Handoff
+            | Case::WrongRole
+            | Case::RolesKept
+            | Case::RolesKeptWithoutReason
+            | Case::ParentRead
+            | Case::ParentRefused
     )
 }
 fn parent(known: bool) -> Value {
@@ -105,6 +112,13 @@ fn completion(case: Case, request_body: &Value) -> Value {
     match case {
         Case::WrongSource => v["replaces"] = json!("other"),
         Case::WrongEndpoint => v["endpoint_id"] = json!("other"),
+        Case::RolesKept | Case::RolesKeptWithoutReason => {
+            v["conversation_revision"] = Value::Null;
+            v["conversation_roles"] = json!("not_applied");
+            if matches!(case, Case::RolesKept) {
+                v["conversation_roles_reason"] = json!("requester-not-manager");
+            }
+        }
         Case::ZeroGeneration => v["generation"] = json!(0),
         Case::Duplicate => v["retired_connection_ids"] = json!(["candidate"]),
         Case::MissingTopology => {
@@ -311,6 +325,37 @@ async fn handoff_preserves_role_scope_outgoing_and_saved_parent_without_borrowin
                 .is_none());
             close(client, host).await;
         }
+    }
+}
+#[tokio::test]
+async fn handoff_that_left_the_conversation_roles_alone_names_the_reason() {
+    for (case, conversation, kept) in [
+        (Case::RolesKept, true, true),
+        (Case::RolesKept, false, false),
+        (Case::RolesKeptWithoutReason, true, false),
+    ] {
+        let (client, host, _) = client(case).await;
+        let result = session(&client)
+            .handoff(
+                handoff_input(&client, conversation, Outgoing::Leave, Some(true)),
+                mutation("handoff_original"),
+            )
+            .await
+            .unwrap()
+            .wait(options())
+            .await;
+        if kept {
+            let value = result.unwrap().value;
+            assert_eq!(
+                value.conversation_roles_not_applied,
+                Some(sdk::ConversationRolesNotApplied::RequesterNotManager)
+            );
+            assert!(value.topology.conversation_revision.is_none());
+            assert!(value.role_change.is_some());
+        } else {
+            assert_eq!(result.err().unwrap().kind, sdk::ErrorKind::Protocol);
+        }
+        close(client, host).await;
     }
 }
 #[tokio::test]

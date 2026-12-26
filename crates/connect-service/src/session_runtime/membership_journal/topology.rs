@@ -228,16 +228,40 @@ impl Writer {
         server: std::sync::Weak<Server>,
     ) -> connect_protocol::Result<connect_store::MovementPublication> {
         let cell = self.host.room(&effect.conversation)?;
-        let room = cell
-            .try_lock()
-            .map_err(|_| Error::new("authority-busy", "Session directory is changing"))?;
+        // This switch already happened and keeps the Session's turn, so a
+        // changed conversation can't refuse its record. Someone's removal may
+        // wait for that turn with the room locked. Its directory stays the
+        // current one while this permit is held.
+        let held = self.host.holds_turn(&effect.record);
+        let room = match cell.try_lock() {
+            Ok(room) => room,
+            Err(_) => {
+                if held {
+                    if let Some(dir) = self.delivery.directory(&effect.session) {
+                        let permit = movement_permit(&dir)?;
+                        if dir.withdrawing.load(MemoryOrder::Acquire) != 0 {
+                            return self.stage_movement(dir, effect, permit, move || {
+                                server.upgrade().is_some()
+                            });
+                        }
+                    }
+                }
+                return Err(Error::new(
+                    "authority-busy",
+                    "Session directory is changing",
+                ));
+            }
+        };
         let active = room.as_ref().ok_or_else(Error::forbidden)?;
         let dir = active.directory.clone();
         let proof = active.provision.clone();
         let permit = movement_permit(&dir)?;
         drop(room);
         self.stage_movement(dir, effect, permit, move || {
-            proof.current() && server.upgrade().is_some_and(|s| !s.stop.is_cancelled())
+            // A stopping server still records the switches it made.
+            server
+                .upgrade()
+                .is_some_and(|s| held || (proof.current() && !s.stop.is_cancelled()))
         })
     }
 
@@ -259,12 +283,14 @@ impl Writer {
         current: impl Fn() -> bool + Send + 'static,
     ) -> connect_protocol::Result<connect_store::MovementPublication> {
         let generation = dir.generation.load(MemoryOrder::Acquire);
+        let held = self.host.holds_turn(&effect.record);
         let pinned = dir.clone();
         let authorized = move || {
-            !pinned.closed
-                && pinned.withdrawing.load(MemoryOrder::Acquire) == 0
-                && !pinned.propagation_failed.load(MemoryOrder::Acquire)
-                && pinned.generation.load(MemoryOrder::Acquire) == generation
+            !pinned.propagation_failed.load(MemoryOrder::Acquire)
+                && (held
+                    || (!pinned.closed
+                        && pinned.withdrawing.load(MemoryOrder::Acquire) == 0
+                        && pinned.generation.load(MemoryOrder::Acquire) == generation))
                 && current()
         };
         // The shared receipt permit excludes a fresh close through commit.
@@ -288,7 +314,11 @@ impl Writer {
             if owner.is_fenced()
                 || participant.as_str() != issuer.participant
                 || !owner.member(participant).is_some_and(|member| {
-                    member.active && member.identity == identity && member.epoch == issuer.epoch
+                    // Removed after the switch, the requester is accepted for
+                    // this record alone.
+                    (member.active || held)
+                        && member.identity == identity
+                        && member.epoch == issuer.epoch
                 })
             {
                 return Err(Error::forbidden());
@@ -301,16 +331,29 @@ impl Writer {
             .ok_or_else(Error::forbidden)?;
         // Already inside the durable writer. Never wait for a competing
         // physical cut or any other mutation of this Session.
-        let turn = self
-            .views
-            .session_turn(&dir, k, &effect.session)
-            .map_err(host::refused)?
-            .ok_or_else(Error::forbidden)?
-            .try_lock_owned()
-            .map_err(|_| Error::new("authority-busy", "Session topology is changing"))?;
+        let turn = if held {
+            None
+        } else {
+            Some(
+                self.views
+                    .session_turn(&dir, k, &effect.session)
+                    .map_err(host::refused)?
+                    .ok_or_else(Error::forbidden)?
+                    .try_lock_owned()
+                    .map_err(|_| Error::new("authority-busy", "Session topology is changing"))?,
+            )
+        };
         let at = chrono::Utc::now().timestamp_millis();
         let grants = grants::Grants::acquire(&dir, &id, &[]).map_err(host::refused)?;
-        let mut session = self.views.snapshot(&dir, k).map_err(host::refused)?.session;
+        let mut session = if held {
+            // A complete snapshot is refused while somebody's removal waits.
+            self.views
+                .session(&effect.session)
+                .filter(|s| s.conversation_id == dir.conversation.as_str())
+                .ok_or_else(Error::forbidden)?
+        } else {
+            self.views.snapshot(&dir, k).map_err(host::refused)?.session
+        };
         if session.topology_revision != effect.base {
             return Err(Error::new("conflict", "Stale movement"));
         }
@@ -320,6 +363,7 @@ impl Writer {
             .ok_or_else(Error::storage)?;
         session.revision = session.revision.checked_add(1).ok_or_else(Error::storage)?;
         session.updated_at = at.div_euclid(1000);
+        let revision = session.topology_revision;
         let receipt = effect.control.as_ref().map(|_| session.clone());
         let shared = if receipt.is_some() {
             dir.history
@@ -371,7 +415,11 @@ impl Writer {
         let finish = Box::new(move |result: connect_protocol::Result<Option<i64>>| {
             let _published = host.publication();
             let _permit = permit;
-            let _turn = turn;
+            // A recorded switch gives its turn back here, once published.
+            let _turn = turn.or_else(|| match &result {
+                Ok(Some(_)) => host.take_turn(&movement.effect.record),
+                _ => None,
+            });
             let (sequence, disposition) = match result {
                 Ok(Some(seq)) => (Some(seq), MembershipWrite::Committed),
                 Ok(None) => (None, MembershipWrite::RolledBack),
@@ -394,7 +442,22 @@ impl Writer {
                         unshown = Some(true);
                         #[cfg(test)]
                         loss.assert_foreseen(&views, &dir, k);
-                        host.publish(&views, &dir, k)
+                        match host.publish(&views, &dir, k) {
+                            // Never show the person whose removal waits as present
+                            // again. That removal publishes the next roster.
+                            Err(Refusal::StaleEpoch)
+                                if held
+                                    && views.pending_cut_withdrawal(
+                                        &dir,
+                                        k,
+                                        &movement.effect.session,
+                                        revision,
+                                    )? =>
+                            {
+                                Ok(())
+                            }
+                            published => published,
+                        }
                     });
                 host.dispatch(slot, decision);
                 if publish.is_ok() {

@@ -63,6 +63,8 @@ pub(super) fn admission(directory: &Arc<Directory>, i: i64, initial: bool) -> Ad
         codec: None,
         closing: None,
         original_request: None,
+        follows: None,
+        intervals: None,
         gateway_digest: None,
         record_retention: None,
         actor: Actor::member(IdentityId::new(member(i).identity).unwrap()),

@@ -399,6 +399,8 @@ async fn align004_committed_child_joins_from_the_journal() {
             deadline: cut.deadline,
             initial: false,
             original_request: None,
+            follows: None,
+            intervals: None,
             gateway_digest: None,
             pending: None,
             codec: None,

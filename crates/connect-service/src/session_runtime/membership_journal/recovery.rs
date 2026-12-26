@@ -339,6 +339,8 @@ impl Writer {
                                     codec: body.codec.map(Arc::new),
                                     closing: None,
                                     original_request: body.original_request.clone(),
+                                    follows: None,
+                                    intervals: None,
                                     gateway_digest: body.gateway_digest.clone(),
                                     record_retention: body.record_retention.clone(),
                                     actor: Actor {

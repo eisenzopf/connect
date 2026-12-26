@@ -196,6 +196,7 @@ impl std::fmt::Debug for NativeHandoffAdmission {
 }
 pub struct NativeHandoffApplied {
     session_owner: Option<crate::NativeSessionReservation>,
+    credential: String,
     owner: Weak<crate::InstallationOwnership>,
     runtime: String,
     record: String,
@@ -419,6 +420,7 @@ impl NativeHandoffAttempt {
             record: origin.record.clone(),
             attempt: self.lease.attempt,
             effect: self.lease.effect,
+            credential: origin.credential.clone(),
             hash: self.lease.hash,
             observation: encoded,
             metadata,
@@ -428,6 +430,59 @@ impl NativeHandoffAttempt {
 }
 
 impl Store {
+    /// Why a switch that happened leaves the conversation's own roles alone.
+    /// It is the admission check again, for the person who asked.
+    fn keeps_conversation_roles(
+        &self,
+        c: &Connection,
+        issuer: &str,
+        credential: &str,
+        request: &TransitionRequest,
+        incoming_role: &str,
+    ) -> Result<Option<&'static str>> {
+        let TransitionIntent::Handoff {
+            source_participant,
+            target_participant,
+            expected_conversation_revision,
+            ..
+        } = &request.intent
+        else {
+            return Err(invalid());
+        };
+        let cid = &request.conversation_id;
+        let revision = crate::membership::provisioned_revision(c, cid)?;
+        if Some(revision) != *expected_conversation_revision {
+            return Ok(Some("conversation-changed"));
+        }
+        // The credential may have been renewed or ended since. Then only the
+        // requester's own place in the conversation can let them manage it.
+        let actor = match actor_from_connection(c, credential) {
+            Ok(actor) if actor.identity_id == issuer => actor,
+            Ok(_) => return Err(Error::forbidden()),
+            Err(error) if error.code == "unauthorized" => Actor {
+                credential_id: credential.into(),
+                identity_id: issuer.into(),
+                scope: crate::Scope {
+                    operations: vec![],
+                    recipients: vec![],
+                },
+                expires_at: 0,
+            },
+            Err(error) => return Err(error),
+        };
+        match crate::membership::require_handoff_roles(
+            c,
+            &actor,
+            cid,
+            source_participant,
+            (target_participant, incoming_role),
+        ) {
+            Ok(()) => Ok(None),
+            Err(error) if error.code == "forbidden" => Ok(Some("requester-not-manager")),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Project a captured local Core role commit once. No credential, native
     /// reader or execution attempt is recovered here. Newer topology/epochs
     /// remain untouched; the known applied observation remains available.
@@ -540,48 +595,31 @@ impl Store {
                 .ok_or_else(Error::storage)?;
             (incoming.to_owned(), Vec::new())
         } else {
-            let active = crate::runtime_membership::adapters::ready(
+            // The switch happened with the people it was admitted with. Who
+            // belongs to the conversation today can't undo it: a later change
+            // applies on top of this record, which gives nobody a right.
+            let mut people = [("", 0); 2];
+            for (slot, (pid, epoch)) in people.iter_mut().zip([
+                (source_participant, &role["outgoing_epoch"]),
+                (target_participant, &role["incoming_epoch"]),
+            ]) {
+                *slot = (pid.as_str(), epoch.as_u64().ok_or_else(Error::storage)?);
+            }
+            if crate::runtime_membership::adapters::switched(
                 &tx,
                 &request.conversation_id,
                 &request.session_id,
-            )?;
-            if active.session.topology_revision != request.expected_revision {
+                people,
+            )? != Some(request.expected_revision)
+            {
                 return Ok(None);
             }
             let basis = native_control::admission(&tx, &receipt.record)?;
-            if let Some(a) = &basis {
-                for (participant,(identity,epoch)) in &a.members {
-                    match crate::audience::member(&tx,identity,&request.conversation_id,true){
-                        Ok(m) if m.active && m.participant_id==*participant && m.membership_epoch==*epoch=>(),
-                        Err(e) if e.code!="forbidden"=>return Err(e),
-                        _=>return Ok(None),
-                    }
-                }
-            } else if attempts::installed(&tx) {
-                return Ok(None);
-            } else if !tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN connect_current_participants_v161 p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?1 AND p.participant_id IS NULL)",params![receipt.record],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())? {
+            if basis.is_none() && attempts::installed(&tx) {
                 return Ok(None);
             }
-            for (pid, epoch) in [
-                (source_participant, &role["outgoing_epoch"]),
-                (target_participant, &role["incoming_epoch"]),
-            ] {
-                let present = crate::runtime_membership::adapters::present(
-                    &tx,
-                    &request.session_id,
-                    pid,
-                    epoch.as_u64().ok_or_else(Error::storage)?,
-                )?
-                .is_some();
-                if !present {
-                    return Ok(None);
-                }
-            }
-            if *role_scope == RoleScope::Conversation {
-                let rev = crate::membership::provisioned_revision(&tx, &request.conversation_id)?;
-                if Some(rev) != *expected_conversation_revision {
-                    return Ok(None);
-                }
+            if basis.is_none() && !tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN connect_current_participants_v161 p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?1 AND p.participant_id IS NULL)",params![receipt.record],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())? {
+                return Ok(None);
             }
             let mut admitted = None;
             let mut retired = Vec::new();
@@ -625,16 +663,29 @@ impl Store {
             return Err(conflict());
         }
         let incoming_role = role["incoming_role"].as_str().ok_or_else(Error::storage)?;
-        let conversation_revision = if *role_scope == RoleScope::Conversation {
-            Some(
-                expected_conversation_revision
-                    .and_then(|v| v.checked_add(1))
-                    .filter(|v| *v < 9_007_199_254_740_991)
-                    .ok_or_else(conflict)?,
-            )
+        // Decided once, here. A restart reads the decision from the record.
+        let kept_roles = if *role_scope == RoleScope::Conversation {
+            self.keeps_conversation_roles(
+                &tx,
+                &row.owner,
+                &receipt.credential,
+                &request,
+                incoming_role,
+            )?
         } else {
             None
         };
+        let conversation_revision =
+            if *role_scope == RoleScope::Conversation && kept_roles.is_none() {
+                Some(
+                    expected_conversation_revision
+                        .and_then(|v| v.checked_add(1))
+                        .filter(|v| *v < 9_007_199_254_740_991)
+                        .ok_or_else(conflict)?,
+                )
+            } else {
+                None
+            };
         let handoff = crate::ConfirmedHandoff {
             retirements: selected
                 .as_array()
@@ -667,7 +718,11 @@ impl Store {
             .checked_add(1)
             .filter(|r| *r < 9_007_199_254_740_991)
             .ok_or_else(conflict)?;
-        let result = serde_json::json!({"retained_connection_ids":[retained_connid],"admitted_connection_ids":[admitted],"retired_connection_ids":retired,"session_revision":revision,"conversation_revision":conversation_revision,"native_handoff":{"participant_revision":role["revision"],"role_scope":role_scope,"outgoing":outgoing,"source_participant":source_participant,"target_participant":target_participant,"cleanup":if *outgoing==OutgoingDisposition::Leave{"pending"}else{"not_requested"}}});
+        let mut result = serde_json::json!({"retained_connection_ids":[retained_connid],"admitted_connection_ids":[admitted],"retired_connection_ids":retired,"session_revision":revision,"conversation_revision":conversation_revision,"native_handoff":{"participant_revision":role["revision"],"role_scope":role_scope,"outgoing":outgoing,"source_participant":source_participant,"target_participant":target_participant,"cleanup":if *outgoing==OutgoingDisposition::Leave{"pending"}else{"not_requested"}}});
+        if let Some(reason) = kept_roles {
+            result["conversation_roles"] = "not_applied".into();
+            result["conversation_roles_reason"] = reason.into();
+        }
         let pending = self.stage_confirmed_topology(
             &tx,
             &row.record,
@@ -679,6 +734,31 @@ impl Store {
         let result = pending.result(row.record, &row.owner, &row.digest)?;
         pending.commit(tx, || {})?;
         Ok(Some(result))
+    }
+}
+#[cfg(test)]
+impl Store {
+    /// Whether completing would accept this connection of the recorded switch,
+    /// with a change to what the switch captured of it.
+    pub(crate) fn handoff_leg_for_test(
+        &self,
+        receipt: &NativeHandoffApplied,
+        connection: &str,
+        change: impl FnOnce(&mut serde_json::Value),
+    ) -> Result<bool> {
+        let c = self.connection()?;
+        let request = rows::request(&rows::by_record(&c, &receipt.record)?)?;
+        let basis = native_control::admission(&c, &receipt.record)?.ok_or_else(Error::storage)?;
+        let (binding, _, _) =
+            attempts::physical(&c, &receipt.record)?.ok_or_else(Error::storage)?;
+        let mut selected: Vec<serde_json::Value> =
+            serde_json::from_str(&binding.selection).map_err(|_| Error::storage())?;
+        let leg = selected
+            .iter_mut()
+            .find(|leg| leg["connection_id"] == connection)
+            .ok_or_else(Error::storage)?;
+        change(leg);
+        native_command::confirms_handoff_leg(&c, &basis, &request, &receipt.runtime, leg, false)
     }
 }
 fn bound(c: &Connection, store: &Store, lease: &NativeHandoffLease) -> Result<rows::Saved> {

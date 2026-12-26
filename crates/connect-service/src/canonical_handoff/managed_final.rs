@@ -5,6 +5,7 @@ use crate::canonical_media::{
     final_post::{ObservationCustody, ObservedCut, PostCustody},
     FinalResourceBank, FinalResourceOwner, FinalTurnResources,
 };
+use crate::session_runtime::membership_journal::HandoffTurn;
 use rvoip_core::staged_streams::MediaActivation;
 use rvoip_core::{
     ids::ConversationId,
@@ -291,6 +292,31 @@ impl CutTiming {
 }
 
 impl Runtime {
+    /// The Session's turn for one switch, waited for like any other command.
+    async fn switch_turn(
+        &self,
+        record: &str,
+        sid: &SessionId,
+        base: u64,
+        until: tokio::time::Instant,
+    ) -> Result<Option<HandoffTurn>> {
+        use connect_session_runtime::membership::Refusal;
+        // Only an installation without a Session owner has no turns.
+        let Some(writer) = self.session_owner.get().and_then(|o| o.membership.get()) else {
+            return Ok(None);
+        };
+        writer
+            .handoff_turn(record, sid.as_str(), base, until)
+            .await
+            .map(Some)
+            .map_err(|refusal| match refusal {
+                Refusal::Unavailable | Refusal::Deadline => {
+                    Error::new("authority-busy", "Session is changing")
+                }
+                other => crate::session_runtime::membership_journal::host::refused(other),
+            })
+    }
+
     pub(super) async fn commit_prepared_handoff(
         self: &Arc<Self>,
         sid: &SessionId,
@@ -301,6 +327,7 @@ impl Runtime {
         worker_pin: crate::orchestration_owner::effects::HandoffWorkerPin,
         parties: Arc<super::parties::Parties>,
         owner_shadow: Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>>,
+        held_turn: &std::sync::OnceLock<HandoffTurn>,
     ) -> Result<Outcome> {
         if parties.ended() {
             return Err(Error::forbidden());
@@ -312,6 +339,7 @@ impl Runtime {
             lease.expires_at(),
         )?;
         let cancel = self.stop.child_token();
+        let expected_revision = lease.publication_origin().request().expected_revision;
         // Same original plan and lease survive every effect-free planning retry.
         let mut movement_events =
             crate::canonical_consultation::MovementWait::new(&self.media.store);
@@ -504,6 +532,14 @@ impl Runtime {
                         })
                         .await?
                     } else {
+                        // From here to its record the switch keeps the
+                        // Session's turn. An end, a leave or a removal that
+                        // came first has already stopped it. Nothing of the
+                        // Store is held while this waits.
+                        phase = "session-turn";
+                        let turn = self
+                            .switch_turn(lease.record_id(), sid, expected_revision, until)
+                            .await?;
                         let read = if prepared_writer {
                             None
                         } else {
@@ -586,6 +622,9 @@ impl Runtime {
                             return Ok(Turn::BeforeEntryBusy);
                         };
                         attempt = Some(original);
+                        if let Some(turn) = turn {
+                            let _ = held_turn.set(turn);
+                        }
                         if let Some(shadow) = &owner_shadow {
                             shadow.store_began_commit();
                         }

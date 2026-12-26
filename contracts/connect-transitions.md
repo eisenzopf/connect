@@ -64,6 +64,17 @@ uses `session` scope, also when it left `role_scope` out. `leave` retires the so
 presence, not its Conversation membership or historical access. Ordinary message
 arrival advances journal order, not these topology/membership revisions.
 
+A confirmed media switch is recorded where it happened in the order of the
+Session, and every later change applies on top of that record: whoever is removed
+right after the switch is silent and deaf at once, and an end stops the sound at
+once, while their own record follows the handoff. The result of such an end or
+leave names the revision after both records, two after the one its caller
+expected. If the Conversation has changed
+since the switch, or the requester no longer has the authority for its roles, the
+handoff completes for this Session only: `conversation_revision` is `null`,
+`conversation_roles` is `not_applied` and `conversation_roles_reason` is
+`conversation-changed` or `requester-not-manager`.
+
 Both AI-to-human and human-to-AI use the same operation. The outgoing observer
 has no automatic access to private streams or historical content. Failed target
 admission leaves the existing usable route intact.

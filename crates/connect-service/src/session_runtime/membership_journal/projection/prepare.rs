@@ -512,6 +512,10 @@ impl Views {
             conversation_k: dir.conversation_k,
             tenant: dir.tenant.as_str().into(),
             issuer: issuer.clone(),
+            asked_revision: a
+                .original_request
+                .as_ref()
+                .map_or(request.expected_revision, |asked| asked.expected_revision),
             request,
             initial: a.initial,
             seq_base: prior.map(|s| s.seq),

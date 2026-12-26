@@ -22,6 +22,18 @@ impl SessionMembership {
 }
 
 impl MembershipRequest {
+    /// The record of a handoff that already happened. It takes nobody's
+    /// consent and gives nobody a right, so a later removal can't undo it.
+    pub(crate) fn confirms_handoff(&self) -> bool {
+        matches!(
+            self.action,
+            MembershipAction::ConfirmTopology {
+                handoff: Some(_),
+                ..
+            }
+        )
+    }
+
     /// The published handoff cut whose reservation this exact confirmation
     /// commits: same move, same attempt, base `expected`.
     pub(super) fn reserved(&self, session: &Session) -> Option<crate::CutAttempt> {

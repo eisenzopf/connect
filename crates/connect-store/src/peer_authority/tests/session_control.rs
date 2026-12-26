@@ -281,3 +281,35 @@ fn signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_afte
         matches!(f.store.session_update_authority(&source, &original.session, &wait()), Err(e) if e.code == "forbidden")
     );
 }
+
+/// A media switch is recorded under its Conversation's Write interval. A
+/// signed command that waits for that record gives its own interval up, and
+/// neither its grant nor the retained envelope keeps a second hold.
+#[test]
+fn a_waiting_signed_session_command_lets_the_change_it_waits_for_be_recorded() {
+    let (f, command, _writer) = installed();
+    let mut signed = f.request.clone();
+    signed.command = PeerCommand::SessionControl(command.clone());
+    let write = || {
+        f.store
+            .try_acquire_authority(&[AuthorityScope::conversation(
+                &command.conversation_id,
+                AuthorityMode::Write,
+            )
+            .unwrap()])
+    };
+    let proof = f.admit(&signed).unwrap();
+    let admitted = f
+        .store
+        .admit_runtime_session(&f.user, &command, Some(&proof))
+        .unwrap();
+    let kept = admitted.clone();
+    assert!(write().is_err(), "an admitted command holds its interval");
+    admitted.intervals().give_up();
+    drop(write().expect("the change it waits for can be recorded"));
+    assert!(proof.current() && admitted.current() && kept.current());
+    f.store
+        .revoke(&f.store.revalidate(&f.admin).unwrap(), &f.user)
+        .unwrap();
+    assert!(!proof.current() && !admitted.current() && !kept.current());
+}

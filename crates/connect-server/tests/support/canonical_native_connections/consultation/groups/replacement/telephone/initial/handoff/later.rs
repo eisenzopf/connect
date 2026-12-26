@@ -10,6 +10,8 @@ pub(in super::super) enum Later {
     AsksAColleague,
     RenewsTheLogin,
     ConnectsAgain,
+    IsAddedAgain,
+    ChangesDevice,
 }
 
 pub(super) fn case(signal: &str) -> Option<Later> {
@@ -19,6 +21,8 @@ pub(super) fn case(signal: &str) -> Option<Later> {
         "later-asks-a-colleague" => Later::AsksAColleague,
         "later-renews-the-login" => Later::RenewsTheLogin,
         "later-connects-again" => Later::ConnectsAgain,
+        "later-is-added-again" => Later::IsAddedAgain,
+        "later-changes-device" => Later::ChangesDevice,
         _ => return None,
     })
 }
@@ -36,12 +40,20 @@ async fn production_new_agent_of_a_phone_caller_keeps_the_call_when_a_private_ta
     run("later-asks-a-colleague").await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn production_new_agent_of_a_phone_caller_keeps_the_call_when_a_new_login_is_refused() {
+async fn production_new_agent_of_a_phone_caller_keeps_the_call_with_a_new_login() {
     run("later-renews-the-login").await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_new_agent_of_a_phone_caller_is_refused_on_another_connection() {
     run("later-connects-again").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_new_agent_of_a_phone_caller_is_removed_and_added_again() {
+    run("later-is-added-again").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_new_agent_of_a_phone_caller_is_refused_another_device() {
+    run("later-changes-device").await;
 }
 
 const COLLEAGUE: usize = 2;
@@ -154,13 +166,11 @@ pub(super) async fn exercise(
             );
         }
         Later::RenewsTheLogin => {
-            // A device that was prepared for a handoff can't do this yet, also
-            // beside a caller on a device. The old login and the call go on.
-            assert!(!renews_the_login(f, &mut peers[TAKES]).await);
+            assert!(renews_the_login(f, &mut peers[TAKES]).await);
             assert_eq!(
                 heard(phone, peers, [&[], &[GIVES], &[]]).await,
                 (vec![true, true, false], vec![false, true, false]),
-                "a refused login change disturbs the call"
+                "a new login disturbs the call"
             );
             assert_eq!(
                 keys::pressed(phone, peers, cid, &[GIVES, TAKES]).await,
@@ -183,6 +193,78 @@ pub(super) async fn exercise(
                 "a refused subscription let sound through"
             );
         }
+        Later::ChangesDevice => {
+            device::is_refused_another_device(f, peers, TAKES, GIVES, cid).await;
+            assert_eq!(
+                heard(phone, peers, [&[], &[GIVES], &[]]).await,
+                (vec![true, true, false], vec![false, true, false]),
+                "a refused move disturbs the call"
+            );
+            assert_eq!(
+                keys::pressed(phone, peers, cid, &[GIVES, TAKES]).await,
+                ["57", "57", ""]
+            );
+        }
+        Later::IsAddedAgain => {
+            let identity = peers[TAKES].identity.clone();
+            let participant = peers[TAKES].participant.clone();
+            change(
+                f,
+                &mut peers[GIVES],
+                cid,
+                "remove-the-new-agent",
+                "remove",
+                json!({"participant_id":participant,"reason":"no longer on the team"}),
+            )
+            .await;
+            until(|| stopped::connection_ended(f, &peers[TAKES].id)).await;
+            peers[TAKES].live = false;
+            assert_eq!(
+                heard(phone, peers, [&[], &[], &[]]).await,
+                (vec![true, false, false], vec![false; 3]),
+                "the caller has no agent"
+            );
+            let added = change(
+                f,
+                &mut peers[GIVES],
+                cid,
+                "add-the-new-agent-again",
+                "add",
+                json!({"identity_id":identity,"kind":IdentityKind::Human,"role":"consultant"}),
+            )
+            .await;
+            let config = peers[TAKES].config.clone().unwrap();
+            let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+            let session = session_now(f);
+            let capabilities = session.capabilities_offer.unwrap();
+            let invitation = Request {
+                operation_id: "invite-the-new-agent-again".into(),
+                conversation_id: cid.into(),
+                session_id: "native-session".into(),
+                by_participant: None,
+                expected_revision: Some(revision(f)),
+                action: Action::Invite {
+                    participants: vec![added.clone()],
+                    medium: "voice".into(),
+                    intent: session.intent.unwrap(),
+                    capabilities: capabilities.clone(),
+                },
+            };
+            signed_invite(&mut peers[GIVES].client, &invitation).await;
+            client.receive_session_invitation().await.unwrap();
+            let again = &mut peers[TAKES];
+            again.client = client;
+            again.config = Some(config);
+            again.participant = added;
+            again.id = "phone-handoff-added-again".into();
+            original_receiver::accept_later(f, again, cid, capabilities).await;
+            hears_the_phone_anew(f, again, cid, phone_participant, false).await;
+            assert_eq!(
+                heard(phone, peers, [&[], &[], &[]]).await,
+                (vec![true, false, false], vec![false; 3]),
+                "someone who was removed got the caller back"
+            );
+        }
     }
 }
 
@@ -193,6 +275,29 @@ async fn hears_the_phone_anew(f: &Fixture, peer: &mut Peer, cid: &str, phone: &s
     peer.handle = offer_public_audio(f, &mut peer.client, cid, &id, &credential).await;
     peer.live = true;
     assert_eq!(asks_for_the_phone(f, peer, cid, phone).await, may);
+}
+
+/// Change the members of the conversation. Returns who it was about.
+async fn change(
+    f: &Fixture,
+    by: &mut Peer,
+    cid: &str,
+    operation: &str,
+    what: &str,
+    of: Value,
+) -> String {
+    let directory = f.server.store.runtime_session_directory(cid).unwrap();
+    let change = payload(&format!("conversation.participant.{what}"), of);
+    let done = by
+        .client
+        .participant_change(cid, operation, Some(directory.revision), change)
+        .await
+        .unwrap();
+    let connect_client::membership::MembershipOutcome::Participant { participant, .. } = done
+    else {
+        panic!("no participant in the outcome")
+    };
+    participant.participant_id
 }
 
 /// The same person and device go on with a new credential, and the old one ends.
@@ -214,7 +319,18 @@ async fn renews_the_login(f: &Fixture, peer: &mut Peer) -> bool {
         &next.id,
         "the-new-agent-renews",
     );
-    let refreshed = peer.client.refresh_credential(next.token.clone()).await;
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let refreshed = loop {
+        let answer = peer.client.refresh_credential(next.token.clone()).await;
+        let busy = answer
+            .as_ref()
+            .is_err_and(|error| format!("{error:?}").contains("authority-busy"));
+        if !busy || tokio::time::Instant::now() > until {
+            break answer;
+        }
+        println!("login renewal: busy");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     if let Err(error) = refreshed {
         assert!(format!("{error:?}").contains("forbidden"), "{error:?}");
         return false;

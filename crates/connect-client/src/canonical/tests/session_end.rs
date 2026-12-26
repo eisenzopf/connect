@@ -13,6 +13,8 @@ mod http;
 #[derive(Clone, Copy, Debug)]
 pub(in crate::canonical) enum Case {
     Completed,
+    /// The Session's revision after the end, where the end named 3.
+    At(u64),
     Observed(State),
     Missing(&'static str),
     Command,
@@ -78,6 +80,9 @@ fn update(case: Case) -> Value {
         }
         Case::Missing(field) => {
             value.as_object_mut().unwrap().remove(field).unwrap();
+        }
+        Case::At(revision) => {
+            value["result"]["data"]["session"]["topology_revision"] = json!(revision);
         }
         Case::Command => value["command_type"] = json!("session.accept"),
         Case::Revision => value["expected_revision"] = json!(2),
@@ -197,6 +202,21 @@ async fn signed_session_end_preserves_each_noncompleted_state() {
         State::Cancelled,
     ] {
         observed(signed(Case::Observed(state)).await, state);
+    }
+}
+
+#[tokio::test]
+async fn signed_session_end_may_follow_the_record_of_one_handoff() {
+    for (revision, may) in [(3, false), (4, true), (5, true), (6, false)] {
+        let result = signed(Case::At(revision)).await;
+        if may {
+            let Outcome::SessionControl(control) = result.unwrap() else {
+                panic!("missing Session completion")
+            };
+            assert_eq!(control.session.topology_revision, revision);
+        } else {
+            assert!(matches!(result, Err(ClientError::Protocol)), "{revision}");
+        }
     }
 }
 

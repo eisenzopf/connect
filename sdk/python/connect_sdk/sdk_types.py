@@ -583,6 +583,8 @@ class HandoffRoleChange:
 @dataclass(frozen=True, repr=False)
 class HandoffResult(TopologyChange):
     role_change: HandoffRoleChange | None
+    # Set only when the request asked for Conversation roles and none changed.
+    conversation_roles_not_applied: Literal["conversation-changed", "requester-not-manager"] | None = None
 
 
 @dataclass(frozen=True, repr=False)

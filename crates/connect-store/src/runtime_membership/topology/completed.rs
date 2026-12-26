@@ -67,6 +67,12 @@ impl Decision {
         self.result.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn recorded_for_test(&self) -> (OperationState, serde_json::Value) {
+        let result = self.progress.result.clone().unwrap_or_default();
+        (self.progress.state, result)
+    }
+
     fn decode(body: &[u8], ms: i64) -> Result<Self> {
         let progress: Progress = serde_json::from_slice(body).map_err(|_| Error::storage())?;
         if let Some((cause, prior)) = &progress.cancelled_by {

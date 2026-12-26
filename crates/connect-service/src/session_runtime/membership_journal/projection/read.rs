@@ -4,7 +4,9 @@ use super::*;
 use std::sync::atomic::Ordering;
 
 impl Appearance {
-    fn snapshot(&self, directory: &Directory) -> Result<RuntimeRosterMember, Refusal> {
+    /// `ahead`: the directory is newer than what this Session recorded, so
+    /// somebody it no longer lists has been removed.
+    fn snapshot(&self, directory: &Directory, ahead: bool) -> Result<RuntimeRosterMember, Refusal> {
         let member = match directory.active_member(&self.member.identity) {
             Ok(current)
                 if self.state != "removed"
@@ -15,7 +17,7 @@ impl Appearance {
                 current
             }
             Err(Refusal::Unavailable) => return Err(Refusal::Unavailable),
-            _ if matches!(self.state, "left" | "removed") => MemberView {
+            _ if ahead || matches!(self.state, "left" | "removed") => MemberView {
                 participant_id: self.member.participant.clone(),
                 identity_id: self.member.identity.clone(),
                 conversation_id: directory.conversation.as_str().into(),
@@ -27,10 +29,15 @@ impl Appearance {
             },
             _ => return Err(Refusal::StaleEpoch),
         };
+        let state = match self.state {
+            "left" => "left",
+            _ if !member.active => "removed",
+            state => state,
+        };
         Ok(RuntimeRosterMember {
             invitation: self.invitation.clone(),
             member,
-            state: self.state.into(),
+            state: state.into(),
             role: self.role.clone(),
             accepted: self.accepted.clone(),
         })
@@ -139,6 +146,16 @@ impl Views {
             .ok()?
             .receipt(identity, operation)
             .map(|saved| saved.record.clone())
+    }
+
+    /// The revision an end or a leave was applied to, if a switch came
+    /// between its caller's revision and its own record.
+    pub(crate) fn followed(&self, identity: &str, operation: &str) -> Option<u64> {
+        self.state
+            .read()
+            .ok()?
+            .receipt(identity, operation)?
+            .followed
     }
 
     fn authorized(
@@ -318,6 +335,24 @@ impl Views {
         directory: &Directory,
         session_k: i64,
     ) -> Result<RuntimeRoster, Refusal> {
+        self.snapshot_in(directory, session_k, false)
+    }
+
+    /// The same under a directory that this Session has yet to follow.
+    pub(in crate::session_runtime::membership_journal) fn snapshot_ahead(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+    ) -> Result<RuntimeRoster, Refusal> {
+        self.snapshot_in(directory, session_k, true)
+    }
+
+    fn snapshot_in(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        ahead: bool,
+    ) -> Result<RuntimeRoster, Refusal> {
         let key = (directory.tenant_k, session_k);
         let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
         let live = state.sessions.get(&key).ok_or(Refusal::Unavailable)?;
@@ -326,7 +361,7 @@ impl Views {
         {
             return Err(Refusal::WrongScope);
         }
-        self.roster(directory, key, live)
+        self.roster(directory, key, live, ahead)
     }
 
     /// The roster these staged commands will publish, in their order. A
@@ -348,7 +383,7 @@ impl Views {
                 live.retire();
             }
         }
-        self.roster(directory, key, &live).ok()
+        self.roster(directory, key, &live, false).ok()
     }
 
     /// The same for a confirmed cut. A handoff of the conversation role also
@@ -363,7 +398,7 @@ impl Views {
         let key = (directory.tenant_k, session_k);
         let mut live = self.state.read().ok()?.sessions.get(&key)?.clone();
         live.moved(effect, at).ok()?;
-        let mut roster = self.roster(directory, key, &live).ok()?;
+        let mut roster = self.roster(directory, key, &live, false).ok()?;
         if let Some(h) = effect
             .handoff
             .as_ref()
@@ -385,11 +420,12 @@ impl Views {
         directory: &Directory,
         key: Key,
         live: &Live,
+        ahead: bool,
     ) -> Result<RuntimeRoster, Refusal> {
         let mut members = live
             .participants
             .values()
-            .map(|entry| entry.snapshot(directory))
+            .map(|entry| entry.snapshot(directory, ahead))
             .collect::<Result<Vec<_>, _>>()?;
         members.sort_unstable_by(|a, b| a.member.participant_id.cmp(&b.member.participant_id));
         if directory.closed && !terminal(&live.session.state) {
