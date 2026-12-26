@@ -319,17 +319,22 @@ impl Store {
         &self,
         capture: &InitialTelephoneAnswerCapture,
     ) -> Result<InitialTelephoneAnswerRecorded> {
-        self.record_initial_telephone_answer_with_mode(capture, false, &|| {})
+        self.record_initial_telephone_answer_with_mode(capture, false, &|| true)
     }
     /// The same single pass, for the caller that holds back the ACK. It calls
     /// `stored` as soon as the journal has the answer of a public call, before
     /// the Session is asked to accept it. An ending Session lets that command
     /// wait for the end of the call, and the call needs its ACK to end.
     /// `stored` can run more than once, and not at all for a private call.
+    ///
+    /// `stored` answers whether the Session is still to be asked. A caller
+    /// that is already ending the call answers no: the answer stays stored
+    /// and unaccepted, and nothing waits behind the command that ends the
+    /// Session.
     pub fn record_initial_telephone_answer_then(
         &self,
         capture: &InitialTelephoneAnswerCapture,
-        stored: &dyn Fn(),
+        stored: &dyn Fn() -> bool,
     ) -> Result<InitialTelephoneAnswerRecorded> {
         self.record_initial_telephone_answer_with_mode(capture, false, stored)
     }
@@ -343,14 +348,18 @@ impl Store {
         if !capture.signal.origin().source.is_private_candidate() {
             return Err(Error::forbidden());
         }
-        self.record_initial_telephone_answer_with_mode(capture, true, &|| {})
+        self.record_initial_telephone_answer_with_mode(capture, true, &|| true)
     }
     fn record_initial_telephone_answer_with_mode(
         &self,
         capture: &InitialTelephoneAnswerCapture,
         private: bool,
-        stored: &dyn Fn(),
+        stored: &dyn Fn() -> bool,
     ) -> Result<InitialTelephoneAnswerRecorded> {
+        let unasked = || InitialTelephoneAnswerRecorded {
+            media: None,
+            problem: Some("call-ending".into()),
+        };
         let signal = &capture.signal;
         let origin = signal.origin();
         let held = self.stable_authority(
@@ -397,7 +406,9 @@ impl Store {
                     tx.commit().map_err(|_| Error::storage())?;
                     drop(c);
                     drop(held);
-                    stored();
+                    if !stored() {
+                        return Ok(unasked());
+                    }
                     return self.public_answer(capture, media, revision);
                 }
             }
@@ -461,7 +472,9 @@ impl Store {
             drop(held);
             return match topology {
                 Some(revision) => {
-                    stored();
+                    if !stored() {
+                        return Ok(unasked());
+                    }
                     self.public_answer(capture, media, revision)
                 }
                 None => Ok(InitialTelephoneAnswerRecorded {
@@ -507,7 +520,9 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             drop(c);
             drop(held);
-            stored();
+            if !stored() {
+                return Ok(unasked());
+            }
             return self.public_answer(capture, media, revision);
         }
         let notices = self.authority_writer_boundary.operation_mark()?;

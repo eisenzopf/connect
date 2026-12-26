@@ -61,6 +61,7 @@ impl Recorder {
         hold: SipInitialAnswerHold,
         signal: Arc<InitialTelephoneSignaling>,
         withhold: bool,
+        ending: CancellationToken,
     ) -> Self {
         let (sender, outcome) = watch::channel(None);
         let (allowed, was_allowed) = watch::channel(false);
@@ -83,7 +84,7 @@ impl Recorder {
                     "The telephone check withholds every ACK",
                 ))
             } else {
-                record(&store, signal, codec, ack.clone())
+                record(&store, signal, codec, ack.clone(), ending)
                     .await
                     // Too late: the call counts as answered and gets no ACK.
                     .and_then(|stored| ack.allow().then_some(stored).ok_or_else(Error::forbidden))
@@ -140,6 +141,7 @@ async fn record(
     signal: Arc<InitialTelephoneSignaling>,
     codec: Option<String>,
     ack: Arc<Ack>,
+    ending: CancellationToken,
 ) -> Result<Stored> {
     let codec = codec.unwrap_or_else(|| NO_CODEC.to_owned());
     let private = signal.origin().source().is_private_candidate();
@@ -155,8 +157,12 @@ async fn record(
             } else {
                 // One pass, as before the ACK was held back. The ACK goes out
                 // when the answer is stored and does not wait for the Session.
+                // A call that this server is already ending is not offered
+                // to the Session: the command that ends the Session waits
+                // for this call, and the acceptance would wait behind it.
                 store.record_initial_telephone_answer_then(&capture, &|| {
                     ack.allow();
+                    !ending.is_cancelled()
                 })
             }
         },

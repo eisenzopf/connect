@@ -610,6 +610,7 @@ impl Runner {
             observer.hold_answer().map_err(|_| Error::forbidden())?,
             signal.clone(),
             route.withhold_ack,
+            leg.cancel.clone(),
         );
         let result = self
             .call(

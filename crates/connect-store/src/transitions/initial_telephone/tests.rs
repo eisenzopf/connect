@@ -1597,6 +1597,7 @@ fn public_answer_cannot_use_private_connection_acceptance() {
         .record_initial_telephone_answer_then(&capture, &|| {
             assert_eq!(accepted_then(), [false]);
             heard.set(heard.get() + 1);
+            true
         })
         .unwrap();
     assert!(recorded.media.is_some());
@@ -1608,4 +1609,27 @@ fn public_answer_cannot_use_private_connection_acceptance() {
         .unwrap()
         .media
         .is_some());
+}
+/// The caller is already ending the call when the phone picks up. The answer
+/// is stored, and the Session is not asked to accept the phone.
+#[test]
+fn an_answer_to_a_call_that_is_ending_is_stored_and_not_offered() {
+    let f = Fixture::new();
+    let signal = Arc::new(f.signal());
+    let capture = signal.capture_answer(signal.sip_call_id(), "pcmu").unwrap();
+    let recorded = f
+        .store
+        .record_initial_telephone_answer_then(&capture, &|| false)
+        .unwrap();
+    assert!(recorded.media.is_none());
+    assert_eq!(recorded.problem.as_deref(), Some("call-ending"));
+    let accepted: Vec<bool> = {
+        let c = f.store.connection().unwrap();
+        let mut q = c
+            .prepare("SELECT accepted FROM issued_initial_telephone_answers")
+            .unwrap();
+        let rows = q.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<std::result::Result<_, _>>().unwrap()
+    };
+    assert_eq!(accepted, [false]);
 }
