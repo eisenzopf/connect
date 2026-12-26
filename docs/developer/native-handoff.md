@@ -329,7 +329,10 @@ same switch as everyone else's.
   directions. If the new agent loses permission or
   their connection right after the switch, the sound stops at once and the
   operation still finishes as `completed`: the switch was made. A device that
-  ended can't undo it either, whichever side of the handoff it was on.
+  ended can't undo it either, whichever side of the handoff it was on. The same
+  holds for somebody who is removed from the Conversation, leaves or ends the
+  call right after the switch: the sound they lose stops at once, everyone else
+  keeps theirs, and their own record follows the handoff's.
 
 These are refused:
 
@@ -337,7 +340,10 @@ These are refused:
 - a phone whose call moved to it from another device: not supported yet;
 - a handoff between others that does not name a phone in the same call;
 - a private consultation by the new agent after the handoff. The call goes on as
-  it was.
+  it was;
+- the phone's sound for the new agent on another Connection, whether they connect
+  again or change their device: not supported yet. A renewed login on the same
+  Connection keeps it.
 
 ### When a prepared handoff can no longer switch
 
