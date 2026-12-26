@@ -101,6 +101,8 @@ fn ordinary_offer_reads_during_admission_and_not_during_media_or_publication() {
             done.cost
         );
         assert_eq!((metadata, activation, commit, retired), (0, 0, 0, 0));
+        // The whole durable finish is one transaction of two row statements.
+        assert_eq!((done.cost.statements, done.cost.control_statements), (4, 2));
     }
     let report = pilot.report();
     assert!(report
