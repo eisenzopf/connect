@@ -31,7 +31,7 @@ use std::{
 
 #[path = "../../connect-server/tests/support/canonical_listener_fixture.rs"]
 mod listener;
-use listener::{signing, Fixture};
+use listener::{signing, DurableIdentity, Fixture};
 #[path = "../../connect-server/tests/support/canonical_native_connections/identities.rs"]
 mod identities;
 #[allow(dead_code)]
