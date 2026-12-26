@@ -313,16 +313,20 @@ fn current_admission(
         Some(d) => d.closed || !d.current(),
         None => crate::membership::journal::room(c, &r.conversation_id)?.closed,
     };
-    if revision != r.expected_revision
-        && revision != super::consultation_source::admission_revision(c, actor, r, store)?
-    {
-        return Err(conflict());
-    }
+    // Whether the caller may ask at all is decided before anything about the
+    // call's state is told: a refusal for state is held back until every
+    // check of membership, recipients and ownership below has passed. Both
+    // transports admit through here, so neither can answer `conflict` to a
+    // caller the other answers `forbidden`.
+    let mut held_back = (revision != r.expected_revision
+        && revision != super::consultation_source::admission_revision(c, actor, r, store)?)
+    .then(conflict);
     if closed || !["active", "accepted", "ready"].contains(&state.as_str()) {
         return Err(Error::forbidden());
     }
     if matches!(r.intent, TransitionIntent::ConsultReturn { .. }) {
-        return return_admission(c, actor, r, store, prior);
+        let sources = return_admission(c, actor, r, store, prior)?;
+        return held_back.map_or(Ok(sources), Err);
     }
     let mut sources = Sources {
         members: BTreeMap::new(),
@@ -413,10 +417,12 @@ fn current_admission(
                     {
                         let same:bool=c.query_row("SELECT operation_id=?2 AND owner_id=?3 FROM private_execution_operations WHERE record_id=?1",params![floor.record,r.operation_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
                         if !same && consumed_floor != Some(floor.record.as_str()) {
-                            return Err(Error::new(
+                            held_back.get_or_insert_with(|| {
+                                Error::new(
                             "conflict",
                             "An existing private context requires an authorized return or decision",
-                        ));
+                        )
+                            });
                         }
                     }
                 }
@@ -441,10 +447,12 @@ fn current_admission(
                 conflict
             };
             if conflict {
-                return Err(Error::new(
-                    "conflict",
-                    "An existing private context requires an authorized return or decision",
-                ));
+                held_back.get_or_insert_with(|| {
+                    Error::new(
+                        "conflict",
+                        "An existing private context requires an authorized return or decision",
+                    )
+                });
             }
             // The held remote can never become a member of its own excluded
             // consultation audience. An explicit primary must be private.
@@ -492,7 +500,7 @@ fn current_admission(
             if *role_scope == RoleScope::Conversation {
                 let revision = crate::membership::provisioned_revision(c, &r.conversation_id)?;
                 if Some(revision) != *expected_conversation_revision {
-                    return Err(conflict());
+                    held_back.get_or_insert_with(conflict);
                 }
             }
         }
@@ -519,7 +527,7 @@ fn current_admission(
             _ => (),
         }
     }
-    Ok(sources)
+    held_back.map_or(Ok(sources), Err)
 }
 pub(super) fn intent_birth_rows(c: &Connection, record: &str, sources: &Sources) -> Result<String> {
     let mut rows = Vec::new();

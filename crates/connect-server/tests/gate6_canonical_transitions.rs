@@ -389,8 +389,50 @@ async fn an_unprepared_handoff_is_refused_alike_on_both_transports_and_records_n
     };
     let batch = line.agent.http.request(cancel, scope).await.unwrap();
     refused(&batch.ack().map(|_| ()), "forbidden");
-    refused(&line.agent.native.transition(command).await, "forbidden");
+    refused(
+        &line.agent.native.transition(command.clone()).await,
+        "forbidden",
+    );
+    // The state of the call is not told before the right to ask is settled:
+    // with a stale revision the answer stays the same.
+    let mut stale = command;
+    stale.operation_id = "bare-handoff-stale".into();
+    stale.expected_revision += 9;
+    refused(
+        &line.agent.http.transition(stale.clone()).await,
+        "forbidden",
+    );
+    refused(&line.agent.native.transition(stale).await, "forbidden");
+    line.unrecorded("bare-handoff-stale").await;
     assert_eq!(line.revision().await, before);
+    line.close().await;
+}
+
+/// A caller who may ask is told of the call's state: a consultation that
+/// already waits is a conflict on both transports, a stale revision is one
+/// over HTTP. The signed protocol checks the revision at admission, where its
+/// dispatch knows only "current authority denied", so there a stale revision
+/// is refused as `forbidden`: less told, never more. Neither leaves an
+/// operation behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caller_with_rights_is_told_of_stale_state_as_a_conflict_over_http() {
+    let mut line = Line::new().await;
+    let mut stale = line.consult("stale-consult").await;
+    stale.expected_revision += 9;
+    refused(&line.agent.http.transition(stale.clone()).await, "conflict");
+    refused(&line.agent.native.transition(stale).await, "forbidden");
+    line.unrecorded("stale-consult").await;
+    let waiting = line.consult("waiting").await;
+    let first = value(line.agent.native.transition(waiting).await.unwrap());
+    assert_eq!(first["state"], "accepted");
+    let second = line.consult("second-consult").await;
+    refused(
+        &line.agent.http.transition(second.clone()).await,
+        "conflict",
+    );
+    refused(&line.agent.native.transition(second).await, "conflict");
+    line.unrecorded("second-consult").await;
+    assert_eq!(line.read("waiting").await, first);
     line.close().await;
 }
 
@@ -553,10 +595,14 @@ async fn http_first_transition_retains_original_expiry_and_lost_source_policy_bl
         &narrowed.native.transition(fresh.clone()).await,
         "forbidden",
     );
-    // Over HTTP the same request is refused as well, today as a conflict
-    // with the waiting consultation. Which answer such a credential is owed
-    // is an open review question, so only the refusal is required here.
-    assert!(narrowed.http.transition(fresh).await.is_err());
+    refused(&narrowed.http.transition(fresh.clone()).await, "forbidden");
+    // Nor does a stale revision tell it anything.
+    fresh.expected_revision += 9;
+    refused(
+        &narrowed.native.transition(fresh.clone()).await,
+        "forbidden",
+    );
+    refused(&narrowed.http.transition(fresh).await, "forbidden");
     line.unrecorded("lost-source").await;
     // The refusals changed nothing of the one operation.
     assert_eq!(line.read("http-first").await, first);
@@ -569,6 +615,32 @@ async fn http_first_transition_retains_original_expiry_and_lost_source_policy_bl
 async fn signed_transition_invalid_resource_and_missing_permission_have_no_ledger_effect() {
     let mut line = Line::new().await;
     let before = line.revision().await;
+    // The one place this file counts rows: a refusal must not write a fact,
+    // a delivery or an operation, and no status read can show that.
+    let written = |line: &Line| {
+        let c = rusqlite::Connection::open_with_flags(
+            line.call.f.server.store.path(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        [
+            "durable_journal_facts",
+            "durable_journal_deliveries",
+            "journal",
+            "operations",
+        ]
+        .map(|table| {
+            c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                r.get::<_, u64>(0)
+            })
+            .unwrap()
+        })
+    };
+    // Provisioning a device is a write of its own, so both come first.
+    let mut reduced = device(&line.call, 225, &["operation.get"], vec!["*".into()]).await;
+    let mut invalid = line.replace("invalid-replacement", 230).await;
+    invalid.connection_id = None;
+    let rows = written(&line);
     let mut unknown = line.consult("unavailable-resource").await;
     unknown.session_id = "unknown-session".into();
     refused(
@@ -576,8 +648,6 @@ async fn signed_transition_invalid_resource_and_missing_permission_have_no_ledge
         "forbidden",
     );
     refused(&line.agent.http.transition(unknown).await, "forbidden");
-    let mut invalid = line.replace("invalid-replacement", 230).await;
-    invalid.connection_id = None;
     refused(
         &line.agent.native.transition(invalid.clone()).await,
         "invalid-request",
@@ -586,7 +656,6 @@ async fn signed_transition_invalid_resource_and_missing_permission_have_no_ledge
         &line.agent.http.transition(invalid).await,
         "invalid-request",
     );
-    let mut reduced = device(&line.call, 225, &["operation.get"], vec!["*".into()]).await;
     let missing = line.consult("missing-permission").await;
     refused(
         &reduced.native.transition(missing.clone()).await,
@@ -601,6 +670,7 @@ async fn signed_transition_invalid_resource_and_missing_permission_have_no_ledge
         line.unrecorded(id).await;
     }
     assert_eq!(line.revision().await, before);
+    assert_eq!(written(&line), rows, "a refusal wrote something");
     // A refused name was never taken: every one of them admits a new intent,
     // which a recorded name would refuse as a conflict.
     for id in [
@@ -615,6 +685,8 @@ async fn signed_transition_invalid_resource_and_missing_permission_have_no_ledge
         line.cancel_signed(id).await;
         assert_eq!(line.read(id).await["state"], "cancelled");
     }
+    // The count does see an admission, so it would have seen a refusal's.
+    assert_ne!(written(&line), rows);
     let _ = reduced.native.shutdown().await;
     line.close().await;
 }

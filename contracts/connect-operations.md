@@ -76,6 +76,14 @@ status reference. It proves local acceptance only. Commit local changes,
 receipts, audience and intended effects together before dispatch. Authorize
 query, replay, cancel and reconcile under current grants before disclosing
 existence or results. A stored receipt cannot restore revoked access.
+The same holds for a new command: whether the caller may give it (its
+permission, its membership, the recipients its credential reaches and the
+connections it names) is decided before any refusal that depends on the state of
+the call. A caller without that right is answered `forbidden` and never
+`conflict`, on every transport. A caller with it is told of a waiting operation
+as `conflict` on every transport, and of a stale revision as `conflict` over
+HTTP. The signed protocol compares the revision at admission, where every
+refusal is `forbidden`, so there such a caller learns less and never more.
 
 ## Effects of an operation
 
