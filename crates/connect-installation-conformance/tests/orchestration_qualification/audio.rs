@@ -68,6 +68,7 @@ pub(super) struct Programme {
     successor_ended: Option<Instant>,
     marker_lane: Option<usize>,
     outgoing_silent: bool,
+    candidate_silent: bool,
 }
 pub(super) struct Window {
     first: usize,
@@ -93,6 +94,7 @@ impl Programme {
             successor_ended: None,
             marker_lane: None,
             outgoing_silent: false,
+            candidate_silent: false,
         }
     }
     pub(super) fn connection_ids(&self) -> [Option<&str>; 3] {
@@ -161,6 +163,9 @@ impl Programme {
     pub(super) fn set_outgoing_silent(&mut self, silent: bool) {
         self.outgoing_silent = silent;
     }
+    pub(super) fn set_candidate_silent(&mut self, silent: bool) {
+        self.candidate_silent = silent;
+    }
     pub(super) fn mark(&self) -> (usize, usize, Instant) {
         (self.submitted.len(), self.decoded.len(), Instant::now())
     }
@@ -205,7 +210,7 @@ impl Programme {
                         let Some(peer) = peer else { continue };
                         let silent = match source {
                             1 => self.observer_revoked || self.outgoing_silent,
-                            2 => self.successor_revoked,
+                            2 => self.successor_revoked || self.candidate_silent,
                             _ => false,
                         };
                         if !silent {
