@@ -76,6 +76,10 @@ uses `session` scope, also when it left `role_scope` out. `leave` retires the so
 presence, not its Conversation membership or historical access. Ordinary message
 arrival advances journal order, not these topology/membership revisions.
 
+`expected_conversation_revision` has to be current until the switch starts. Any
+membership change before that, also one of a Participant who has no part in the
+handoff, refuses the handoff as `forbidden` and nothing is switched.
+
 A confirmed media switch is recorded where it happened in the order of the
 Session, and every later change applies on top of that record: whoever is removed
 right after the switch is silent and deaf at once, and an end stops the sound at

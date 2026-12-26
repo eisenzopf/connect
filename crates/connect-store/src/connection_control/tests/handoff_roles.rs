@@ -683,3 +683,83 @@ fn a_handoff_is_not_recorded_over_a_newer_revision_of_its_own_call() {
     assert!(record.result.is_none());
     assert_eq!(record.effects[0].state, EffectState::Confirmed);
 }
+/// Somebody who doesn't manage asks for the roles both people already have
+/// in the conversation. Nothing changes, so it is allowed at the switch's
+/// record as it was at admission, and the handoff counts for the conversation.
+#[test]
+fn someone_who_does_not_manage_repeats_existing_roles_and_they_are_recorded() {
+    let disposition = OutgoingDisposition::Observe;
+    let (f, sources, origin) = handoff_reads::fixture(disposition, [0, 1, 2], true);
+    set_role(&f, "default-0", 0, "observer");
+    set_role(&f, "default-2", 2, "agent");
+    f.session_control(
+        0,
+        "call-role",
+        f.runtime_session().session.topology_revision,
+        Action::Role {
+            participant_id: f.pids[0].clone(),
+            role: "agent".into(),
+        },
+    )
+    .unwrap();
+    created_by(&f, 3);
+    let origin = change_scope(&f, &origin, RoleScope::Conversation);
+    let receipt = capture(&f, &sources, &origin, disposition);
+    let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+    assert_eq!(record.state, OperationState::Completed);
+    let result = record.result.unwrap();
+    assert!(result["conversation_roles"].is_null(), "{result}");
+    assert!(result["conversation_roles_reason"].is_null(), "{result}");
+    assert!(result["conversation_revision"].is_u64(), "{result}");
+    let c = f.store.connection().unwrap();
+    let conversation_role = |member: usize| {
+        crate::membership::journal::participant(&c, &f.cid, &f.pids[member])
+            .unwrap()
+            .role
+    };
+    assert_eq!(conversation_role(0), "observer");
+    assert_eq!(conversation_role(2), "agent");
+}
+/// The requester stops managing, or the conversation changes, after the
+/// request was admitted and before the switch. The switch reads the request again and refuses: nothing is
+/// switched, in the call or in the conversation.
+#[test]
+fn a_requester_who_stops_managing_before_the_switch_switches_nothing() {
+    let disposition = OutgoingDisposition::Observe;
+    for change in ["none", "demoted", "manages no longer", "somebody else"] {
+        let (f, sources, origin) = handoff_reads::fixture(disposition, [0, 1, 2], true);
+        if change == "manages no longer" {
+            created_by(&f, 0);
+        } else {
+            created_by(&f, 3);
+            set_role(&f, "promote", 0, "manager");
+        }
+        let origin = change_scope(&f, &origin, RoleScope::Conversation);
+        match change {
+            // The request names the conversation's revision.
+            "somebody else" => set_role(&f, "other", 3, "agent"),
+            "demoted" => set_role(&f, "demote", 0, "participant"),
+            // The right goes without a change of the conversation.
+            "manages no longer" => created_by(&f, 3),
+            _ => {}
+        }
+        let journal = f.count("journal");
+        let read = f.store.try_native_handoff_read(&origin, &sources);
+        if change == "none" {
+            assert!(read.is_ok(), "{change}");
+            continue;
+        }
+        assert_eq!(read.err().unwrap().code, "forbidden", "{change}");
+        assert_eq!(f.count("journal"), journal, "{change}");
+        assert_eq!(
+            role(&f, "session", &f.pids[0]).as_deref(),
+            Some("participant"),
+            "{change}"
+        );
+        let get = OperationAction::Get {
+            operation_id: origin.request().operation_id.clone(),
+        };
+        let record = f.store.execute_operation_action(&f.admin, get).unwrap();
+        assert!(record.result.is_none(), "{change}");
+    }
+}
