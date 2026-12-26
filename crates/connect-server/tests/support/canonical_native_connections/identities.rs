@@ -170,8 +170,11 @@ fn read<T>(mut ask: impl FnMut() -> connect_protocol::Result<T>) -> connect_prot
 }
 
 fn reader(f: &Fixture) -> (String, String) {
-    let store = &f.server.store;
-    let credential = read(|| store.authenticate(&f.client.credential))
+    reader_of(&f.server.store, &f.client.credential)
+}
+
+fn reader_of(store: &connect_store::Store, credential: &str) -> (String, String) {
+    let credential = read(|| store.authenticate(credential))
         .unwrap()
         .credential_id;
     let rooms =
@@ -191,6 +194,20 @@ pub(crate) fn session_now(f: &Fixture) -> connect_protocol::session_control::Ses
     let (credential, room) = reader(f);
     let store = &f.server.store;
     read(|| store.session_view(&credential, &room, "native-session")).unwrap()
+}
+
+/// The same beside the server, for a wait during which the server must write.
+/// `session_now` stops this thread while somebody saves. If the server runs on
+/// it too, it can't finish what the read waits for, such as a notice.
+pub(crate) async fn session_beside(f: &Fixture) -> connect_protocol::session_control::SessionView {
+    let store = f.server.store.clone();
+    let credential = f.client.credential.clone();
+    tokio::task::spawn_blocking(move || {
+        let (credential, room) = reader_of(&store, &credential);
+        read(|| store.session_view(&credential, &room, "native-session")).unwrap()
+    })
+    .await
+    .unwrap()
 }
 
 /// The receiver revision of a ready connection as its owner reports it now.
