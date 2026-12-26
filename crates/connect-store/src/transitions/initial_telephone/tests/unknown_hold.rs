@@ -10,6 +10,7 @@ use connect_protocol::{
 };
 use session_control::Action;
 
+mod silent_phone;
 mod unanswered;
 
 /// What a client still has after the server process is gone.
@@ -54,6 +55,14 @@ impl Caller {
     }
     /// Reach the point where an INVITE may have left.
     fn begin_dial(&self, store: &Store, request: &session_control::Request) -> String {
+        self.begin_dial_signal(store, request).0
+    }
+    /// The same, with what the job of the dial keeps while it runs.
+    fn begin_dial_signal(
+        &self,
+        store: &Store,
+        request: &session_control::Request,
+    ) -> (String, Arc<InitialTelephoneSignaling>) {
         let origin = self.dial(store, request, 1).unwrap();
         let attempt = store
             .begin_initial_telephone_allocation(&origin)
@@ -68,11 +77,11 @@ impl Caller {
                 &format!("wire-{session}@fixture"),
             )
             .unwrap();
-        store
+        let signal = store
             .begin_initial_telephone_signaling(attempt)
             .unwrap()
             .unwrap();
-        origin.operation_id().into()
+        (origin.operation_id().into(), Arc::new(signal))
     }
 }
 fn state(store: &Store, key: &str, operation: &str) -> OperationState {

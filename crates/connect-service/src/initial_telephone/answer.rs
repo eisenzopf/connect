@@ -35,6 +35,7 @@ pub(super) struct Recorder {
     /// Set once the hold was told that the journal has the answer.
     allowed: watch::Receiver<bool>,
     over: CancellationToken,
+    ack: Arc<Ack>,
 }
 
 /// The first release decides. The store can report the answer more than once.
@@ -65,12 +66,13 @@ impl Recorder {
         let (allowed, was_allowed) = watch::channel(false);
         let over = CancellationToken::new();
         let (store, ended) = (store.clone(), over.clone());
+        let ack = Arc::new(Ack {
+            hold,
+            sent: Default::default(),
+            allowed,
+        });
+        let kept = ack.clone();
         let task = tokio::spawn(async move {
-            let ack = Arc::new(Ack {
-                hold,
-                sent: Default::default(),
-                allowed,
-            });
             let codec = tokio::select! { biased;
                 codec = ack.hold.answered() => codec,
                 _ = ended.cancelled() => return,
@@ -96,6 +98,7 @@ impl Recorder {
             outcome,
             allowed: was_allowed,
             over,
+            ack: kept,
         }
     }
 
@@ -119,12 +122,16 @@ impl Recorder {
     /// The call is over. An answer that is being recorded is still recorded,
     /// and this waits for that. It does not wait for the Session to accept the
     /// call: an ending Session answers only after the call is over.
-    pub(super) async fn finish(mut self) {
+    ///
+    /// Returns the SIP status with which the phone's side refused the dial, if
+    /// that reply has arrived. The hold ends here, as it did with its task.
+    pub(super) async fn finish(mut self) -> Option<u16> {
         self.over.cancel();
         tokio::select! { biased;
             _ = &mut self.task => {}
             _ = self.allowed.wait_for(|allowed| *allowed) => {}
         }
+        self.ack.hold.refused()
     }
 }
 

@@ -637,9 +637,10 @@ impl Runner {
             .core
             .end_connection(leg.connection(), EndReason::Normal)
             .await;
-        recorder.finish().await;
+        let refused = recorder.finish().await;
         let absent = Absence {
             observer: observer.clone(),
+            refused,
         };
         let store = runtime.media.store.clone();
         let signal = signal.clone();
@@ -1133,8 +1134,13 @@ impl Runner {
 }
 struct Absence {
     observer: Arc<SipInitialCallObservation>,
+    /// The refusal the SIP library received for this dial, if any.
+    refused: Option<u16>,
 }
 impl connect_store::TelephoneConnectionRuntimeObservation for Absence {
+    fn refused(&self) -> Option<u16> {
+        self.refused
+    }
     fn observe_absent(&self, id: &str, generation: u64) -> Result<()> {
         if id == self.observer.connection().as_str()
             && generation == 1

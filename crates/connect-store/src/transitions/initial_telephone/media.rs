@@ -1336,7 +1336,11 @@ impl Store {
         if !self.authority_covers(&held, &current_scopes(&tx, original, true)?) {
             return Err(Error::forbidden());
         }
-        let details = json!({"kind":"owned-runtime-absent","runtime_connection_id":signal.runtime_connection_id(),"call_id":signal.sip_call_id(),"generation":1});
+        let mut details = json!({"kind":"owned-runtime-absent","runtime_connection_id":signal.runtime_connection_id(),"call_id":signal.sip_call_id(),"generation":1});
+        // Only a refusal that was received makes an unanswered dial `failed`.
+        if let Some(status) = absent.refused().filter(|s| (300..700).contains(s)) {
+            details["refused"] = json!(status);
+        }
         if let Some(root) = sip::parent(&tx, &original.record)? {
             if sip::outstanding(&tx, &root)? {
                 sip::commit_if(

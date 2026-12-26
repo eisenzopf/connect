@@ -896,10 +896,27 @@ impl State {
                         {
                             return Err(Error::storage());
                         }
+                        let refused = match &x["refused"] {
+                            serde_json::Value::Null => false,
+                            status => {
+                                if !status.as_u64().is_some_and(|s| (300..700).contains(&s)) {
+                                    return Err(Error::storage());
+                                }
+                                true
+                            }
+                        };
+                        // Our side is gone, so what this runtime kept for the
+                        // dial is free. What became of the dial is known only
+                        // if it was answered or its refusal was received: a
+                        // phone that never replied may have been picked up.
                         v.retired = Some(at);
                         v.closure = Some(details.clone());
                         if !v.state.terminal() {
-                            v.state = OperationState::Failed;
+                            v.state = if refused || v.answer.is_some() {
+                                OperationState::Failed
+                            } else {
+                                OperationState::Unknown
+                            };
                         }
                     }
                     Action::Cancel(decision) => {
