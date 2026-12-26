@@ -141,7 +141,11 @@ impl Call {
             matches!(refusal.code.as_str(), "conflict" | "forbidden"),
             "{refusal:?}"
         );
-        assert_eq!(self.state(phone), before);
+        // A refused answer may load an ended call again, which then shows
+        // the phone as gone. It never shows it as joined.
+        let after = self.state(phone);
+        assert!(before.is_none() || after == before, "{before:?} {after:?}");
+        assert_ne!(after, Some(PresenceState::Accepted));
         assert_ne!(before, Some(PresenceState::Accepted));
         let views = &self.runtime().membership_writer().unwrap().views;
         let identity = &self.phones[phone].identity;
