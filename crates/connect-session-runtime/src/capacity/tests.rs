@@ -1240,6 +1240,7 @@ fn only_a_decided_release_gives_back_what_a_lost_move_holds() {
             authorized: true,
             expected_revision: 4,
             without_ring_limit: true,
+            original_may_run: false,
             evidence: Attestation::new("credential", "The trunk shows no call").unwrap(),
         },
     )
