@@ -17,10 +17,10 @@ index 75ccd51..3fa092d 100644
      ///
      /// `accepted_expires_secs`, `registered_at`, and `next_refresh_at` are
 diff --git a/crates/sip/rvoip-sip/src/originate.rs b/crates/sip/rvoip-sip/src/originate.rs
-index b34a17b..5ec13a7 100644
+index b34a17b..4ce5957 100644
 --- a/crates/sip/rvoip-sip/src/originate.rs
 +++ b/crates/sip/rvoip-sip/src/originate.rs
-@@ -926,10 +926,78 @@ fn initial_header_is_forbidden(name: &HeaderName) -> bool {
+@@ -926,10 +926,80 @@ fn initial_header_is_forbidden(name: &HeaderName) -> bool {
      )
  }
  
@@ -83,17 +83,19 @@ index b34a17b..5ec13a7 100644
 +        caller.wait_for_answered(&call).await.expect("answered");
 +        let mut unchecked = caller.coordinator().unchecked_calls();
 +        assert_eq!(*unchecked.borrow(), 0);
-+        // Two rounds: a silence would have ended the call in the second one.
-+        for _ in 0..2 {
-+            let (request, from) = peer.next(Duration::from_secs(15)).await.expect("asked");
-+            assert!(request.starts_with("UPDATE "), "the caller sent {request}");
-+            let refuse = Answer::Refuse("405 Method Not Allowed");
-+            peer.answer(&request, from, refuse).await;
-+            tokio::time::timeout(Duration::from_secs(5), unchecked.wait_for(|now| *now == 1))
-+                .await
-+                .expect("the call counts as unchecked")
-+                .expect("a running coordinator");
++        let (request, from) = peer.next(Duration::from_secs(15)).await.expect("asked");
++        assert!(request.starts_with("UPDATE "), "the caller sent {request}");
++        let refuse = Answer::Refuse("405 Method Not Allowed");
++        peer.answer(&request, from, refuse).await;
++        tokio::time::timeout(Duration::from_secs(5), unchecked.wait_for(|now| *now == 1))
++            .await
++            .expect("the call counts as unchecked")
++            .expect("a running coordinator");
++        // Two more questions are due. Counted as silences, they would end it.
++        if let Some((request, _)) = peer.next(Duration::from_secs(12)).await {
++            panic!("the caller sent {request}");
 +        }
++        assert_eq!(*unchecked.borrow(), 1);
 +    }
 +
      /// The addresses of a call travel with the application's own policy. What

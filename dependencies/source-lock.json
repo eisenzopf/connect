@@ -4470,7 +4470,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-sip-session-unchecked.patch",
-      "sha256": "ff04215563bf7f17b341b7444d1d53553b389dad94c2fa0f4fa070b6839d2671",
+      "sha256": "c76883bd0374502a058f94e5cf554c7e86443ed57af0fd2fb8c468c51db7a697",
       "source": "Count the running calls whose session question our own write policy holds back, and publish the count, so that such a call never passes for one that is checked."
     }
   ]
