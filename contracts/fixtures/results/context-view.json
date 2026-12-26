@@ -30,7 +30,10 @@
               "state": "delivered",
               "provider_ref": "provider-connection-1",
               "created_at": 1791417600,
-              "updated_at": 1791417601
+              "updated_at": 1791417601,
+              "destination": null,
+              "problem": null,
+              "lifecycle": null
             }
           ],
           "deliveries_omitted": 0
