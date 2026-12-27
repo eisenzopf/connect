@@ -80,9 +80,28 @@ test("a refused reader is reported beside the call it hides", async () => {
     const refusal = Object.assign(Error("gone"), { name: "SdkError", kind: "authorization" });
     const one = person("one", ["main"], { refusal }), started = await watchCallStarts([one.person]);
     await assert.rejects(started({ withinMs: 50 }), error => {
-        assert.deepEqual(error.observation.calls[0].failure, { name: "SdkError", kind: "authorization" });
+        assert.equal(error.code, "call-start-unread", "nothing is known about the call itself");
+        assert.deepEqual(error.observation.calls[0].failure, { name: "SdkError", kind: "authorization", reason: null });
+        assert.deepEqual(error.observation.refused_reads, []);
         return true;
     });
+});
+
+test("a reader refused for a moment opens again from its own cursor and stays in the record", async () => {
+    const busy = Object.assign(Error("busy"), { certainty: "read-only",
+        problem: { code: 503, category: "authorization", reason: "authority_unavailable" } });
+    const one = person("one", ["main"]), started = await watchCallStarts([one.person]);
+    const events = one.person.conversation.events, cursors = [];
+    one.person.conversation.events = (query, options) => {
+        cursors.push(query.after);
+        const reader = events(query, options);
+        return cursors.length > 1 ? reader : { ...reader, async next() { one.start("main"); throw busy; } };
+    };
+    const { calls, refused_reads } = await started({ withinMs: 1000 });
+    assert.equal(calls[0].state, "active");
+    assert.deepEqual(cursors, [0, 0]);
+    assert.deepEqual(refused_reads.map(entry => [entry.read, entry.times, entry.settled]), [["one reads events", 1, true]]);
+    assert.equal(one.open.size, 0);
 });
 
 test("nobody is watched without a call", async () => {
