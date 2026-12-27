@@ -103,8 +103,9 @@ Sending a text needs more than a number and a key.
    or HTTP on loopback. If the answer is missing or too old, Connect doesn't send.
    See the [complete snapshot format](../SETUP.md).
 4. **Create the route.** It ties one Conversation member to your number and to
-   that person's number. See the [limit below](#current-limit-routes-for-texts-and-ai-chat).
-5. **Select the account and both Endpoints:**
+   that person's number. The [route settings](../developer/canonical-provider-messages.md#set-up-a-route)
+   explain each line.
+5. **Select the account and both Endpoints**, together with the route:
 
 ```toml
 [provider_messages]
@@ -123,12 +124,23 @@ source_endpoint_id = "YOUR_NUMBER_SMS_ENDPOINT_ID"
 account_credential_id = "ACCOUNT_OWNER_CREDENTIAL_ID"
 secret_reference = "TELNYX_API_KEY"
 
+[[provider_messages.routes]]
+id = "support-sms"
+connector = "telnyx"
+identity_id = "PERSON_IDENTITY_ID"
+credential_id = "PERSON_DELEGATE_CREDENTIAL_ID"
+conversation_id = "CONVERSATION_ID"
+target = "+15555550101"
+source = "+15555550102"
+incoming_to = "all"
+enabled = true
+
 [provider_messages.telnyx_callbacks]
 bind = "127.0.0.1:8087"
 verification_key = "BASE64_TELNYX_PUBLIC_KEY"
 ```
 
-Add one `endpoints` block for each person. The callback listener has one route, `POST /webhooks/telnyx`. Put your HTTPS proxy
+Add one `endpoints` block and one `routes` block for each person. The callback listener has one route, `POST /webhooks/telnyx`. Put your HTTPS proxy
 in front of it and give Telnyx that public address. The proxy must pass the body and the
 Telnyx headers unchanged, because Connect checks the signature over the exact bytes.
 
@@ -146,7 +158,8 @@ Endpoint.
 
 **Chat** uses the same `[provider_messages]` section, with `connector = "vapi"`,
 `transport = "vapi-chat"` and the AI's `vapi-chat` Endpoint. It has no source
-Endpoint and carries no audio.
+Endpoint and carries no audio. Its route has the AI as the member and the
+assistant's ID as `target`, and no `source`.
 
 **Voice in a Session** needs a native client for the AI, issued like any other
 client, and a voice target:
@@ -183,20 +196,11 @@ answer to that question. The accepted invitation alone proves nothing about audi
 End the Session and confirm in Vapi's console that the call ended. More:
 [public assistant hosting](../developer/public-assistant-host.md).
 
-## Current limit: routes for texts and AI chat
-
-Each `route_id` under `[provider_messages]` must name a route that already exists. In the
-current source, the installed `connect` program can't create one: `connect route`
-still reads only the older configuration files and refuses those that `connect init`
-writes. Only a server that is built in Rust can add routes, through
-`message_routes`, as in [Build a connector](../contributing/connectors.md#3-register-it-in-a-server).
-Until this changes, an installed server can't start with SMS or Vapi chat set up.
-Phone calls and AI voice don't use these routes.
-
 ## Turn a provider off
 
 1. End the Sessions that use it.
 2. Remove its section from `server.toml` and restart the server.
+   For texts and AI chat, read [Turn a route off](#turn-a-route-off) first.
 3. Revoke its Endpoint and credentials.
 4. Check the provider's console for live calls and queued messages.
 5. Delete or rotate the key there, and remove the callback address.
@@ -204,3 +208,19 @@ Phone calls and AI voice don't use these routes.
 If a call or text is still `unknown`, keep its `operation_id` and settle it
 first. [Release a call that still blocks a Conversation](../LINUX_INSTALL.md#release-a-call-that-still-blocks-a-conversation)
 explains what you need to know before you do.
+
+### Turn a route off
+
+**Deleting only the `routes` block doesn't stop texts or AI chat.** The server has
+saved the route, and it keeps working while its `endpoints` block is there.
+
+1. Delete both the `endpoints` block and the `routes` block with this route's ID,
+   and restart the server. If it was the only route of that account, delete the
+   `accounts` block too. If no route is left, delete all of `[provider_messages]`.
+   From the restart, nothing goes to the provider through this route.
+2. Revoke the Endpoint of the person or the AI. Don't skip this. Messages to them
+   still wait in a queue, and the server sends those if somebody puts the
+   `endpoints` block back. After you revoke the Endpoint, the server refuses to
+   start with that block.
+
+To use the provider again later, create a new Endpoint and a route with a new ID.
