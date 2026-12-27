@@ -1,5 +1,6 @@
 """No verdict passes media in a call that never started, or that nobody asked about."""
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
@@ -87,18 +88,35 @@ class CallsStarted(unittest.TestCase):
                 self.assertEqual(status([started(), None, started()]), "failed")
                 self.assertEqual(status([started(), started(), without_start()]), "failed")
 
-    def test_a_media_component_needs_the_record(self):
-        upgrade = dict(original_connections=4, original_sessions=2, verified_payloads_before=4,
+    def upgrade(self):
+        return dict(original_connections=4, original_sessions=2, verified_payloads_before=4,
             verified_payloads_after=4, bytes_per_payload=4096, current_unoffered_screen_refusals=2,
             original_ids_and_generations_preserved_across_upgrade=True, original_connections_retired=4,
             payload_sha256=[f"{index:064x}" for index in range(8)], upgraded_sessions=[
                 dict(session_index=index, before=before, after=["audio", "data", "video"])
                 for index, before in enumerate((["audio", "data"], ["data"]))])
-        child = dict(format="connect/transport-conversation-control/4", live_data_session_upgrade=upgrade)
+
+    def test_a_media_component_needs_the_record(self):
+        child = dict(format="connect/transport-conversation-control/4", live_data_session_upgrade=self.upgrade())
         verify_media_calls(dict(child, calls_started=started()))
         for name, record in refused():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "calls-not-started"):
                 verify_media_calls(dict(child, calls_started=record))
+
+    def test_an_older_format_counts_only_for_a_revision_that_did_not_ask(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=ROOT, text=True).split()
+        added = git("log", "--diff-filter=A", "--format=%H", "HEAD", "--", "scripts/lib/calls_started.mjs")[-1]
+        before = git("rev-parse", added + "^")[0]
+        child = dict(live_data_session_upgrade=self.upgrade(), calls_started=started())
+        for version in ("1", "2"):
+            child["format"] = "connect/transport-conversation-control/" + version
+            verify_media_calls(dict(child, source_revision=before))
+            for revision in (added, git("rev-parse", "HEAD")[0]):
+                with self.subTest(version=version, revision=revision), self.assertRaisesRegex(ValueError, "omits-call-starts"):
+                    verify_media_calls(dict(child, source_revision=revision))
+            with self.assertRaises(subprocess.CalledProcessError):
+                verify_media_calls(dict(child, source_revision="0" * 40))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 """Read the record that scripts/lib/calls_started.mjs writes before the first move."""
 import math
 
-# Four people talk in one call and two of them also in the other.
+# Four people talk in one call and two of them also in the other: sessionRoles in
+# scripts/check-transport-conversation.mjs, routes in lib/browser_matrix_admission.mjs.
 PEOPLE_PER_CALL = [2, 4]
 
 
