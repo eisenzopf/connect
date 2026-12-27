@@ -783,6 +783,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
                     "passed", "checks", "all_observed_helpers_joined", "workload_mode", "programme_profile", "programme_worker",
                     "maximum_active_members_observed", "concurrent_session_intents_observed",
                     "actual_connection_workload_observed", "actual_topology_verified", "retirement", "resource_cycles", "matrix_resource_cycles")}
+                report["calls_started"] = [c.get("calls_started") for c in (cycle_observations if resource_cycles == 3 else [observed])]
                 report["movement"] = observed.get("device_movement", {})
                 if resource_cycles == 3:
                     report["movement_cycles"] = [c.get("device_movement", {}) for c in cycle_observations]

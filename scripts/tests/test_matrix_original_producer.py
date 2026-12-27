@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/tests")]
+from calls_started_fixture import started
 from lib.transport_matrix import inventory
 from lib.transport_matrix_execution import configure_execution, merge_hosts
 from lib.transport_matrix_verdict import evaluate_cell, summarize
@@ -46,6 +47,7 @@ class OriginalProducer(unittest.TestCase):
             conversation_control=dict(checks=controls, actual_connection_workload_observed=True,
                 maximum_active_members_observed=4, concurrent_session_intents_observed=2,
                 programme_profile=PROFILE, programme_worker=worker, retirement=retirement),
+            calls_started=[started()],
             movement=dict(original_moves_completed=4, moves=[dict(original_reference_preserved=True,
                 original_retired=True, camera_transfer_admitted=True) for _ in range(4)]),
             packet_capture=dict(observed=True, original_joined=True, kernel_dropped_packets=0),

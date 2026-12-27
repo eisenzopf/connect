@@ -76,20 +76,14 @@ fn conflicts_partial_state_and_permissions_are_actionable_and_preserved() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("occupied");
     let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    assert!(
-        first_run::initialize(&path, port.local_addr().unwrap(), local())
-            .unwrap_err()
-            .to_string()
-            .contains("occupied")
-    );
+    let refused = |bind, http_bind| {
+        let error = first_run::initialize(&path, bind, http_bind).unwrap_err();
+        assert!(error.to_string().contains("occupied"), "{error:#}");
+    };
+    refused(port.local_addr().unwrap(), local());
     assert!(!path.exists());
     let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    assert!(
-        first_run::initialize(&path, local(), http.local_addr().unwrap())
-            .unwrap_err()
-            .to_string()
-            .contains("occupied")
-    );
+    refused(local(), http.local_addr().unwrap());
     assert!(!path.exists());
     let partial = dir.path().join("partial");
     std::fs::create_dir(&partial).unwrap();
@@ -362,10 +356,12 @@ fn a_backup_stops_at_a_setup_file_that_is_missing_or_not_its_own() {
         std::fs::rename(&aside, &path).unwrap();
     }
     // A complete set of files, but one of them is another person's.
-    let agent = source.join("agent.application.toml");
-    let own = std::fs::read(&agent).unwrap();
-    std::fs::copy(source.join("human.application.toml"), &agent).unwrap();
-    refused("agent.application.toml");
-    std::fs::write(&agent, own).unwrap();
+    for name in ["agent.application.toml", "operator.application.toml"] {
+        let path = source.join(name);
+        let own = std::fs::read(&path).unwrap();
+        std::fs::copy(source.join("human.application.toml"), &path).unwrap();
+        refused(name);
+        std::fs::write(&path, own).unwrap();
+    }
     backup(&source, &output).unwrap();
 }

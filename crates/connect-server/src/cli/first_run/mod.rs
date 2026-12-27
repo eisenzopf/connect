@@ -145,6 +145,29 @@ pub fn inspect(directory: &Path) -> Result<SetupState> {
     }
     Ok(state)
 }
+/// One initializer for each setup path. Dropping the file alone is not enough: a
+/// child process started meanwhile keeps the lock until it runs its program.
+struct SetupLock(fs::File);
+impl SetupLock {
+    fn acquire(path: &Path) -> Result<Self> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path)?;
+        fs2::FileExt::try_lock_exclusive(&file)
+            .context("Another initializer owns this setup path; state is preserved")?;
+        Ok(Self(file))
+    }
+}
+impl Drop for SetupLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
 /// Create an installation at an explicit new path. Repeat calls validate/preserve
 /// complete state; partial state and listener conflicts require explicit action.
 pub fn initialize(directory: &Path, bind: SocketAddr, http_bind: SocketAddr) -> Result<SetupState> {
@@ -161,16 +184,7 @@ pub fn initialize(directory: &Path, bind: SocketAddr, http_bind: SocketAddr) -> 
         .file_name()
         .and_then(|s| s.to_str())
         .context("Invalid setup directory name")?;
-    let mut options = fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let lock = options.open(parent.join(format!(".{name}.connect-init.lock")))?;
-    fs2::FileExt::try_lock_exclusive(&lock)
-        .context("Another initializer owns this setup path; state is preserved")?;
+    let _lock = SetupLock::acquire(&parent.join(format!(".{name}.connect-init.lock")))?;
     if directory.exists() {
         let state = inspect(&directory)?;
         anyhow::ensure!(
@@ -238,4 +252,22 @@ pub fn initialize(directory: &Path, bind: SocketAddr, http_bind: SocketAddr) -> 
     fs::File::open(parent)?.sync_all()?;
     drop((reservation, http_reservation));
     inspect(&directory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SetupLock;
+
+    #[test]
+    fn a_finished_initializer_frees_its_path_while_a_child_still_holds_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        let lock = SetupLock::acquire(&path).unwrap();
+        assert!(SetupLock::acquire(&path).is_err());
+        // What a child process holds between its start and its program.
+        let child = lock.0.try_clone().unwrap();
+        drop(lock);
+        SetupLock::acquire(&path).unwrap();
+        drop(child);
+    }
 }
