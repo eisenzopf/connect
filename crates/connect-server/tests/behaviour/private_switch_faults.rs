@@ -804,3 +804,120 @@ async fn no_other_medium_can_be_added_during_a_private_talk_whose_record_waits()
     .await;
     scene.close(call).await;
 }
+
+/// Every sound packet of the agent carries its own mark around the switch,
+/// and the record of the switch is held back. The caller hears the agent up
+/// to the switch, and no packet that was sent after the first one the
+/// consulted person heard. Nothing that waited in a queue crosses the switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_packet_sent_after_the_switch_reaches_the_caller() {
+    // No other speaker of this test, and no sound the server makes itself,
+    // has a first byte in this range.
+    const FIRST: u8 = 0x80;
+    const LAST: u8 = 0xef;
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        s.faults.hold_outcomes(true);
+        let agent = s.agent.clone();
+        // The mark changes half way between two packets of the speaker's own
+        // clock, so no two packets carry the same mark.
+        let slot = Duration::from_millis(20);
+        let behind = Instant::now()
+            .saturating_duration_since(s.epoch)
+            .as_millis()
+            / slot.as_millis();
+        let changes = s.epoch + slot * (behind as u32 + 1) + slot / 2;
+        let counting = async {
+            let mut clock = tokio::time::interval_at(changes, slot);
+            clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            for mark in FIRST..=LAST {
+                clock.tick().await;
+                agent.store(mark, Ordering::Release);
+            }
+        };
+        let numbered = |heard: &Arrivals| -> Vec<u8> {
+            let all = heard.lock().unwrap();
+            let marks = all.iter().map(|a| a.1);
+            marks.filter(|mark| (FIRST..=LAST).contains(mark)).collect()
+        };
+        let (leg, ()) = tokio::join!(s.ask(&call, "consult"), counting);
+        let until = Instant::now() + SOON;
+        while numbered(&s.at_consulted).is_empty() {
+            assert!(Instant::now() < until, "the consulted person hears nothing");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(s.state(&call, "consult").await, "preparing");
+        s.agent.store(PRIVATE, Ordering::Release);
+        // Whatever was under way has arrived by now.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (public, private) = (numbered(&s.at_caller), numbered(&s.at_consulted));
+        let switched = *private
+            .iter()
+            .min()
+            .expect("the consulted person heard the agent");
+        // Else the same mark went out many times and says nothing.
+        assert!(switched < LAST, "the switch came after the last mark");
+        // This test's speakers share one task with the request, so the
+        // agent may have sent nothing while it was made. That the call is
+        // heard until the switch is another test's subject.
+        for last in public {
+            assert!(
+                last < switched,
+                "the caller heard {last:#x}, the switch was at {switched:#x}"
+            );
+        }
+        s.private(&leg, PRIVATE, "after the switch").await;
+        s.faults.hold_outcomes(false);
+        let on_leg = (&s.candidate, leg.handle, CONSULTED);
+        speaking(on_leg, s.epoch, s.desk.settled(&call, "consult")).await;
+    })
+    .await;
+    scene.close(call).await;
+}
+
+/// The engine has switched and the database is in use by somebody else for
+/// three seconds, so the record of the switch cannot be saved. All that time
+/// the agent and the consulted person hear each other, the caller hears
+/// neither, and the consultation is recorded once the database is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_private_talk_is_private_and_heard_while_the_database_is_in_use() {
+    const HELD: Duration = Duration::from_millis(3000);
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        s.faults.hold_outcomes(true);
+        let leg = s.ask(&call, "consult").await;
+        s.agent.store(AGAIN, Ordering::Release);
+        heard_at_least(&s.at_consulted, AGAIN, 1, SOON, "the switch").await;
+
+        let store = call.f.server.store.clone();
+        let (taken, held) = tokio::sync::oneshot::channel();
+        let writer = tokio::task::spawn_blocking(move || {
+            store.with_exclusive_sql_held_for_test(|| {
+                taken.send(Instant::now()).unwrap();
+                std::thread::sleep(HELD);
+            })
+        });
+        let from = held.await.unwrap();
+        // The record may be saved from now on, and the database is not free.
+        s.faults.hold_outcomes(false);
+        s.private(&leg, PRIVATE, "while the database is in use")
+            .await;
+        s.private(&leg, SECOND, "still in use").await;
+        assert!(
+            from.elapsed() < HELD,
+            "the private talk waited for the database"
+        );
+        writer.await.unwrap().unwrap();
+        let on_leg = (&s.candidate, leg.handle, CONSULTED);
+        speaking(on_leg, s.epoch, s.desk.settled(&call, "consult")).await;
+        s.private(&leg, PRIVATE, "once recorded").await;
+    })
+    .await;
+    scene.close(call).await;
+}

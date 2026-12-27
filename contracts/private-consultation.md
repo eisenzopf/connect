@@ -46,6 +46,22 @@ one who asks, the one who is asked or the retained remote on hold, and whatever
 devices they use. A second request that names one of these people is refused
 before anything is recorded or prepared, until the first consultation is over.
 
+A private consultation exists only in a Session that carries sound alone. A
+Session in which any Connection carries a picture or a data stream refuses the
+consultation as `unsupported-media-profile` before anything is prepared, and a
+Session that carries sound alone refuses a later offer of a camera or a data
+channel. This limit is what keeps pictures and data out of a private
+consultation. Lifting it is a privacy change: the rule under "Switch the
+intended bridge" then carries them and needs its own tests with such media.
+
+While a consultation is prepared and until its switch, the call stays as it
+was when everybody the consultation names uses a signed Connect device of the
+Session: the primary and the retained remote go on hearing each other, also
+while the switch waits for another change, and when the consultation is
+refused, cancelled or times out before its switch nothing was interrupted.
+When the consultation names a telephone or an AI, the call closes when the
+consultation is prepared.
+
 ## Switch the intended bridge
 
 `plan_private_consultation` names the primary, retained remote, consulting
@@ -64,6 +80,14 @@ clears and subscribes through separate public mutations. Stale revisions,
 foreign plans, policy denial, deadline, cancellation or dropping a pending drain
 leave the original programmes and revisions intact. Queued frames from the old
 audience cannot cross a successful switch.
+
+From the moment the switch is published, no packet of any medium is delivered
+between a member of the private group and anybody outside it. Connect decides
+this for every packet on Core's own publication, in the same step as the
+switch, whether or not the record of the switch has been saved. Members of
+the group reach each other, and people who are all outside it reach each
+other, as before. A group that was only staged, or whose call is restored,
+keeps nobody apart.
 
 A broad Participant selection remains subject to the receiver's closed audience
 on every frame. Restoration can resume an allowed public device while another
