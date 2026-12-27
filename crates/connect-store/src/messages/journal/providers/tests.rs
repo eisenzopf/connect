@@ -113,6 +113,29 @@ fn provider_delivery_is_correlated_and_published_only_with_a_journal_witness() {
     assert_eq!(routes.jobs["bound"].receipt(), observed);
 }
 
+/// The SDKs refuse a receipt whose provenance the protocol does not name.
+#[test]
+fn an_outcome_that_no_provider_reported_is_told_as_connects_own_record() {
+    let mut held_back = Routes::default();
+    held_back.install(1, &source()).unwrap();
+    let mut p = held_back.jobs["bound"].next("cancelled").unwrap();
+    p.denied = Some("enrollment-required-or-expired".into());
+    held_back.progress(1, p).unwrap();
+    let receipt = held_back.jobs["bound"].receipt();
+    assert_eq!(receipt.state, DeliveryState::Failed);
+    assert_eq!(receipt.provenance, "journal");
+    for state in ["accepted", "uncertain", "failed"] {
+        let mut routes = claimed();
+        let p = routes.jobs["bound"].next(state).unwrap();
+        routes.progress(2, p).unwrap();
+        assert_eq!(
+            routes.jobs["bound"].receipt().provenance,
+            "journal",
+            "{state}"
+        );
+    }
+}
+
 #[test]
 fn only_an_unbound_failure_can_be_discarded_and_only_for_original_epochs() {
     for (state, external, allowed) in [
@@ -174,6 +197,7 @@ fn sms_stop_cancels_only_older_pending_jobs_on_the_selected_route() {
     assert_eq!(routes.jobs["second"].state, "cancelled");
     assert_eq!(routes.jobs["second"].receipt().state, DeliveryState::Failed);
     assert_eq!(routes.jobs["second"].reported, 42);
+    assert_eq!(routes.jobs["second"].receipt().provenance, "journal");
     assert_eq!(routes.jobs["foreign"].state, "pending");
     assert_eq!(routes.jobs["later"].state, "pending");
     assert_eq!(routes.pending.len(), 2);

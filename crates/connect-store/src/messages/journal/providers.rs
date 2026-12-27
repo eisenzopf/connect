@@ -510,7 +510,8 @@ impl Routes {
             job.state = "cancelled".into();
             job.denied = Some("opted-out".into());
             job.rank = DeliveryState::Failed;
-            job.provenance = "provider_state".into();
+            // Connect held the text back; no provider reported anything.
+            job.provenance = "journal".into();
             job.reported = at;
             job.updated = at;
         }
@@ -846,7 +847,8 @@ impl Routes {
                     "accepted" | "completed" => DeliveryState::Accepted,
                     _ => DeliveryState::Unknown,
                 },
-                "provider_state".to_string(),
+                // Without an observation it is Connect's own record.
+                "journal".to_string(),
             )
         };
         if publish_delivery
