@@ -26,6 +26,13 @@ use std::{
 
 /// The person who moves is always the first one.
 const MOVER: usize = 0;
+/// What everybody's devices may do in the call.
+const MAY: &[&str] = &[
+    "stream.subscribe",
+    "stream.unsubscribe",
+    "connection.end",
+    "connection.update",
+];
 const NAMES: [&str; 4] = ["video-one", "video-two", "video-three", "video-four"];
 /// One whole VP8 picture that needs no earlier one.
 const PICTURE: &[u8] = include_bytes!("../fixtures/gate6-vp8-black-640x360.vp8");
@@ -168,6 +175,8 @@ struct Room {
     sight: Edges,
     reader: CanonicalClientConfig,
     controller: Controller,
+    /// The identity whose device moves.
+    mover: String,
     /// The same person's signed connection, which asks as the release gate does.
     signed: CanonicalClient,
     /// Devices that held the call before.
@@ -176,6 +185,17 @@ struct Room {
 
 impl Room {
     async fn open(count: usize, sound: &[(usize, usize)], sight: &[(usize, usize)]) -> Self {
+        Self::open_as(true, count, sound, sight).await
+    }
+
+    /// The first person, whose device moves, owns the conversation or is a
+    /// guest in it. The second one owns it then.
+    async fn open_as(
+        owns: bool,
+        count: usize,
+        sound: &[(usize, usize)],
+        sight: &[(usize, usize)],
+    ) -> Self {
         // RUST_LOG shows why the server refused a step.
         if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
             let _ = tracing_subscriber::fmt()
@@ -188,6 +208,9 @@ impl Room {
             host.owner.identity_id.clone(),
             host.peer.identity_id.clone(),
         ];
+        if !owns {
+            identities.swap(0, 1);
+        }
         for name in &NAMES[2..count.max(2)] {
             identities.push(host.server().store.create_identity(name).unwrap().id);
         }
@@ -195,18 +218,7 @@ impl Room {
         let mut people = Vec::new();
         for (index, identity) in identities.iter().enumerate() {
             let name = NAMES[index];
-            let (config, _) = host.device_that_can(
-                identity,
-                name,
-                &[
-                    "stream.subscribe",
-                    "stream.unsubscribe",
-                    "connection.end",
-                    "connection.update",
-                ],
-                600,
-                &["audio", "video"],
-            );
+            let (config, _) = host.device_that_can(identity, name, MAY, 600, &["audio", "video"]);
             let mut client = CanonicalClient::open(config.clone()).await.unwrap();
             let (voice, camera) = (format!("{name}-voice"), format!("{name}-camera"));
             let offer = json!({"substrate":"quic","capabilities":can(),"streams_offered":[
@@ -234,8 +246,11 @@ impl Room {
             });
         }
         let (reader, _) = host.device(&host.owner.identity_id, "video-reader", &[]);
-        let controller = Controller::open(&host, REPLACE_OPS).await;
-        let (asks, _) = host.device(&host.owner.identity_id, "video-controller", REPLACE_OPS);
+        let mover = identities[MOVER].clone();
+        let key = host.issue(&mover, REPLACE_OPS);
+        let config = host.http_config(&key.token);
+        let controller = Controller::from_config(config, &host.server().store, mover.clone()).await;
+        let (asks, _) = host.device(&mover, "video-controller", REPLACE_OPS);
         let signed = CanonicalClient::open(asks).await.unwrap();
         let mut room = Self {
             host,
@@ -245,6 +260,7 @@ impl Room {
             sight: sight.iter().copied().collect(),
             reader,
             controller,
+            mover,
             signed,
             retired: Vec::new(),
         };
@@ -258,7 +274,8 @@ impl Room {
 
     async fn invite(host: &Host, identities: &[String]) -> (String, Vec<String>) {
         let mut owner = CanonicalClient::open(host.owner.clone()).await.unwrap();
-        let others = identities[1..].to_vec();
+        let mut others = identities.to_vec();
+        others.retain(|identity| *identity != host.owner.identity_id);
         let mut input = connect_client::conversations::CreateRequest::persistent(others.clone());
         input.tenant_id = Some(TENANT.into());
         let room = owner
@@ -458,11 +475,7 @@ impl Room {
     /// Move the first person to a new device while everybody goes on talking.
     /// `retained` is the person whom the command names.
     async fn begin(&mut self, step: &str, retained: usize) -> (Next, TransitionCommand) {
-        let owner = &self.host.owner.identity_id;
-        let may = ["stream.subscribe"];
-        let device = self
-            .host
-            .device_that_can(owner, step, &may, 600, &["audio", "video"]);
+        let device = (self.host).device_that_can(&self.mover, step, MAY, 600, &["audio", "video"]);
         let watched = self.watched_by_the_mover();
         self.begin_with(step, retained, device, &watched).await
     }

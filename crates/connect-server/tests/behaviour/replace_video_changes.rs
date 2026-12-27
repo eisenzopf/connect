@@ -31,6 +31,12 @@ enum Change {
     Observes(usize),
     /// This person ends their own part in the call.
     Leaves(usize),
+    /// The owner takes this person out of the call.
+    IsSentAway(usize),
+    /// The owner removes this person from the conversation.
+    IsRemoved(usize),
+    /// This person switches the camera off.
+    Darkens(usize),
     /// The first person chooses the camera of the second.
     Watches(usize, usize),
     /// This person may no longer receive anything. Their access goes on and
@@ -69,7 +75,7 @@ impl Host {
 
 impl Room {
     /// Make the change, and write down who hears and sees whom after it.
-    async fn change(&mut self, change: Change, next: &Next) {
+    async fn change(&mut self, change: Change, next: Option<&Next>) {
         match change {
             Change::Revoked(who) => {
                 self.host.revoke(&self.people[who].credential).await;
@@ -104,6 +110,69 @@ impl Room {
                 self.sound.retain(|(from, to)| ![*from, *to].contains(&who));
                 self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
             }
+            Change::IsSentAway(who) => {
+                let person = self.people[who].participant.clone();
+                let key = self
+                    .host
+                    .issue(&self.host.owner.identity_id, &["session.update"]);
+                let revision = topology_revision(&self.reader, &self.cid).await;
+                connect_client::canonical::CanonicalHttpClient::open(
+                    self.host.http_config(&key.token),
+                )
+                .await
+                .unwrap()
+                .session_command(connect_client::session_control::Request {
+                    operation_id: "video-sent-away".into(),
+                    conversation_id: self.cid.clone(),
+                    session_id: SESSION.into(),
+                    by_participant: None,
+                    expected_revision: Some(revision),
+                    action: connect_client::session_control::Action::Leave {
+                        participant_id: person,
+                    },
+                })
+                .await
+                .unwrap();
+                self.sound.retain(|(from, to)| ![*from, *to].contains(&who));
+                self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
+            }
+            Change::IsRemoved(who) => {
+                let person = self.people[who].participant.clone();
+                let owner = &self.host.owner.identity_id;
+                let key = self.host.issue(owner, &["conversation.participant.remove"]);
+                let limit = serde_json::from_value(json!({"limit":100})).unwrap();
+                let client = &mut self.people[who].party.client;
+                let page = client.conversation_snapshot(&self.cid, limit).await;
+                let revision = page.unwrap().revision;
+                let removal = json!({"type":"conversation.participant.remove",
+                    "payload":{"participant_id":person,"reason":"removed"}});
+                connect_client::canonical::CanonicalHttpClient::open(
+                    self.host.http_config(&key.token),
+                )
+                .await
+                .unwrap()
+                .participant_change(
+                    &self.cid,
+                    "video-removed",
+                    Some(revision),
+                    serde_json::from_value(removal).unwrap(),
+                )
+                .await
+                .unwrap();
+                self.sound.retain(|(from, to)| ![*from, *to].contains(&who));
+                self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
+            }
+            Change::Darkens(who) => {
+                let revision = self.stream_revision(who).await;
+                let scope = self.own_scope(who, "video-darkens", Some(revision));
+                let payload = json!({"action":"mute","streams":[self.people[who].camera]});
+                let client = &mut self.people[who].party.client;
+                let muted = client
+                    .request_value("connection.update", payload, scope)
+                    .await;
+                muted.unwrap().ack().unwrap();
+                self.sight.retain(|(from, _)| *from != who);
+            }
             Change::Watches(who, whom) => {
                 let stream = self.people[whom].camera.clone();
                 let wanted = json!({"subscriptions":[{"strm_id":stream}]});
@@ -119,6 +188,7 @@ impl Room {
                 self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
             }
             Change::NewDeviceIsDeaf => {
+                let next = next.expect("a device that is being prepared");
                 self.host.may_not_receive(&next.credential).await;
             }
         }
@@ -134,28 +204,34 @@ impl Room {
         }
     }
 
-    async fn selects(&mut self, who: usize, selection: (&str, Value)) -> Option<Envelope> {
+    /// A move is a step on the connection of everybody whom it carries along,
+    /// so a device reads where its own connection stands.
+    async fn stream_revision(&mut self, who: usize) -> u64 {
         use connect_protocol::events::SnapshotItem;
         let party = &mut self.people[who].party;
-        let connection = party.connection.clone();
-        // A move is a step on the connection of everybody whom it carries
-        // along, so a device reads where its own connection stands.
         let limit = serde_json::from_value(json!({"limit":100})).unwrap();
         let page = party.client.conversation_snapshot(&self.cid, limit).await;
-        let revision = page
-            .unwrap()
+        page.unwrap()
             .items
             .into_iter()
             .find_map(|item| match serde_json::from_value(item).unwrap() {
-                SnapshotItem::Connection(c) if c.connection_id == connection => c.stream_revision,
+                SnapshotItem::Connection(c) if c.connection_id == party.connection => {
+                    c.stream_revision
+                }
                 _ => None,
             })
-            .expect("the revision of this person's own connection");
+            .expect("the revision of this person's own connection")
+    }
+
+    async fn selects(&mut self, who: usize, selection: (&str, Value)) -> Option<Envelope> {
+        let revision = self.stream_revision(who).await;
+        let party = &mut self.people[who].party;
+        let connection = party.connection.clone();
         select_streams(
             &mut party.client,
             &self.cid,
             &connection,
-            &format!("video-changes-{revision}"),
+            &format!("{}-{revision}", selection.0),
             revision,
             selection,
             &can(),
@@ -186,7 +262,7 @@ impl Room {
         let service = self.host.server().service.clone();
         match moment {
             Moment::Decoded => {
-                self.change(change, &next).await;
+                self.change(change, Some(&next)).await;
                 confirm(&mut next, &ready).await;
             }
             Moment::Turn => {
@@ -195,7 +271,7 @@ impl Room {
                     confirm(next, &ready).await;
                     // Long enough for the switch to come and stand in line.
                     next.keep_talking(Duration::from_millis(300)).await;
-                    room.change(change, next).await;
+                    room.change(change, Some(next)).await;
                 };
                 service
                     .with_canonical_replacement_coordinator_for_test(&[SESSION], turn)
@@ -204,7 +280,7 @@ impl Room {
             }
             Moment::Between | Moment::Switched | Moment::Saved => {
                 if moment == Moment::Between {
-                    self.change(change, &next).await;
+                    self.change(change, Some(&next)).await;
                 }
                 let pause = match moment {
                     Moment::Saved => service
@@ -219,7 +295,7 @@ impl Room {
                 if moment == Moment::Between {
                     self.nobody_else_receives(&mut next).await;
                 } else {
-                    self.change(change, &next).await;
+                    self.change(change, Some(&next)).await;
                 }
                 pause.release();
                 tokio::time::timeout(Duration::from_secs(8), pause.left())
@@ -525,29 +601,78 @@ async fn after_the_move_everybody_is_under_the_ordinary_rules_again() {
 /// The mover's only listener and viewer, who is not the person named by the
 /// move, gives up both after the move and chooses both again. Between the two
 /// nobody receives the mover at all. The mover is then heard and seen again.
+/// The viewer's own stream keeps the name under which it was chosen, so the
+/// camera ends by that name and by the one it has now.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_only_listener_of_a_moved_device_can_leave_it_and_come_back() {
-    let mut room = Room::open(4, &RING, &RING).await;
-    // The viewer's own stream keeps the name under which it was chosen.
-    let chosen = room.people[MOVER].camera.clone();
-    room.move_to("video-next", 3, Asks::Http).await;
-    room.check("moved").await;
-    let mover = &room.people[MOVER];
-    let (voice, camera) = (mover.voice.clone(), mover.camera.clone());
-    let gone = json!({"strm_ids":[voice, chosen]});
-    room.selects(1, ("stream.unsubscribe", gone)).await;
-    room.sound.remove(&(MOVER, 1));
-    room.sight.remove(&(MOVER, 1));
-    room.check("given up").await;
-    let wanted = json!({"subscriptions":[{"strm_id":voice},{"strm_id":camera}]});
-    if let Some(offer) = room.selects(1, ("stream.subscribe", wanted)).await {
-        let port = handle(&offer, &camera);
-        room.people[1].watches.insert(MOVER, port);
+    for by_present_name in [true, false] {
+        let mut room = Room::open(4, &RING, &RING).await;
+        let chosen = room.people[MOVER].camera.clone();
+        room.move_to("video-next", 3, Asks::Http).await;
+        room.check("moved").await;
+        let mover = &room.people[MOVER];
+        let (voice, camera) = (mover.voice.clone(), mover.camera.clone());
+        assert_ne!(chosen, camera);
+        // Whoever chooses what they already watch gets no second picture.
+        let wanted = json!({"subscriptions":[{"strm_id":voice},{"strm_id":camera}]});
+        let again = room.selects(1, ("stream.subscribe", wanted.clone())).await;
+        assert!(again.is_none(), "a second stream for the same camera");
+        room.check("chosen twice").await;
+        let name = if by_present_name { &camera } else { &chosen };
+        let gone = json!({"strm_ids":[voice, name]});
+        room.selects(1, ("stream.unsubscribe", gone)).await;
+        room.sound.remove(&(MOVER, 1));
+        room.sight.remove(&(MOVER, 1));
+        room.check(&format!("given up, by the present name: {by_present_name}"))
+            .await;
+        if let Some(offer) = room.selects(1, ("stream.subscribe", wanted)).await {
+            let port = handle(&offer, &camera);
+            room.people[1].watches.insert(MOVER, port);
+        }
+        room.sound.insert((MOVER, 1));
+        room.sight.insert((MOVER, 1));
+        room.check("chosen again").await;
+        room.close().await;
     }
-    room.sound.insert((MOVER, 1));
-    room.sight.insert((MOVER, 1));
-    room.check("chosen again").await;
-    room.close().await;
+}
+
+/// After a move, whatever ends a picture ends it, also for a viewer whose own
+/// stream still has the name of the old camera: exactly as in a call that never
+/// moved.
+async fn ends_after_the_move(change: Change) {
+    // Nobody removes the owner, so a guest moves where that is asked.
+    let guest = matches!(change, Change::IsRemoved(MOVER) | Change::Observes(MOVER));
+    for moved in [false, true] {
+        let mut room = Room::open_as(!guest, 3, &EVERYBODY, &PICTURES).await;
+        if moved {
+            room.move_to("video-next", 1, Asks::Http).await;
+            room.check("moved").await;
+        }
+        room.change(change, None).await;
+        room.check(&format!("{change:?}, moved: {moved}")).await;
+        room.close().await;
+    }
+}
+
+macro_rules! ends_after_the_move {
+    ($($name:ident: $change:expr),+ $(,)?) => {$(
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $name() {
+            ends_after_the_move($change).await;
+        }
+    )+};
+}
+
+ends_after_the_move! {
+    a_viewer_revoked_after_the_move_sees_nothing: Change::Revoked(2),
+    a_moved_person_revoked_after_the_move_is_not_seen: Change::Revoked(MOVER),
+    a_moved_person_who_leaves_after_the_move_is_not_seen: Change::Leaves(MOVER),
+    a_moved_person_sent_away_after_the_move_is_not_seen: Change::IsSentAway(MOVER),
+    a_moved_guest_removed_after_the_move_is_not_seen: Change::IsRemoved(MOVER),
+    a_moved_guest_who_may_only_listen_after_the_move_is_not_seen: Change::Observes(MOVER),
+    a_viewer_removed_after_the_move_sees_nothing: Change::IsRemoved(2),
+    a_camera_switched_off_after_the_move_is_not_seen: Change::Darkens(MOVER),
+    a_viewer_who_gives_up_the_moved_camera_does_not_see_it: Change::Unwatches(2, MOVER),
 }
 
 /// Whoever loses the right to receive after a move receives nothing, exactly
