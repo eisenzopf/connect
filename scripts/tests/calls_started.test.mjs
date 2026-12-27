@@ -5,7 +5,7 @@ import { watchCallStarts } from "../lib/calls_started.mjs";
 /** One person's SDK Conversation over a journal that the test writes. */
 function person(role, sessions, { states = {}, journal = [], refusal } = {}) {
     let wake = () => {};
-    const open = new Set();
+    const open = new Set(), reads = [];
     const conversation = {
         events({ after }) {
             const reader = {};
@@ -21,9 +21,12 @@ function person(role, sessions, { states = {}, journal = [], refusal } = {}) {
                 async close() { open.delete(reader); },
             };
         },
-        sessions: { byId: id => ({ refresh: async () => ({ id, state: states[id] ?? "accepted" }) }) },
+        sessions: { byId: id => ({ refresh: async () => {
+            reads.push(id);
+            return { id, state: states[id] ?? "accepted" };
+        } }) },
     };
-    return { person: { role, conversation, sessions }, states, open,
+    return { person: { role, conversation, sessions }, states, open, reads,
         write(kind, sessionId) { journal.push({ kind, sessionId }); wake(); },
         start(id) { states[id] = "active"; this.write("session_started", id); } };
 }
@@ -38,6 +41,7 @@ test("every person must be told of each of their calls and read it as active", a
     assert.deepEqual(calls.map(call => [call.role, call.session_id, call.state]),
         [["one", "main", "active"], ["one", "side", "active"], ["two", "main", "active"]]);
     assert.ok(calls.every(call => call.told_after_ms !== null));
+    assert.deepEqual([one.reads, two.reads], [["main", "side"], ["main"]], "one read for each call");
     assert.equal(one.open.size + two.open.size, 0, "no reader stays open under the media load");
 });
 
@@ -50,6 +54,7 @@ test("a call that only stays accepted is refused with its name, state and person
         assert.match(error.message, /side is accepted for one, who was not told of a start$/);
         assert.doesNotMatch(error.message, /main is/);
         assert.equal(error.observation.calls.length, 2);
+        assert.deepEqual(one.reads, ["main", "side"], "waiting asks nothing");
         return true;
     });
     assert.equal(one.open.size, 0);
