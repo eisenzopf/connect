@@ -126,11 +126,10 @@ fn first_run_preserves_all_three_mappings_and_refuses_missing_installation_mater
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("first-run");
     let bind = "127.0.0.1:0".parse().unwrap();
-    let first = first_run::initialize(&source, bind).unwrap();
+    let first = first_run::initialize(&source, bind, bind).unwrap();
     let mappings = || {
         ["operator", "human", "agent"].map(|name| {
-            let config =
-                connect_client::ClientConfig::load(&source.join(format!("{name}.toml"))).unwrap();
+            let config = CanonicalClientConfig::load(&source.join(format!("{name}.toml"))).unwrap();
             durable_keys(&source, &config.identity_id, &config.credential)
         })
     };
@@ -141,12 +140,12 @@ fn first_run_preserves_all_three_mappings_and_refuses_missing_installation_mater
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(principals.len(), 3);
-    assert_eq!(first_run::initialize(&source, bind).unwrap(), first);
+    assert_eq!(first_run::initialize(&source, bind, bind).unwrap(), first);
     assert_eq!(mappings(), before);
     let key = dir.path().join("moved-key");
     fs::rename(source.join(KEY), &key).unwrap();
     assert!(first_run::inspect(&source).is_err());
-    assert!(first_run::initialize(&source, bind).is_err());
+    assert!(first_run::initialize(&source, bind, bind).is_err());
     assert!(init::initialize_quiet(&source, false, bind).is_err());
     assert!(!source.join(KEY).exists());
     // The journal cannot be read without its key. With the key back, the

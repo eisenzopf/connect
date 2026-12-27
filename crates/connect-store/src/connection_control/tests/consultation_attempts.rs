@@ -1262,6 +1262,48 @@ fn a_right_withdrawn_from_a_waiting_consultation_refuses_its_next_read() {
     );
 }
 
+/// A cancel of a consultation that has begun stays in its record, because
+/// the media engine may have been asked. The Session's owner hears of it
+/// once, after the commit, and of nothing else. A cancel before the begin
+/// ends the record instead (see `consultation_owner`).
+#[test]
+fn a_cancel_of_a_begun_consultation_is_told_to_the_owner_and_keeps_the_record_open() {
+    use super::consultation_owner::{Live, Told};
+    let (f, sources, _, origin) = fixture();
+    let live = Live::install(&f);
+    let lease = prepare(&f, &sources, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    drop(read);
+    assert_eq!(live.told(), []);
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Cancel {
+                operation_id: "cancel-native-consult".into(),
+                target_operation_id: "native-consultation".into(),
+                reason: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        live.told(),
+        [Told::CancelAsked(origin.record_id().to_owned())]
+    );
+    let after = status(&f);
+    assert_eq!(after.state, OperationState::Preparing);
+    assert!(after.cancel_requested);
+    // The proof that nothing changed ends it as cancelled, told as its end.
+    f.store
+        .record_native_consultation_not_applied(&attempt)
+        .unwrap();
+    assert_eq!(status(&f).state, OperationState::Cancelled);
+    assert_eq!(
+        live.told(),
+        [Told::Ended(origin.record_id().to_owned(), true)]
+    );
+}
+
 /// The fresh read only tries the database as well. A statement of somebody
 /// else answers busy at once, the Writer is let go, and the next ask works.
 #[test]

@@ -462,6 +462,14 @@ impl connect_store::ConsultationOwner for Owner {
         self.note(turn, report);
     }
 
+    fn cancel_asked(&self, turn: &ConsultationTurn) {
+        if let (ConsultationCommand::Consult { .. }, Some(runtime)) =
+            (&turn.command, self.runtime.upgrade())
+        {
+            runtime.switch_waits.cancel_asked(&turn.record);
+        }
+    }
+
     fn ended(&self, turn: &ConsultationTurn, cancelled: bool) {
         let report = match &turn.command {
             ConsultationCommand::Consult { .. } => {

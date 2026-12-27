@@ -442,6 +442,13 @@ impl Runtime {
         // poll or native lifetime writer can briefly own its authority fence;
         // retry only this fresh read, never begin or the Core submission.
         let preparation = Arc::new(lease.preparation());
+        // A cancel that is recorded after the begin ends only the idle wait
+        // for a busy lock, at once: nothing was switched then, so the call
+        // is given back. It is known from before the begin, so that no
+        // cancel can fall between the begin and the wait. A cancel before
+        // the begin ends the record itself, and the begin is refused.
+        let wanted = self.stop.child_token();
+        let _waiting = self.switch_waits.waiting(&record, wanted.clone());
         let started = async {
             let read = retry_metadata(&self.media.store, &self.stop, || {
                 std::future::ready(self.media.store.native_consultation_attempt_read(&lease))
@@ -549,7 +556,7 @@ impl Runtime {
         let mut first = Some((read, private_seal));
         let applied = switch_when_free(
             MovementWait::new(&self.media.store),
-            &self.stop,
+            &wanted,
             until,
             || self.consultation_may_switch(sid.as_str(), &record),
             NotSwitched::in_use,
@@ -1249,6 +1256,45 @@ impl NotSwitched {
         match self {
             Self::Core(error) => denied(error),
             Self::Store(error) => error,
+        }
+    }
+}
+
+/// The consultations that wait to switch, by their record. A cancel of such
+/// a consultation is kept in the record until Core has answered, so the
+/// record alone would not end the wait.
+#[derive(Default)]
+pub(crate) struct SwitchWaits(
+    std::sync::Mutex<BTreeMap<String, tokio_util::sync::CancellationToken>>,
+);
+
+impl SwitchWaits {
+    fn waiting(&self, record: &str, wanted: tokio_util::sync::CancellationToken) -> Waiting<'_> {
+        if let Ok(mut waits) = self.0.lock() {
+            waits.insert(record.to_owned(), wanted);
+        }
+        Waiting(self, record.to_owned())
+    }
+    /// The journal recorded a cancel for this consultation.
+    pub(crate) fn cancel_asked(&self, record: &str) {
+        if let Some(wanted) = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|waits| waits.get(record).cloned())
+        {
+            wanted.cancel();
+        }
+    }
+}
+
+/// One waiting consultation, known for as long as this lives.
+struct Waiting<'a>(&'a SwitchWaits, String);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut waits) = self.0 .0.lock() {
+            waits.remove(&self.1);
         }
     }
 }

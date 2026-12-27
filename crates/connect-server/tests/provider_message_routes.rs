@@ -12,6 +12,7 @@ use connect_client::{
 use connect_connector_api::Connector;
 use connect_protocol::{
     credential_issuance::CredentialIssueRequest, messages::MessageAudience, provisioning::*,
+    Operation, Outcome,
 };
 use connect_server::{
     canonical::{CanonicalServerConfig, RunningCanonicalServer},
@@ -306,6 +307,29 @@ enabled = true
             .await
             .unwrap();
     }
+    /// Wait until a delivery has `state` and return its job.
+    async fn delivery(&self, state: &str) -> String {
+        let mut client = ApplicationClient::open(self.operator.clone())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let status = Operation::ProviderStatus {
+                    conversation_id: self.conversation.clone(),
+                };
+                let status = client.execute(status.try_into().unwrap()).await.unwrap();
+                let Outcome::ProviderStatus { deliveries } = status else {
+                    panic!("provider status")
+                };
+                if let Some(found) = deliveries.into_iter().find(|d| d.state == state) {
+                    return found.job_id;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
 }
 
 fn vapi(base: &str) -> Arc<dyn Connector> {
@@ -334,7 +358,12 @@ async fn requests(mock: &MockServer, route: &str, count: usize) -> Vec<Value> {
     .await
     .unwrap()
 }
-async fn chat_stand_in() -> MockServer {
+fn answer() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "id": "chat-1", "output": [{"role": "assistant", "content": "Answer from the assistant"}]
+    }))
+}
+async fn chat_stand_in(chat: ResponseTemplate) -> MockServer {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(header("authorization", "Bearer fake-vapi"))
@@ -348,9 +377,7 @@ async fn chat_stand_in() -> MockServer {
     Mock::given(method("POST"))
         .and(header("authorization", "Bearer fake-vapi"))
         .and(path("/chat"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "chat-1", "output": [{"role": "assistant", "content": "Answer from the assistant"}]
-        })))
+        .respond_with(chat)
         .mount(&mock)
         .await;
     mock
@@ -366,7 +393,7 @@ async fn the_installed_program_sets_up_a_vapi_chat_route_from_its_configuration_
         installation.state.join("server.toml"),
     )
     .unwrap();
-    let mock = chat_stand_in().await;
+    let mock = chat_stand_in(answer()).await;
     // The second start finds the route that the first one saved.
     for round in 1..=2 {
         let program = Program::serve(&installation.state, Some(&mock.uri())).await;
@@ -419,6 +446,51 @@ impl SmsPolicy for Enrollment {
     async fn snapshot(&self) -> anyhow::Result<SmsGrantSnapshot> {
         Ok(self.0.clone())
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operator_acknowledges_a_rejected_chat_job_on_the_stopped_server() {
+    let installation = Installation::new().await;
+    let endpoint = installation.chat_endpoint().await;
+    let settings = installation.chat_settings(&endpoint, ASSISTANT, "\"all\"");
+    let config = installation.state.join("server.toml");
+    std::fs::copy(installation.configured(&settings), &config).unwrap();
+    let mock = chat_stand_in(ResponseTemplate::new(400)).await;
+    let discard = |job: &str| {
+        let done = std::process::Command::new(env!("CARGO_BIN_EXE_connect"))
+            .args(["discard-failed-chat", "--job-id", job, "--server-config"])
+            .arg(&config)
+            .arg("--config")
+            .arg(installation.state.join("operator.toml"))
+            .output()
+            .unwrap();
+        (
+            done.status.success(),
+            String::from_utf8(done.stderr).unwrap(),
+        )
+    };
+
+    let program = Program::serve(&installation.state, Some(&mock.uri())).await;
+    let assistant = &installation.assistant_participant;
+    installation.say("rejected", assistant, "Question").await;
+    let job = installation.delivery("failed").await;
+    let (done, said) = discard(&job);
+    assert!(!done && said.contains("Stop the server"), "{said}");
+    program.stop().await;
+
+    let (done, said) = discard(&job);
+    assert!(done, "{said}");
+    assert!(!discard(&job).0, "one acknowledgement is enough");
+    assert!(!discard("unknown-job").0);
+
+    let program = Program::serve(&installation.state, Some(&mock.uri())).await;
+    assert_eq!(installation.delivery("cancelled").await, job);
+    // The next message goes out, and the rejected one does not go out again.
+    installation.say("next", assistant, "New question").await;
+    let sent = requests(&mock, "/chat", 2).await;
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1]["input"].to_string().contains("New question"));
+    program.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -545,7 +617,7 @@ enabled = true
 async fn a_configured_route_cannot_leave_its_endpoint_or_change_its_terms() {
     let installation = Installation::new().await;
     let endpoint = installation.chat_endpoint().await;
-    let mock = chat_stand_in().await;
+    let mock = chat_stand_in(answer()).await;
     let good = installation.chat_settings(&endpoint, ASSISTANT, "\"all\"");
     // Each route needs its own ID, a selected Endpoint and to be switched on.
     let start = good.find("[[provider_messages.routes]]").unwrap();

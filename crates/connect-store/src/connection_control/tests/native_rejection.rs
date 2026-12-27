@@ -740,6 +740,70 @@ fn preflight_refusal_plan_rechecks_cancellation_and_credential_after_read_releas
     }
 }
 
+/// "Connection name is already reserved" is told to somebody who may offer a
+/// connection here. A credential without that right gets the same refusal
+/// for a reserved name as for a name nobody ever used.
+#[test]
+fn a_credential_without_the_right_cannot_tell_a_reserved_connection_name_from_a_free_one() {
+    let mut f = Fixture::new();
+    let (request, operation, reserved) = planned(&mut f);
+    let proof = f.admit(&request);
+    f.store
+        .prepare_native_offer_with_peer(&f.keys[0], &proof, Some(EndpointTransport::Quic))
+        .unwrap();
+    drop(proof);
+    f.store
+        .execute_operation_action(
+            &f.admin,
+            OperationAction::Cancel {
+                operation_id: "cancel-reserved-name".into(),
+                target_operation_id: operation,
+                reason: None,
+            },
+        )
+        .unwrap();
+    let wait = || crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    assert_eq!(
+        f.store
+            .admit_peer_authority(&request, &wait())
+            .err()
+            .unwrap()
+            .code,
+        "conflict",
+        "the owner of the name is told that it is taken"
+    );
+    let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations = vec!["conversation.get".into()];
+    f.keys[1] = f
+        .store
+        .issue(&identity, scope, crate::now() + 600)
+        .unwrap()
+        .id;
+    let mut foreign = f.native_request_for(1, 300, "foreign");
+    let mut answers = Vec::new();
+    for name in [reserved.as_str(), "a-name-nobody-used"] {
+        let PeerCommand::NativeConnectionOffer(intent) = &mut foreign.command else {
+            panic!()
+        };
+        intent.connection_id = name.into();
+        intent.operation_id = format!("foreign-{name}");
+        // The older Store admission, and the one the server uses for an offer.
+        let older = f.store.admit_peer_authority(&foreign, &wait());
+        let servers = f.store.admit_session_offer_peer(&foreign, &wait());
+        for refused in [older, servers] {
+            let error = refused.err().unwrap();
+            answers.push((error.code, error.message));
+        }
+    }
+    assert_eq!(answers.len(), 4);
+    assert_eq!(answers[0].0, "forbidden", "{answers:?}");
+    assert!(
+        answers.iter().all(|answer| *answer == answers[0]),
+        "the refusal names nothing: {answers:?}"
+    );
+}
+
 #[test]
 fn failed_native_rejection_member_is_original_history_under_read_never_an_existing_victim_or_io_grant(
 ) {

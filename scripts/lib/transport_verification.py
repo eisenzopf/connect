@@ -13,6 +13,7 @@ import runpy
 import stat
 import subprocess
 import zipfile
+from .calls_started import calls_started
 from .transport_av import marker_profile
 from video.marker_calibration import ordinal_sync
 
@@ -75,6 +76,22 @@ def verify_live_upgrade(value):
         [v.get("before") for v in sessions] == [["audio", "data"], ["data"]] and
         all(v.get("after") == ["audio", "data", "video"] for v in sessions),
         "live-upgrade-original-session-capabilities-missing")
+
+
+def asks_for_call_starts(revision):
+    """Whether the programme of this revision had to record the start of its calls."""
+    # An unknown revision must not pass for one that did not ask.
+    subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"], cwd=ROOT, check=True, capture_output=True)
+    return bool(subprocess.check_output(["git", "ls-tree", "--name-only", revision, "--", "scripts/lib/calls_started.mjs"], cwd=ROOT))
+
+
+def verify_media_calls(child):
+    require(child["format"] == "connect/transport-conversation-control/4" or
+        not asks_for_call_starts(child["source_revision"]), "media-format-omits-call-starts")
+    if child["format"] != "connect/transport-conversation-control/1":
+        verify_live_upgrade(child.get("live_data_session_upgrade"))
+    if child["format"] == "connect/transport-conversation-control/4":
+        require(calls_started(child.get("calls_started")), "calls-not-started-before-first-move")
 
 
 def decode(raw):
@@ -202,7 +219,9 @@ def verify_rehearsal(report, component, members):
     raw = members.get(component + "/conversation.json")
     require(raw is not None and hashlib.sha256(raw).hexdigest() == report["conversation_report_sha256"], "conversation-report-binding-mismatch")
     child = decode(raw)
-    require(child["format"] in {"connect/transport-conversation-control/1", "connect/transport-conversation-control/2"}, "wrong-conversation-format")
+    # Format 3 belongs to the matrix programme. Media in format 1 or 2 counts
+    # only for a revision that did not ask yet whether the calls had started.
+    require(child["format"] in {"connect/transport-conversation-control/" + v for v in ("1", "2", "4")}, "wrong-conversation-format")
     for field in ("source_revision", "signing_algorithm"):
         require(child[field] == report[field], "conversation-runtime-binding-mismatch")
     require(child["binary_sha256"] == report.get("client_binary_sha256", report["binary_sha256"]), "actual-client-executable-binding-mismatch")
@@ -235,8 +254,7 @@ def verify_rehearsal(report, component, members):
             native_data_submissions=child.get("native_data_submissions", 0),
             native_data_completions=child.get("native_data_completions", 0), native_data_receives=child.get("native_data_receives", 0))
     if component == "media" and report["passed"]:
-        if child["format"] == "connect/transport-conversation-control/2":
-            verify_live_upgrade(child.get("live_data_session_upgrade"))
+        verify_media_calls(child)
         decoded = report["native_av_decoded"]
         require(decoded["format"] == "connect/native-av-decoded-component/1" and decoded["passed"] is True and
             decoded["connections"] == 6 and decoded["participants"] == 4 and decoded["sessions"] == 2 and

@@ -17,6 +17,7 @@ pub mod agent_access;
 #[doc(hidden)]
 pub mod media_diagnostics;
 pub mod presence;
+pub mod provider_chat;
 pub mod provisioning;
 pub mod request;
 pub mod task_access;

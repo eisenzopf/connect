@@ -74,7 +74,8 @@ others. So the installer leaves `orchestration_model` out of `/etc/connect/serve
 and an upgrade brings its own rules. The `connect.yaml` in the installation directory
 is only a copy to read. An installation made before this repair stops at start with
 `Open configured orchestration model`. Delete the `orchestration_model` line from
-`/etc/connect/server.toml` and start it again.
+`/etc/connect/server.toml` and start it again. A backup made before this repair has
+the same line in its `server.toml`: delete it from the restored copy.
 
 The service account owns persistent state but cannot write the binary tree or
 root-owned service/configuration. Back up the complete state and protected
@@ -316,6 +317,18 @@ before the rehearsal starts. It uses synthetic identities and local
 networking only. Raw state/logs remain under ignored `.local/`. Its curated report
 must identify source/package digests and the actual assertions before G6-056 can
 be marked complete. Browser/media qualification remains G6-054.
+
+To qualify the upgrade, give the check two packages that were built from two
+different commits: `--package` with the older one and `--upgrade-package` with
+the candidate. Without the second package it reports the upgrade as not run and
+does not pass. Both commits must use the same database schema.
+
+A run leaves its installation in place, and the next run refuses to start. Run the
+check once with only `--archive-previous`. It moves the earlier run and its
+installation into a dated folder under `.local/`, and deletes nothing. It refuses
+while the service is running or restarting, and when `.local/` is on another
+filesystem than the installation. The system user `connect` stays, and the next
+report says so and names the earlier runs. Use a fresh host for the qualifying run.
 
 The [current operations guide](operations/README.md) adds original-operation
 reconciliation, scoped credential rotation, explicit fresh-state reprovisioning,

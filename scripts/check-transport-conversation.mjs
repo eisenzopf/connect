@@ -25,6 +25,7 @@ import { observeMovementSessions } from "./lib/transport_movement_sessions.mjs";
 import { writeJoinedMovementCapture, sealMovementCaptureRequest } from "./lib/transport_movement_capture_owner.mjs";
 import { preparePhysicalReplacementPeers } from "./lib/transport_peer_standby.mjs";
 import { TOTAL_MOVES } from "./lib/transport_movement_profile.mjs";
+import { watchCallStarts } from "./lib/calls_started.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const inputPath = resolve(process.argv[2] ?? ""), output = resolve(process.argv[3] ?? "");
@@ -89,7 +90,7 @@ const originalSessions = originalSessionRetirement({globalDeadlineMs:(programmeW
 const observedHelpers = new Set();
 const dataFailures = new WeakMap();
 const ownerNativeMessageIds = [];
-const report = { format: programmeWorker ? "connect/transport-conversation-control/3" : mediaWorkload ? "connect/transport-conversation-control/2" : "connect/transport-conversation-control/1", passed: false, checks: [],
+const report = { format: programmeWorker ? "connect/transport-conversation-control/3" : mediaWorkload ? "connect/transport-conversation-control/4" : "connect/transport-conversation-control/1", passed: false, checks: [],
     ...(programmeWorker ? {programme_profile: NATIVE_PROGRAMME_PROFILE, programme_owner: programmeWorker.owner} : {}),
     source_revision: input.source_revision, binary_sha256: input.binary_sha256, server_binary_sha256: input.server_binary_sha256 ?? input.binary_sha256, signing_algorithm: input.signing_algorithm, history_page_counts: [],
     physical_peer_sha256: mediaWorkload ? input.physical_peer_sha256 : null,
@@ -276,6 +277,10 @@ try {
     const simultaneous = await Promise.all(sessions.map(session => session.refresh(options)));
     assert.ok(simultaneous.every(s => s.state === "accepted" && s.media.includes("data")));
     assert.equal(simultaneous.filter(s => s.isMain).length, 1);
+    const callsStarted = mediaWorkload ? await watchCallStarts([...new Set(sessionRoles.flat())].map(role => ({ role,
+        conversation: clients.get(role).conversations.byId(cid),
+        sessions: sessions.filter((_, index) => sessionRoles[index].includes(role)).map(session => session.id) })),
+        { timeoutMs: options.timeoutMs }) : undefined;
     report.concurrent_session_intents_observed = 2;
     check("two-current-accepted-session-intents-coexist-with-one-main-session");
     const initialSession = simultaneous[0];
@@ -451,6 +456,10 @@ try {
                         observe: observation => { report.current_control_session_observation = observation; },
                         controllerSessions: controllers.map((client, index) => client.conversations.byId(cid).sessions.byId(sessions[index].id)),
                         run: async current => {
+                            // The media load runs. Every call must have started
+                            // before the first device in it is asked to move.
+                            try { report.calls_started = await callsStarted({ withinMs: 10000 }); }
+                            catch (error) { report.calls_started = error.observation ?? null; throw error; }
                             await waitForProgrammeOffset(current, 2000);
                             return deviceMovementWorkload({ workload: current, controllers, conversationId: cid, sessions,
                             connections, streamIds: connections.map(item => ({ audio: plan[item.prefix + "-audio"],

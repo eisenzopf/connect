@@ -1,4 +1,6 @@
-//! Native ownership pairing through public control operations; no channel consent.
+//! Contact pairing over the control operations of the older client. The current
+//! server offers pairing on its HTTP application API only; see `application`.
+//! Pairing proves ownership and gives no consent to use a channel.
 use crate::{ClientError, ConnectClient, Operation, Outcome, Result};
 use connect_protocol::contacts::{ContactState, Pairing};
 impl ConnectClient {

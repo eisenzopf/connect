@@ -4,22 +4,13 @@
 #![allow(clippy::unwrap_used)]
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::Duration,
+    process::Command,
 };
-use tokio::io::{AsyncBufReadExt, BufReader};
 
-fn connect(arguments: &[&str]) {
-    let output = Command::new(env!("CARGO_BIN_EXE_connect"))
-        .args(arguments)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+#[path = "support/program.rs"]
+mod program;
+use program::{connect, starts};
+
 /// Run the installer's own function on an initialized state directory.
 fn installed_configuration(state: &Path) -> String {
     let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/linux/install.py");
@@ -41,40 +32,6 @@ fn installed_configuration(state: &Path) -> String {
     );
     String::from_utf8(output.stdout).unwrap()
 }
-/// Start the program as the service does, wait until it is ready and stop it.
-async fn starts(config: &Path, working_directory: &Path) {
-    let log = config.with_extension("log");
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"))
-        .args(["serve", "--config"])
-        .arg(config)
-        .current_dir(working_directory)
-        .kill_on_drop(true)
-        .stdout(Stdio::piped())
-        .stderr(std::fs::File::create(&log).unwrap())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let ready = tokio::time::timeout(Duration::from_secs(60), async {
-        while let Some(line) = lines.next_line().await.unwrap() {
-            if line.starts_with("ready transport=quic") {
-                return true;
-            }
-        }
-        false
-    })
-    .await;
-    assert!(
-        matches!(ready, Ok(true)),
-        "server is not ready ({ready:?}): {}",
-        std::fs::read_to_string(&log).unwrap()
-    );
-    // Keep draining, so the program can never block on this pipe.
-    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    let pid = rustix::process::Pid::from_raw(child.id().unwrap() as i32).unwrap();
-    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-    assert!(child.wait().await.unwrap().success());
-}
-
 #[tokio::test]
 async fn the_program_starts_from_the_installed_configuration_and_from_its_restored_backup() {
     let temp = tempfile::tempdir().unwrap();
