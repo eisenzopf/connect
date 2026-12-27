@@ -94,7 +94,7 @@ pub(super) async fn prepare(f: &Fixture) -> PendingHandoff {
     );
 
     let room = &fixture.conversation;
-    let (candidate, endpoint, incoming_pid) = audio
+    let (candidate, incoming_pid) = audio
         .during(setup::consultant(
             f,
             &fixture.admin,
@@ -198,7 +198,6 @@ pub(super) async fn prepare(f: &Fixture) -> PendingHandoff {
             &mut caller,
             &candidate,
             &mut recipient,
-            &endpoint,
             command,
         ))
         .await;

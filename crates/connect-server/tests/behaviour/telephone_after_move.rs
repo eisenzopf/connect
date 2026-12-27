@@ -2,7 +2,6 @@
 //! send tones, consult someone in private, and take the call back.
 use super::*;
 use connect_client::canonical::CanonicalHttpClient;
-use connect_protocol::connection_control::OfferIntent;
 
 #[path = "telephone_two_receivers.rs"]
 mod two_receivers;
@@ -22,7 +21,6 @@ fn shown(update: &OperationUpdated) -> String {
 struct Consulted {
     participant: String,
     config: CanonicalClientConfig,
-    endpoint: String,
     client: CanonicalClient,
 }
 
@@ -44,7 +42,7 @@ async fn call_with_consultant(host: &mut Host) -> (Call, Consulted) {
     let mut call = negotiate_call_for(host, &[], &sender_may).await;
     activate_call(&mut call).await;
     let participant = join_without_media(host, &mut call, &identity).await;
-    let (config, endpoint) = host.device(
+    let (config, _) = host.device(
         &identity,
         "consulted",
         &["stream.subscribe", "dtmf.receive", "connection.end"],
@@ -53,7 +51,6 @@ async fn call_with_consultant(host: &mut Host) -> (Call, Consulted) {
     let person = Consulted {
         participant,
         config,
-        endpoint,
         client,
     };
     (call, person)
@@ -213,21 +210,6 @@ async fn consult(
     let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),
         "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},
         "streams_offered":[{"id":"private-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    store
-        .register_native_consultation_leg(
-            &origin,
-            OfferIntent {
-                operation_id: offer_id.clone(),
-                conversation_id: call.cid.clone(),
-                session_id: SESSION.into(),
-                connection_id: CONSULTED.into(),
-                by_participant: None,
-                expected_revision: Some(0),
-                offer: offer.clone(),
-            },
-            &person.endpoint,
-        )
-        .map_err(|error| refused("private leg", error))?;
     let scope = CommandScope {
         conversation_id: Some(call.cid.clone()),
         session_id: Some(SESSION.into()),

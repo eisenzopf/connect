@@ -385,23 +385,7 @@ impl Desk {
         let origin = store
             .native_consultation_origin(&self.key, consult.clone())
             .unwrap();
-        let offer_operation = format!("offer-{connection}");
         let offer = private_offer(origin.record_id());
-        store
-            .register_native_consultation_leg(
-                &origin,
-                OfferIntent {
-                    operation_id: offer_operation.clone(),
-                    conversation_id: cid.clone(),
-                    session_id: SESSION.into(),
-                    connection_id: connection.into(),
-                    by_participant: None,
-                    expected_revision: Some(0),
-                    offer: offer.clone(),
-                },
-                &self.endpoint,
-            )
-            .unwrap();
         let answer = send_offer(&cid, candidate, connection, offer).await;
         Self::offered(
             call,

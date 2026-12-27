@@ -737,8 +737,9 @@ async fn private_candidate_case_with_auxiliary_checks(
     let mut private = CanonicalClient::open(private_config.clone()).await.unwrap();
     let private_offer = json!({"substrate":"quic","capabilities":capabilities,"private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},"streams_offered":[{"id":"private-consultant-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
     let endpoint = endpoint_of(&f, &private_config.device_id);
-    // Trusted coordinator invitation registration; this is not an unsigned
-    // substitute for the actual following signed peer/offer/confirmation.
+    // The server registers this leg itself, as it does for an AI. The leg then
+    // waits muted until the agent repeats the request, and these tests look at
+    // that moment. A person's own answer switches the call at once.
     f.server
         .store
         .register_native_consultation_leg(

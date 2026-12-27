@@ -33,7 +33,6 @@ pub(super) const SUCCESSOR: Scene = Scene {
 pub(super) struct Consultation {
     pub(super) retained: CanonicalClientConfig,
     pub(super) retained_pid: String,
-    candidate_endpoint: String,
     pub conversation: String,
     pub control_config: CanonicalClientConfig,
     pub owner: CanonicalClient,
@@ -267,12 +266,8 @@ async fn open_scene(
     .await
     .expect("signed public pair must start before consultation");
     let admin = f.server.store.authenticate(&f.admin).unwrap();
-    let (candidate, endpoint, incoming_pid) = if let Some(first) = existing {
-        (
-            first.candidate.clone(),
-            first.candidate_endpoint.clone(),
-            first.incoming_pid.clone(),
-        )
+    let (candidate, incoming_pid) = if let Some(first) = existing {
+        (first.candidate.clone(), first.incoming_pid.clone())
     } else {
         consultant(f, &admin, &mut owner, cid, "incoming", 221).await
     };
@@ -312,7 +307,6 @@ async fn open_scene(
         &mut owner,
         &candidate,
         &mut incoming_control,
-        &endpoint,
         command,
     )
     .await;
@@ -334,7 +328,6 @@ async fn open_scene(
         incoming_pid,
         retained,
         retained_pid,
-        candidate_endpoint: endpoint,
         original,
         offer_record,
         credential,
@@ -360,7 +353,7 @@ pub(super) async fn consultant(
     cid: &str,
     alias: &str,
     device: usize,
-) -> (CanonicalClientConfig, String, String) {
+) -> (CanonicalClientConfig, String) {
     let ProvisioningOutcome::Identity {
         identity_id: identity,
         ..
@@ -402,7 +395,7 @@ pub(super) async fn consultant(
     else {
         panic!("incoming Participant")
     };
-    let (candidate, endpoint) = identities::provision_native_party(
+    let (candidate, _) = identities::provision_native_party(
         f,
         &identity,
         device,
@@ -410,7 +403,7 @@ pub(super) async fn consultant(
         media_grant(),
         chrono::Utc::now().timestamp() + 600,
     );
-    (candidate, endpoint, participant.participant_id)
+    (candidate, participant.participant_id)
 }
 
 pub(super) async fn start_consultation(
@@ -446,7 +439,6 @@ pub(super) async fn attach_consultant(
     owner: &mut CanonicalClient,
     candidate: &CanonicalClientConfig,
     incoming_control: &mut CanonicalClient,
-    endpoint: &str,
     command: TransitionCommand,
 ) -> (Audio, String, String, String) {
     let cid = command.conversation_id.clone();
@@ -466,23 +458,6 @@ pub(super) async fn attach_consultant(
     let mut private_offer = offer(private);
     private_offer["private_consultation"] =
         json!({"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()});
-    // A trusted connector registers the invitation. Admission and all media below go through signed network peers.
-    f.server
-        .store
-        .register_native_consultation_leg(
-            &origin,
-            OfferIntent {
-                operation_id: scope.operation_id.clone().unwrap(),
-                conversation_id: cid.clone(),
-                session_id: scene.session.into(),
-                connection_id: private.into(),
-                by_participant: None,
-                expected_revision: Some(0),
-                offer: private_offer.clone(),
-            },
-            endpoint,
-        )
-        .unwrap();
     let candidate_audio = if let Some(directory) = super::successive_interruption::child_directory()
     {
         Audio::External(

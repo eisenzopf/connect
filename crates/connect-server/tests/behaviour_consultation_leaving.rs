@@ -11,7 +11,6 @@ use connect_client::{
     ClientConfig,
 };
 use connect_protocol::{
-    connection_control::OfferIntent,
     provisioning::*,
     transitions::{
         HoldTreatment, OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,

@@ -10,7 +10,6 @@ use connect_client::{
     ClientConfig,
 };
 use connect_protocol::{
-    connection_control::OfferIntent,
     provisioning::*,
     transitions::{
         HoldTreatment, OperationAction, OperationState, TransitionCommand, TransitionIntent,
@@ -163,7 +162,10 @@ async fn co_r025_signed_handoff_is_refused_until_the_consulted_person_was_heard(
         .during(handoff::admitted_once_heard(&session, input, mutation))
         .await;
     let done = programme.during(op.wait(options())).await.unwrap();
-    assert_eq!(done.value.topology.admitted[0].id().as_str(), CONNECTIONS[2]);
+    assert_eq!(
+        done.value.topology.admitted[0].id().as_str(),
+        CONNECTIONS[2]
+    );
     client.close(options()).await.unwrap();
     owner.shutdown().await.unwrap();
     incoming_control.shutdown().await.unwrap();

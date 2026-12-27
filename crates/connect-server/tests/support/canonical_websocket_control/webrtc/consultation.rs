@@ -4,10 +4,7 @@
 //! lost, the caller gets the call back, and both restart once more.
 use super::*;
 use connect_client::canonical::{CanonicalHttpClient, CommandScope};
-use connect_protocol::{
-    connection_control::OfferIntent,
-    transitions::{HoldTreatment, TransitionCommand, TransitionIntent},
-};
+use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
 use rvoip_uctp::substrate::{
     observe_native_media_datagram, pack_rtp_datagram, ObservedNativeMediaDatagram, RtpDatagram,
     RtpMediaPayload,
@@ -363,7 +360,7 @@ async fn consultation_with_restarts(waits: bool, busy_database: bool) {
     let expires = chrono::Utc::now().timestamp() + 600;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("stream.subscribe".into());
-    let (config, endpoint) = native_identities::provision_native_party(
+    let (config, _) = native_identities::provision_native_party(
         &f,
         &identity_id,
         221,
@@ -427,19 +424,6 @@ async fn consultation_with_restarts(waits: bool, busy_database: bool) {
     let private = json!({"substrate":"quic","capabilities":capabilities,
         "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},
         "streams_offered":[{"id":"private-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    retried("private leg", || {
-        let intent = OfferIntent {
-            operation_id: "offer-consulted".into(),
-            conversation_id: cid.clone(),
-            session_id: SESSION.into(),
-            connection_id: CONSULTED.into(),
-            by_participant: None,
-            expected_revision: Some(0),
-            offer: private.clone(),
-        };
-        store.register_native_consultation_leg(&origin, intent, &endpoint)
-    })
-    .await;
     let offered = CommandScope {
         conversation_id: Some(cid.clone()),
         session_id: Some(SESSION.into()),
