@@ -57,6 +57,70 @@ class Integrity(unittest.TestCase):
         packager.archive(self.root, b, 42)
         self.assertEqual(hashlib.sha256(a.read_bytes()).digest(), hashlib.sha256(b.read_bytes()).digest())
 
+    def host(self, machine, *, distribution='ubuntu', version='24.04', user=0):
+        """Present one host to the installer; nothing on the real host changes."""
+        for patcher in (
+                mock.patch.object(installer.platform, 'machine', return_value=machine),
+                mock.patch.object(installer.platform, 'freedesktop_os_release', return_value={'ID': distribution, 'VERSION_ID': version}),
+                mock.patch.object(installer.os, 'geteuid', return_value=user),
+                mock.patch.object(installer.Path, 'is_dir', return_value=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def install(self):
+        """Run the installer up to its first step that would change the host."""
+        class Reached(Exception):
+            pass
+        with mock.patch.object(sys, 'argv', ['install.py', '--package', str(self.root)]), \
+                mock.patch.object(installer.os, 'umask'), \
+                mock.patch.object(installer, 'stopped'), \
+                mock.patch.object(installer, 'account', side_effect=Reached) as account:
+            try:
+                installer.main()
+            except Reached:
+                pass
+            finally:
+                self.reached = account.called
+
+    def test_arm64_host_accepts_the_package_that_the_packager_names(self):
+        self.assertIn("'target': 'ubuntu-24.04-arm64'", (ROOT / 'scripts/package-linux.py').read_text())
+        self.host('aarch64')
+        self.install()
+        self.assertTrue(self.reached)
+
+    def test_x86_64_host_still_accepts_an_x86_64_package(self):
+        self.manifest['target'] = 'ubuntu-24.04-x86_64'
+        self.write_manifest()
+        self.host('x86_64')
+        self.install()
+        self.assertTrue(self.reached)
+
+    def test_package_for_another_processor_is_refused_before_any_change(self):
+        for machine, target in (('x86_64', 'ubuntu-24.04-arm64'), ('aarch64', 'ubuntu-24.04-x86_64')):
+            with self.subTest(machine=machine):
+                self.manifest['target'] = target
+                self.write_manifest()
+                self.host(machine)
+                with self.assertRaisesRegex(ValueError, 'This package is for ' + target):
+                    self.install()
+                self.assertFalse(self.reached)
+
+    def test_unknown_package_targets_are_refused(self):
+        for target in ('ubuntu-24.04-riscv64', 'ubuntu-22.04-arm64', None):
+            with self.subTest(target=target):
+                self.manifest['target'] = target
+                self.write_manifest()
+                with self.assertRaisesRegex(ValueError, 'Unsupported package format/target'):
+                    installer.verified_files(self.root)
+
+    def test_unsupported_hosts_are_refused(self):
+        for host in (dict(machine='riscv64'), dict(machine='aarch64', distribution='debian'),
+                     dict(machine='aarch64', version='22.04'), dict(machine='aarch64', user=1000)):
+            with self.subTest(**host):
+                self.host(**host)
+                with self.assertRaisesRegex(ValueError, 'Root on Ubuntu 24.04 ARM64 or x86_64 required'):
+                    installer.check_platform()
+
     def test_sealed_release_directories_are_traversable_under_private_umask(self):
         prior = os.umask(0o077)
         try:

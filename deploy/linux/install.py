@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Install a verified Connect package on Ubuntu 24.04 x86_64; never start it.
+"""Install a verified Connect package on Ubuntu 24.04; never start it.
 
 Run as root from a trusted, digest-checked extracted package. Upgrade requires a
 stopped service and preserves configuration/state. Publication is a separate act.
+The package must be built for this host's processor: ARM64 (aarch64) or x86_64.
 """
 import argparse
 import hashlib
@@ -19,6 +20,9 @@ import subprocess
 import tempfile
 import tomllib
 
+# Host processor, as platform.machine() reports it, to the package target it runs.
+TARGETS = {'aarch64': 'ubuntu-24.04-arm64', 'x86_64': 'ubuntu-24.04-x86_64'}
+
 
 def digest(path):
     with path.open('rb') as stream:
@@ -30,7 +34,7 @@ def verified_files(package):
     if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 8 * 1024 * 1024:
         raise ValueError('Invalid package manifest')
     manifest = json.loads(manifest_path.read_text())
-    if manifest.get('format') != 'connect/linux-package/1' or manifest.get('target') != 'ubuntu-24.04-x86_64':
+    if manifest.get('format') != 'connect/linux-package/1' or manifest.get('target') not in TARGETS.values():
         raise ValueError('Unsupported package format/target')
     if not re.fullmatch(r'connect-[a-zA-Z0-9._-]+', manifest['installation_id']):
         raise ValueError('Unsafe installation ID')
@@ -65,11 +69,14 @@ def directory(path, mode=0o755, uid=0, gid=0):
 
 
 def check_platform():
+    """Return the package target that this host runs."""
     release = platform.freedesktop_os_release()
-    if os.geteuid() != 0 or platform.machine() != 'x86_64' or release.get('ID') != 'ubuntu' or release.get('VERSION_ID') != '24.04':
-        raise ValueError('Root on Ubuntu 24.04 x86_64 required')
+    target = TARGETS.get(platform.machine())
+    if os.geteuid() != 0 or target is None or release.get('ID') != 'ubuntu' or release.get('VERSION_ID') != '24.04':
+        raise ValueError('Root on Ubuntu 24.04 ARM64 or x86_64 required')
     if not Path('/run/systemd/system').is_dir():
         raise ValueError('A running systemd host is required')
+    return target
 
 
 def stopped():
@@ -136,9 +143,11 @@ def main():
     parser.add_argument('--bind', default='127.0.0.1:4433', help='Fresh loopback initialization only')
     args = parser.parse_args()
     os.umask(0o077)
-    check_platform()
+    target = check_platform()
     package = args.package.resolve()
     manifest = verified_files(package)
+    if manifest['target'] != target:
+        raise ValueError(f"This package is for {manifest['target']}, this host needs {target}")
     stopped()
     user = account()
     for path in (Path('/opt/connect'), Path('/opt/connect/releases')):
