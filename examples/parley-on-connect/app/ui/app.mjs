@@ -257,9 +257,9 @@ async function view() {
                 item.append(button("Stop listening", () => mutate({ type: "stream.unsubscribe", ...binding, medium: "audio" }), true));
                 if (connection.media?.includes("video")) item.append(button("Stop watching", () => mutate({ type: "stream.unsubscribe", ...binding, medium: "video" }), true));
                 if (value.phone && connection.peers?.length) for (const part of phoneStep(connection, move)) item.append(part);
-                // Connect shows somebody who took a call over nobody else's device in it, and a change must name the one that stays.
+                // Connect shows somebody who took a call over no browser that was in it before, and a change must name the device that stays.
                 else if (value.phone && value.sessions.some(session => session.id === connection.sessionId && session.consultation?.step === "handed-over"))
-                    item.append(node("p", "A call that you took over cannot continue on your phone."));
+                    item.append(node("p", "Connect does not show you the other person's device, so this call cannot continue on your phone."));
                 item.append(button("End connection", () => mutate({ type: "connection.end", conversationId: cid, sessionId: connection.sessionId, connectionId: connection.id }), true));
             }
             return item;
