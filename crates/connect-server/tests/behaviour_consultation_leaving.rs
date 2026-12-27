@@ -901,6 +901,11 @@ async fn a_consultation_waits_for_another_change(meanwhile: Meanwhile) {
             Meanwhile::Cancelled => {
                 let cancelled = Instant::now();
                 desk.cancel(&call, "consult").await;
+                // The cancel ends the wait at once, long before its limit.
+                let ended = desk.ended(&call, "consult", "cancelled").await;
+                let took = cancelled.elapsed();
+                eprintln!("ended {took:?} after the cancel: {}", ended["problem"]);
+                assert!(took < Duration::from_secs(1), "{took:?}");
                 // The call is given back although the other change goes on.
                 agent.store(AGAIN, Ordering::Release);
                 caller.store(LEAVING, Ordering::Release);
@@ -908,8 +913,6 @@ async fn a_consultation_waits_for_another_change(meanwhile: Meanwhile) {
                 heard_at_least(&at_agent, LEAVING, 25, BACK, "the caller after it").await;
                 let took = cancelled.elapsed();
                 eprintln!("the call was back {took:?} after the cancel");
-                let ended = desk.ended(&call, "consult", "cancelled").await;
-                eprintln!("after the cancel: {}", ended["problem"]);
                 let marks = [PUBLIC, AGAIN, CALLER, LEAVING];
                 silent(&at_consulted, &marks, "the consulted person");
                 drop(renewal);

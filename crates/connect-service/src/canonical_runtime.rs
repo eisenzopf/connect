@@ -148,6 +148,7 @@ pub(crate) struct Runtime {
     pub(crate) operation_interests: Arc<crate::canonical_session_lifecycle::interests::Interests>,
     pub(crate) routes: std::sync::OnceLock<Arc<rvoip_uctp::v2::reachability::ReachabilityRegistry>>,
     pub(crate) invitation_jobs: Mutex<std::collections::BTreeSet<String>>,
+    pub(crate) switch_waits: crate::canonical_consultation::SwitchWaits,
     pub(crate) session_reconnect_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) session_lifecycle_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) journal_changes:
@@ -545,6 +546,7 @@ impl Runtime {
             operation_interests: Default::default(),
             routes: Default::default(),
             invitation_jobs: Mutex::new(Default::default()),
+            switch_waits: Default::default(),
             session_lifecycle_worker: Mutex::new(None),
             journal_changes: Default::default(),
             native_recovery_worker: Mutex::new(None),

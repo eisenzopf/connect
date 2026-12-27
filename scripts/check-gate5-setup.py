@@ -47,13 +47,13 @@ class PublicCli:
 def first_run(cli, work):
     state = work / 'fresh'
     initial = cli.data('setup', 'init', '--directory', state, '--bind', '127.0.0.1:0')
-    assert initial['profile'] == 'connect-first-run/1'
+    assert initial['profile'] == 'connect-first-run/2'
     schema = initial['schema']
     assert type(schema) is int and schema >= 17
     with sqlite3.connect(f'file:{state / "state.sqlite3"}?mode=ro', uri=True) as db:
         assert db.execute('PRAGMA user_version').fetchone()[0] == schema
     assert initial['provider_mode'] == 'none' and not initial['tasks_required']
-    assert int(initial['bind'].rsplit(':', 1)[1]) != 0
+    assert int(initial['bind'].rsplit(':', 1)[1]) != 0 and int(initial['http_bind'].rsplit(':', 1)[1]) != 0
     configs = {role: tomllib.loads((state / (role + '.toml')).read_text())
         for role in ('human', 'agent')}
     original = {role: (state / (role + '.toml')).read_bytes() for role in configs}
@@ -70,21 +70,22 @@ def first_run(cli, work):
         # Independent observation after the executable's own demo/restart.
         for role in configs:
             history = cli.data('request', '--config', state / (role + '.toml'), stdin=json.dumps(
-                {'op': 'history', 'conversation_id': demo['conversation_id'], 'after': None, 'limit': 100}))
-            bodies = {message['body'] for message in history['data']['messages']}
+                {'command': {'type': 'message.history', 'payload': {'limit': 100}},
+                 'scope': {'conversation_id': demo['conversation_id']}}))
+            bodies = {frame['payload'].get('body') for frame in history['data']['frames']}
             assert {'Hello from the local human', 'Reply from the local agent'} <= bodies
-        pair = cli.data('setup', 'pair-start', '--config', state / 'human.toml',
+        pair = cli.data('setup', 'pair-start', '--config', state / 'human.application.toml',
             '--peer-identity-id', configs['agent']['identity_id'], '--request-id', 'installed-pair',
             '--expires-at', int(time.time()) + 300)['data']
-        completed = cli.data('setup', 'pair-complete', '--config', state / 'agent.toml',
+        completed = cli.data('setup', 'pair-complete', '--config', state / 'agent.application.toml',
             '--pairing-id', pair['id'], '--request-id', 'installed-complete', stdin=pair['challenge'])
         assert completed['data']['state'] == 'verified_native'
-        contact = cli.data('setup', 'contact', '--config', state / 'human.toml',
+        contact = cli.data('setup', 'contact', '--config', state / 'human.application.toml',
             '--peer-identity-id', configs['agent']['identity_id'])['data']
         assert contact['ownership'] == 'verified_native' and contact['sms_consent'] is False
-        cli.run('setup', 'pair-revoke', '--config', state / 'human.toml',
+        cli.run('setup', 'pair-revoke', '--config', state / 'human.application.toml',
             '--pairing-id', pair['id'], '--request-id', 'installed-revoke')
-        cli.run('setup', 'pair-complete', '--config', state / 'agent.toml',
+        cli.run('setup', 'pair-complete', '--config', state / 'agent.application.toml',
             '--pairing-id', pair['id'], '--request-id', 'installed-complete', stdin=pair['challenge'], accepted=False)
     for path in state.rglob('*'):
         assert path.stat().st_mode & 0o077 == 0

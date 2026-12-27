@@ -108,3 +108,49 @@ async fn an_old_device_that_still_listens_stops_with_the_other_persons_role() {
         .iter()
         .all(|offer| offer.origin().session_offer_live() == Some(true)));
 }
+
+/// Core has switched, so the routes of the new device are registered, but the
+/// move is not saved yet. They are refused until it is, and no longer.
+#[tokio::test]
+async fn a_route_asked_for_before_the_move_is_saved_is_granted_once_it_is() {
+    let (mut scene, _offers) = call().await;
+    let _watch = scene.f.store.start_media_authorization_watcher().unwrap();
+    let retained = scene.retained.clone();
+    let draft = Move::accepted_after_handoff(&mut scene).await;
+    let _writer = draft.db.clone();
+    let candidate = draft.origin.clone();
+    let store = Arc::new(scene.f.store);
+    // Nothing below writes, so only the saved move can ask for them again.
+    let answer = draft.commit().await;
+    let refused = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hear = |target: &Arc<NativeMediaOrigin>, source: &Arc<NativeMediaOrigin>| {
+        let (reader, to, from) = (Arc::downgrade(&store), target.clone(), source.clone());
+        let refused = refused.clone();
+        store
+            .try_register_native_media_snapshot_for(target, Some(source), move || {
+                let store = reader.upgrade().ok_or_else(crate::Error::forbidden)?;
+                let read = store.try_native_media_read(&to, Some(&from));
+                if read.as_ref().is_err_and(|error| error.code == "forbidden") {
+                    refused.fetch_add(1, std::sync::atomic::Ordering::Release);
+                }
+                read
+            })
+            .unwrap()
+    };
+    let routes = [hear(&candidate, &retained), hear(&retained, &candidate)];
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !done() {
+            assert!(std::time::Instant::now() < until, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    wait("refused before the move is saved", &|| {
+        refused.load(std::sync::atomic::Ordering::Acquire) == 2
+    });
+    assert!(routes.iter().all(|route| route.admit().is_err()));
+    candidate.confirm_runtime_successor(answer).unwrap();
+    wait("granted after the move is saved", &|| {
+        routes.iter().all(|route| route.admit().is_ok())
+    });
+}

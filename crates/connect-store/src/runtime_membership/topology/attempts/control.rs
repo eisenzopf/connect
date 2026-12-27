@@ -1183,7 +1183,12 @@ fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
             Some(Moment::Ended { cancelled: true })
         }
         (Change::Settle { .. }, OperationState::Failed) => Some(Moment::Ended { cancelled: false }),
-        // A target that may have been submitted keeps its own answer.
+        // A target that may have been submitted keeps its own answer. A
+        // consultation that still waits to switch hears of the request, so
+        // that it need not wait any longer.
+        (Change::Decision(_), state) if !state.terminal() && p.command == "session.consult" => {
+            Some(Moment::CancelAsked)
+        }
         _ => None,
     };
     let session = moment

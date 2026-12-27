@@ -3,26 +3,28 @@
 The provider-free flow needs the packaged `connect` executable and a writable private directory. It does not need a provider account, model account, task grant, tunnel, or public listener. It creates an operator credential and two ordinary revocable communication identities (`human` and `agent`). Task tracking is optional.
 
 ```sh
-connect setup init --directory ./connect-local --bind 127.0.0.1:4433
+connect setup init --directory ./connect-local --bind 127.0.0.1:4433 --http-bind 127.0.0.1:8080
 connect setup inspect --directory ./connect-local
 connect serve --config ./connect-local/server.toml
 ```
 
-Run this separate rehearsal with a **new** directory. The executable starts and stops its own local server, exchanges messages and files in both directions through the public native QUIC client, pairs the authenticated identities, restarts at the same port, and verifies history and files. It prints a JSON result. It uses deterministic local participants; it is not an actual-model agent qualification or the video reference client.
+The server listens on two loopback addresses. `--bind` is the native QUIC address for signed messages and calls. `--http-bind` is the HTTP application API for files, contact pairing and health. Each person has one file for each: `human.toml` holds the signing key reference for the native address, and `human.application.toml` holds the HTTP address. `agent` and `operator` have the same two files.
+
+Run this separate rehearsal with a **new** directory. The executable starts and stops its own local server, exchanges signed messages in both directions through the public native QUIC client, exchanges files and pairs the authenticated identities through the application API, restarts at the same ports, and verifies history and files. It prints a JSON result. It uses deterministic local participants; it is not an actual-model agent qualification or the video reference client.
 
 ```sh
 connect setup demo --directory ./connect-demo --bind 127.0.0.1:0
 ```
 
-Port zero selects a concrete available port during initialization. A repeat initialization validates complete state and preserves credentials. Occupied ports, an interrupted staging directory, an existing unversioned/partial installation, and permissive file modes fail with an actionable error. The versioned `setup.json` identifies paths and the schema. It contains no bearer secret. Existing Gate 4 state uses the existing explicit verified-backup migration commands; the first-run flow never adopts it automatically.
+Port zero selects a concrete available port during initialization, and is the default of `--http-bind`. A repeat initialization validates complete state and preserves credentials. Occupied ports, an interrupted staging directory, an existing unversioned/partial installation, and permissive file modes fail with an actionable error. The versioned `setup.json` identifies paths and the schema. It contains no bearer secret. A directory made by an earlier release (`connect-first-run/1`, or any earlier schema) is refused and left unchanged. Keep it with the program that made it, and initialize a new directory.
 
-The `human.toml`, `agent.toml`, operator credential, database and TLS key require private modes (0600 inside a 0700 directory). Certificate paths are relative to the supplied client file. Never distribute these generated files as examples. Only the client credentials are exported to client/host installations; provider keys stay on the server.
+The client files (`human.toml`, `agent.toml`, `operator.toml` and their `.application.toml` files), database, signing keys and TLS key require private modes (0600 inside a 0700 directory). Certificate paths are relative to the supplied client file. Never distribute these generated files as examples. Only the client credentials are exported to client/host installations; provider keys stay on the server.
 
 ## Native contacts
 
 Pairing proves possession of current credentials for a named native identity. It does not prove ownership of a telephone number, add conversation membership, enroll a recipient for SMS, or grant additional communication authority. Both identities must already be permitted recipients. Challenges expire within ten minutes, allow at most five attempts, and are consumed once. The originating credential and pairing revocation are rechecked before replay.
 
-`setup pair-start` takes the initiating client's `--config`, exact `--peer-identity-id`, stable `--request-id`, and a Unix `--expires-at`. Protect its JSON output. Reuse the same expiry and logical ID after uncertainty. `setup pair-complete` takes the independently authenticated peer's config, pairing ID and stable request ID; read the challenge from standard input so it is not an argument visible in process listings. `setup contact` reports native ownership separately from consent. `setup pair-revoke` revokes only the named pairing.
+Pairing is an application operation, so its commands take a person's `.application.toml` file, such as `--config ./connect-local/human.application.toml`. `setup pair-start` takes the initiating client's `--config`, exact `--peer-identity-id`, stable `--request-id`, and a Unix `--expires-at`. Protect its JSON output. Reuse the same expiry and logical ID after uncertainty. `setup pair-complete` takes the independently authenticated peer's `.application.toml` file, pairing ID and stable request ID; read the challenge from standard input so it is not an argument visible in process listings. `setup contact` reports native ownership separately from consent. `setup pair-revoke` revokes only the named pairing.
 
 ## Server secret references
 
@@ -97,6 +99,22 @@ This exports the existing normal revocable agent key, MCP override and skill to 
 
 `connect agent-access remove-codex --installation ./connect-codex` removes only the verified Connect credential/configuration/skill files. It preserves unrelated files, saved session state and diagnostics. Revoke the corresponding server credential separately when removing its authority.
 
-For the separate app example, retain the packaged `connect init --example connected-app` and review-loop guide. The developer-owned app uses public interfaces and keeps its own contact/business policy. The no-account demo above is a reproducible product check; independent fresh-user timings, actual model qualification and installed-candidate proof remain separate release checks.
+The separate connected-app and review-loop examples still use the earlier client. The current program refuses `connect init --example connected-app`. The no-account demo above is a reproducible product check; independent fresh-user timings, actual model qualification and installed-candidate proof remain separate release checks.
 
-A verified migration also updates the existing first-run `setup.json` schema after the database upgrade. The original metadata must match the verified backup and installation paths; credentials and secret references remain unchanged. If the database commits but metadata publication is interrupted, preserve the state and make a **new verified backup of that exact current state** with the current administrator, then run the explicit migration command against that backup to reconcile metadata. The old pre-upgrade backup cannot qualify this repair, and ordinary setup inspection never adopts or rewrites mismatched state.
+## Back up and restore
+
+Stop the server first. The output and the restored directory must not exist yet.
+
+```sh
+connect backup --config ./connect-local/operator.toml --server-config ./connect-local/server.toml --output ./connect-backup
+connect restore --backup ./connect-backup --directory ./connect-restored
+connect setup inspect --directory ./connect-restored
+```
+
+A backup is private credential material. It holds the server's keys and the operator's, and the client files and signing keys of `human` and `agent`. Its directory is readable by its owner only, and so is a restored one. It never holds the secret values that `secret-references.toml` names, pairing challenges, or a Codex export. A listed setup file that is missing or belongs to somebody else stops the backup, and the error names the file.
+
+The restored database decides who may sign in. If a person's credential was revoked or has expired, the backup says so and the restored copy still refuses it. A restored copy has the same ports as the original and takes no incoming telephone calls until the operator runs `connect provider-takeover`.
+
+A program from before this release cannot restore a backup of a setup directory. It stops with "Unsafe recovery path".
+
+If a backup was made before this release, the restored `server.toml` can still contain a line that starts with `orchestration_model =`, and the server then does not start. Delete that line by hand. The rules are built into the program.

@@ -62,27 +62,9 @@ pub fn initialize_signed(
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o700))?;
     }
-    populate(&stage, example, bind, http_bind, algorithm)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut directories = vec![stage.clone()];
-        while let Some(path) = directories.pop() {
-            for entry in std::fs::read_dir(path)? {
-                let entry = entry?;
-                let kind = entry.file_type()?;
-                anyhow::ensure!(
-                    kind.is_file() || kind.is_dir(),
-                    "Unexpected bootstrap file type"
-                );
-                let mode = if kind.is_dir() { 0o700 } else { 0o600 };
-                std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode))?;
-                if kind.is_dir() {
-                    directories.push(entry.path());
-                }
-            }
-        }
-    }
+    let people = example.then_some(["reviews", "agent"]);
+    populate(&stage, people, bind, http_bind, algorithm)?;
+    protect(&stage)?;
     std::fs::File::open(&stage)?.sync_all()?;
     // Unlike ordinary rename, this cannot replace a destination created after
     // preflight. A failure leaves every pre-existing file/directory untouched.
@@ -99,6 +81,30 @@ pub fn initialize_signed(
     );
     Ok(())
 }
+/// Restrict every generated file to its owner before the directory is published.
+pub(super) fn protect(stage: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut directories = vec![stage.to_path_buf()];
+        while let Some(path) = directories.pop() {
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                anyhow::ensure!(
+                    kind.is_file() || kind.is_dir(),
+                    "Unexpected bootstrap file type"
+                );
+                let mode = if kind.is_dir() { 0o700 } else { 0o600 };
+                std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode))?;
+                if kind.is_dir() {
+                    directories.push(entry.path());
+                }
+            }
+        }
+    }
+    Ok(())
+}
 #[cfg(unix)]
 fn publish(stage: &Path, directory: &Path) -> Result<()> {
     rustix::fs::renameat_with(
@@ -111,9 +117,11 @@ fn publish(stage: &Path, directory: &Path) -> Result<()> {
     .context("Publish new canonical installation without replacement")?;
     Ok(())
 }
-fn populate(
+/// Fill an empty private directory with a signed installation, its operator and,
+/// if named, two ordinary people who may communicate with each other.
+pub(super) fn populate(
     directory: &Path,
-    example: bool,
+    people: Option<[&str; 2]>,
     bind: SocketAddr,
     http_bind: Option<SocketAddr>,
     algorithm: SigningAlgorithm,
@@ -182,37 +190,25 @@ fn populate(
         &server,
         algorithm,
     )?;
-    if example {
-        let reviews = crate::cli::init::identity(&store, "reviews")?;
-        let agent = crate::cli::init::identity(&store, "agent")?;
-        let reviews_key = store.issue(
-            &reviews.id,
-            Scope::collaboration(vec![agent.id.clone()]),
-            expires.timestamp(),
-        )?;
-        let agent_key = store.issue(
-            &agent.id,
-            Scope::collaboration(vec![reviews.id]),
-            expires.timestamp(),
-        )?;
-        write_client(
-            &store,
-            directory,
-            "reviews",
-            reviews_key,
-            &administrator,
-            &server,
-            algorithm,
-        )?;
-        write_client(
-            &store,
-            directory,
-            "agent",
-            agent_key,
-            &administrator,
-            &server,
-            algorithm,
-        )?;
+    if let Some(names) = people {
+        let [first, second] = names.map(|name| crate::cli::init::identity(&store, name));
+        let (first, second) = (first?, second?);
+        for (name, person, peer) in [(names[0], &first, &second), (names[1], &second, &first)] {
+            let key = store.issue(
+                &person.id,
+                Scope::collaboration(vec![peer.id.clone()]),
+                expires.timestamp(),
+            )?;
+            write_client(
+                &store,
+                directory,
+                name,
+                key,
+                &administrator,
+                &server,
+                algorithm,
+            )?;
+        }
     }
     private_write(
         &directory.join("server.toml"),

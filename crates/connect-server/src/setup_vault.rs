@@ -1,10 +1,10 @@
 //! Current operator-authorized immutable SIP secrets, separate from checkpoints.
 use crate::{
-    config::ServerConfig,
+    canonical::CanonicalServerConfig,
     secrets::{NativeSecretStore, SecretReference, SecretStore, SecretValue},
 };
 use anyhow::{ensure, Context, Result};
-use connect_client::ClientConfig;
+use connect_client::canonical::CanonicalClientConfig;
 use connect_connectors::setup::SetupSecretStore;
 use connect_store::Store;
 use std::path::{Path, PathBuf};
@@ -31,11 +31,11 @@ impl CheckpointVault {
             );
             crate::cli::task_access::require_private(path)?;
         }
-        let client = ClientConfig::load(operator)?;
-        let server = ServerConfig::load(server)?;
+        let client = CanonicalClientConfig::load(operator)?;
+        let server = CanonicalServerConfig::load(server)?;
         let actor = Store::authenticate_file(&server.database, &client.credential)?;
         ensure!(
-            actor.identity_id == client.identity_id && actor.credential_id == client.credential_id,
+            actor.identity_id == client.identity_id,
             "Operator configuration does not match its current authority"
         );
         let installation_id =
