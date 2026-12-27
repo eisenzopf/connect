@@ -1,0 +1,584 @@
+//! Somebody's rights or choices change while a video call moves to another
+//! device. Only what changed is left out. Nobody is heard, seen or shown to
+//! anybody by the move who was not before it.
+use super::*;
+
+/// When the change arrives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Moment {
+    /// The new device has decoded its private sound and picture.
+    Decoded,
+    /// The same, and it is looked at once more while the streams are switched
+    /// and nothing is saved.
+    Between,
+    /// It has said so, and the switch waits for its turn.
+    Turn,
+    /// The streams are switched and nothing is saved.
+    Switched,
+    /// The result is saved, and the ordinary routes do not yet hold the call.
+    Saved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    /// This person's credential is revoked.
+    Revoked(usize),
+    /// The first person gives up the camera of the second and keeps the sound.
+    Unwatches(usize, usize),
+    /// The first person gives up the sound of the second and keeps the camera.
+    Unhears(usize, usize),
+    /// This person may only listen and watch from now on.
+    Observes(usize),
+    /// This person ends their own part in the call.
+    Leaves(usize),
+    /// The first person chooses the camera of the second.
+    Watches(usize, usize),
+    /// This person may no longer receive anything. Their access goes on and
+    /// their connection stays. What it was allowed before counts no more, so
+    /// it does not send either until they sign in again.
+    IsDeaf(usize),
+    /// The new device may no longer receive anything.
+    NewDeviceIsDeaf,
+}
+
+/// Who is heard or seen, and by whom.
+type Edge = (usize, usize);
+const EVERYBODY: [Edge; 6] = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
+/// As above, but the mover watches only the person whom the command names.
+const PICTURES: [Edge; 5] = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 1)];
+
+impl Host {
+    /// Take the right to receive from a credential that stays valid.
+    async fn may_not_receive(&self, credential: &str) {
+        let store = self.server().store.clone();
+        let (token, admin) = (credential.to_owned(), self.admin.clone());
+        tokio::task::spawn_blocking(move || {
+            let actor = store.authenticate(&token).unwrap();
+            let admin = store.authenticate(&admin).unwrap();
+            let mut may = actor.scope.operations.clone();
+            may.retain(|operation| operation != "stream.subscribe");
+            let (who, which) = (&actor.identity_id, &actor.credential_id);
+            store
+                .set_credential_operations_for_test(&admin, who, which, &may)
+                .unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}
+
+impl Room {
+    /// Make the change, and write down who hears and sees whom after it.
+    async fn change(&mut self, change: Change, next: &Next) {
+        match change {
+            Change::Revoked(who) => {
+                self.host.revoke(&self.people[who].credential).await;
+                self.sound.retain(|(from, to)| ![*from, *to].contains(&who));
+                self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
+            }
+            Change::Unwatches(who, whom) => {
+                let stream = self.people[whom].camera.clone();
+                self.unsubscribe(who, &stream).await;
+                self.sight.remove(&(whom, who));
+            }
+            Change::Unhears(who, whom) => {
+                let stream = self.people[whom].voice.clone();
+                self.unsubscribe(who, &stream).await;
+                self.sound.remove(&(whom, who));
+            }
+            Change::Observes(who) => {
+                let person = self.people[who].participant.clone();
+                only_listens(&self.host, &self.reader, &self.cid, person).await;
+                self.sound.retain(|(from, _)| *from != who);
+                self.sight.retain(|(from, _)| *from != who);
+            }
+            Change::Leaves(who) => {
+                let scope = self.own_scope(who, "video-leaves", None);
+                let reason = json!({"reason_code":1000,"reason":"finished"});
+                self.people[who]
+                    .party
+                    .client
+                    .send_value("connection.end", reason, scope)
+                    .await
+                    .unwrap();
+                self.sound.retain(|(from, to)| ![*from, *to].contains(&who));
+                self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
+            }
+            Change::Watches(who, whom) => {
+                let stream = self.people[whom].camera.clone();
+                let wanted = json!({"subscriptions":[{"strm_id":stream}]});
+                let offer = self.selects(who, ("stream.subscribe", wanted)).await;
+                let port = handle(&offer.expect("a camera needs a new stream"), &stream);
+                self.people[who].watches.insert(whom, port);
+                self.sight.insert((whom, who));
+            }
+            Change::IsDeaf(who) => {
+                let credential = &self.people[who].credential;
+                self.host.may_not_receive(credential).await;
+                self.sound.retain(|(from, to)| ![*from, *to].contains(&who));
+                self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
+            }
+            Change::NewDeviceIsDeaf => {
+                self.host.may_not_receive(&next.credential).await;
+            }
+        }
+    }
+
+    fn own_scope(&self, who: usize, operation: &str, revision: Option<u64>) -> CommandScope {
+        CommandScope {
+            conversation_id: Some(self.cid.clone()),
+            session_id: Some(SESSION.into()),
+            connection_id: Some(self.people[who].party.connection.clone()),
+            operation_id: Some(operation.into()),
+            expected_revision: revision,
+        }
+    }
+
+    async fn selects(&mut self, who: usize, selection: (&str, Value)) -> Option<Envelope> {
+        use connect_protocol::events::SnapshotItem;
+        let party = &mut self.people[who].party;
+        let connection = party.connection.clone();
+        // A move is a step on the connection of everybody whom it carries
+        // along, so a device reads where its own connection stands.
+        let limit = serde_json::from_value(json!({"limit":100})).unwrap();
+        let page = party.client.conversation_snapshot(&self.cid, limit).await;
+        let revision = page
+            .unwrap()
+            .items
+            .into_iter()
+            .find_map(|item| match serde_json::from_value(item).unwrap() {
+                SnapshotItem::Connection(c) if c.connection_id == connection => c.stream_revision,
+                _ => None,
+            })
+            .expect("the revision of this person's own connection");
+        select_streams(
+            &mut party.client,
+            &self.cid,
+            &connection,
+            &format!("video-changes-{revision}"),
+            revision,
+            selection,
+            &can(),
+        )
+        .await
+    }
+
+    async fn unsubscribe(&mut self, who: usize, stream: &str) {
+        let gone = json!({"strm_ids":[stream]});
+        self.selects(who, ("stream.unsubscribe", gone)).await;
+    }
+
+    /// Move the first person, change something at `moment`, and return how the
+    /// move ended. If it did not complete, the old device still has the call.
+    async fn move_through(&mut self, retained: usize, moment: Moment, change: Change) -> String {
+        let (mut next, command) = self.begin("video-next", retained).await;
+        self.controller
+            .http
+            .transition(command.clone())
+            .await
+            .unwrap();
+        let prepared = wait_preparing(&mut self.controller, &command).await;
+        let record = prepared.record_id.clone().unwrap();
+        // The new device is shown its private picture once the one it will
+        // watch arrives.
+        let (ready, _) =
+            while_talking(self.people.iter_mut(), next.decode(&command, &prepared)).await;
+        let service = self.host.server().service.clone();
+        match moment {
+            Moment::Decoded => {
+                self.change(change, &next).await;
+                confirm(&mut next, &ready).await;
+            }
+            Moment::Turn => {
+                let (room, next) = (&mut *self, &mut next);
+                let turn = move || async move {
+                    confirm(next, &ready).await;
+                    // Long enough for the switch to come and stand in line.
+                    next.keep_talking(Duration::from_millis(300)).await;
+                    room.change(change, next).await;
+                };
+                service
+                    .with_canonical_replacement_coordinator_for_test(&[SESSION], turn)
+                    .await
+                    .unwrap();
+            }
+            Moment::Between | Moment::Switched | Moment::Saved => {
+                if moment == Moment::Between {
+                    self.change(change, &next).await;
+                }
+                let pause = match moment {
+                    Moment::Saved => service
+                        .pause_canonical_replacement_ordinary_promotion_for_test(record.as_str()),
+                    _ => service.pause_canonical_replacement_projection_for_test(record.as_str()),
+                }
+                .unwrap();
+                confirm(&mut next, &ready).await;
+                tokio::time::timeout(Duration::from_secs(8), pause.entered())
+                    .await
+                    .expect("the streams were never switched");
+                if moment == Moment::Between {
+                    self.nobody_else_receives(&mut next).await;
+                } else {
+                    self.change(change, &next).await;
+                }
+                pause.release();
+                tokio::time::timeout(Duration::from_secs(8), pause.left())
+                    .await
+                    .expect("the move did not go on");
+            }
+        }
+        let ended = async {
+            tokio::select! {
+                done = wait_terminal(&mut self.controller, &command) => done,
+                () = next.keep_talking(Duration::from_secs(20)) => panic!("the move never ended"),
+            }
+        };
+        let (done, _) = while_talking(self.people.iter_mut(), ended).await;
+        let end = state_of(&done);
+        eprintln!(
+            "CONTRACT-OBSERVATION {change:?} {moment:?}: {end} {:?}",
+            done.problem
+        );
+        let watched = self.sight.contains(&(retained, MOVER)).then_some(retained);
+        let mut new = next.person(watched);
+        if end == "completed" {
+            let old = &mut self.people[MOVER];
+            new.participant = old.participant.clone();
+            std::mem::swap(old, &mut new);
+        }
+        self.retired.push(new);
+        end
+    }
+}
+
+impl Room {
+    /// The new device holds the call and nothing is saved yet. Everybody who
+    /// may not hear or see the mover receives nothing of it.
+    async fn nobody_else_receives(&mut self, next: &mut Next) {
+        let mut got = Vec::new();
+        // What was on its way before the change is taken first and not counted.
+        for time in [200, 600].map(Duration::from_millis) {
+            let stop = AtomicBool::new(false);
+            let people = self.people.iter_mut().skip(1);
+            let listening = people.map(|person| person.take_part(false, &stop));
+            (got, _) = tokio::join!(futures_util::future::join_all(listening), async {
+                next.keep_talking(time).await;
+                stop.store(true, Ordering::Release);
+            });
+        }
+        for (who, got) in (1..).zip(&got) {
+            let sees = self.sight.contains(&(MOVER, who));
+            let hears = self.sound.contains(&(MOVER, who));
+            assert!(hears || got.sound == 0, "{who} hears: {}", got.sound);
+            assert!(sees || got.pictures.is_empty(), "{who}: {:?}", got.pictures);
+        }
+    }
+}
+
+/// "not-ready" asks the device to say it again: the server is still working
+/// the change in.
+async fn confirm(next: &mut Next, ready: &NativeReplacementReady) {
+    let asked = Instant::now();
+    loop {
+        match next.client.confirm_native_replacement_ready(ready).await {
+            Err(connect_client::ClientError::Application(error))
+                if error.code == "not-ready" && asked.elapsed() < Duration::from_secs(5) =>
+            {
+                next.keep_talking(Duration::from_millis(60)).await;
+            }
+            Err(error) => {
+                eprintln!("CONTRACT-OBSERVATION ready refused: {error:?}");
+                return;
+            }
+            Ok(_) => return,
+        }
+    }
+}
+
+/// The move completes for everybody else.
+async fn completes(sound: &[Edge], sight: &[Edge], moment: Moment, change: Change) {
+    let end = moves(sound, sight, moment, change).await;
+    assert_eq!(end, "completed", "{change:?} {moment:?}");
+}
+
+/// The new device already plays somebody's sound to itself, which is prepared
+/// once and names everybody in it. Losing one of them can end the move, with
+/// sound alone as well. The old device then keeps the call. Whether or not the
+/// move completes, nobody hears or sees more than they may.
+async fn ends_either_way(sound: &[Edge], sight: &[Edge], moment: Moment, change: Change) {
+    moves(sound, sight, moment, change).await;
+}
+
+/// The right to move is bound to who is in the call and in which role
+/// (contracts/device-replacement.md). Such a change calls off a move that is
+/// still being prepared. The old device keeps the call, and the same person
+/// can ask again at once.
+async fn is_called_off(sound: &[Edge], sight: &[Edge], moment: Moment, change: Change) {
+    let mut room = Room::open(3, sound, sight).await;
+    let end = room.move_through(1, moment, change).await;
+    assert_eq!(end, "failed", "{change:?} {moment:?}");
+    room.check(&format!("{change:?} {moment:?}, called off"))
+        .await;
+    room.move_to("video-again", 1, Asks::Http).await;
+    room.check(&format!("{change:?} {moment:?}, moved again"))
+        .await;
+    room.close().await;
+}
+
+async fn moves(sound: &[Edge], sight: &[Edge], moment: Moment, change: Change) -> String {
+    let mut room = Room::open(3, sound, sight).await;
+    let end = room.move_through(1, moment, change).await;
+    room.check(&format!("{change:?} {moment:?}, {end}")).await;
+    room.close().await;
+    end
+}
+
+macro_rules! changes {
+    ($($name:ident: $run:ident $sound:ident $sight:ident $moment:ident $change:expr),+ $(,)?) => {$(
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $name() {
+            $run(&$sound, &$sight, Moment::$moment, $change).await;
+        }
+    )+};
+}
+/// Everybody sees the mover except the third person.
+const WITHOUT_ONE: [Edge; 4] = [(0, 1), (1, 0), (1, 2), (2, 1)];
+/// Only the mover hears the third person.
+const FOR_THE_MOVER: [Edge; 5] = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0)];
+/// Nobody sees the third person.
+const DARK: [Edge; 4] = [(0, 1), (0, 2), (1, 0), (1, 2)];
+/// The third person hears and sees the mover, who does not hear them.
+const UNHEARD: [Edge; 5] = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 1)];
+changes! {
+    a_viewer_who_is_revoked_sees_nothing_of_the_new_camera:
+        completes UNHEARD PICTURES Decoded Change::Revoked(2),
+    a_viewer_whom_the_mover_hears_is_revoked_while_the_new_device_prepares:
+        ends_either_way EVERYBODY PICTURES Decoded Change::Revoked(2),
+    a_viewer_revoked_in_the_turn_of_the_switch_sees_nothing:
+        completes EVERYBODY PICTURES Turn Change::Revoked(2),
+    a_viewer_revoked_right_after_the_switch_sees_nothing:
+        completes EVERYBODY PICTURES Switched Change::Revoked(2),
+    a_viewer_revoked_after_the_result_is_saved_sees_nothing:
+        completes EVERYBODY PICTURES Saved Change::Revoked(2),
+    a_viewer_who_may_no_longer_receive_sees_nothing_of_the_new_camera:
+        completes UNHEARD PICTURES Between Change::IsDeaf(2),
+    a_viewer_who_loses_that_right_right_after_the_switch_sees_nothing:
+        completes EVERYBODY PICTURES Switched Change::IsDeaf(2),
+    somebody_who_gave_up_the_camera_keeps_the_sound:
+        completes EVERYBODY PICTURES Decoded Change::Unwatches(2, 0),
+    somebody_who_gave_up_the_sound_keeps_the_camera:
+        completes EVERYBODY PICTURES Decoded Change::Unhears(2, 0),
+    a_speaker_who_becomes_an_observer_keeps_what_they_receive:
+        is_called_off FOR_THE_MOVER DARK Decoded Change::Observes(2),
+    a_speaker_whom_the_mover_hears_becomes_an_observer:
+        ends_either_way EVERYBODY PICTURES Decoded Change::Observes(2),
+    somebody_leaves_while_the_call_moves:
+        ends_either_way UNHEARD PICTURES Decoded Change::Leaves(2),
+    somebody_whom_the_mover_hears_leaves:
+        is_called_off EVERYBODY PICTURES Decoded Change::Leaves(2),
+    a_speaker_becomes_an_observer_in_the_turn_of_the_switch:
+        ends_either_way EVERYBODY PICTURES Turn Change::Observes(2),
+    somebody_leaves_in_the_turn_of_the_switch:
+        ends_either_way EVERYBODY PICTURES Turn Change::Leaves(2),
+    somebody_who_chose_the_camera_during_the_move_sees_the_new_one:
+        completes EVERYBODY WITHOUT_ONE Decoded Change::Watches(2, 0),
+}
+
+/// Nobody notices that a move was called off. It ends when the change comes
+/// and not at its own deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_that_is_called_off_interrupts_nobody() {
+    let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
+    let (mut next, command) = room.begin("video-next", 1).await;
+    let person = room.people[2].participant.clone();
+    let (controller, people) = (&mut room.controller, room.people.iter_mut());
+    let (host, reader, cid) = (&room.host, &room.reader, &room.cid);
+    let work = async {
+        controller.http.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(controller, &command).await;
+        next.decode(&command, &prepared).await;
+        only_listens(host, reader, cid, person).await;
+        let changed = Instant::now();
+        let done = wait_terminal(controller, &command).await;
+        let ended = changed.elapsed();
+        next.keep_talking(Duration::from_millis(500)).await;
+        (done, ended)
+    };
+    let ((done, ended), got) = while_talking(people, work).await;
+    assert_eq!(state_of(&done), "failed", "{done:?}");
+    assert!(ended < Duration::from_secs(2), "it ended after {ended:?}");
+    for (who, got) in got.iter().enumerate() {
+        assert!(got.sound > 0, "{who} heard nothing");
+        assert!(got.gap <= MAX_PRE_CUT_GAP, "{who}: {:?}", got.gap);
+    }
+    room.sound.retain(|(from, _)| *from != 2);
+    room.sight.retain(|(from, _)| *from != 2);
+    room.retired.push(next.person(Some(1)));
+    room.check("called off").await;
+    room.close().await;
+}
+
+/// The new device lost its own right: nobody is moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_device_that_may_not_receive_never_takes_a_video_call() {
+    let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
+    let end = room
+        .move_through(1, Moment::Decoded, Change::NewDeviceIsDeaf)
+        .await;
+    assert_ne!(end, "completed");
+    room.check("the new device is deaf").await;
+    room.close().await;
+}
+
+/// The new device may reach the person who stays, and not the third person.
+/// Such a move is refused at once and nobody notices.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_device_that_may_not_reach_everybody_never_takes_a_video_call() {
+    let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
+    let may = ["stream.subscribe"];
+    let device = room
+        .host
+        .enrolled_device_that_can("video-next", &may, &["audio", "video"]);
+    let (next, command) = room.begin_with("video-next", 1, device).await;
+    let error = room.controller.http.transition(command).await.unwrap_err();
+    assert!(
+        matches!(&error, connect_client::ClientError::Application(e) if e.code == "forbidden"),
+        "{error:?}"
+    );
+    let _ = next.client.shutdown().await;
+    room.check("the new device may not reach everybody").await;
+    room.close().await;
+}
+
+/// The two people of a move had chosen each other. If the one who
+/// stays gives that up during the move, the move may not go on as if the
+/// choice had never been there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_person_who_stays_gives_up_the_mover_during_the_move() {
+    let two: (&[Edge], &[Edge]) = (&[(0, 1), (1, 0)], &[(0, 1), (1, 0)]);
+    // Somebody else who still hears the mover does not make up for it.
+    for (people, (sound, sight)) in [(2, two), (3, (&EVERYBODY, &PICTURES))] {
+        for change in [Change::Unwatches(1, 0), Change::Unhears(1, 0)] {
+            let mut room = Room::open(people, sound, sight).await;
+            let end = room.move_through(1, Moment::Decoded, change).await;
+            assert_ne!(end, "completed", "{people} people, {change:?}");
+            room.check(&format!("{people} people, {change:?}")).await;
+            room.close().await;
+        }
+    }
+}
+
+/// Once the result is saved the ordinary rules hold again for the people who
+/// came along: whoever gave up a camera can choose it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_the_move_everybody_is_under_the_ordinary_rules_again() {
+    // The same as in a call that never moved.
+    for moved in [false, true] {
+        let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
+        let gone = Change::Unwatches(2, MOVER);
+        if moved {
+            let end = room.move_through(1, Moment::Decoded, gone).await;
+            assert_eq!(end, "completed");
+        } else {
+            let camera = room.people[MOVER].camera.clone();
+            room.unsubscribe(2, &camera).await;
+            room.sight.remove(&(MOVER, 2));
+        }
+        room.check(&format!("given up, moved: {moved}")).await;
+        let camera = room.people[MOVER].camera.clone();
+        let wanted = json!({"subscriptions":[{"strm_id":camera}]});
+        let wanted = ("stream.subscribe", wanted);
+        if let Some(offer) = room.selects(2, wanted).await {
+            let port = handle(&offer, &camera);
+            room.people[2].watches.insert(MOVER, port);
+        }
+        room.sight.insert((MOVER, 2));
+        room.check(&format!("chosen again, moved: {moved}")).await;
+        room.close().await;
+    }
+}
+
+/// Whoever loses the right to receive after a move receives nothing, exactly
+/// as in a call that never moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_becomes_deaf_after_the_move_receives_nothing() {
+    for moved in [false, true] {
+        let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
+        if moved {
+            room.move_to("video-next", 1, Asks::Http).await;
+        }
+        room.host.may_not_receive(&room.people[2].credential).await;
+        room.sound.retain(|(from, to)| ![*from, *to].contains(&2));
+        room.sight.retain(|(from, to)| ![*from, *to].contains(&2));
+        room.check(&format!("deaf, moved: {moved}")).await;
+        room.close().await;
+    }
+}
+
+/// A camera that is off stays off on the new device, for every viewer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_muted_camera_stays_dark_after_the_move() {
+    let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
+    let scope = room.own_scope(MOVER, "video-mutes", Some(2));
+    let payload = json!({"action":"mute","streams":[room.people[MOVER].camera]});
+    let party = &mut room.people[MOVER].party;
+    let muted = party
+        .client
+        .request_value("connection.update", payload, scope)
+        .await
+        .unwrap();
+    muted.ack().unwrap();
+    room.sight.retain(|(from, _)| *from != MOVER);
+    room.check("muted").await;
+    let watched = [(0, 1), (0, 2)];
+    // The command maps the camera although nobody can see it now.
+    room.move_to("video-next", 1, Asks::Http).await;
+    room.check("muted, after the move").await;
+    assert!(watched.iter().all(|edge| !room.sight.contains(edge)));
+    room.close().await;
+}
+
+/// One other person's own change is under way, or somebody writes to the
+/// database, while the call switches. Everybody else goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_lock_or_writer_interrupts_nobody() {
+    for writer in [false, true] {
+        let mut room = Room::open(4, &RING, &RING).await;
+        let service = room.host.server().service.clone();
+        let store = room.host.server().store.path().to_owned();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        // Again and again for a short time, so that every step meets it.
+        let holder = std::thread::spawn(move || {
+            let mut held = 0;
+            while stopped.recv_timeout(Duration::from_millis(150)).is_err() {
+                if writer {
+                    let database = rusqlite::Connection::open(&store).unwrap();
+                    database.busy_timeout(Duration::from_secs(2)).unwrap();
+                    database.execute_batch("BEGIN IMMEDIATE").unwrap();
+                    std::thread::sleep(Duration::from_millis(250));
+                    database.execute_batch("ROLLBACK").unwrap();
+                    held += 1;
+                } else if let Ok(permit) = service.hold_media_transition_for_test(SESSION, NAMES[1])
+                {
+                    std::thread::sleep(Duration::from_millis(250));
+                    drop(permit);
+                    held += 1;
+                }
+            }
+            held
+        });
+        let got = room.move_to("video-next", 3, Asks::Http).await;
+        stop.send(()).unwrap();
+        let held = holder.join().unwrap();
+        assert!(held > 2, "nothing was held: {held}");
+        for uninvolved in [2, 3] {
+            let gap = got[uninvolved].gap;
+            assert!(
+                gap <= MAX_PRE_CUT_GAP,
+                "{uninvolved} heard nothing for {gap:?}"
+            );
+        }
+        room.check(&format!("held, writer {writer}")).await;
+        room.close().await;
+    }
+}

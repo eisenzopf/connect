@@ -1,0 +1,826 @@
+//! A video call with more than two people moves to another device. Who hears
+//! whom and who sees whom stays the same for everybody, although the person
+//! named by the move may never have listened to the device that moves.
+use super::*;
+
+#[path = "replace_video_changes.rs"]
+mod changes;
+use connect_client::{
+    canonical::{CanonicalHttpClient, NativeDecodedVideoReadiness, NativeReplacementReady},
+    session_control::{Action, Request},
+    NativeVideoPacket, VideoFrameAssembler,
+};
+use connect_protocol::{
+    replacement_video::{ReplacementVideo, ReplacementVideoStream},
+    transitions::TransitionIntent,
+};
+use rvoip_uctp::{
+    substrate::{pack, MediaDatagram},
+    v2::Envelope,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+/// The person who moves is always the first one.
+const MOVER: usize = 0;
+const NAMES: [&str; 4] = ["video-one", "video-two", "video-three", "video-four"];
+/// One whole VP8 picture that needs no earlier one.
+const PICTURE: &[u8] = include_bytes!("../fixtures/gate6-vp8-black-640x360.vp8");
+const PICTURE_EVERY: u32 = 2;
+
+/// (who sends, who receives)
+type Edges = BTreeSet<(usize, usize)>;
+
+/// How the move is asked for.
+#[derive(Clone, Copy)]
+enum Asks {
+    Http,
+    Signed,
+}
+
+fn can() -> Value {
+    let mut can = pcmu_capabilities();
+    can["video_codecs"] = json!([{"name":"vp8","params":{"sample_rate":90000,"channels":0}}]);
+    can
+}
+
+fn handle(frame: &Envelope, id: &str) -> u16 {
+    frame.original()["payload"]["substrate_setup"]["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["strm_id"] == id)
+        .unwrap_or_else(|| panic!("no stream {id}: {:?}", frame.original()))["stream_local_id"]
+        .as_u64()
+        .unwrap() as u16
+}
+
+/// What one device received, by the handle of the stream.
+#[derive(Default)]
+struct Got {
+    sound: usize,
+    last_sound: Option<Instant>,
+    /// The longest time without sound once there was some.
+    gap: Duration,
+    pictures: BTreeMap<u16, usize>,
+}
+
+struct Person {
+    party: Party,
+    voice: String,
+    camera: String,
+    camera_handle: u16,
+    picture: u16,
+    /// Whose camera arrives on which handle.
+    watches: BTreeMap<usize, u16>,
+    credential: String,
+    participant: String,
+}
+
+impl Person {
+    fn show(&mut self) {
+        self.picture = self.picture.wrapping_add(1);
+        let mut rtp = vec![0x80, 0x80 | 96];
+        rtp.extend_from_slice(&self.picture.to_be_bytes());
+        rtp.extend_from_slice(&(u32::from(self.picture) * 3600).to_be_bytes());
+        rtp.extend_from_slice(&self.party.ssrc.wrapping_add(1).to_be_bytes());
+        rtp.push(0x10);
+        rtp.extend_from_slice(PICTURE);
+        let _ = self
+            .party
+            .client
+            .send_native_media_datagram(&pack(&MediaDatagram {
+                flags: 0,
+                stream_local_id: self.camera_handle,
+                seq: u32::from(self.picture),
+                payload: rtp.into(),
+            }));
+    }
+
+    /// Send if `sends`, and write down everything that arrives.
+    async fn take_part(&mut self, sends: bool, stop: &AtomicBool) -> Got {
+        let mut got = Got::default();
+        let mut assemblers: BTreeMap<u16, VideoFrameAssembler> = BTreeMap::new();
+        let mut tick = tokio::time::interval(AUDIO_FRAME_PERIOD);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut frames = 0u32;
+        while !stop.load(Ordering::Acquire) {
+            tokio::select! {
+                _ = tick.tick() => if sends {
+                    let _ = self.party.speak();
+                    frames += 1;
+                    if frames % PICTURE_EVERY == 0 {
+                        self.show();
+                    }
+                },
+                received = self.party.client.receive_native_media_datagram() => {
+                    let Ok(bytes) = received else {
+                        // A device that lost the call hears nothing more.
+                        tokio::time::sleep(AUDIO_FRAME_PERIOD).await;
+                        continue;
+                    };
+                    got.receive(&bytes, &mut assemblers);
+                }
+            }
+        }
+        got
+    }
+}
+
+impl Got {
+    fn receive(&mut self, bytes: &[u8], assemblers: &mut BTreeMap<u16, VideoFrameAssembler>) {
+        if let Some((_, payload, _)) = pcmu_payload(bytes) {
+            if audible(&payload) {
+                let now = Instant::now();
+                if let Some(last) = self.last_sound.replace(now) {
+                    self.gap = self.gap.max(now - last);
+                }
+                self.sound += 1;
+            }
+            return;
+        }
+        let Ok(packet) = rvoip_uctp::substrate::observe_rtp_datagram(bytes) else {
+            return;
+        };
+        let raw = packet.rtp.packet().serialize().unwrap().to_vec();
+        let video = NativeVideoPacket::parse(raw).unwrap();
+        if video.payload_type != 96 {
+            return;
+        }
+        let stream = packet.stream_local_id;
+        if let Ok(Some(frame)) = assemblers.entry(stream).or_default().push(&video) {
+            assert_eq!(frame.encoded.as_slice(), PICTURE);
+            assert!(frame.keyframe);
+            *self.pictures.entry(stream).or_default() += 1;
+        }
+    }
+}
+
+struct Room {
+    host: Host,
+    cid: String,
+    people: Vec<Person>,
+    sound: Edges,
+    sight: Edges,
+    reader: CanonicalClientConfig,
+    controller: Controller,
+    /// The same person's signed connection, which asks as the release gate does.
+    signed: CanonicalClient,
+    /// Devices that held the call before.
+    retired: Vec<Person>,
+}
+
+impl Room {
+    async fn open(count: usize, sound: &[(usize, usize)], sight: &[(usize, usize)]) -> Self {
+        // RUST_LOG shows why the server refused a step.
+        if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_test_writer()
+                .try_init();
+        }
+        let host = Host::start("EdDSA").await;
+        let mut identities = vec![
+            host.owner.identity_id.clone(),
+            host.peer.identity_id.clone(),
+        ];
+        for name in &NAMES[2..count.max(2)] {
+            identities.push(host.server().store.create_identity(name).unwrap().id);
+        }
+        let (cid, participants) = Self::invite(&host, &identities).await;
+        let mut people = Vec::new();
+        for (index, identity) in identities.iter().enumerate() {
+            let name = NAMES[index];
+            let (config, _) = host.device_that_can(
+                identity,
+                name,
+                &[
+                    "stream.subscribe",
+                    "stream.unsubscribe",
+                    "connection.end",
+                    "connection.update",
+                ],
+                600,
+                &["audio", "video"],
+            );
+            let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+            let (voice, camera) = (format!("{name}-voice"), format!("{name}-camera"));
+            let offer = json!({"substrate":"quic","capabilities":can(),"streams_offered":[
+                {"id":voice,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]},
+                {"id":camera,"kind":"video","direction":"sendonly","codec_preferences":["vp8"]}
+            ]});
+            let operation = format!("{name}-offer");
+            let answer = offer_media(&mut client, (&cid, SESSION), &operation, name, offer).await;
+            wait_completed(&host, &config.credential, &cid, &operation).await;
+            people.push(Person {
+                party: Party::new(
+                    client,
+                    name,
+                    handle(&answer, &voice),
+                    0x7669_0001 + ((index as u32) << 8),
+                ),
+                camera_handle: handle(&answer, &camera),
+                voice,
+                camera,
+                picture: 0,
+                watches: BTreeMap::new(),
+                credential: config.credential,
+                participant: participants[index].clone(),
+            });
+        }
+        let (reader, _) = host.device(&host.owner.identity_id, "video-reader", &[]);
+        let controller = Controller::open(&host, REPLACE_OPS).await;
+        let (asks, _) = host.device(&host.owner.identity_id, "video-controller", REPLACE_OPS);
+        let signed = CanonicalClient::open(asks).await.unwrap();
+        let mut room = Self {
+            host,
+            cid,
+            people,
+            sound: sound.iter().copied().collect(),
+            sight: sight.iter().copied().collect(),
+            reader,
+            controller,
+            signed,
+            retired: Vec::new(),
+        };
+        for to in 0..count {
+            room.select(to, 1).await;
+        }
+        room.start().await;
+        room.check("before the move").await;
+        room
+    }
+
+    async fn invite(host: &Host, identities: &[String]) -> (String, Vec<String>) {
+        let mut owner = CanonicalClient::open(host.owner.clone()).await.unwrap();
+        let others = identities[1..].to_vec();
+        let mut input = connect_client::conversations::CreateRequest::persistent(others.clone());
+        input.tenant_id = Some(TENANT.into());
+        let room = owner
+            .create_conversation("video-room", input)
+            .await
+            .unwrap();
+        let mut participants: Vec<_> = room
+            .participants
+            .iter()
+            .filter(|p| others.contains(&p.identity_id))
+            .map(|p| p.participant_id.clone())
+            .collect();
+        participants.sort();
+        let media = json!({"audio":["g.711-mu"],"video":["vp8"]});
+        let request = |operation: String, revision: Option<u64>, action: Action| Request {
+            operation_id: operation,
+            conversation_id: room.id.clone(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: revision,
+            action,
+        };
+        owner
+            .session_command(request(
+                "video-invite".into(),
+                None,
+                Action::Invite {
+                    participants,
+                    medium: "voice+video".into(),
+                    intent: "conference".into(),
+                    capabilities: media.clone(),
+                },
+            ))
+            .await
+            .unwrap();
+        for (index, identity) in others.iter().enumerate() {
+            let key = host.issue(identity, &[]);
+            let mut accept = CanonicalHttpClient::open(host.http_config(&key.token))
+                .await
+                .unwrap();
+            accept
+                .session_command(request(
+                    format!("video-accept-{index}"),
+                    Some(index as u64),
+                    Action::Accept {
+                        capabilities: media.clone(),
+                    },
+                ))
+                .await
+                .unwrap();
+            let told = receive_control(&mut owner).await.unwrap();
+            assert_eq!(told.kind(), "session.accept", "{:?}", told.original());
+        }
+        let _ = owner.shutdown().await;
+        let of = |identity: &String| {
+            let member = room
+                .participants
+                .iter()
+                .find(|p| &p.identity_id == identity);
+            member.unwrap().participant_id.clone()
+        };
+        (room.id.clone(), identities.iter().map(of).collect())
+    }
+
+    /// Make the selection of `to` in the call what `sound` and `sight` say.
+    async fn select(&mut self, to: usize, revision: u64) {
+        let from = |edges: &Edges| {
+            edges
+                .iter()
+                .filter(|(_, listener)| *listener == to)
+                .map(|(from, _)| *from)
+                .collect::<Vec<_>>()
+        };
+        let (heard, seen) = (from(&self.sound), from(&self.sight));
+        let wanted: Vec<Value> = heard
+            .iter()
+            .map(|p| &self.people[*p].voice)
+            .chain(seen.iter().map(|p| &self.people[*p].camera))
+            .map(|stream| json!({"strm_id":stream}))
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let cameras: Vec<_> = seen
+            .iter()
+            .map(|p| (*p, self.people[*p].camera.clone()))
+            .collect();
+        let person = &mut self.people[to];
+        let connection = person.party.connection.clone();
+        let negotiated = subscribe_to(
+            &mut person.party.client,
+            &self.cid,
+            &connection,
+            &format!("{connection}-selects-{revision}"),
+            revision,
+            &json!(wanted),
+            &can(),
+        )
+        .await;
+        for (source, camera) in cameras {
+            let offer = negotiated.as_ref().expect("a camera needs a new stream");
+            person.watches.insert(source, handle(offer, &camera));
+        }
+    }
+
+    async fn state(&mut self) -> String {
+        use connect_protocol::events::SnapshotItem;
+        let page = self.people[1]
+            .party
+            .client
+            .conversation_snapshot(
+                &self.cid,
+                serde_json::from_value(json!({"limit":100})).unwrap(),
+            )
+            .await
+            .unwrap();
+        page.items
+            .into_iter()
+            .find_map(|item| match serde_json::from_value(item).unwrap() {
+                SnapshotItem::Session(s) if s.id == SESSION => Some(s.state),
+                _ => None,
+            })
+            .expect("signed Session view")
+    }
+
+    /// The call begins once everybody's sound and picture has arrived.
+    async fn start(&mut self) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while self.state().await != "active" {
+            assert!(Instant::now() < until, "the call never started");
+            self.together(&BTreeSet::new(), Duration::from_millis(300), true)
+                .await;
+        }
+    }
+
+    /// Everybody listens for `time`; those in `senders`, or everybody if
+    /// `all`, also speak and show their picture.
+    async fn together(&mut self, senders: &BTreeSet<usize>, time: Duration, all: bool) -> Vec<Got> {
+        let stop = AtomicBool::new(false);
+        let count = self.people.len();
+        let devices = self
+            .people
+            .iter_mut()
+            .chain(self.retired.iter_mut())
+            .enumerate()
+            .map(|(index, person)| person.take_part(all || senders.contains(&index), &stop));
+        let ((), got) = tokio::join!(
+            async {
+                tokio::time::sleep(time).await;
+                stop.store(true, Ordering::Release);
+            },
+            futures_util::future::join_all(devices),
+        );
+        assert_eq!(got.len(), count + self.retired.len());
+        got
+    }
+
+    /// One device after the other sends. Exactly the people who chose it hear
+    /// it, and exactly those who chose its camera see it. A device that no
+    /// longer holds the call neither reaches anybody nor receives anything.
+    async fn check(&mut self, when: &str) {
+        let count = self.people.len();
+        for from in 0..count + self.retired.len() {
+            // What was on its way is not counted.
+            self.together(&BTreeSet::new(), Duration::from_millis(150), false)
+                .await;
+            let got = self
+                .together(&BTreeSet::from([from]), Duration::from_millis(900), false)
+                .await;
+            for (to, got) in got.iter().enumerate() {
+                let case = format!("{when}: {from}→{to}");
+                let (hears, sees) = if from < count && to < count {
+                    (
+                        self.sound.contains(&(from, to)),
+                        self.sight.contains(&(from, to)),
+                    )
+                } else {
+                    (false, false)
+                };
+                assert_eq!(got.sound >= 5, hears, "{case}: sound {}", got.sound);
+                assert!(hears || got.sound == 0, "{case}: sound {}", got.sound);
+                let pictures: usize = got.pictures.values().sum();
+                assert_eq!(pictures >= 3, sees, "{case}: pictures {:?}", got.pictures);
+                assert!(sees || pictures == 0, "{case}: pictures {:?}", got.pictures);
+                if sees {
+                    let expected = self.people[to].watches[&from];
+                    assert_eq!(
+                        got.pictures.keys().copied().collect::<Vec<_>>(),
+                        [expected],
+                        "{case}: the picture stays on the stream it was on"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Move the first person to a new device while everybody goes on talking.
+    /// `retained` is the person whom the command names.
+    async fn begin(&mut self, step: &str, retained: usize) -> (Next, TransitionCommand) {
+        let owner = &self.host.owner.identity_id;
+        let may = ["stream.subscribe"];
+        let device = self
+            .host
+            .device_that_can(owner, step, &may, 600, &["audio", "video"]);
+        self.begin_with(step, retained, device).await
+    }
+
+    async fn begin_with(
+        &mut self,
+        step: &str,
+        retained: usize,
+        (config, endpoint): (CanonicalClientConfig, String),
+    ) -> (Next, TransitionCommand) {
+        let revision = topology_revision(&self.reader, &self.cid).await;
+        let mut command = replace_command(step, &self.cid, revision, &endpoint);
+        command.connection_id = Some(self.people[MOVER].party.connection.clone());
+        let next = Next {
+            client: CanonicalClient::open(config.clone()).await.unwrap(),
+            credential: config.credential,
+            voice: format!("{step}-voice"),
+            camera: format!("{step}-camera"),
+            incoming: format!("{step}-incoming"),
+            handles: [0; 3],
+            scope: None,
+            sequence: 0,
+            clock: Instant::now(),
+        };
+        let watched = self.sight.contains(&(retained, MOVER));
+        command.intent = TransitionIntent::Replace {
+            endpoint_id: Some(endpoint),
+            candidate_connid: None,
+            retained_connid: self.people[retained].party.connection.clone(),
+            video: Some(ReplacementVideo {
+                publications: vec![ReplacementVideoStream {
+                    previous: self.people[MOVER].camera.clone(),
+                    replacement: next.camera.clone(),
+                }],
+                receivers: watched
+                    .then(|| ReplacementVideoStream {
+                        previous: self.receiver(retained),
+                        replacement: next.incoming.clone(),
+                    })
+                    .into_iter()
+                    .collect(),
+            }),
+        };
+        (next, command)
+    }
+
+    /// The stream on which the mover's present device watches `source`.
+    fn receiver(&self, source: usize) -> String {
+        let mover = &self.people[MOVER];
+        if mover.party.connection == NAMES[MOVER] {
+            return self.people[source].camera.clone();
+        }
+        // A device that took the call over named this stream itself.
+        mover.voice.replace("-voice", "-incoming")
+    }
+
+    async fn move_to(&mut self, step: &str, retained: usize, asks: Asks) -> Vec<Got> {
+        let (mut next, command) = self.begin(step, retained).await;
+        let people = self.people.iter_mut().chain(self.retired.iter_mut());
+        let (controller, signed) = (&mut self.controller, &mut self.signed);
+        let work = async {
+            match asks {
+                Asks::Http => controller.http.transition(command.clone()).await.map(drop),
+                Asks::Signed => signed.transition(command.clone()).await.map(drop),
+            }
+            .unwrap_or_else(|error| panic!("{step} refused: {error:?}"));
+            let prepared = wait_preparing(controller, &command).await;
+            next.prepare(&command, &prepared).await;
+            // The new device goes on sending all the time.
+            let done = tokio::select! {
+                done = wait_terminal(controller, &command) => done,
+                () = next.keep_talking(Duration::from_secs(20)) => panic!("{step} never ended"),
+            };
+            next.keep_talking(Duration::from_millis(400)).await;
+            done
+        };
+        let (done, mut got) = while_talking(people, work).await;
+        assert_eq!(state_of(&done), "completed", "{step}: {done:?}");
+        got.truncate(self.people.len());
+        let old = std::mem::replace(
+            &mut self.people[MOVER],
+            next.person(self.sight.contains(&(retained, MOVER)).then_some(retained)),
+        );
+        self.people[MOVER].participant = old.participant.clone();
+        self.retired.push(old);
+        got
+    }
+
+    async fn close(self) {
+        for person in self.people.into_iter().chain(self.retired) {
+            let _ = person.party.client.shutdown().await;
+        }
+        let _ = self.signed.shutdown().await;
+        self.host.finish().await;
+    }
+}
+
+/// Everybody goes on talking and showing their picture until `work` is done.
+async fn while_talking<T>(
+    people: impl Iterator<Item = &mut Person>,
+    work: impl std::future::Future<Output = T>,
+) -> (T, Vec<Got>) {
+    let stop = AtomicBool::new(false);
+    let devices = people.map(|person| person.take_part(true, &stop));
+    let work = async {
+        let done = work.await;
+        stop.store(true, Ordering::Release);
+        done
+    };
+    tokio::join!(work, futures_util::future::join_all(devices))
+}
+
+/// The new device, from its first offer until it holds the call.
+struct Next {
+    client: CanonicalClient,
+    credential: String,
+    voice: String,
+    camera: String,
+    incoming: String,
+    /// Of the voice, the camera and the incoming picture.
+    handles: [u16; 3],
+    scope: Option<CommandScope>,
+    sequence: u16,
+    clock: Instant,
+}
+
+impl Next {
+    fn offer(&self, watches: bool) -> Value {
+        let mut streams = vec![
+            json!({"id":self.voice,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}),
+            json!({"id":self.camera,"kind":"video","direction":"sendonly","codec_preferences":["vp8"]}),
+        ];
+        if watches {
+            streams.push(json!({"id":self.incoming,"kind":"video","direction":"recvonly","codec_preferences":["vp8"]}));
+        }
+        json!({"substrate":"quic","capabilities":can(),"streams_offered":streams})
+    }
+
+    /// The documented steps of a target: allocate, begin media, decode the
+    /// private sound and picture, and say so.
+    async fn prepare(&mut self, command: &TransitionCommand, prepared: &OperationUpdated) {
+        let ready = self.decode(command, prepared).await;
+        self.client
+            .confirm_native_replacement_ready(&ready)
+            .await
+            .unwrap();
+    }
+
+    /// Everything up to the point where the new device could say so.
+    async fn decode(
+        &mut self,
+        command: &TransitionCommand,
+        prepared: &OperationUpdated,
+    ) -> NativeReplacementReady {
+        let TransitionIntent::Replace {
+            video: Some(video), ..
+        } = &command.intent
+        else {
+            panic!("a move with video")
+        };
+        let watches = !video.receivers.is_empty();
+        let offer = || serde_json::from_value(self.offer(watches)).unwrap();
+        let (allocation, media) = (offer(), offer());
+        self.client
+            .allocate_native_replacement_target(command, prepared, allocation)
+            .await
+            .unwrap_or_else(|error| panic!("target allocation refused: {error:?}"));
+        let (_, scope) = self
+            .client
+            .begin_native_replacement_media(command, prepared, media)
+            .await
+            .unwrap();
+        let answer = receive_control(&mut self.client).await.unwrap();
+        assert_eq!(
+            answer.kind(),
+            "connection.answer",
+            "{:?}",
+            answer.original()
+        );
+        let callback = receive_control(&mut self.client).await.unwrap();
+        assert_eq!(
+            callback.kind(),
+            "connection.offer",
+            "{:?}",
+            callback.original()
+        );
+        self.handles[0] = handle(&answer, &self.voice);
+        self.handles[1] = handle(&answer, &self.camera);
+        if watches {
+            self.handles[2] = handle(&callback, &self.incoming);
+        }
+        let reply = self.client.native_replacement_answer(&callback).unwrap();
+        self.client
+            .answer_connection_offer(&callback, reply, &scope)
+            .await
+            .unwrap();
+        self.scope = Some(scope);
+        let readiness = self.client.native_replacement_readiness().unwrap();
+        assert_eq!(readiness.video().is_some(), watches);
+        // The server plays silence to a new device until it holds the call.
+        let (mut samples, mut got, mut assemblers) = (0u64, Got::default(), BTreeMap::new());
+        let mut tick = tokio::time::interval(AUDIO_FRAME_PERIOD);
+        let until = Instant::now() + Duration::from_secs(8);
+        while samples < 480 || (watches && got.pictures.is_empty()) {
+            assert!(
+                Instant::now() < until,
+                "the new device decoded no preparation: sound {samples}, pictures {:?}",
+                got.pictures
+            );
+            tokio::select! {
+                _ = tick.tick() => self.send(),
+                received = self.client.receive_native_media_datagram() => {
+                    let bytes = received.unwrap();
+                    if let Some((_, payload, _)) = pcmu_payload(&bytes) {
+                        assert!(!audible(&payload), "the call is heard before the move");
+                        samples += payload.len() as u64;
+                    }
+                    got.receive(&bytes, &mut assemblers);
+                }
+            }
+        }
+        let pictures = got.pictures.get(&self.handles[2]).copied().unwrap_or(0) as u64;
+        let decoded = watches.then_some(NativeDecodedVideoReadiness {
+            decoded_frames: pictures,
+            decoded_keyframes: pictures,
+        });
+        readiness.with_decoded(samples, decoded).unwrap()
+    }
+
+    fn send(&mut self) {
+        let mut person = Sender {
+            client: &self.client,
+            handles: self.handles,
+        };
+        self.sequence = self.sequence.wrapping_add(1);
+        person.send(self.sequence, self.clock);
+    }
+
+    async fn keep_talking(&mut self, time: Duration) {
+        let mut tick = tokio::time::interval(AUDIO_FRAME_PERIOD);
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            tick.tick().await;
+            self.send();
+        }
+    }
+
+    fn person(self, watched: Option<usize>) -> Person {
+        let connection = self.scope.unwrap().connection_id.unwrap();
+        let mut party = Party::new(self.client, &connection, self.handles[0], NEXT_SSRC);
+        party.sequence = u32::from(self.sequence);
+        party.clock = self.clock;
+        Person {
+            party,
+            voice: self.voice,
+            camera: self.camera,
+            camera_handle: self.handles[1],
+            picture: self.sequence,
+            watches: watched.map(|p| (p, self.handles[2])).into_iter().collect(),
+            credential: self.credential,
+            participant: String::new(),
+        }
+    }
+}
+
+const NEXT_SSRC: u32 = 0x6e65_7801;
+
+struct Sender<'a> {
+    client: &'a CanonicalClient,
+    handles: [u16; 3],
+}
+
+impl Sender<'_> {
+    fn send(&mut self, sequence: u16, clock: Instant) {
+        let packet = |payload_type: u8, marker: u8, timestamp: u32, ssrc: u32, body: &[u8]| {
+            let mut rtp = vec![0x80, marker | payload_type];
+            rtp.extend_from_slice(&sequence.to_be_bytes());
+            rtp.extend_from_slice(&timestamp.to_be_bytes());
+            rtp.extend_from_slice(&ssrc.to_be_bytes());
+            rtp.extend_from_slice(body);
+            rtp
+        };
+        let time = clock.elapsed().as_micros() as u64;
+        let sound = packet(0, 0, (time * 8 / 1000) as u32, NEXT_SSRC, &marked_frame());
+        let picture = [&[0x10], PICTURE].concat();
+        let picture = packet(
+            96,
+            0x80,
+            u32::from(sequence) * 3600,
+            NEXT_SSRC + 1,
+            &picture,
+        );
+        let mut streams = vec![(self.handles[0], sound)];
+        if u32::from(sequence) % PICTURE_EVERY == 0 {
+            streams.push((self.handles[1], picture));
+        }
+        for (stream_local_id, payload) in streams {
+            let _ = self
+                .client
+                .send_native_media_datagram(&pack(&MediaDatagram {
+                    flags: 0,
+                    stream_local_id,
+                    seq: u32::from(sequence),
+                    payload: payload.into(),
+                }));
+        }
+    }
+}
+
+/// Each person hears and sees the one before them, as in the release gate.
+const RING: [(usize, usize); 4] = [(0, 1), (1, 2), (2, 3), (3, 0)];
+
+/// The first person hears and sees the fourth, who has never heard or seen
+/// them. The second hears and sees the first and comes along each time. The
+/// other two have no part in it and notice nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_video_call_of_four_moves_twice_and_everybody_keeps_their_own() {
+    let mut room = Room::open(4, &RING, &RING).await;
+    for (step, asks) in [("video-next", Asks::Signed), ("video-last", Asks::Http)] {
+        let got = room.move_to(step, 3, asks).await;
+        for uninvolved in [2, 3] {
+            assert!(
+                got[uninvolved].gap <= MAX_PRE_CUT_GAP,
+                "{step}: {uninvolved} heard nothing for {:?}",
+                got[uninvolved].gap
+            );
+        }
+        room.check(step).await;
+    }
+    room.close().await;
+}
+
+/// Everybody hears and sees everybody else, except that the mover watches one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_video_call_of_three_where_everybody_hears_everybody_moves() {
+    let sound = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
+    let sight = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 1)];
+    let mut room = Room::open(3, &sound, &sight).await;
+    room.move_to("video-next", 1, Asks::Http).await;
+    room.check("after the move").await;
+    room.close().await;
+}
+
+/// Two people, as before this rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_video_call_of_two_moves_as_before() {
+    let both = [(0, 1), (1, 0)];
+    let mut room = Room::open(2, &both, &both).await;
+    room.move_to("video-next", 1, Asks::Signed).await;
+    room.check("after the move").await;
+    room.close().await;
+}
+
+/// A third person who only hears the mover, and one who only sees them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sound_and_picture_of_the_same_person_are_carried_apart() {
+    // A call begins once everybody is heard and hears somebody.
+    let sound = [(0, 1), (1, 0), (0, 2), (2, 1), (3, 1), (2, 3)];
+    let sight = [(0, 1), (1, 0), (0, 3)];
+    let mut room = Room::open(4, &sound, &sight).await;
+    room.move_to("video-next", 1, Asks::Http).await;
+    room.check("after the move").await;
+    room.close().await;
+}

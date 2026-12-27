@@ -433,6 +433,15 @@ impl Host {
         name: &str,
         operations: &[&str],
     ) -> (CanonicalClientConfig, String) {
+        self.enrolled_device_that_can(name, operations, &["audio"])
+    }
+
+    pub fn enrolled_device_that_can(
+        &self,
+        name: &str,
+        operations: &[&str],
+        capabilities: &[&str],
+    ) -> (CanonicalClientConfig, String) {
         use connect_protocol::enrollment::{
             EnrollmentClaim, EnrollmentRequest, EnrollmentTransport,
         };
@@ -471,7 +480,7 @@ impl Host {
                         "quic://localhost:{}/{name}",
                         self.server().address.port()
                     ),
-                    capabilities: vec!["audio".into()],
+                    capabilities: capabilities.iter().map(|&c| c.into()).collect(),
                     browser_origin: None,
                     operations: scope.into_iter().collect(),
                     // Only the people in the call. The operator who provisioned

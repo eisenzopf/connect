@@ -6,7 +6,7 @@ use super::{
 };
 use crate::session_runtime::durable_sink::ExternalAttempt;
 use connect_protocol::{Error, Result};
-use connect_session_runtime::CutPlan;
+use connect_session_runtime::{CutPlan, Edge};
 use rvoip_core::{
     ids::ConversationId,
     orchestrator::participant_control::{
@@ -146,16 +146,37 @@ fn resources(
             &held.root.candidate,
             |id: &connect_session_runtime::ConnectionId| ConnectionId::from_string(id.as_str()),
         );
-        let heard = issued
-            .add_receivers
-            .iter()
-            .map(|e| (new.clone(), name(&e.source)));
-        let hearing = issued
-            .switch_sources
-            .iter()
-            .map(|e| (name(&e.receiver), new.clone()));
+        // Somebody may only see the device that moves, or only be seen on it.
+        let sound = |edge: &&Edge| edge.track.as_str() == "audio";
+        let heard = issued.add_receivers.iter().filter(sound);
+        let heard = heard.map(|e| (new.clone(), name(&e.source)));
+        let hearing = issued.switch_sources.iter().filter(sound);
+        let hearing = hearing.map(|e| (name(&e.receiver), new.clone()));
         if heard.chain(hearing).collect::<BTreeSet<_>>() != requirements.replacement_audio_edges {
             tracing::warn!(stage = "carried-edges", "Replacement cut refused");
+            return Err(StreamControlError::Authority);
+        }
+    }
+    // The pictures are compared by themselves. Core may still name one that a
+    // person lost their part in. It gets no route, so nothing flows for it.
+    let mut edges = requirements.replacement_rtp_edges.clone();
+    if held.root.moves_others() {
+        let mut shown = held.root.issued_pictures(issued);
+        let others = held.root.edges.others();
+        let mut known = true;
+        edges.retain(|edge| {
+            if edge.source.binding.negotiated.requested.medium != Medium::Video {
+                return true;
+            }
+            let pair = (&edge.target.connection, &edge.source.connection);
+            if shown.remove(&(pair.0.clone(), pair.1.clone())) {
+                return true;
+            }
+            known &= others.names_picture(pair.1, pair.0);
+            false
+        });
+        if !known || !shown.is_empty() {
+            tracing::warn!(stage = "carried-pictures", "Replacement cut refused");
             return Err(StreamControlError::Authority);
         }
     }
@@ -163,7 +184,7 @@ fn resources(
         held,
         &issued.attempt,
         successor,
-        &requirements.replacement_rtp_edges,
+        &edges,
         &requirements.replacement_rtp_publishers,
     )?;
     let bank = FinalResourceBank::capture(requirements, |id| {

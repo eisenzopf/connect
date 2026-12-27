@@ -344,6 +344,7 @@ impl RtpCredentialOwner {
             Ok(Arc::new(Program {
                 replaced: p.replaced.clone(),
                 ending: p.ending.clone(),
+                unchosen: p.unchosen.clone(),
                 others: p.others.clone(),
                 sip: None,
                 principal: if phone_target {
