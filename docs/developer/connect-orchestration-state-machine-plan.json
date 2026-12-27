@@ -7315,7 +7315,7 @@
         },
         "gap": "93-item porting map reviewed. Execution and current-interface qualification follow implementation.",
         "acceptance_source": "docs/gate-6-acceptance.json",
-        "acceptance_source_sha256": "3da90419c4091872be6ed76959f1a390701e83cbad9b469259cb42f48ceaaaa1",
+        "acceptance_source_sha256": "1bb5e7adb581b24e53360c6b9bdcd36e5fe2efbd721c8bb7bcbbd3bc2452781b",
         "acceptance_items": [
           {
             "id": "A6-01",

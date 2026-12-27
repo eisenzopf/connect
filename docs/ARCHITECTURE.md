@@ -11,7 +11,9 @@ not a native QUIC SDK or telephone media endpoint.
 | Layer | Responsibility |
 |---|---|
 | connect-protocol | Profile, operations, outcomes, errors and limits; no transport/storage |
-| connect-store | SQLite transactions, identity/credentials, immutable receipts, journal, sessions, context, availability, artifacts, provider jobs and recovery |
+| connect-orchestration | Lifecycle rules generated from `orchestration/connect.yaml` |
+| connect-session-runtime | In-memory owner of each live Session; no storage, clock, network or media dependency |
+| connect-store | SQLite transactions, identity/credentials, immutable receipts, journal, Session records, context, availability, artifacts, provider jobs and recovery |
 | connect-service | Authenticated operation dispatch and application authorization |
 | connect-connector-api | Storage-independent message/voice requests and provider observations |
 | connect-connectors | Telnyx/Vapi provider adapters and callback validation |
@@ -31,7 +33,8 @@ The transport authenticates a credential and hands a request to the service.
 The store checks current authority and either commits effect+receipt+journal
 atomically or rejects without acceptance. Replays use the actor's logical request
 ID and return the original result only under current authority. Inbox notification
-is a wake hint; SQLite is authoritative. Provider workers consume durable intents
+is a wake hint. SQLite is authoritative for durable results; the Session owner is
+authoritative for live state. Provider workers consume durable intents
 and store observations. Unknown creation outcomes are not automatically repeated.
 
 Worker shutdown cancels intake, drains every owned worker under a shared deadline,
@@ -136,12 +139,19 @@ still need a verified adapter. The exchange is absent from the webhook listener.
 See [installation](TASK_ACCESS.md) and the [wire contract](../contracts/connect-task-access-v1.md).
 Both access modes require their own source-linked installed-host qualification.
 
-## Proposed Connect orchestration contract
+## Connect orchestration contract
 
 The canonical [VoIP 3 / UCTP v2 orchestration design](developer/connect-voip3-uctp-design.html)
-and [workplan](developer/connect-orchestration-state-machine-plan.html) define the
-proposed replacement of distributed lifecycle policy. See the
+and [workplan](developer/connect-orchestration-state-machine-plan.html) replace
+distributed lifecycle policy with one contract. See the
 [verification ledger and gate impact](developer/connect-orchestration-verification.html).
 Native Rvoip protocol state machines remain; Connect owns communication policy,
-and admitted media runs independently of control/Store work. This is a proposed
-architecture, not a claim that the current runtime has been migrated.
+and admitted media runs independently of control/Store work.
+
+The server runs on this design since December 26, 2026. A Rust owner holds each
+live Session in memory. SQLite keeps durable results for replay and recovery. The
+[boundary exceptions](developer/runtime-boundary-exceptions.md) record the approved
+exceptions to this separation as of December 13, 2026, during the migration. They
+are not a current inventory of SQL reads.
+The [Gate 6 transport matrix](developer/gate-6-matrix-execution.md) has not yet
+exercised this runtime.

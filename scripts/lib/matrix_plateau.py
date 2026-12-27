@@ -16,13 +16,13 @@ CYCLE_POLICY = dict(profile="connect/matrix-idle-ownership/1", idle_seconds=10,
 # OS-enforced quotas. Count capacity is frozen from the first original workload.
 GIB = 1024 * 1024 * 1024
 SERVER_SOURCE_INPUTS = {
-    "crates/connect-server/src/main.rs": "acd9b8a3eb7e80342e38d08055e2dd3cb6018b6cc9ed2b6223cae5d3e6dd0a58",
-    "Cargo.lock": "2b401db458867f61d60d52be787b50308f3691053aff214d085daf4f16fc5499"}
+    "crates/connect-server/src/main.rs": "866fc9c5355517e46d40000c7b331d4c97ce9c921e6e5fe774ae0019f8e41052",
+    "Cargo.lock": "34f25e67b8476ae0258ddca8bb72a7d4961007159f327d00663370de49c34b58"}
 SERVER_RUNTIME_CONFIGURATION = dict(
     format="connect/matrix-server-runtime-capacity/1",
     runtime="tokio", version="1.53.2", builder="tokio::main-default-multi-thread",
     max_blocking_threads=512,
-    connect_main_sha256="acd9b8a3eb7e80342e38d08055e2dd3cb6018b6cc9ed2b6223cae5d3e6dd0a58",
+    connect_main_sha256="866fc9c5355517e46d40000c7b331d4c97ce9c921e6e5fe774ae0019f8e41052",
     tokio_package_checksum="e95f91fcc7a621e8b030f6aa23c71fe9838ae2fb4d8118b75602a328f5144044",
     tokio_builder_sha256="352db30f01ecd4c5b80ad03780124c6d7241fa1538e3f83497f024f253d957d5")
 POLICY = dict(profile="connect/matrix-resource-capacity/4", cycles=3,
