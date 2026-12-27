@@ -57,6 +57,9 @@ pub(super) async fn provide(
     let payload = match signal {
         Some("own-phone-pcmu" | ITS_ACCOUNT | LISTENERS) => 0,
         Some(PCMA) => 8,
+        // The full order: an assistant asks a person in private, hands them the
+        // phone caller and leaves, and the person goes on with their own phone.
+        Some(handoff::THEN_OWN_PHONE | handoff::THEN_MISSED_PHONE) => 0,
         _ => return (configured, None),
     };
     let phone = PeerSip::with_audio_for_user(Some(payload), "+14155550125").await;
@@ -82,7 +85,12 @@ pub(super) async fn provide(
                 route_reference: "config_own_phone".into(),
                 sip_authority: phone.address.to_string(),
                 confirmation_digits: DIGITS.concat(),
-                timeout_seconds: 30,
+                // Nobody waits for calls that come to nothing.
+                timeout_seconds: if signal == Some(handoff::THEN_MISSED_PHONE) {
+                    8
+                } else {
+                    30
+                },
             },
         },
     );
@@ -284,6 +292,75 @@ pub(super) fn called_once(phones: &[&PeerSip]) {
     }
 }
 
+/// Both phones speak without a pause while the server can save nothing.
+pub(super) async fn talk_for_seventy_seconds(f: &Fixture, phone: &PeerSip, own: &OwnPhone) {
+    let writer = rusqlite::Connection::open(&f.config.database).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    drain(phone);
+    drain(&own.phone);
+    let begun = tokio::time::Instant::now();
+    let (other, mine) = ((phone, 0), (&own.phone, own.payload));
+    let (_, _, there, back) = tokio::join!(
+        speaks(other, begun),
+        speaks(mine, begun),
+        hears(mine, begun),
+        hears(other, begun),
+    );
+    writer.execute_batch("ROLLBACK").unwrap();
+    eprintln!("70 seconds, packets a second: there={there:?} back={back:?}");
+    for (way, (seconds, longest)) in [("there", there), ("back", back)] {
+        assert!(longest < SHORT, "{way}: silent for {longest:?}");
+        // 50 packets are sent a second. The first second fills the buffers.
+        let quiet: Vec<_> = seconds
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, n)| **n < 40)
+            .collect();
+        assert!(quiet.is_empty(), "{way}: gaps in the sound {quiet:?}");
+    }
+}
+
+type PhoneLine<'a> = (&'a PeerSip, u8);
+const SECONDS: usize = 70;
+
+async fn speaks((phone, payload): PhoneLine<'_>, begun: tokio::time::Instant) {
+    let until = begun + Duration::from_secs(SECONDS as u64);
+    let mut next = begun;
+    while next < until {
+        phone.send_rtp_marker(payload, 16).await;
+        next += Duration::from_millis(20);
+        tokio::time::sleep_until(next).await;
+    }
+}
+
+/// How many marked packets arrive in each second, and the longest silence.
+async fn hears(
+    (phone, payload): PhoneLine<'_>,
+    begun: tokio::time::Instant,
+) -> ([usize; SECONDS], Duration) {
+    let until = begun + Duration::from_secs(SECONDS as u64);
+    let silence: [u8; 2] = if payload == 0 {
+        [0xff, 0x7f]
+    } else {
+        [0xd5, 0x55]
+    };
+    let mut seconds = [0; SECONDS];
+    let mut hearing = Hearing::default();
+    let mut bytes = [0; 4096];
+    while let Ok(Ok((n, _))) =
+        tokio::time::timeout_at(until, phone.media.recv_from(&mut bytes)).await
+    {
+        let marked = sip_rtp_payload(&bytes[..n], payload)
+            .is_some_and(|data| data.iter().any(|b| !silence.contains(b)));
+        if marked {
+            hearing.packet();
+            seconds[(begun.elapsed().as_secs() as usize).min(SECONDS - 1)] += 1;
+        }
+    }
+    (seconds, hearing.longest_until(until))
+}
+
 /// The move itself, with every save held over the switch.
 pub(super) async fn move_to(
     f: &Fixture,
@@ -355,4 +432,184 @@ pub(super) async fn move_to(
         std::panic::resume_unwind(failure);
     }
     change.completed(f).await;
+}
+
+/// When one phone or device last heard a marked packet, and the longest wait
+/// for the next one.
+#[derive(Default)]
+struct Hearing(Option<(tokio::time::Instant, Duration)>);
+
+impl Hearing {
+    fn packet(&mut self) {
+        let now = tokio::time::Instant::now();
+        let longest = self.longest_until(now);
+        self.0 = Some((now, longest));
+    }
+    fn longest_until(&self, now: tokio::time::Instant) -> Duration {
+        self.0
+            .map_or(Duration::ZERO, |(last, longest)| longest.max(now - last))
+    }
+}
+
+fn marked(data: &[u8]) -> bool {
+    data.iter().any(|b| !matches!(*b, 0xff | 0x7f))
+}
+
+/// Everybody speaks and listens all the time while `story` happens. Returns
+/// the longest silence that the other person hears, and that this person hears
+/// on whichever line they are on.
+async fn with_sound<T>(
+    phone: &PeerSip,
+    own: &OwnPhone,
+    old: &mut Peer,
+    story: impl std::future::Future<Output = T>,
+) -> (T, [Duration; 2]) {
+    let hearing = [
+        Mutex::new(Hearing::default()),
+        Mutex::new(Hearing::default()),
+    ];
+    let mut reader = old.client.claim_native_datagrams().unwrap();
+    drain(phone);
+    drain(&own.phone);
+    let speaking = async {
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        loop {
+            tick.tick().await;
+            phone.send_rtp_marker(0, 16).await;
+            if own.phone.media_target.lock().unwrap().is_some() {
+                own.phone.send_rtp_marker(own.payload, 16).await;
+            }
+            old.sequence += 1;
+            let packet =
+                rvoip_uctp::substrate::pack_rtp_datagram(&rvoip_uctp::substrate::RtpDatagram {
+                    flags: 0,
+                    stream_local_id: old.handle,
+                    seq: old.sequence,
+                    rtp: rvoip_uctp::substrate::RtpMediaPayload {
+                        payload: [[0x80; 8], [0x00; 8]].concat().repeat(10).into(),
+                        payload_type: 0,
+                        sequence_number: old.sequence as u16,
+                        timestamp: (old.clock.elapsed().as_micros() * 8 / 1000) as u32,
+                        ssrc: audio_probe_ssrc(0),
+                    },
+                })
+                .unwrap();
+            // Its line may be closed already.
+            let _ = old.client.send_native_media_datagram(&packet);
+        }
+    };
+    let there = phone_hears(phone, &hearing[0]);
+    let back = phone_hears(&own.phone, &hearing[1]);
+    let device = async {
+        while let Ok(bytes) = reader.receive().await {
+            let packet = rvoip_uctp::substrate::unpack_rtp_datagram(&bytes).unwrap();
+            if marked(&packet.rtp.payload) {
+                hearing[1].lock().unwrap().packet();
+            }
+        }
+        std::future::pending::<()>().await
+    };
+    let told = tokio::select! {
+        told = story => told,
+        () = speaking => unreachable!(),
+        () = there => unreachable!(),
+        () = back => unreachable!(),
+        () = device => unreachable!(),
+    };
+    let now = tokio::time::Instant::now();
+    let longest = hearing.map(|h| {
+        let h = h.into_inner().unwrap();
+        assert!(h.0.is_some(), "somebody heard nothing at all");
+        h.longest_until(now)
+    });
+    (told, longest)
+}
+
+async fn phone_hears(phone: &PeerSip, hearing: &Mutex<Hearing>) {
+    let mut bytes = [0; 4096];
+    loop {
+        let (n, _) = phone.media.recv_from(&mut bytes).await.unwrap();
+        if sip_rtp_payload(&bytes[..n], 0).is_some_and(|data| marked(&data)) {
+            hearing.lock().unwrap().packet();
+        }
+    }
+}
+
+const SHORT: Duration = Duration::from_millis(400);
+
+/// Five calls to the person's own phone come to nothing: the phone caller
+/// stays on the line with the device each time, is never called again and
+/// keeps their connection. The sixth call takes over.
+pub(super) async fn misses(
+    f: &Fixture,
+    phone: &PeerSip,
+    own: &OwnPhone,
+    old: &mut Peer,
+    kept: &str,
+    cid: &str,
+) {
+    let endpoint = own.belongs_to(f, &old.identity);
+    for (calls, operation) in TO_THEIR_PHONE.into_iter().enumerate() {
+        let unattended = operation == "my-phone-no-answer";
+        let calls = calls + 1;
+        own.phone
+            .unattended
+            .store(unattended, std::sync::atomic::Ordering::Release);
+        *own.phone.media_target.lock().unwrap() = None;
+        let goodbyes = |phone: &PeerSip| phone.count(Method::Bye) + phone.count(Method::Cancel);
+        let ended = goodbyes(&own.phone);
+        let mut change =
+            native_cut::ChangeOfDevice::to_phone(f, old, kept, cid, operation, &endpoint).await;
+        let story = async {
+            change.ask().await.expect("the move is accepted");
+            own.phone.wait_calls(calls).await;
+            // Long enough for a call that is answered to stand.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let digits: &[&str] = match operation {
+                "my-phone-wrong-key" => &["5", "6", "#"],
+                "move-to-my-phone" => &DIGITS,
+                _ => &[],
+            };
+            for digit in digits {
+                own.phone.digit(digit).await;
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+            let state = match operation {
+                "move-to-my-phone" => OperationState::Completed,
+                "my-phone-cancelled" => {
+                    change.cancel().await;
+                    OperationState::Cancelled
+                }
+                _ => OperationState::Failed,
+            };
+            change.ends_as(f, state).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        let ((), longest) = with_sound(phone, own, old, story).await;
+        eprintln!("{operation}: longest silence there and back {longest:?}");
+        assert!(
+            longest.iter().all(|gap| *gap < SHORT),
+            "{operation}: {longest:?}"
+        );
+        called_once(&[phone]);
+        assert_eq!(own.phone.unique(), calls, "each move calls once");
+        // Each next move names the same connection of the other person, so it
+        // is still theirs and still in the call.
+        if operation == "move-to-my-phone" {
+            hear_each_other(phone, own, "after five missed calls").await;
+            handoff::the_phone_does_not_hear(phone, old).await;
+            return;
+        }
+        assert_eq!(
+            goodbyes(&own.phone),
+            ended + 1,
+            "{operation}: that call has ended"
+        );
+        // Nothing of it stays behind that anybody could hear. What the device
+        // said last may still be on its way.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if !unattended {
+            assert_eq!(carries((&own.phone, own.payload), (phone, 0)).await, 0);
+        }
+    }
 }

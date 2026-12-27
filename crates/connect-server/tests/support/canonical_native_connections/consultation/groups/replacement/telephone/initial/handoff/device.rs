@@ -24,6 +24,10 @@ pub(in super::super) enum Case {
     /// The one who was asked in private and took the call over changes device,
     /// and the giver has left.
     ByTheNewAgent,
+    /// The same person goes on with their own phone. Now two phones talk.
+    ToTheirPhone,
+    /// The same, after five calls to that phone that came to nothing.
+    MissesTheirPhone,
     /// The one who gave the call away and only listens.
     ByTheFormerAgent,
     /// Somebody in the call whom nobody ever gave the phone to.
@@ -97,6 +101,15 @@ async fn production_new_agent_of_a_phone_caller_changes_device() {
     run("device-by-the-new-agent").await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_person_takes_a_phone_caller_from_an_ai_and_goes_on_with_their_own_phone() {
+    run(THEN_OWN_PHONE).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_stays_on_the_line_whenever_the_persons_own_phone_does_not_take_over(
+) {
+    run(THEN_MISSED_PHONE).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_former_agent_of_a_phone_caller_cannot_change_device_beside_it() {
     run("device-by-the-former-agent").await;
 }
@@ -113,7 +126,11 @@ impl Case {
     pub(super) fn after_private_talk(self) -> bool {
         matches!(
             self,
-            Self::DuringAPrivateTalk | Self::ByTheNewAgent | Self::ByAReadmittedAgent
+            Self::DuringAPrivateTalk
+                | Self::ByTheNewAgent
+                | Self::ByAReadmittedAgent
+                | Self::ToTheirPhone
+                | Self::MissesTheirPhone
         )
     }
     /// The colleague is only a member yet, and free to be asked in private.
@@ -123,11 +140,18 @@ impl Case {
     pub(super) fn after_the_handoff(self) -> bool {
         matches!(
             self,
-            Self::ByTheNewAgent | Self::ByTheFormerAgent | Self::ByAReadmittedAgent
+            Self::ByTheNewAgent
+                | Self::ByTheFormerAgent
+                | Self::ByAReadmittedAgent
+                | Self::ToTheirPhone
+                | Self::MissesTheirPhone
         )
     }
     pub(super) fn giver_leaves(self) -> bool {
-        self == Self::ByTheNewAgent
+        matches!(
+            self,
+            Self::ByTheNewAgent | Self::ToTheirPhone | Self::MissesTheirPhone
+        )
     }
 }
 
@@ -285,9 +309,11 @@ pub(super) async fn exercise(
     phone_connection: &str,
     cid: &str,
     case: Case,
+    own: Option<own_phone::OwnPhone>,
 ) {
     let who = match case {
-        Case::ByTheNewAgent | Case::ByAReadmittedAgent => TAKES,
+        _ if case.giver_leaves() => TAKES,
+        Case::ByAReadmittedAgent => TAKES,
         Case::ByALatecomer => 3,
         _ => GIVES,
     };
@@ -322,6 +348,26 @@ pub(super) async fn exercise(
             assert!(heard > 10, "the phone lost its agent: {heard}");
             let after = others_heard(&phone, &mut peers, who).await;
             assert_eq!(before, after, "the change gave or took somebody's voice");
+        }
+        Case::MissesTheirPhone => {
+            let own = own.expect("the person has a phone");
+            own_phone::misses(&f, &phone, &own, &mut peers[who], phone_connection, cid).await;
+            for peer in &mut peers {
+                peer.client.close();
+            }
+            return f.server.shutdown().await.unwrap();
+        }
+        Case::ToTheirPhone => {
+            let own = own.expect("the person has a phone");
+            own_phone::move_to(&f, &phone, &own, &mut peers[who], cid).await;
+            own_phone::talk_for_seventy_seconds(&f, &phone, &own).await;
+            the_phone_does_not_hear(&phone, &mut peers[who]).await;
+            own_phone::called_once(&[&phone, &own.phone]);
+            for peer in &mut peers {
+                peer.client.close();
+            }
+            // Both phones answer their BYE until the server is gone.
+            return f.server.shutdown().await.unwrap();
         }
         Case::DuringAPrivateTalk
         | Case::ByTheFormerAgent

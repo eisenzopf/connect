@@ -709,9 +709,9 @@ async fn initial_selected_signal_case(
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
     #[cfg(feature = "test-support")]
-    if let Some(own_phone) = own_phone {
+    if own_phone.is_some() && handoff.is_none() {
         let [person] = native;
-        own_phone::exercise(f, peer, own_phone, person, &room.id, &target).await;
+        own_phone::exercise(f, peer, own_phone.unwrap(), person, &room.id, &target).await;
         return;
     }
     #[cfg(feature = "test-support")]
@@ -859,7 +859,10 @@ async fn initial_selected_signal_case(
     }
     if let Some(case) = handoff {
         let [agent] = native;
-        handoff::exercise(f, peer, agent, receivers, &target, &room.id, case).await;
+        handoff::exercise(
+            f, peer, agent, receivers, &target, &room.id, case, own_phone,
+        )
+        .await;
         return;
     }
     if signal == Some("received-primary") {

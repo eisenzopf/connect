@@ -599,6 +599,29 @@ impl ChangeOfDevice {
         Ok(())
     }
 
+    /// The person gives the move up.
+    pub(super) async fn cancel(&mut self) {
+        let of = &self.command;
+        let scope = connect_client::canonical::CommandScope {
+            conversation_id: Some(of.conversation_id.clone()),
+            session_id: Some(of.session_id.clone()),
+            connection_id: of.connection_id.clone(),
+            operation_id: Some(format!("cancel-{}", of.operation_id)),
+            expected_revision: None,
+        };
+        let cancel = json!({"operation_id": of.operation_id});
+        self.controller
+            .request_value("operation.cancel", cancel, scope)
+            .await
+            .unwrap()
+            .ack()
+            .unwrap();
+    }
+
+    pub(super) async fn ends_as(&self, f: &Fixture, state: OperationState) -> OperationRecord {
+        self.reaches(f, operation_watch::Need::State(state)).await
+    }
+
     async fn reaches(&self, f: &Fixture, need: operation_watch::Need) -> OperationRecord {
         let operation = &self.command.operation_id;
         operation_watch::observe(f, &self.key, operation, need, Duration::from_secs(15)).await
