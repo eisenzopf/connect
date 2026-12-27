@@ -114,3 +114,14 @@ test("the actual capture worklet holds one message credit, preserves source samp
     assert.equal(messages.length, 2); assert.equal(messages[1].firstFrame, 3840);
     capture.port.onmessage({ data: "stop" }); assert.equal(quantum(), false); assert.equal(messages.length, 2);
 });
+test("without sender reports a late first packet does not push later sound into the future", () => {
+    let now = 1000000;
+    const timeline = new MediaTimeline(() => now); timeline.register("audio", 48000);
+    // The first packet waited 200 ms while the call was set up.
+    assert.deepEqual(timeline.timestamp("audio", 7, 0), { timestampUs: 1000000, synchronized: false, changed: false, clockChanged: false });
+    now = 1010000;
+    assert.deepEqual(timeline.timestamp("audio", 7, 9600), { timestampUs: 1010000, synchronized: false, changed: false, clockChanged: true });
+    // From here every packet keeps its place, also when it is late itself.
+    now = 1035000;
+    assert.deepEqual(timeline.timestamp("audio", 7, 10560), { timestampUs: 1030000, synchronized: false, changed: false, clockChanged: false });
+});

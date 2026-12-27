@@ -48,15 +48,18 @@ async function unusedPort(udp = false) {
 }
 async function main() {
     process.umask(0o077);
-    let state = resolve(".local/parley"), selected = "connect", cpuProfile = false, nativeAudioTrace = false;
+    let state = resolve(".local/parley"), selected = "connect", cpuProfile = false, assistant = false, nativeAudioTrace = false;
     const args = process.argv.slice(2), seen = new Set();
     for (let index = 0; index < args.length; index += 2) {
         const flag = args[index], value = args[index + 1];
-        if (!["--state", "--connect", "--cpu-profile", "--native-audio-trace"].includes(flag) || !value || seen.has(flag)) fail("invalid-app-arguments");
+        if (!["--state", "--connect", "--assistant", "--cpu-profile", "--native-audio-trace"].includes(flag) || !value || seen.has(flag)) fail("invalid-app-arguments");
         seen.add(flag);
         if (flag === "--state") state = resolve(value);
         else if (flag === "--connect") selected = value;
-        else {
+        else if (flag === "--assistant") {
+            if (value !== "simulated") fail("invalid-app-arguments");
+            assistant = true;
+        } else {
             if (value !== "bounded") fail("invalid-app-arguments");
             if (flag === "--cpu-profile") cpuProfile = true; else nativeAudioTrace = true;
         }
@@ -175,7 +178,8 @@ async function main() {
             createAdministrativeClient: config => new NodeAdministrativeClient({ config, executable: runtime }),
             createParticipantClient: config => new NodeClient({ config, executable: runtime }) });
         stage = "application-startup";
-        const app = await child(process.execPath, [fileURLToPath(new URL("./main.mjs", import.meta.url)), "--config", join(state, "app.json")], "app");
+        const app = await child(process.execPath, [fileURLToPath(new URL("./main.mjs", import.meta.url)), "--config", join(state, "app.json"),
+            ...(assistant ? ["--assistant", "simulated"] : [])], "app");
         await ready(app, plan.ports.ui);
         controller.signal.throwIfAborted();
         process.stdout.write("Parley local synthetic app: http://127.0.0.1:" + plan.ports.ui + "\n");

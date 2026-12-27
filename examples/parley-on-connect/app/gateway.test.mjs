@@ -491,3 +491,42 @@ test("media admission and new Connection preparation accept current ready/active
             { code: "invalid-app-request" });
     }
 });
+test("a file message keeps one original ID through a lost upload and a lost reply", async t => {
+    const service = fixture(), journal = await AppIntents.open(await mkdtemp(join(root, "file-"))), steps = [];
+    let interrupted = true;
+    const createFiles = () => ({
+        upload: async (operationId, cid, recipients) => { steps.push(["upload", operationId, recipients]);
+            if (interrupted) { interrupted = false; throw Object.assign(Error(), { code: "transport-uncertain" }); }
+            return { id: "file-1", content_type: "text/plain", size_bytes: 2 }; },
+        send: async (operationId, conversationId, input) => { steps.push(["send", operationId, input.attachment.id]);
+            service.records.set(operationId, { snapshot: { key: { operationId, command: "message.send", scope: { conversationId } },
+                state: "completed", revision: 1 }, value: { messageId: input.messageId } }); },
+    });
+    const withFiles = Object.fromEntries(Object.entries(actors).map(([role, actor]) => [role, { ...actor, files: "private.toml" }]));
+    const gateway = new AppGateway({ journal, actors: withFiles, createClient: service.createClient, createFiles });
+    t.after(async () => { await gateway.close(); journal.close(); });
+    const action = { type: "file.send", conversationId: "conversation-1", recipients: ["organizer"],
+        file: { name: "a.txt", mediaType: "text/plain", base64: "aGk=" } };
+    const first = await gateway.command("owner", "file-key", action);
+    assert.equal(first.operation.submission, "prepared"); assert.equal(first.result, null);
+    const second = await gateway.recover("owner", first.operation.operationId);
+    assert.equal(second.operation.state, "completed"); assert.equal(second.operation.command, "message.send");
+    await gateway.recover("owner", first.operation.operationId);
+    assert.deepEqual(steps.map(step => step[0]), ["upload", "upload", "send"]);
+    assert.equal(new Set(steps.map(step => step[1])).size, 1); assert.deepEqual(steps[0][2], ["participant-organizer"]);
+    assert.equal(service.calls.length, 0);
+});
+test("joining and working sound stay separate, and a shared choice belongs to one assistant call", async t => {
+    const service = fixture(), journal = await AppIntents.open(await mkdtemp(join(root, "voice-")));
+    const gateway = new AppGateway({ journal, actors, createClient: service.createClient });
+    t.after(async () => { await gateway.close(); journal.close(); });
+    const people = async () => (await gateway.view("owner", "conversation-1")).sessions[0].people;
+    assert.deepEqual(await people(), [{ role: "organizer", label: "Organizer", appearance: "invited", soundReady: false }]);
+    service.peerState = "present"; assert.equal((await people())[0].soundReady, false);
+    service.peerConnectionPresent = true; assert.equal((await people())[0].soundReady, true);
+    assert.deepEqual(gateway.assistant(), { mode: "manual", voice: false }); assert.deepEqual(gateway.permittedContext("unknown"), []);
+    for (const changed of [{ recipients: ["organizer"] }, { medium: "text-chat" }, { context: ["message-1", "message-1"] }])
+        assert.throws(() => gateway.prepareIntent("owner", "context", { type: "session.invite", conversationId: "conversation-1",
+            recipients: ["assistant"], medium: "voice", context: ["message-1"], ...changed }), { code: "invalid-app-request" });
+    await assert.rejects(async () => gateway.file("owner", "conversation-1", "file-1"), { code: "app-files-unavailable" });
+});

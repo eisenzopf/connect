@@ -1,6 +1,8 @@
 // Communications use public installed NodeClient handles only. No service,
 // Store, provider, internal helper protocol or model implementation is imported.
 import { AppMediaBridge } from "./media.mjs";
+import { checkedFile } from "./files.mjs";
+import { checkConsultation, consultationActions, consultationContinuation, describeConsultation, openSteps, prepareConsultation, submitConsultation } from "./consultation.mjs";
 import { sessionAllowsMedia } from "./ui/media-session.mjs";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual, inspect } from "node:util";
@@ -11,7 +13,11 @@ const kinds = Object.freeze({ "conversation.create": "conversation_create", "mes
     "session.invite": "session_invite", "session.accept": "session_accept", "session.reject": "session_reject",
     "session.cancel": "session_cancel", "session.end": "session_end", "connection.update": "connection_update",
     "connection.offer": "connection_offer", "connection.end": "connection_end",
-    "stream.subscribe": "stream_subscribe", "stream.unsubscribe": "stream_unsubscribe" });
+    "stream.subscribe": "stream_subscribe", "stream.unsubscribe": "stream_unsubscribe",
+    "conversation.participant.add": "conversation_participant_add", "session.consult": "session_consult",
+    "session.consult.return": "session_consult_return", "session.handoff": "session_handoff", "operation.cancel": "operation_cancel" });
+// A message with a file is one Connect message; only the app's own action differs.
+const commandFor = type => type === "file.send" ? "message.send" : consultationActions[type]?.command ?? type;
 const fail = code => { const error = Error(code); error.code = code; throw error; };
 const copy = value => structuredClone(value);
 const readStamp = () => ({ at: performance.now(), loop: performance.eventLoopUtilization(), cpu: process.cpuUsage() });
@@ -27,12 +33,22 @@ function closed(value, keys) {
         Object.keys(value).sort().join() !== [...keys].sort().join()) fail("invalid-app-request");
 }
 function request(value) {
-    if (!Object.hasOwn(kinds, value?.type)) fail("unsupported-app-action");
+    if (!Object.hasOwn(kinds, commandFor(value?.type))) fail("unsupported-app-action");
     switch (value.type) {
         case "conversation.create": closed(value, ["type", "recipients"]); break;
         case "message.send": closed(value, ["type", "conversationId", "recipients", "text"]);
             if (typeof value.text !== "string" || !value.text.trim() || Buffer.byteLength(value.text) > 8192) fail("invalid-app-request"); break;
-        case "session.invite": closed(value, ["type", "conversationId", "recipients", "medium"]);
+        case "conversation.participant.add": closed(value, ["type", "conversationId", "recipients"]);
+            if (value.recipients?.length !== 1) fail("invalid-app-request"); break;
+        case "session.consult": case "consultation.join": case "consultation.cancel": case "session.consult.return": case "session.handoff":
+            closed(value, ["type", "conversationId", "sessionId", ...consultationActions[value.type].fields]); checkConsultation(value); break;
+        case "file.send": closed(value, ["type", "conversationId", "recipients", "file"]);
+            checkedFile(value.file); break;
+        case "session.invite": closed(value, ["type", "conversationId", "recipients", "medium", ...(Object.hasOwn(value, "context") ? ["context"] : [])]);
+            // The owner's explicit choice of messages the assistant may use.
+            if (Object.hasOwn(value, "context") && (!Array.isArray(value.context) || value.context.length > 20 ||
+                value.context.some(v => !id(v)) || new Set(value.context).size !== value.context.length ||
+                !value.recipients?.includes("assistant") || value.medium !== "voice")) fail("invalid-app-request");
             if (!["text-chat", "voice", "voice+video"].includes(value.medium)) fail("unsupported-app-action"); break;
         case "connection.update": closed(value, ["type", "conversationId", "sessionId", "connectionId", "action"]);
             if (!["mute", "unmute", "hold", "resume"].includes(value.action)) fail("unsupported-app-action"); break;
@@ -45,23 +61,25 @@ function request(value) {
             if (value.type === "stream.subscribe" && !id(value.peer)) fail("invalid-app-request"); break;
         default: closed(value, ["type", "conversationId", "sessionId"]);
     }
-    for (const key of ["conversationId", "sessionId", "connectionId"])
+    for (const key of ["conversationId", "sessionId", "connectionId", "operationId", "with", "retain"])
         if (key in value && !id(value[key])) fail("invalid-app-request");
     if ("recipients" in value && (!Array.isArray(value.recipients) || !value.recipients.length ||
         value.recipients.length > 4 || value.recipients.some(v => !id(v)) || new Set(value.recipients).size !== value.recipients.length))
         fail("invalid-app-request");
     return copy(value);
 }
-function savedReference(saved) {
-    return saved.reference ?? { schema: "connect-operation-reference/1", operation_id: saved.operationId,
+function savedReference(saved, continuation) {
+    return saved.reference ?? { ...(continuation ? { continuation } : {}), schema: "connect-operation-reference/1", operation_id: saved.operationId,
         command: saved.intent.command, scope: Object.fromEntries(Object.entries(saved.intent.scope)
             .map(([key, value]) => [key.replace(/[A-Z]/g, c => "_" + c.toLowerCase()), value])) };
 }
 export function publicError(error) {
     const local = new Set(["invalid-app-request", "unsupported-app-action", "different-original-intent", "unknown-app-actor",
-        "unknown-app-operation", "app-request-capacity", "app-intent-capacity", "app-snapshot-capacity", "app-resync-required", "app-reconnecting", "app-media-busy", "app-media-stopped"]);
+        "unknown-app-operation", "app-request-capacity", "app-intent-capacity", "app-snapshot-capacity", "app-resync-required", "app-reconnecting", "app-file-size", "app-files-unavailable", "app-media-busy", "app-media-stopped",
+        "app-consent-required", "app-consultation-unavailable", "app-consultation-over"]);
     if (local.has(error?.code)) return { code: error.code };
-    if (error?.kind === "authentication" || error?.problem?.category === "forbidden") return { code: "permission-denied" };
+    if (error?.kind === "authentication" || error?.problem?.category === "forbidden" ||
+        (error?.name === "ConnectError" && ["forbidden", "unauthorized"].includes(error.code))) return { code: "permission-denied" };
     if (error?.certainty === "refused") return { code: "action-refused" };
     if (["validation", "configuration", "unsupported", "conflict", "resync-required"].includes(error?.kind)) return { code: error.kind };
     return { code: "offline-or-uncertain" };
@@ -70,13 +88,14 @@ export function publicError(error) {
 /** App-owned routing/presentation. Journal hints never grant membership or
  * capture authority; every read and action goes through the current SDK actor. */
 export class AppGateway {
-    #media; #journal; #actors; #factory; #onError; #clients = new Map(); #reads = new Map(); #flights = new Map(); #reconnects = new Map(); #closed = false; #closing;
-    constructor({ journal, actors, createClient, createRtpPacket, onError = () => {} }) {
+    #media; #journal; #actors; #factory; #files; #assistant; #onError; #clients = new Map(); #reads = new Map(); #flights = new Map(); #reconnects = new Map(); #closed = false; #closing;
+    constructor({ journal, actors, createClient, createRtpPacket, createFiles, assistant = null, onError = () => {} }) {
         if (!journal || typeof createClient !== "function" || !actors || Object.keys(actors).length > 5) fail("invalid-app-request");
         for (const [role, actor] of Object.entries(actors))
             if (!["owner", "assistant", "booker", "organizer", "observer"].includes(role) ||
                 !id(actor.identityId) || typeof actor.config !== "string" || typeof actor.label !== "string") fail("invalid-app-request");
-        if (typeof onError !== "function") fail("invalid-app-request");
+        if (typeof onError !== "function" || (createFiles !== undefined && typeof createFiles !== "function")) fail("invalid-app-request");
+        this.#files = createFiles; this.#assistant = assistant;
         this.#journal = journal; this.#actors = copy(actors); this.#factory = createClient; this.#onError = onError;
         this.#media = new AppMediaBridge({ openConnection: (role, binding, options) => this.#openMedia(role, binding, options),
             createPacket: createRtpPacket });
@@ -119,6 +138,40 @@ export class AppGateway {
         this.#actor(role);
         return Object.entries(this.#actors).filter(([name]) => name !== role)
             .map(([name, actor]) => ({ role: name, label: actor.label }));
+    }
+    /** What can answer a voice call to the assistant here, before anyone calls. */
+    assistant() { return { mode: this.#assistant?.mode ?? "manual", voice: Boolean(this.#assistant) }; }
+    #fileClient(role) {
+        const actor = this.#actor(role);
+        if (!this.#files || !actor.files) fail("app-files-unavailable");
+        return this.#files(actor);
+    }
+    file(role, conversationId, fileId) { return this.#fileClient(role).read(conversationId, fileId); }
+    /** The owner's saved choice for one call; it grants no access to a message. */
+    permittedContext(sessionId) {
+        const saved = this.#journal.find(value => value.intent.command === "session.invite" && value.intent.scope.sessionId === sessionId);
+        return saved?.intent.input.request.context ?? [];
+    }
+    /** The private talk of one call, for the two people it is about. */
+    async #consultation(role, sessionId) {
+        if (!describeConsultation(this.#journal, sessionId, role)) return null;
+        // Every open step is read again under the actor who asked for it.
+        await Promise.all(openSteps(this.#journal, sessionId).map(entry =>
+            this.recover(entry.intent.actor, entry.operationId).catch(error => this.#onError(error, { phase: "consultation-status" }))));
+        return describeConsultation(this.#journal, sessionId, role);
+    }
+    /** The owner asks the simulated assistant for its next step in their call.
+     * The assistant acts with its own credential, and Connect decides. */
+    async askAssistant(role, clientKey, input) {
+        const places = input?.type === "session.invite" && input.medium === "voice" && !input.recipients?.includes("owner");
+        const inside = ["session.consult", "session.consult.return", "session.handoff", "consultation.cancel"].includes(input?.type) &&
+            this.#journal.find(entry => ["owner", "assistant"].includes(entry.intent.actor) && entry.intent.command === "session.invite" &&
+                entry.intent.scope.sessionId === input.sessionId);
+        if (role !== "owner" || !this.#assistant || !(places || inside)) fail("unsupported-app-action");
+        const { operation, error } = await this.command("assistant", clientKey, input);
+        if (places && operation.submission !== "refused" && !["failed", "cancelled"].includes(operation.state))
+            this.#assistant.attend(input.conversationId, this.#journal.read(operation.operationId).intent.scope.sessionId);
+        return { operation: { operationId: operation.operationId, submission: operation.submission, state: operation.state }, ...(error ? { error } : {}) };
     }
     progress(role) { this.#actor(role); return this.#journal.progress(role); }
     lookupKey(role, clientKey) {
@@ -179,7 +232,7 @@ export class AppGateway {
             const items = await this.#topology(role, cid, options, client);
             const own = conversation.participants.find(p => p.identityId === this.#actor(role).identityId && p.active);
             if (!own) fail("app-resync-required");
-            const history = await this.#raw(role, "message.history", { limit: 50, include_attachments: false,
+            const history = await this.#raw(role, "message.history", { limit: 50, include_attachments: true,
                 ...(historyCursor ? { cursor: historyCursor } : {}) }, cid, options, client);
             const label = identity => Object.values(this.#actors).find(actor => actor.identityId === identity)?.label ?? "Participant";
             const participants = conversation.participants.filter(p => p.active).map(p =>
@@ -188,15 +241,34 @@ export class AppGateway {
                 const message = frame.payload;
                 const text = message.content_type === "text/plain" ? (message.body_encoding === "base64" ?
                     new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(message.body, "base64")) : message.body) : "[Attachment or non-text message]";
-                return { id: message.msg_id, from: participants.find(p => p.id === message.from)?.label ?? "Former participant", text };
+                return { id: message.msg_id, from: participants.find(p => p.id === message.from)?.label ?? "Former participant",
+                    role: participants.find(p => p.id === message.from)?.role ?? null, text,
+                    to: (Array.isArray(message.to) ? message.to : []).map(member => participants.find(p => p.id === member))
+                        .map(person => ({ label: person?.label ?? "Former participant", role: person?.role ?? null })),
+                    files: (message.attachments ?? []).map(file => ({ id: file.id, mediaType: file.content_type, size: file.size_bytes })) };
             });
-            const sessions = items.filter(item => item.kind === "session").map(item => item.data);
+            // A snapshot is not ordered. People read calls from first to last. The
+            // time has whole seconds: of two in one second, the closed call was first.
+            const open = session => !["ended", "failed", "rejected", "cancelled"].includes(session.state);
+            const sessions = items.filter(item => item.kind === "session").map(item => item.data)
+                .sort((one, other) => (one.created_at ?? 0) - (other.created_at ?? 0) || open(one) - open(other));
             const appearances = items.filter(item => item.kind === "session_participant" &&
                 item.data.participant_id === own.id && item.data.membership_epoch === own.membershipEpoch).map(item => item.data);
+            const talks = new Map(await Promise.all(sessions.map(async session => [session.id, await this.#consultation(role, session.id)])));
             return { conversation: { id: cid, closed: conversation.closed }, participants, messages,
                 historyCursor: history.find(frame => frame.type === "ack")?.payload?.next_cursor ?? null,
-                sessions: sessions.map(session => ({ id: session.id, state: session.state, media: session.media,
-                    appearance: appearances.find(p => p.session_id === session.id)?.state ?? "unavailable" })),
+                sessions: sessions.map(session => ({ id: session.id, state: session.state, media: session.media, consultation: talks.get(session.id),
+                    appearance: appearances.find(p => p.session_id === session.id)?.state ?? "unavailable",
+                    // Being invited, having joined and having working sound are
+                    // three separate facts, each read from its own record.
+                    people: participants.filter(person => person.id !== own.id).flatMap(person => {
+                        const epoch = conversation.participants.find(p => p.id === person.id)?.membershipEpoch;
+                        const appearance = items.find(v => v.kind === "session_participant" && v.data.session_id === session.id &&
+                            v.data.participant_id === person.id && v.data.membership_epoch === epoch)?.data.state;
+                        return appearance === undefined ? [] : [{ role: person.role, label: person.label, appearance,
+                            soundReady: items.some(v => v.kind === "connection" && v.data.session_id === session.id &&
+                                v.data.participant_id === person.id && ["ready", "active"].includes(v.data.state)) }];
+                    }) })),
                 connections: items.filter(item => item.kind === "connection" && item.data.participant_id === own.id)
                     .map(item => ({ id: item.data.connection_id, sessionId: item.data.session_id, state: item.data.state,
                         media: [...new Set(items.filter(v => v.kind === "stream" && v.data.connection_id === item.data.connection_id).map(v => v.data.medium))],
@@ -292,20 +364,33 @@ export class AppGateway {
         const conversation = client.conversations.byId(action.conversationId);
         const current = await conversation.refresh(options);
         if (current.closed) fail("invalid-app-request");
-        if (["message.send", "session.invite"].includes(action.type)) {
+        if (action.type === "conversation.participant.add") {
+            const [identityId] = this.#recipients(role, action.recipients);
+            if (current.participants.some(p => p.identityId === identityId && p.active)) fail("invalid-app-request");
+            return { scope, sdk: { identityId, kind: action.recipients[0] === "assistant" ? "ai" : "human", role: "participant", expectedRevision: current.revision } };
+        }
+        if (["message.send", "file.send", "session.invite"].includes(action.type)) {
             const recipients = this.#recipients(role, action.recipients).map(identity => {
                 const member = current.participants.find(p => p.identityId === identity && p.active);
                 if (!member) fail("invalid-app-request"); return member.id;
             });
             if (action.type === "message.send") return { scope, sdk: { messageId: "msg_app_" + randomUUID(),
                 to: { first: recipients[0], rest: recipients.slice(1) }, text: action.text } };
+            if (action.type === "file.send") {
+                this.#fileClient(role);
+                return { scope, sdk: { messageId: "msg_app_" + randomUUID(), recipients, text: "Shared a file: " + action.file.name } };
+            }
+            // The simulated assistant speaks G.711 like a telephone; Connect converts it for browsers.
             const sessionId = "sid_app_" + randomUUID();
             return { scope: { ...scope, sessionId }, sdk: { sessionId, to: recipients, medium: action.medium,
                 intent: "Reference app invitation", capabilities: action.medium === "text-chat" ?
-                    { data: ["reliable-ordered"] } : { audio: ["opus"], ...(action.medium === "voice+video" ? { video: ["vp8"] } : {}) } } };
+                    { data: ["reliable-ordered"] } : { audio: [role, ...action.recipients].includes("assistant") ? ["opus", "g.711-mu"] : ["opus"], ...(action.medium === "voice+video" ? { video: ["vp8"] } : {}) } } };
         }
         scope.sessionId = action.sessionId;
         const session = await conversation.sessions.byId(action.sessionId).refresh(options);
+        if (Object.hasOwn(consultationActions, action.type)) return prepareConsultation({ journal: this.#journal, role, action, scope,
+            topologyRevision: session.topologyRevision, items: await this.#topology(role, action.conversationId, options, client),
+            members: name => current.participants.find(p => p.identityId === this.#actor(name).identityId && p.active) ?? fail("app-consultation-unavailable") });
         if (["connection.offer", "connection.update", "connection.end", "stream.subscribe", "stream.unsubscribe"].includes(action.type)) {
             const own = current.participants.find(p => p.identityId === this.#actor(role).identityId && p.active);
             if (!own) fail("app-resync-required");
@@ -387,14 +472,28 @@ export class AppGateway {
             expectedTopologyRevision: session.topologyRevision } : { reasonCode: action.type === "session.reject" ? 486 : 200,
             reason: "Reference app decision", expectedTopologyRevision: session.topologyRevision } };
     }
-    #restore(client, saved) { return client.operations.restore(savedReference(saved), client.operationKinds[kinds[saved.intent.command]]); }
-    async #submit(client, saved) {
+    #restore(client, saved) { return client.operations.restore(savedReference(saved, consultationContinuation(this.#journal, saved)), client.operationKinds[kinds[saved.intent.command]]); }
+    /** Idempotent by the saved action's ID, so it runs before the action counts
+     * as attempted: an interrupted upload can simply be submitted again. */
+    async #upload(saved) {
+        const { actor, scope, input } = saved.intent;
+        return input.request.type !== "file.send" ? null : this.#fileClient(actor)
+            .upload(saved.operationId, scope.conversationId, input.sdk.recipients, input.request.file);
+    }
+    async #submit(client, saved, attachment) {
         const { command, scope, input } = saved.intent, options = { ...this.#options(), operationId: saved.operationId }, sdk = input.sdk;
         if (command === "conversation.create") return client.conversations.create(sdk, options);
         const conversation = client.conversations.byId(scope.conversationId);
+        if (attachment) {
+            await this.#fileClient(saved.intent.actor).send(saved.operationId, scope.conversationId, { ...sdk, attachment });
+            return this.#restore(client, saved);
+        }
         if (command === "message.send") return conversation.send(sdk, options);
+        if (command === "conversation.participant.add") return conversation.participants.add(sdk, options);
         if (command === "session.invite") return conversation.sessions.invite(sdk, options);
         const session = conversation.sessions.byId(scope.sessionId);
+        if (Object.hasOwn(consultationActions, input.request.type)) return submitConsultation({ client, journal: this.#journal, session,
+            entry: saved, options, restore: (owner, entry) => this.#restore(owner, entry) });
         if (command === "connection.offer") return session.connections.offer(sdk, options);
         if (command === "connection.end") return session.connections.byId(scope.connectionId).end(sdk, options);
         if (command === "stream.subscribe" || command === "stream.unsubscribe")
@@ -412,6 +511,8 @@ export class AppGateway {
             const value = completion.value, scope = saved.intent.scope;
             const result = saved.intent.command === "conversation.create" ? { conversationId: value.id } :
                 saved.intent.command === "message.send" ? { conversationId: scope.conversationId, messageId: value.messageId } :
+                saved.intent.command === "conversation.participant.add" ? { conversationId: scope.conversationId } :
+                ["session.consult", "session.consult.return", "session.handoff", "operation.cancel"].includes(saved.intent.command) ? scope :
                 saved.intent.command.startsWith("connection.") || saved.intent.command.startsWith("stream.") ?
                     { ...scope, connectionId: value.connection?.id ?? value.id ?? scope.connectionId } :
                 { ...scope, sessionId: value.session?.id ?? value.id ?? scope.sessionId };
@@ -442,7 +543,7 @@ export class AppGateway {
             if (saved && (saved.intent.actor !== role || !isDeepStrictEqual(saved.intent.input.request, action))) fail("different-original-intent");
             if (!saved) {
                 const prepared = await this.#prepare(role, action);
-                saved = this.#journal.prepare(clientKey, { actor: role, command: action.type,
+                saved = this.#journal.prepare(clientKey, { actor: role, command: commandFor(action.type),
                     scope: prepared.scope, input: { request: action, sdk: prepared.sdk } });
             }
             this.#restore(this.#client(role), saved);
@@ -456,15 +557,16 @@ export class AppGateway {
         const client = this.#client(role);
         if (!saved) {
             const prepared = await this.#prepare(role, action);
-            saved = this.#journal.prepare(clientKey, { actor: role, command: action.type,
+            saved = this.#journal.prepare(clientKey, { actor: role, command: commandFor(action.type),
                 scope: prepared.scope, input: { request: action, sdk: prepared.sdk } });
         }
         try {
             this.#restore(client, saved); // Public SDK validates the original reference before dispatch.
             if (saved.phase === "refused") return { operation: this.#journal.progress(role).find(v => v.operationId === saved.operationId), result: null };
             if (saved.phase !== "prepared") return await this.#observe(client, saved);
+            const attachment = await this.#upload(saved);
             this.#journal.attempt(saved.operationId);
-            const operation = await this.#submit(client, saved); submitted = true;
+            const operation = await this.#submit(client, saved, attachment); submitted = true;
             return await this.#observe(client, saved, operation);
         } catch (error) {
             this.#onError(error);

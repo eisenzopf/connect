@@ -3,14 +3,21 @@ import { hasLiveMediaBinding, sessionAllowsMedia } from "./media-session.mjs";
 import { browserCaptureSupport } from "/sdk/browser.js";
 const $ = id => document.getElementById(id);
 let actor = "owner", epoch = 0, working = false, switching = false, pending = null, storageBlocked = false, selectedId = null;
-let historyCursor = null, nextHistory = null, nextConversations = null, current = null, contacts = [], timer;
+let historyCursor = null, assistant = { mode: "manual", voice: false }, nextHistory = null, nextConversations = null, current = null, contacts = [], timer;
 let networkNeedsReconnect = false;
 const requests = new Set(), previews = new Set(); let captureEpoch = 0, media = null;
 const label = { "conversation.create": "Create conversation", "message.send": "Send message", "session.invite": "Invite",
+    "conversation.participant.add": "Add person", "session.consult": "Ask for a private talk", "session.consult.return": "Return the call",
+    "session.handoff": "Hand over the call", "operation.cancel": "Cancel private talk",
     "session.accept": "Accept invitation", "session.reject": "Decline invitation", "session.cancel": "Cancel invitation",
     "session.end": "End session", "connection.update": "Update media", "connection.offer": "Join media",
     "connection.end": "End connection", "stream.subscribe": "Listen", "stream.unsubscribe": "Stop listening" };
 const explanations = {
+    "app-consent-required": "Agree to speak on this call first.",
+    "app-consultation-unavailable": "A private talk needs you, the assistant and the other person in the same call. Refresh and try again.",
+    "app-consultation-over": "This private talk is over. Ask again.",
+    "app-file-size": "Choose a file between 1 byte and 32 KB.",
+    "app-files-unavailable": "File sharing is not configured for this participant.",
     "offline-or-uncertain": "Connection unavailable or outcome uncertain. Recover the original action.",
     "permission-denied": "Access refused. Reconnect with current access before trying again.",
     "app-resync-required": "The saved view is no longer current. Refresh the conversation.",
@@ -74,6 +81,7 @@ function controls() {
 function clearView() {
     void stopMedia(); stopPreview(); current = null;
     for (const id of ["timeline", "sessions", "connections", "participants"]) $(id).replaceChildren();
+    $("assistant-voice").hidden = true; $("takeover").hidden = true; $("add-people").replaceChildren();
     $("conversation-title").textContent = selectedId ? "Conversation unavailable" : "Choose a conversation";
     $("more-messages").hidden = true; controls();
 }
@@ -164,7 +172,7 @@ async function state(append = false) {
             label.append(input, document.createTextNode(role.label)); return label;
         }));
     }
-    actorSelection(); contacts = value.contacts ?? []; progress(value.operations ?? []); contactChoices();
+    actorSelection(); contacts = value.contacts ?? []; assistant = value.assistant ?? assistant; progress(value.operations ?? []); contactChoices();
     if (value.error) { clearView(); problem(value.error); return; }
     const conversationList = $("conversations"), signature = JSON.stringify(value.conversations ?? []);
     if (!append && conversationList.dataset.page !== signature) conversationList.replaceChildren();
@@ -201,11 +209,14 @@ async function view() {
         $("conversation-title").textContent = value.conversation.closed ? "Closed conversation" : "Conversation";
         $("participants").textContent = value.participants.map(person => person.label).join(" · ");
         $("timeline").replaceChildren(...value.messages.map(message => {
-            const item = node("li"); item.append(node("strong", message.from), document.createTextNode(message.text)); return item;
+            const item = node("li"); item.append(node("strong", message.from + (message.to?.length ? " to " + message.to.map(person => person.label).join(", ") : "")), document.createTextNode(message.text));
+            for (const file of message.files ?? []) item.append(button("Open file · " + size(file.size), () => openFile(cid, file.id)));
+            return item;
         }));
         nextHistory = value.historyCursor; $("more-messages").hidden = !nextHistory;
         $("sessions").replaceChildren(...value.sessions.map(session => {
             const item = node("li"); item.append(node("strong", session.media.join(" + ") || "Session"), document.createTextNode(" · " + session.state));
+            for (const person of session.people ?? []) item.append(node("span", person.label + ": " + presence(person, session)));
             const action = type => mutate({ type, conversationId: cid, sessionId: session.id });
             if (session.appearance === "invited") item.append(button("Accept", () => action("session.accept"), true), button("Decline", () => action("session.reject"), true));
             if (sessionAllowsMedia(session.state) && session.appearance === "present" && session.media.includes("audio") &&
@@ -234,8 +245,143 @@ async function view() {
                 item.append(button("End connection", () => mutate({ type: "connection.end", conversationId: cid, sessionId: connection.sessionId, connectionId: connection.id }), true));
             }
             return item;
-        })); controls();
+        })); renderPeople(); renderAssistant(); renderTakeover(); controls();
     } catch (error) { if (error.code !== "view-changed") clearView(); throw error; }
+}
+const size = bytes => bytes < 1024 ? bytes + " B" : (bytes / 1024).toFixed(1) + " KB";
+/** Invited, joined and audible are separate facts and are never merged. */
+const presence = (person, session) => person.appearance === "invited" ? "invited, no answer yet" :
+    // Connect shows devices only to people who were in the call when these
+    // joined it. In a running call an unseen device is therefore not claimed missing.
+    session.state === "rejected" ? "declined" :
+    person.appearance === "present" ? (person.soundReady ? "joined, sound ready" : session.state === "active" ? "joined" : "joined, no sound yet") : person.appearance;
+async function sendFile() {
+    const file = $("file").files[0];
+    if (!file || !file.size || file.size > 32768) { problem({ code: "app-file-size" }); return; }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    await mutate({ type: "file.send", conversationId: selectedId, recipients: selected("message-contacts"),
+        file: { name: file.name, mediaType: /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(file.type) ? file.type : "application/octet-stream",
+            base64: btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join("")) } });
+    if (!pending) $("file").value = "";
+}
+async function openFile(conversationId, fileId) {
+    const file = await api("file", { conversationId, fileId });
+    // Always a download: a received file is never displayed as part of this page.
+    const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(file.base64), c => c.charCodeAt(0))], { type: "application/octet-stream" }));
+    const link = node("a"); link.href = url; link.download = file.name; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const over = session => ["ended", "failed", "cancelled", "rejected"].includes(session.state);
+/** One next step at a time, always read from the current conversation. */
+function renderAssistant() {
+    const panel = $("assistant-voice"), person = current?.participants.find(value => value.role === "assistant");
+    panel.hidden = actor !== "owner" || !person || current.conversation.closed; if (panel.hidden) return;
+    const cid = current.conversation.id, calls = current.sessions.filter(session => session.media.includes("audio") &&
+        session.people?.length === 1 && session.people[0].role === "assistant");
+    const call = calls.find(session => !over(session)), last = calls.at(-1), actions = $("assistant-actions"), messages = $("assistant-messages");
+    actions.replaceChildren(); $("assistant-context").hidden = Boolean(call);
+    // The owner's own messages to the assistant are offered; none is preselected.
+    const offered = current.messages.filter(message => message.role === "owner" && message.to?.some(person => person.role === "assistant"));
+    const signature = JSON.stringify([cid, offered.map(message => message.id)]);
+    if (messages.dataset.messages !== signature) {
+        const chosen = new Set(selected("assistant-messages")); messages.dataset.messages = signature;
+        messages.replaceChildren(...offered.map(message => {
+            const label = node("label"), input = node("input"); input.type = "checkbox"; input.value = message.id; input.checked = chosen.has(message.id);
+            label.append(input, document.createTextNode(message.text.slice(0, 80))); return label;
+        }));
+        if (!offered.length) messages.append(node("p", "Send the assistant a message first if it should know something."));
+    }
+    const say = text => { if ($("assistant-status").textContent !== text) $("assistant-status").textContent = text; };
+    if (!call) {
+        const before = last ? (last.state === "ended" ? "The last call ended. " : last.state === "cancelled" ? "The last call was cancelled. " : "The assistant did not take the last call (" + last.state + "). ") : "";
+        say(assistant.voice ? before + "Voice runs through this local app; choose what the assistant may use, then call." :
+            before + "No voice assistant is set up here. You can still send messages, or answer as the assistant yourself.");
+        actions.append(button("Call the assistant", () => mutate({ type: "session.invite", conversationId: cid, recipients: ["assistant"],
+            medium: "voice", context: selected("assistant-messages") }), true));
+        return;
+    }
+    const peer = call.people.find(value => value.role === "assistant"), own = current.connections.find(value => value.sessionId === call.id && value.state !== "retired");
+    const hangUp = () => button(peer.appearance === "invited" ? "Cancel call" : "End call",
+        () => mutate({ type: peer.appearance === "invited" ? "session.cancel" : "session.end", conversationId: cid, sessionId: call.id }), true);
+    if (peer.appearance === "invited") say(assistant.voice ? "Calling the assistant. No answer yet." : "Calling. No voice assistant is set up here, so nobody may answer.");
+    else if (!own) {
+        say("The assistant answered. Join to talk; your microphone stays off until you start it.");
+        actions.append(button("Join with audio", () => mutate({ type: "connection.offer", conversationId: cid, sessionId: call.id, medium: "voice" }), true));
+    } else if (!["ready", "active"].includes(own.state)) say("Connecting your audio…");
+    else {
+        say(peer.soundReady ? "The assistant's sound is ready." : "You are connected. The assistant's sound is not ready yet.");
+        const binding = { conversationId: cid, sessionId: call.id, connectionId: own.id };
+        if (peer.soundReady) actions.append(button("Hear the assistant", () => mutate({ type: "stream.subscribe", ...binding, peer: "assistant", medium: "audio" }), true));
+        actions.append(button("Talk to the assistant", () => startMedia(binding, false), true));
+    }
+    actions.append(hangUp());
+}
+/** People this conversation could still include. They see nothing before that. */
+function renderPeople() {
+    const present = new Set(current.participants.map(person => person.role));
+    $("add-people").replaceChildren(...(current.conversation.closed || actor !== "owner" ? [] : contacts.filter(person => !present.has(person.role)))
+        .map(person => button("Add " + person.label, () => mutate({ type: "conversation.participant.add", conversationId: selectedId, recipients: [person.role] }), true)));
+}
+/** The assistant acts with its own access. The page only asks it to. */
+async function askAssistant(action) {
+    if (working || switching || pending || storageBlocked) return; working = true; controls();
+    try {
+        const value = await api("assistant", { key: "ui_" + crypto.randomUUID(), action });
+        await state(); await view(); if (value.error) problem(value.error);
+    } finally { working = false; controls(); }
+}
+const stopped = state => ["failed", "cancelled", "refused"].includes(state);
+/** Asked, connected, switched and handed over are told apart as they happen. */
+function renderTakeover() {
+    const say = text => { if ($("takeover-status").textContent !== text) $("takeover-status").textContent = text; };
+    const panel = $("takeover"), cid = current.conversation.id, callable = current.participants.filter(person => ["booker", "organizer"].includes(person.role));
+    const call = current.sessions.find(session => !over(session) && session.media.includes("audio") && ["invited", "present"].includes(session.appearance) &&
+        session.people.some(person => person.role === "assistant") && session.people.length > 1);
+    panel.hidden = actor !== "owner" || !assistant.voice || current.conversation.closed || !current.participants.some(person => person.role === "assistant") ||
+        !(call || callable.length); if (panel.hidden) return;
+    if (!call || call.appearance === "invited") {
+        const others = call?.people.filter(person => person.role !== "assistant").map(person => person.label).join(" and ");
+        say(call ? "The assistant is speaking with " + others + " and asks you to follow the call. You hear nothing until you speak to it in private." :
+            "The assistant can call somebody for you. You can speak to it in private during the call and take over.");
+        $("takeover-consent").hidden = true; $("takeover-agreed").checked = false;
+        $("takeover-actions").replaceChildren(...(call ? [button("Follow this call", () => mutate({ type: "session.accept", conversationId: cid, sessionId: call.id }), true)] :
+            callable.map(person => button("Ask the assistant to call " + person.label, () => askAssistant({ type: "session.invite", conversationId: cid,
+                recipients: [person.role], medium: "voice" }), true))));
+        return;
+    }
+    const talk = call.consultation, other = call.people.find(person => person.role === talk?.retained) ??
+        call.people.find(person => person.role !== "assistant"), agent = call.people.find(person => person.role === "assistant");
+    const name = other.label, actions = [], ids = { conversationId: cid, sessionId: call.id };
+    const next = (type, more = {}) => ({ type, ...ids, operationId: talk.operationId, ...more });
+    const own = talk?.connectionId && current.connections.find(value => value.id === talk.connectionId && ["ready", "active"].includes(value.state));
+    const microphone = () => { if (own) actions.push(button("Use my microphone", () => startMedia({ ...ids, connectionId: own.id }, false), true)); };
+    let text;
+    switch (talk?.step) {
+        case "asked": text = "The assistant is ready to speak to you in private. " + name + " stays in the call until you have joined.";
+            actions.push(button("Join in private", () => mutate(next("consultation.join")), true),
+                button("Not now", () => askAssistant(next("consultation.cancel")), true)); break;
+        case "joining": text = "Your device is connecting. Nobody has been switched yet."; break;
+        case "private":
+            // A move that did not happen leaves everybody where they were.
+            text = (stopped(talk.states.handoff) ? "The call was not handed to you. " : stopped(talk.states.return) ? "The assistant could not take the call back. " : "") +
+                "You and the assistant are speaking in private. " + name + " is on hold and hears neither of you."; microphone();
+            for (const [label, outgoing] of [["Take over, assistant keeps listening", "observe"], ["Take over, assistant leaves", "leave"]])
+                actions.push(button(label, () => $("takeover-agreed").checked ? askAssistant(next("session.handoff", { outgoing, consent: true })) : problem({ code: "app-consent-required" }), true));
+            actions.push(button("Give the call back to the assistant", () => askAssistant(next("session.consult.return")), true)); break;
+        case "handing-over": text = "The call is being handed to you. It is yours once this says so."; break;
+        case "returning": text = "The assistant is taking the call back. You can stop talking."; break;
+        case "handed-over": text = "You are now speaking with " + name + "."; microphone(); break;
+        default: {
+            const before = talk?.step === "returned" ? "The assistant has the call back. " : talk?.step === "ended" ? "The last private talk ended and the call went on without you. " : "";
+            // Only a call in which people have been heard can change hands.
+            const ready = [agent, other].every(person => person.appearance === "present") && call.state === "active";
+            text = before + (ready ? "The assistant is speaking with " + name + "." : "This needs the assistant and " + name + " to be heard in the call first.");
+            if (ready) actions.push(button("Speak privately with the assistant", () => askAssistant({ type: "session.consult", ...ids, with: "owner", retain: other.role }), true));
+        }
+    }
+    say(text);
+    $("takeover-consent").hidden = talk?.step !== "private"; if (talk?.step !== "private") $("takeover-agreed").checked = false;
+    $("takeover-actions").replaceChildren(...actions);
 }
 const settled = value => value.operation?.submission === "refused" || ["failed", "cancelled"].includes(value.operation?.state) ||
     (value.operation?.state === "completed" && value.result !== null);
@@ -243,7 +389,7 @@ async function mutate(action) {
     if (working || switching || pending || storageBlocked) return; working = true; controls();
     try {
         // Stop local capture/render before a control can change its binding.
-        if (action.type.startsWith("connection.") || action.type.startsWith("stream.") || action.type === "session.end") await stopMedia();
+        if (action.type.startsWith("connection.") || action.type.startsWith("stream.") || ["session.end", "consultation.join"].includes(action.type)) await stopMedia();
         savePending({ key: "ui_" + crypto.randomUUID(), operationId: null });
         const prepared = await api("prepare", { key: pending.key, action });
         savePending({ ...pending, operationId: prepared.operation.operationId });
@@ -342,6 +488,7 @@ $("actor").addEventListener("change", async event => {
 });
 $("create-form").addEventListener("submit", event => { event.preventDefault(); mutate({ type: "conversation.create", recipients: selected("create-contacts") }); });
 $("message-form").addEventListener("submit", event => { event.preventDefault(); mutate({ type: "message.send", conversationId: selectedId, recipients: selected("message-contacts"), text: $("message").value }); });
+$("send-file").addEventListener("click", () => sendFile().catch(problem));
 $("invite-form").addEventListener("submit", event => { event.preventDefault(); mutate({ type: "session.invite", conversationId: selectedId, recipients: selected("invite-contacts"), medium: $("medium").value }); });
 $("reconnect").addEventListener("click", async () => {
     if (working || switching) return; working = true; retire(); await stopMedia(); stopPreview(); controls();

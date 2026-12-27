@@ -88,7 +88,13 @@ export class MediaTimeline {
             if (Number.isSafeInteger(mapped) && Math.abs(mapped - now) <= 10000000)
                 return { timestampUs: mapped, synchronized: true, changed, clockChanged };
         }
-        return { timestampUs: fallback, synchronized: false, changed, clockChanged };
+        // Without a sender report the first packet sets the clock, and that one
+        // may have waited while the call was set up. No packet arrives before it
+        // was sent, so one that seems early proves how late the first one was.
+        const lead = fallback - now;
+        if (lead <= 0) return { timestampUs: fallback, synchronized: false, changed, clockChanged };
+        t.local -= lead;
+        return { timestampUs: now, synchronized: false, changed, clockChanged: clockChanged || lead >= 20000 };
     }
     clear() { this.#tracks.clear(); this.#base = undefined; this.#version = 0; }
 }
