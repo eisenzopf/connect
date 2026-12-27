@@ -1,0 +1,22 @@
+"""Read the record that scripts/lib/calls_started.mjs writes before the first move."""
+import math
+
+# Four people talk in one call and two of them also in the other.
+PEOPLE_PER_CALL = [2, 4]
+
+
+def calls_started(observation):
+    """Every person was told of the start of each of their calls and read it as active."""
+    if not isinstance(observation, dict) or not isinstance(observation.get("calls"), list):
+        return False
+    calls = observation["calls"]
+    if not all(isinstance(call, dict) and isinstance(call.get("role"), str) and isinstance(call.get("session_id"), str)
+               and call.get("state") == "active" and call.get("failure") is None
+               and type(call.get("told_after_ms")) in (int, float) and math.isfinite(call["told_after_ms"])
+               and call["told_after_ms"] >= 0 for call in calls):
+        return False
+    people = {}
+    for call in calls:
+        people.setdefault(call["session_id"], []).append(call["role"])
+    return (sorted(map(len, people.values())) == PEOPLE_PER_CALL
+        and all(len(set(roles)) == len(roles) for roles in people.values()))

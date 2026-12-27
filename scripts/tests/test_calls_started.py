@@ -1,0 +1,105 @@
+"""No verdict passes media in a call that never started, or that nobody asked about."""
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/tests")]
+from calls_started_fixture import started
+from lib.calls_started import calls_started
+from lib.transport_matrix import inventory
+from lib.transport_matrix_execution import configure_execution
+from lib.transport_matrix_verdict import evaluate_cell
+from lib.transport_verification import verify_media_calls
+
+REVISION, DIGEST = "a" * 40, "b" * 64
+WORKLOAD = "declared-concurrent-workload"
+
+
+def without_start():
+    """One of six is still waiting; the media check itself would not notice."""
+    record = started()
+    record["calls"][5].update(state="accepted", told_after_ms=None)
+    return record
+
+
+def refused():
+    def changed(change):
+        record = started()
+        change(record["calls"])
+        return record
+    yield "missing", None
+    yield "accepted", without_start()
+    yield "never told", changed(lambda calls: calls[0].update(told_after_ms=None))
+    yield "not active", changed(lambda calls: calls[0].update(state="ended"))
+    yield "one person missing", changed(lambda calls: calls.pop())
+    yield "one person twice", changed(lambda calls: calls[1].update(role="participant-1"))
+    yield "one call only", changed(lambda calls: [call.update(session_id="main") for call in calls])
+    yield "reader failed", changed(lambda calls: calls[0].update(failure=dict(name="SdkError")))
+    yield "no calls", dict(waited_ms=0, calls=[])
+
+
+class CallsStarted(unittest.TestCase):
+    def cell(self, transport):
+        matrix = configure_execution(inventory(ROOT, REVISION),
+            dict(server="ubuntu24-arm64", execution_blockers=[], browsers={}), "full")
+        return next(c for c in matrix["cells"] if c["transport"] == transport and c["network"] == "local")
+
+    def workload(self, cell, **facts):
+        report = dict(source_revision=REVISION, network_profile="local", signing_algorithm=cell["signing"],
+            source_inputs_unchanged=True, sdk_dist_inputs_unchanged=True, **facts)
+        evaluate_cell(cell, report, DIGEST, environment={}, revision=REVISION)
+        return cell["check_results"][WORKLOAD]["status"]
+
+    def test_the_record_names_everybody_in_both_calls(self):
+        self.assertTrue(calls_started(started()))
+        for name, record in refused():
+            with self.subTest(name):
+                self.assertFalse(calls_started(record))
+
+    def test_a_native_cell_needs_the_record_of_every_cycle(self):
+        cell = self.cell("native-quic")
+        def status(records, cycles):
+            idle = dict(format="connect/matrix-plateau-observation/1") if cycles == 3 else {}
+            return self.workload(cell, host=dict(platform=cell["server"]), executables_unchanged=True,
+                idle_resources=idle, conversation_control=dict(actual_connection_workload_observed=True,
+                    maximum_active_members_observed=4, concurrent_session_intents_observed=2),
+                **({} if records is None else dict(calls_started=records)))
+        self.assertEqual(status([started()], 1), "passed")
+        self.assertEqual(status([started()] * 3, 3), "passed")
+        for records, cycles in ((None, 1), ([None], 1), ([without_start()], 1), (None, 3),
+                ([started()] * 2, 3), ([started(), started(), None], 3), ([started(), without_start(), started()], 3)):
+            with self.subTest(records=records, cycles=cycles):
+                self.assertEqual(status(records, cycles), "failed")
+
+    def test_a_browser_cell_needs_the_record_of_every_cycle(self):
+        for transport in ("chrome-webtransport", "chrome-wss-webrtc", "firefox-wss-webrtc"):
+            cell = self.cell(transport)
+            def status(records):
+                cycles = [dict(actual_connections=6, original_cycle_budget=dict(budget_ms=210000, started_ms=0,
+                    deadline_ms=210000, finished_ms=90000), programme=dict(finished_ms=62001, calls_started=record,
+                    source_programme=dict(durationMs=62000))) for record in records]
+                return self.workload(cell, cell_id=cell["id"], server_platform=cell["server"], executable_unchanged=True,
+                    browser_observation=dict(actual_connections=6), cycle_observations=cycles,
+                    idle_resources=dict(format="connect/matrix-plateau-observation/1"))
+            with self.subTest(transport):
+                self.assertEqual(status([started()] * 3), "passed")
+                self.assertEqual(status([started(), None, started()]), "failed")
+                self.assertEqual(status([started(), started(), without_start()]), "failed")
+
+    def test_a_media_component_needs_the_record(self):
+        upgrade = dict(original_connections=4, original_sessions=2, verified_payloads_before=4,
+            verified_payloads_after=4, bytes_per_payload=4096, current_unoffered_screen_refusals=2,
+            original_ids_and_generations_preserved_across_upgrade=True, original_connections_retired=4,
+            payload_sha256=[f"{index:064x}" for index in range(8)], upgraded_sessions=[
+                dict(session_index=index, before=before, after=["audio", "data", "video"])
+                for index, before in enumerate((["audio", "data"], ["data"]))])
+        child = dict(format="connect/transport-conversation-control/4", live_data_session_upgrade=upgrade)
+        verify_media_calls(dict(child, calls_started=started()))
+        for name, record in refused():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "calls-not-started"):
+                verify_media_calls(dict(child, calls_started=record))
+
+
+if __name__ == "__main__":
+    unittest.main()
