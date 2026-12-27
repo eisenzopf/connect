@@ -105,6 +105,15 @@ fn limited(recipients: Vec<String>) -> Scope {
 /// The operator's native device is the target of the pending move. Neither
 /// the moving credential nor the device's own one names the operator.
 fn scene(extra: Option<EndpointTransport>, name_operator: bool) -> (Scene, Operator, String) {
+    let may_dial = extra == Some(EndpointTransport::Telephone);
+    scene_for(extra, name_operator, may_dial)
+}
+
+fn scene_for(
+    extra: Option<EndpointTransport>,
+    name_operator: bool,
+    may_dial: bool,
+) -> (Scene, Operator, String) {
     let (f, _, _, command, origins) = fixture_with_sources();
     let operator = Operator::new(&f);
     let native = operator.endpoint(&f, EndpointTransport::Quic);
@@ -113,7 +122,10 @@ fn scene(extra: Option<EndpointTransport>, name_operator: bool) -> (Scene, Opera
     if name_operator {
         recipients.push(operator.identity.clone());
     }
-    let scope = limited(recipients);
+    let mut scope = limited(recipients);
+    if !may_dial {
+        scope.operations.retain(|op| op != "sip_dial");
+    }
     let controller = f
         .store
         .issue(&member(&f, 0), scope.clone(), crate::now() + 600)
@@ -128,6 +140,11 @@ fn scene(extra: Option<EndpointTransport>, name_operator: bool) -> (Scene, Opera
         1,
     );
     (scene, operator, next)
+}
+
+/// As `scene`, with a telephone to move on to and a mover who may dial or not.
+fn dialling_scene(name_operator: bool, may_dial: bool) -> (Scene, Operator, String) {
+    scene_for(Some(EndpointTransport::Telephone), name_operator, may_dial)
 }
 
 /// Ask to move the call on from its installed native device to `endpoint`.
@@ -213,9 +230,23 @@ fn a_move_to_ones_own_device_needs_no_permission_for_the_operator_who_provisione
 #[test]
 fn a_move_to_a_telephone_still_needs_permission_for_the_account_behind_it() {
     for named in [false, true] {
-        let (scene, _, endpoint) = scene(Some(EndpointTransport::Telephone), named);
+        let (scene, _, endpoint) = dialling_scene(named, true);
         let admitted = Next::new(&scene, &endpoint).admit(&scene);
         assert_eq!(admitted.is_ok(), named);
+        if let Err(error) = admitted {
+            assert_eq!(error.code, "forbidden");
+        }
+    }
+}
+
+#[test]
+fn a_move_to_a_telephone_needs_the_movers_own_permission_to_dial() {
+    for may_dial in [false, true] {
+        let (scene, _, endpoint) = dialling_scene(true, may_dial);
+        // The move accepted earlier, to a personal device, needs no dialling.
+        scene.admit();
+        let admitted = Next::new(&scene, &endpoint).admit(&scene);
+        assert_eq!(admitted.is_ok(), may_dial);
         if let Err(error) = admitted {
             assert_eq!(error.code, "forbidden");
         }
@@ -237,6 +268,7 @@ fn a_revoked_operator_ends_its_telephone_routes_but_no_personal_device() {
         let directory = scene.f.store.endpoint_directory().unwrap();
         assert_eq!(next.pair.target.withdrawn(), !personal);
         assert_eq!(directory.current(&next.pair.target), personal);
+        assert_eq!(directory.verified(&endpoint).is_some(), personal);
         assert_eq!(next.admit(&scene).is_ok(), personal);
     }
 }

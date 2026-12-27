@@ -62,7 +62,7 @@ impl RuntimeController {
             || target.identity != actor.identity_id
             || !actor.permits_recipient(&self.initiator)
             || !actor.permits_recipient(&self.retained_owner)
-            || !target.permits_route(actor)
+            || !target.permits_move(actor)
             || !store.endpoint_directory()?.current(target)
         {
             return Err(Error::forbidden());
