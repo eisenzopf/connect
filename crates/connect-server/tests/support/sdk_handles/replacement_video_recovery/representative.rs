@@ -1169,10 +1169,22 @@ async fn send_original(
     stream: &sdk::Stream,
     packet: sdk::RtpPacket,
     retirement: &RetirementWitness,
+    stop: &CancellationToken,
     until: Instant,
     mut first_key_fragment: Option<&mut FirstKeyFragment>,
 ) -> bool {
-    match stream.send_rtp(packet, programme::request(until)).await {
+    // The run stops its publishers just before it stops the server, so a send
+    // that is still under way then ends with the run and proves nothing.
+    let sent = tokio::select! { biased;
+        _ = stop.cancelled() => {
+            if let Some(fragment) = first_key_fragment.as_mut() {
+                fragment.finish("run-stopped");
+            }
+            return false;
+        }
+        sent = stream.send_rtp(packet, programme::request(until)) => sent,
+    };
+    match sent {
         Ok(_) => {
             if let Some(fragment) = first_key_fragment.as_mut() {
                 fragment.finish("admitted");
@@ -1566,7 +1578,7 @@ fn spawn_publisher(
                                     record.fragments.push(FirstKeyFragment {index:part,sequence,entered:Instant::now(),completed:None,outcome:"entered",error:None});
                                     record.fragments.last_mut().unwrap()
                                 });
-                                let result = timeout_at(until,send_original(&video,packet,&retirement,until,fragment)).await;
+                                let result = timeout_at(until,send_original(&video,packet,&retirement,&stop,until,fragment)).await;
                                 if result.is_err() {
                                     if let Some(fragment)=first_key.as_mut().and_then(|guard|guard.record.as_mut()).and_then(|record|record.fragments.last_mut()) {fragment.finish("original-outer-deadline");}
                                 }
@@ -1581,7 +1593,7 @@ fn spawn_publisher(
                             let sequence = sample.index as u16;
                             let packet = sdk::RtpPacket::new(sample.index,rtp(111,sequence,sample.index*960,
                                 0x61000000+source as u32,false,&sample.bytes)).unwrap();
-                            if !timeout_at(until,send_original(&voice,packet,&retirement,until,None)).await.unwrap() {return;}
+                            if !timeout_at(until,send_original(&voice,packet,&retirement,&stop,until,None)).await.unwrap() {return;}
                             progress.lock().unwrap().published_audio_packets += 1;
                         }
                     }

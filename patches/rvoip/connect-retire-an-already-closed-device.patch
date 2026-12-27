@@ -1,0 +1,312 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
+@@ -411,7 +411,14 @@ impl HandoffCutSeed {
+         let mutation=ParticipantHandoffMutation {operation_id:request.operation_id.clone(),correlation_id:self.plan.correlation_id.clone(),expected_revision:self.plan.expected_revision,outgoing:self.guidance.outgoing.participant().clone(),incoming:self.guidance.incoming.participant().clone(),retained:request.retained.clone(),admitted:request.admitted.clone(),incoming_role:self.plan.incoming_role.clone(),outgoing_disposition:match request.old_disposition {OldHandoffDisposition::Observer=>ParticipantHandoffDisposition::Observe,OldHandoffDisposition::Leave=>ParticipantHandoffDisposition::Leave}};
+         let model=state.controller.prepare_handoff(&self.guidance.actor,&self.guidance.outgoing,&self.guidance.incoming,mutation.clone())?;
+         let observation=model.observation();
+-        let retiring=observation.retired.iter().map(|id|self.lifecycles.iter().find(|ticket|&ticket.connection_id==id).expect("captured outgoing lifecycle").clone()).collect();
++        let retiring=observation.retired.iter().map(|id| {
++            let ticket=self.lifecycles.iter().find(|ticket|&ticket.connection_id==id).expect("captured outgoing lifecycle").clone();
++            match self.owner.connections.try_get(id) {
++                dashmap::try_result::TryResult::Present(entry)=>Ok(super::managed_cut::RetiringConnection {ticket,transport:entry.transport}),
++                dashmap::try_result::TryResult::Locked=>Err(StreamControlError::MetadataBusy.into()),
++                dashmap::try_result::TryResult::Absent=>Err(StreamControlError::NotReady.into()),
++            }
++        }).collect::<ControlResult<Vec<_>>>()?;
+         let post=super::managed_cut::ManagedModelPostFacts {owner:Arc::downgrade(&self.owner),
+             #[cfg(feature="vcon")] records:Vec::new(),
+             retiring,events:vec![(self.runtime.events.clone(),ParticipantRuntimeEvent::HandoffCommitted(observation.clone()))]};
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -259,7 +259,7 @@ pub struct ManagedCutPostPublication {
+     pub(crate) owner: Weak<Orchestrator>,
+     #[cfg(feature = "vcon")]
+     pub(crate) records: Vec<(SessionId, crate::records::RecordConnectionFact)>,
+-    pub(crate) retiring: Vec<ConnectionLifecycleTicket>,
++    pub(crate) retiring: Vec<RetiringConnection>,
+     pub(crate) model_cleanup: Option<PreparedManagedModel>,
+     pub(crate) events: Vec<(broadcast::Sender<ParticipantRuntimeEvent>, ParticipantRuntimeEvent)>,
+     pub(crate) audience: Option<crate::staged_streams::audience::AudiencePostPublication>,
+@@ -270,6 +270,15 @@ pub struct ManagedCutPostPublication {
+     pub(crate) receive_drain: Option<(crate::staged_streams::receive_drain::ReceiveDrainControl, Option<Arc<crate::peer_admission::PeerRoutePermit>>)>,
+ }
+ 
++/// One connection that a cut takes out of the Session, with the transport that
++/// carried it. The transport is kept from before the cut: the far side may
++/// close the connection while its receive-only drain still runs, and its
++/// registry entry is gone after that.
++pub(crate) struct RetiringConnection {
++    pub(super) ticket: ConnectionLifecycleTicket,
++    pub(super) transport: Transport,
++}
++
+ /// Cold templates are not observed facts until the actual model commit takes
+ /// this value and stamps the cut. Keeping them separate avoids a recursive
+ /// Prepared -> Post -> Prepared ownership graph and cannot fabricate a record.
+@@ -277,7 +286,7 @@ pub(super) struct ManagedModelPostFacts {
+     pub(super) owner: Weak<Orchestrator>,
+     #[cfg(feature = "vcon")]
+     pub(super) records: Vec<(SessionId, crate::records::RecordConnectionFact)>,
+-    pub(super) retiring: Vec<ConnectionLifecycleTicket>,
++    pub(super) retiring: Vec<RetiringConnection>,
+     pub(super) events: Vec<(broadcast::Sender<ParticipantRuntimeEvent>, ParticipantRuntimeEvent)>,
+ }
+ impl ManagedModelPostFacts {
+@@ -611,26 +620,58 @@ impl Orchestrator {
+         // still owns its original F plan; a noncommitted audience never marks
+         // that original freeze committed merely to perform cleanup.
+         drop(post.model_cleanup.take());
+-        for ticket in std::mem::take(&mut post.retiring) {
+-            // Connection IDs are non-reusable. Still verify actual custody so
+-            // a foreign lifecycle cannot be retired from stale metadata.
+-            let exact=self.connection_lifecycles.get(&ticket.connection_id).is_some_and(|actual|Arc::ptr_eq(actual.value(),&ticket.state));
+-            if !exact{custody_error=Some(ParticipantControlError::Authority);continue;}
+-            let adapter=self.adapter_for_cleanup(&ticket.connection_id).ok();
+-            let forgotten=self.begin_connection_teardown(&ticket.connection_id,InboundAdmissionTermination::Cancelled);
+-            let _=self.finish_connection_teardown(&ticket.connection_id,forgotten).await;
+-            if let Some(adapter)=adapter {
+-                let transport=adapter.transport();
+-                if adapter.is_connection_live(&ticket.connection_id) {
+-                    // Same existing bounded end/quarantine behavior as the
+-                    // original owned participant-route retirement path.
+-                    self.cleanup_failed_adapter_route(adapter.clone(),transport,&ticket.connection_id,"participant route retired").await;
+-                    if adapter.is_connection_live(&ticket.connection_id){custody_error=Some(StreamControlError::CleanupUnconfirmed.into());}
+-                }
+-            } else {custody_error=Some(StreamControlError::CleanupUnconfirmed.into());}
++        for retiring in std::mem::take(&mut post.retiring) {
++            if let Err(error) = self.finish_retiring_connection(retiring).await {
++                custody_error = Some(error);
++            }
+         }
+         match custody_error {Some(error)=>Err(error),None=>Ok(())}
+     }
++
++    /// End one connection that the cut took out of the Session. Succeeds only
++    /// when its adapter no longer holds it, whoever closed it.
++    async fn finish_retiring_connection(
++        self: &Arc<Self>,
++        retiring: RetiringConnection,
++    ) -> ControlResult<()> {
++        let RetiringConnection { ticket, transport } = retiring;
++        let connection = &ticket.connection_id;
++        // Connection IDs are non-reusable. Still verify actual custody so
++        // a foreign lifecycle cannot be retired from stale metadata.
++        let exact = self
++            .connection_lifecycles
++            .get(connection)
++            .is_some_and(|actual| Arc::ptr_eq(actual.value(), &ticket.state));
++        if !exact {
++            return Err(ParticipantControlError::Authority);
++        }
++        let adapter = self
++            .adapter(transport)
++            .map_err(|_| StreamControlError::CleanupUnconfirmed)?;
++        // The device may have closed the connection during its drain. Its own
++        // end then removed the entry and finishes the local teardown. A second
++        // teardown would move the generation that end recorded.
++        if self.connections.contains_key(connection) {
++            let forgotten =
++                self.begin_connection_teardown(connection, InboundAdmissionTermination::Cancelled);
++            let _ = self.finish_connection_teardown(connection, forgotten).await;
++        }
++        if adapter.is_connection_live(connection) {
++            // Same existing bounded end/quarantine behavior as the
++            // original owned participant-route retirement path.
++            self.cleanup_failed_adapter_route(
++                adapter.clone(),
++                transport,
++                connection,
++                "participant route retired",
++            )
++            .await;
++            if adapter.is_connection_live(connection) {
++                return Err(StreamControlError::CleanupUnconfirmed.into());
++            }
++        }
++        Ok(())
++    }
+ }
+ 
+ 
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+@@ -2341,7 +2341,7 @@ impl ReplacementCutSeed {
+         ];
+         let post = super::managed_cut::ManagedModelPostFacts {owner:Arc::downgrade(&self.owner),
+             #[cfg(feature = "vcon")] records,
+-            retiring:vec![old], events:vec![(self.runtime.events.clone(),ParticipantRuntimeEvent::ConnectionReplaced(observation.clone()))]};
++            retiring:vec![super::managed_cut::RetiringConnection {transport:self.transports[&old.connection_id],ticket:old}], events:vec![(self.runtime.events.clone(),ParticipantRuntimeEvent::ConnectionReplaced(observation.clone()))]};
+         drop(session);drop(conversation);drop(pending);drop(state);
+         Ok(PreparedReplacementCut { owner:self.owner, runtime:self.runtime, plan:self.plan,
+             conversation:self.conversation, session:self.session, lifecycles:self.lifecycles,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -1446,6 +1446,135 @@ mod receive_drain_controls {
+         if let Err(error)=work {resume_unwind(error)}assert!(clean);
+     }
+ 
++    /// A drain lends no permission. Packets stop with the permission of the
++    /// media, long before the drain itself ends.
++    #[tokio::test]
++    async fn co_r043_withdrawn_media_permission_silences_a_receiver_that_still_drains() {
++        let mut room=ManagedRoom::new().await;
++        let work=catch_original(async {
++            let ready=model_ready(&mut room).await;
++            let drain=ready.root.freeze_receive_drain(ReceiveDrainLimit {duration:Duration::from_secs(20),not_after:ready.grant.until}).unwrap();
++            let ready=replan(&room,ready);
++            let post=publish(&room,&ready).await;
++            let completion=room.orch.start_managed_cut_publication(post).unwrap();
++            assert_receive_only(&mut room,&ready,6100).await;
++            room.world.allowed.store(false,Ordering::Release);
++            room.nodes.get_mut(&ready.old).unwrap().drain();
++            let _=room.nodes.get_mut(&ready.retained).unwrap().publish(6200);
++            tokio::time::sleep(Duration::from_millis(120)).await;
++            assert!(room.nodes.get_mut(&ready.old).unwrap().out.try_recv().is_err(),"a draining receiver heard media without permission");
++            assert!(!drain.is_finished(),"the silence does not come from the end of the drain");
++            assert_eq!(drain.stop(ReceiveDrainEnd::Takeover),Ok(()));
++            completion.wait().await.unwrap();
++        }).await;
++        room.world.allowed.store(true,Ordering::Release);
++        let clean=room.close_originals().await.into_iter().all(|value|value);
++        if let Err(error)=work {resume_unwind(error)}assert!(clean);
++    }
++
++    /// The retained person goes private while the old device still drains. The
++    /// private audience closes that device in its own cut, not when the drain
++    /// ends.
++    #[tokio::test]
++    async fn co_r043_a_private_conversation_closes_a_receiver_that_still_drains() {
++        let mut room=ManagedRoom::new().await;
++        let work=catch_original(async {
++            let ready=model_ready(&mut room).await;
++            let drain=ready.root.freeze_receive_drain(ReceiveDrainLimit {duration:Duration::from_secs(20),not_after:ready.grant.until}).unwrap();
++            let ready=replan(&room,ready);
++            let post=publish(&room,&ready).await;
++            let completion=room.orch.start_managed_cut_publication(post).unwrap();
++            assert_receive_only(&mut room,&ready,6100).await;
++            let candidate=ready.grant.intent.replacement.clone();
++            let (speaker,partner)=(ready.retained.clone(),ready.healthy_source.clone());
++            let plan=room.orch.plan_staged_audio_audience(&room.session,crate::staged_streams::audience::AudioAudienceRequest {
++                operation_id:"private-during-drain".into(),
++                expected_revision:room.orch.audio_audience_revision(&room.session).unwrap(),
++                private_connections:BTreeSet::from([speaker.clone(),partner.clone()]),
++                receivers:BTreeMap::from([
++                    (speaker.clone(),vec![AudioSubscription::Connection(partner.clone())]),
++                    (partner.clone(),vec![AudioSubscription::Connection(speaker.clone())]),
++                    (candidate.clone(),vec![]),
++                ]),
++                activate_muted:None,
++            }).unwrap();
++            // The request names no old device. The plan covers it all the same.
++            assert!(plan.expected_receiver_revisions().contains_key(&ready.old));
++            let person=ready.grant.domain.clone();
++            let command=HandoffCommand {world:room.world.clone(),actor:person.clone(),outgoing:person.clone(),incoming:person,approval:HandoffApproval::Audience(plan.clone()),until:deadline()};
++            room.orch.change_staged_audio_audience_with_held(&room.session,plan,command.until,CancellationToken::new(),&command).await.unwrap();
++            for id in [&ready.old,&candidate,&partner] {room.nodes.get_mut(id).unwrap().drain();}
++            room.nodes.get_mut(&speaker).unwrap().publish(6200).unwrap();
++            room.nodes.get_mut(&partner).unwrap().hear(6200).await;
++            tokio::time::sleep(Duration::from_millis(120)).await;
++            for id in [&ready.old,&candidate] {
++                assert!(room.nodes.get_mut(id).unwrap().out.try_recv().is_err(),"a private conversation reached an outsider");
++            }
++            assert!(!drain.is_finished(),"the silence does not come from the end of the drain");
++            assert_eq!(drain.stop(ReceiveDrainEnd::Takeover),Ok(()));
++            completion.wait().await.unwrap();
++        }).await;
++        let clean=room.close_originals().await.into_iter().all(|value|value);
++        if let Err(error)=work {resume_unwind(error)}assert!(clean);
++    }
++
++    /// The far side reports that it closed the incumbent. Returns once Core has
++    /// finished the ordinary end of that connection.
++    async fn report_ended(room:&ManagedRoom,connection:&ConnectionId) {
++        let terminal=room.route.lifecycle.reserve_terminal(AdapterEvent::Ended {connection_id:connection.clone(),reason:EndReason::Normal}).unwrap();
++        let receipt=terminal.receipt();
++        terminal.activate().unwrap();
++        receipt.wait().await.unwrap();
++    }
++
++    /// A device may close its old connection while its receive-only drain still
++    /// runs. That connection is gone, so its retirement is complete.
++    #[tokio::test]
++    async fn co_r043_a_device_that_closes_during_its_drain_is_retired_cleanly() {
++        let mut room=ManagedRoom::new().await;
++        let work=catch_original(async {
++            let ready=model_ready(&mut room).await;
++            let drain=ready.root.freeze_receive_drain(ReceiveDrainLimit {duration:Duration::from_secs(20),not_after:ready.grant.until}).unwrap();
++            let ready=replan(&room,ready);
++            let post=publish(&room,&ready).await;
++            let completion=room.orch.start_managed_cut_publication(post).unwrap();
++            assert_receive_only(&mut room,&ready,6100).await;
++            room.route.end(ready.old.clone(),EndReason::Normal).await.unwrap();
++            report_ended(&room,&ready.old).await;
++            assert!(!drain.is_finished());
++            assert_eq!(drain.stop(ReceiveDrainEnd::Takeover),Ok(()));
++            completion.wait().await.expect("a closed old connection leaves nothing to clean up");
++            assert_eq!(room.route.end_calls.lock().unwrap().iter().filter(|id|**id==ready.old).count(),1,"the closed connection is not ended again");
++            assert!(room.route.is_connection_live(&ready.retained));
++            assert!(room.route.is_connection_live(&ready.grant.intent.replacement));
++        }).await;
++        let clean=room.close_originals().await.into_iter().all(|value|value);
++        if let Err(error)=work {resume_unwind(error)}assert!(clean);
++    }
++
++    /// The reported end is a hint. While the adapter still holds the route and
++    /// refuses to end it, the retirement stays unconfirmed.
++    #[tokio::test]
++    async fn co_r043_a_reported_end_with_a_route_still_held_is_not_a_clean_retirement() {
++        let mut room=ManagedRoom::new().await;
++        let work=catch_original(async {
++            let ready=model_ready(&mut room).await;
++            let drain=ready.root.freeze_receive_drain(ReceiveDrainLimit {duration:Duration::from_secs(20),not_after:ready.grant.until}).unwrap();
++            let ready=replan(&room,ready);
++            let post=publish(&room,&ready).await;
++            let completion=room.orch.start_managed_cut_publication(post).unwrap();
++            report_ended(&room,&ready.old).await;
++            assert!(room.route.is_connection_live(&ready.old));
++            room.route.refuse_ends.store(true,Ordering::Release);
++            assert_eq!(drain.stop(ReceiveDrainEnd::Takeover),Ok(()));
++            assert!(completion.wait().await.is_err(),"a route its adapter still holds is not retired");
++            room.route.refuse_ends.store(false,Ordering::Release);
++        }).await;
++        room.route.refuse_ends.store(false,Ordering::Release);
++        let clean=room.close_originals().await.into_iter().all(|value|value);
++        if let Err(error)=work {resume_unwind(error)}assert!(clean);
++    }
++
+     #[tokio::test]
+     async fn co_r043_without_negotiated_drain_the_incumbent_stops_at_the_cut() {
+         let mut room=ManagedRoom::new().await;
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+@@ -35,6 +35,7 @@ struct ManagedRoute {
+     allocations: AtomicUsize,
+     signals: AtomicUsize,
+     end_calls: Mutex<Vec<ConnectionId>>,
++    refuse_ends: AtomicBool,
+     ends: AtomicUsize,
+ }
+ impl ManagedRoute {
+@@ -52,6 +53,7 @@ impl ManagedRoute {
+             allocations: AtomicUsize::new(0),
+             signals: AtomicUsize::new(0),
+             end_calls: Mutex::new(Vec::new()),
++            refuse_ends: AtomicBool::new(false),
+             ends: AtomicUsize::new(0),
+         })
+     }
+@@ -188,6 +190,9 @@ impl ConnectionAdapter for ManagedRoute {
+     }
+     async fn end(&self, id: ConnectionId, _: EndReason) -> crate::Result<()> {
+         self.end_calls.lock().unwrap().push(id.clone());
++        if self.refuse_ends.load(Ordering::Acquire) {
++            return Err(RvoipError::InvalidState("fixture keeps the route"));
++        }
+         if self.live.lock().unwrap().remove(&id) {
+             if let Some(signal) = self.losses.lock().unwrap().remove(&id) {
+                 signal.cancel();
