@@ -4561,7 +4561,6 @@
       "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs",
       "crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs",
       "crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs",
-      "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs",
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs",
       "crates/connect-server/tests/support/sdk_handles/invitations.rs",
       "crates/connect-server/tests/support/sdk_handles/journal.rs",
