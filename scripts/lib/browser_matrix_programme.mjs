@@ -283,7 +283,7 @@ export async function firefoxProgrammeCadence(sources,observer,deadline,{now=()=
 /** Real six-source, two-Session programme and four original device moves.
  * Independent decoded receive/capture/expiry/idle proof is still required by
  * the full cell verifier; source draws and completed moves cannot stand in. */
-export async function browserMatrixProgramme({state,actors,plan,sources,journal,keepalive,report,observer,selectedTransport,cleanupMoves,retirementStatistics,requireFirefoxCadence=false}) {
+export async function browserMatrixProgramme({state,actors,plan,sources,journal,keepalive,report,observer,selectedTransport,cleanupMoves,retirementStatistics,callsStarted,requireFirefoxCadence=false}) {
     check(plan.programmeMs===62000&&plan.moves.length===4,'Approved fixed programme and four moves required');
     const startupDeadline=performance.now()+8000;
     let decoderStartupFailure;
@@ -425,6 +425,10 @@ export async function browserMatrixProgramme({state,actors,plan,sources,journal,
                 certainty:error.certainty??null,kindOfFailure:error.kind??error.name});throw error;
         }
     }
+    // The media load runs. Every call must have started before the first device
+    // in it is asked to move.
+    try{report.calls_started=await callsStarted({withinMs:10000});}
+    catch(error){report.calls_started=error.observation??null;throw error;}
     for(const offset of [15000,40000]){
         await sleep(original.originMs+offset-performance.now());
         const outcomes=await Promise.allSettled(plan.moves.filter(move=>move.scheduledStartMs===offset).map(move));

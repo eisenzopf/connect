@@ -107,7 +107,8 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
   accepted(value,operation){assert.deepEqual(operation.referenceJson(),{operation:value.intent.operation});cleanupCalls.push(['accepted',value.intent.operation]);},
   prepared(value,connection){assert.equal(connection.id,'target-'+value.intent.operation);cleanupCalls.push(['prepared',value.intent.operation]);}}:undefined;
  const work=browserMatrixProgramme({state,actors,plan,sources,journal:async value=>journals.push(value),
-  keepalive:{check(){if(keepaliveFailure&&now>=20000)throw reachabilityError;}},report,observer,selectedTransport:'webtransport',cleanupMoves});
+  keepalive:{check(){if(keepaliveFailure&&now>=20000)throw reachabilityError;}},report,observer,selectedTransport:'webtransport',cleanupMoves,
+  callsStarted:async()=>({calls:[]})});
  const advance=async at=>{now=at;for(const timer of timers.splice(0).filter(timer=>timer.at<=at))timer.resolve();await flush();};
  const audio=(connectionId,timestamp,sequence=1)=>{
   const entry=byOperation.get(connectionId.slice('target-'.length)),index=entry.index;
@@ -266,4 +267,12 @@ test('Firefox render startup refusal cannot start the original programme or jour
   sources:{beginProgramme(){assert.fail('source programme started');}},
   journal(){assert.fail('journal written');},report,requireFirefoxCadence:true}),{name:'FirefoxCadenceStartupError'});
  assert.deepEqual(report,{decoder_startup_failure:{name:'Error',kind:'original-render'}});
+});
+test('no device is asked to move in a call that has not started',async()=>{
+ const observation={calls:[{role:'member-1',session_id:'session-a',state:'accepted',told_after_ms:null}]};
+ const refusal=Object.assign(Error('a call has not started'),{name:'CallNotStartedError',observation}),report={},began=[];
+ await assert.rejects(browserMatrixProgramme({plan:{programmeMs:62000,moves:Array(4),routes:[]},state:{connections:[]},actors:{},
+  sources:{async beginProgramme(){return {originMs:performance.now(),deadlineMs:performance.now()+62000};}},journal:async value=>began.push(value.kind),
+  report,callsStarted:async()=>{throw refusal;}}),refusal);
+ assert.deepEqual(report.calls_started,observation);assert.deepEqual(began,['programme-origin']);assert.deepEqual(report.moves,[]);
 });
