@@ -3,6 +3,7 @@
 import { AppMediaBridge } from "./media.mjs";
 import { checkedFile } from "./files.mjs";
 import { checkConsultation, consultationActions, consultationContinuation, describeConsultation, openSteps, prepareConsultation, submitConsultation } from "./consultation.mjs";
+import { describeDevice, deviceActions, deviceContinuation, openMoves, prepareDevice, submitDevice } from "./devices.mjs";
 import { sessionAllowsMedia } from "./ui/media-session.mjs";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual, inspect } from "node:util";
@@ -15,9 +16,9 @@ const kinds = Object.freeze({ "conversation.create": "conversation_create", "mes
     "connection.offer": "connection_offer", "connection.end": "connection_end",
     "stream.subscribe": "stream_subscribe", "stream.unsubscribe": "stream_unsubscribe",
     "conversation.participant.add": "conversation_participant_add", "session.consult": "session_consult",
-    "session.consult.return": "session_consult_return", "session.handoff": "session_handoff", "operation.cancel": "operation_cancel" });
+    "session.consult.return": "session_consult_return", "session.handoff": "session_handoff", "connection.replace": "connection_replace", "operation.cancel": "operation_cancel" });
 // A message with a file is one Connect message; only the app's own action differs.
-const commandFor = type => type === "file.send" ? "message.send" : consultationActions[type]?.command ?? type;
+const commandFor = type => type === "file.send" ? "message.send" : (consultationActions[type] ?? deviceActions[type])?.command ?? type;
 const fail = code => { const error = Error(code); error.code = code; throw error; };
 const copy = value => structuredClone(value);
 const readStamp = () => ({ at: performance.now(), loop: performance.eventLoopUtilization(), cpu: process.cpuUsage() });
@@ -36,12 +37,14 @@ function request(value) {
     if (!Object.hasOwn(kinds, commandFor(value?.type))) fail("unsupported-app-action");
     switch (value.type) {
         case "conversation.create": closed(value, ["type", "recipients"]); break;
-        case "message.send": closed(value, ["type", "conversationId", "recipients", "text"]);
+        case "message.send": closed(value, ["type", "conversationId", "recipients", "text", ...(Object.hasOwn(value, "about") ? ["about"] : [])]);
+            if (Object.hasOwn(value, "about") && !id(value.about)) fail("invalid-app-request");
             if (typeof value.text !== "string" || !value.text.trim() || Buffer.byteLength(value.text) > 8192) fail("invalid-app-request"); break;
         case "conversation.participant.add": closed(value, ["type", "conversationId", "recipients"]);
             if (value.recipients?.length !== 1) fail("invalid-app-request"); break;
         case "session.consult": case "consultation.join": case "consultation.cancel": case "session.consult.return": case "session.handoff":
             closed(value, ["type", "conversationId", "sessionId", ...consultationActions[value.type].fields]); checkConsultation(value); break;
+        case "device.phone": case "device.phone.cancel": closed(value, ["type", "conversationId", "sessionId", ...deviceActions[value.type].fields]); break;
         case "file.send": closed(value, ["type", "conversationId", "recipients", "file"]);
             checkedFile(value.file); break;
         case "session.invite": closed(value, ["type", "conversationId", "recipients", "medium", ...(Object.hasOwn(value, "context") ? ["context"] : [])]);
@@ -76,7 +79,7 @@ function savedReference(saved, continuation) {
 export function publicError(error) {
     const local = new Set(["invalid-app-request", "unsupported-app-action", "different-original-intent", "unknown-app-actor",
         "unknown-app-operation", "app-request-capacity", "app-intent-capacity", "app-snapshot-capacity", "app-resync-required", "app-reconnecting", "app-file-size", "app-files-unavailable", "app-media-busy", "app-media-stopped",
-        "app-consent-required", "app-consultation-unavailable", "app-consultation-over"]);
+        "app-consent-required", "app-consultation-unavailable", "app-consultation-over", "app-citation-unavailable", "app-phone-unavailable"]);
     if (local.has(error?.code)) return { code: error.code };
     if (error?.kind === "authentication" || error?.problem?.category === "forbidden" ||
         (error?.name === "ConnectError" && ["forbidden", "unauthorized"].includes(error.code))) return { code: "permission-denied" };
@@ -93,7 +96,8 @@ export class AppGateway {
         if (!journal || typeof createClient !== "function" || !actors || Object.keys(actors).length > 5) fail("invalid-app-request");
         for (const [role, actor] of Object.entries(actors))
             if (!["owner", "assistant", "booker", "organizer", "observer"].includes(role) ||
-                !id(actor.identityId) || typeof actor.config !== "string" || typeof actor.label !== "string") fail("invalid-app-request");
+                !id(actor.identityId) || typeof actor.config !== "string" || typeof actor.label !== "string" ||
+                (actor.phone && (!id(actor.phone.endpointId) || typeof actor.phone.config !== "string"))) fail("invalid-app-request");
         if (typeof onError !== "function" || (createFiles !== undefined && typeof createFiles !== "function")) fail("invalid-app-request");
         this.#files = createFiles; this.#assistant = assistant;
         this.#journal = journal; this.#actors = copy(actors); this.#factory = createClient; this.#onError = onError;
@@ -111,6 +115,16 @@ export class AppGateway {
         if (this.#reconnects.has(role)) fail("app-reconnecting");
         if (!this.#clients.has(role)) this.#clients.set(role, this.#factory(actor));
         return this.#clients.get(role);
+    }
+    /** Moving to a phone is a right of its own, so it has a client of its own.
+     * Everything else in the app keeps working without it. */
+    #clientFor(role, type) {
+        if (!Object.hasOwn(deviceActions, type)) return this.#client(role);
+        const actor = this.#actor(role), name = role + ":phone";
+        if (!actor.phone) fail("app-phone-unavailable");
+        if (this.#reconnects.has(role)) fail("app-reconnecting");
+        if (!this.#clients.has(name)) this.#clients.set(name, this.#factory({ ...actor, config: actor.phone.config }));
+        return this.#clients.get(name);
     }
     #options() { return { timeoutMs: 5000, signal: AbortSignal.timeout(5000) }; }
     #readShared(role, kind, input, read) {
@@ -140,7 +154,7 @@ export class AppGateway {
             .map(([name, actor]) => ({ role: name, label: actor.label }));
     }
     /** What can answer a voice call to the assistant here, before anyone calls. */
-    assistant() { return { mode: this.#assistant?.mode ?? "manual", voice: Boolean(this.#assistant) }; }
+    assistant() { return { mode: this.#assistant?.mode ?? "manual", voice: Boolean(this.#assistant), waiting: this.#assistant?.waiting?.() ?? [] }; }
     #fileClient(role) {
         const actor = this.#actor(role);
         if (!this.#files || !actor.files) fail("app-files-unavailable");
@@ -160,11 +174,17 @@ export class AppGateway {
             this.recover(entry.intent.actor, entry.operationId).catch(error => this.#onError(error, { phase: "consultation-status" }))));
         return describeConsultation(this.#journal, sessionId, role);
     }
+    /** The last change of device in one call, for the person who asked for it. */
+    async #device(role, sessionId) {
+        await Promise.all(openMoves(this.#journal, sessionId, role).map(entry =>
+            this.recover(role, entry.operationId).catch(error => this.#onError(error, { phase: "device-status" }))));
+        return describeDevice(this.#journal, sessionId, role);
+    }
     /** The owner asks the simulated assistant for its next step in their call.
      * The assistant acts with its own credential, and Connect decides. */
     async askAssistant(role, clientKey, input) {
         const places = input?.type === "session.invite" && input.medium === "voice" && !input.recipients?.includes("owner");
-        const inside = ["session.consult", "session.consult.return", "session.handoff", "consultation.cancel"].includes(input?.type) &&
+        const inside = ["session.consult", "session.consult.return", "session.handoff", "consultation.cancel", "session.cancel"].includes(input?.type) &&
             this.#journal.find(entry => ["owner", "assistant"].includes(entry.intent.actor) && entry.intent.command === "session.invite" &&
                 entry.intent.scope.sessionId === input.sessionId);
         if (role !== "owner" || !this.#assistant || !(places || inside)) fail("unsupported-app-action");
@@ -223,6 +243,20 @@ export class AppGateway {
         }
         fail("app-snapshot-capacity");
     }
+    /** What is known about the way of one's own latest messages to each reader.
+     * Accepted by Connect, handed to a phone company and delivered are different
+     * facts. A failed read says nothing about the message. */
+    async #deliveries(client, cid, own, messages, participants, options) {
+        const latest = messages.filter(message => message.payload.from === own.id).slice(-5).map(message => message.payload.msg_id);
+        return new Map(await Promise.all(latest.map(async messageId => {
+            try {
+                const seen = await client.conversations.byId(cid).receipts(messageId, options), last = new Map();
+                for (const value of [...seen].sort((one, other) => one.observedAt - other.observedAt)) last.set(value.participantId + "/" + value.channel, value);
+                return [messageId, [...last.values()].map(value => ({ label: participants.find(p => p.id === value.participantId)?.label ?? "Former participant",
+                    channel: value.channel, state: value.state }))];
+            } catch (error) { this.#onError(error, { phase: "message-receipts" }); return [messageId, null]; }
+        })));
+    }
     async view(role, cid, historyCursor) {
         if (historyCursor !== undefined && historyCursor !== null &&
             (typeof historyCursor !== "string" || historyCursor.length > 2048)) fail("invalid-app-request");
@@ -237,14 +271,17 @@ export class AppGateway {
             const label = identity => Object.values(this.#actors).find(actor => actor.identityId === identity)?.label ?? "Participant";
             const participants = conversation.participants.filter(p => p.active).map(p =>
                 ({ id: p.id, label: label(p.identityId), role: Object.entries(this.#actors).find(([, a]) => a.identityId === p.identityId)?.[0] ?? null }));
-            const messages = history.filter(frame => frame.type === "message.send").map(frame => {
+            const sent = history.filter(frame => frame.type === "message.send");
+            const deliveries = await this.#deliveries(client, cid, own, sent, participants, options);
+            const messages = sent.map(frame => {
                 const message = frame.payload;
                 const text = message.content_type === "text/plain" ? (message.body_encoding === "base64" ?
                     new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(message.body, "base64")) : message.body) : "[Attachment or non-text message]";
                 return { id: message.msg_id, from: participants.find(p => p.id === message.from)?.label ?? "Former participant",
                     role: participants.find(p => p.id === message.from)?.role ?? null, text,
-                    to: (Array.isArray(message.to) ? message.to : []).map(member => participants.find(p => p.id === member))
+                    to: (Array.isArray(message.to) ? message.to : []).filter(member => member !== message.from).map(member => participants.find(p => p.id === member))
                         .map(person => ({ label: person?.label ?? "Former participant", role: person?.role ?? null })),
+                    ...(deliveries.has(message.msg_id) ? { deliveries: deliveries.get(message.msg_id) } : {}),
                     files: (message.attachments ?? []).map(file => ({ id: file.id, mediaType: file.content_type, size: file.size_bytes })) };
             });
             // A snapshot is not ordered. People read calls from first to last. The
@@ -255,9 +292,10 @@ export class AppGateway {
             const appearances = items.filter(item => item.kind === "session_participant" &&
                 item.data.participant_id === own.id && item.data.membership_epoch === own.membershipEpoch).map(item => item.data);
             const talks = new Map(await Promise.all(sessions.map(async session => [session.id, await this.#consultation(role, session.id)])));
-            return { conversation: { id: cid, closed: conversation.closed }, participants, messages,
+            const moves = new Map(await Promise.all(sessions.map(async session => [session.id, await this.#device(role, session.id)])));
+            return { conversation: { id: cid, closed: conversation.closed }, participants, messages, phone: Boolean(this.#actor(role).phone),
                 historyCursor: history.find(frame => frame.type === "ack")?.payload?.next_cursor ?? null,
-                sessions: sessions.map(session => ({ id: session.id, state: session.state, media: session.media, consultation: talks.get(session.id),
+                sessions: sessions.map(session => ({ id: session.id, state: session.state, media: session.media, consultation: talks.get(session.id), device: moves.get(session.id),
                     appearance: appearances.find(p => p.session_id === session.id)?.state ?? "unavailable",
                     // Being invited, having joined and having working sound are
                     // three separate facts, each read from its own record.
@@ -356,6 +394,18 @@ export class AppGateway {
     #recipients(role, names) {
         return names.map(name => { if (name === role) fail("invalid-app-request"); return this.#actor(name).identityId; });
     }
+    /** Quote a message this person can read right now, with who wrote it. What
+     * the page remembers, or was once allowed to see, is not a source. */
+    async #cite(role, client, action, options) {
+        const messages = (await client.conversations.byId(action.conversationId).history({ limit: 50 }, options)).messages;
+        const source = messages.find(message => message.messageId === action.about && message.payload?.content_type === "text/plain");
+        if (!source) fail("app-citation-unavailable");
+        const current = await client.conversations.byId(action.conversationId).refresh(options);
+        const author = current.participants.find(person => person.id === source.payload.from)?.identityId;
+        const name = Object.values(this.#actors).find(actor => actor.identityId === author)?.label ?? "Former participant";
+        const text = source.payload.body_encoding === "base64" ? new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(source.payload.body, "base64")) : source.payload.body;
+        const short = [...text]; return name + " wrote: “" + (short.length > 600 ? short.slice(0, 600).join("") + "…" : text) + "”\n\n";
+    }
     async #prepare(role, action) {
         const client = this.#client(role), options = this.#options(), scope = {};
         if (action.type === "conversation.create") return { scope, sdk: {
@@ -375,19 +425,25 @@ export class AppGateway {
                 if (!member) fail("invalid-app-request"); return member.id;
             });
             if (action.type === "message.send") return { scope, sdk: { messageId: "msg_app_" + randomUUID(),
-                to: { first: recipients[0], rest: recipients.slice(1) }, text: action.text } };
+                to: { first: recipients[0], rest: recipients.slice(1) }, text: action.about ? await this.#cite(role, client, action, options) + action.text : action.text } };
             if (action.type === "file.send") {
                 this.#fileClient(role);
                 return { scope, sdk: { messageId: "msg_app_" + randomUUID(), recipients, text: "Shared a file: " + action.file.name } };
             }
-            // The simulated assistant speaks G.711 like a telephone; Connect converts it for browsers.
+            // The assistant and every telephone speak G.711, and a call may go on at
+            // a telephone later. Connect converts between it and a browser's Opus.
             const sessionId = "sid_app_" + randomUUID();
             return { scope: { ...scope, sessionId }, sdk: { sessionId, to: recipients, medium: action.medium,
                 intent: "Reference app invitation", capabilities: action.medium === "text-chat" ?
-                    { data: ["reliable-ordered"] } : { audio: [role, ...action.recipients].includes("assistant") ? ["opus", "g.711-mu"] : ["opus"], ...(action.medium === "voice+video" ? { video: ["vp8"] } : {}) } } };
+                    { data: ["reliable-ordered"] } : { audio: ["opus", "g.711-mu"], ...(action.medium === "voice+video" ? { video: ["vp8"] } : {}) } } };
         }
         scope.sessionId = action.sessionId;
         const session = await conversation.sessions.byId(action.sessionId).refresh(options);
+        if (Object.hasOwn(deviceActions, action.type)) return prepareDevice({ journal: this.#journal, role, phone: this.#actor(role).phone, action, scope,
+            topologyRevision: session.topologyRevision, items: await this.#topology(role, action.conversationId, options, client),
+            own: current.participants.find(p => p.identityId === this.#actor(role).identityId && p.active) ?? fail("app-resync-required"),
+            roleOf: member => { const identityId = current.participants.find(p => p.id === member)?.identityId;
+                return Object.entries(this.#actors).find(([, actor]) => actor.identityId === identityId)?.[0]; } });
         if (Object.hasOwn(consultationActions, action.type)) return prepareConsultation({ journal: this.#journal, role, action, scope,
             topologyRevision: session.topologyRevision, items: await this.#topology(role, action.conversationId, options, client),
             members: name => current.participants.find(p => p.identityId === this.#actor(name).identityId && p.active) ?? fail("app-consultation-unavailable") });
@@ -417,9 +473,9 @@ export class AppGateway {
             // binding. Unsubscribe names remote source Streams, not invented
             // local recvonly bindings. Resolve current visible source records
             // under this same Session; SDK/server admission still authorizes IO.
-            const audioSources = participant => [...new Set(items.filter(v => v.kind === "stream" &&
+            const audioSources = () => [...new Set(items.filter(v => v.kind === "stream" &&
                 v.data.session_id === action.sessionId && v.data.medium === "audio" && v.data.state !== "ended" &&
-                v.data.participant_id !== own.id && (!participant || v.data.participant_id === participant) &&
+                v.data.participant_id !== own.id &&
                 items.some(source => source.kind === "connection" && source.data.connection_id === v.data.connection_id &&
                     source.data.session_id === action.sessionId && source.data.participant_id === v.data.participant_id &&
                     ["ready", "active"].includes(source.data.state))).map(v => v.data.stream_id))];
@@ -439,21 +495,19 @@ export class AppGateway {
                 const peer = current.participants.find(p => p.identityId === identity && p.active);
                 if (!peer || !items.some(v => v.kind === "session_participant" && v.data.session_id === action.sessionId &&
                     v.data.participant_id === peer.id && v.data.membership_epoch === peer.membershipEpoch && v.data.state === "present")) fail("invalid-app-request");
-                if (action.medium === "video") {
-                    if (!session.media.includes("video") || !items.some(v => v.kind === "connection" &&
-                        v.data.session_id === action.sessionId && v.data.participant_id === peer.id &&
-                        ["ready", "active"].includes(v.data.state))) fail("invalid-app-request");
-                    // Let authoritative source selection resolve publisher and
-                    // membership epoch; projected Stream participant_id alone
-                    // describes its containing Connection, not source custody.
-                    return { scope, sdk: { selectors: { first: { participant: peer.id,
-                        kinds: { first: "video", rest: [] } }, rest: [] }, expectedStreamRevision: connection.streamRevision } };
-                }
-                const streams = audioSources(peer.id);
-                if (!streams.length) fail("app-resync-required");
-                if (streams.length > 32) fail("app-snapshot-capacity");
-                const selectors = streams.map(stream => ({ stream }));
-                return { scope, sdk: { selectors: { first: selectors[0], rest: selectors.slice(1) }, expectedStreamRevision: connection.streamRevision } };
+                if (!session.media.includes(action.medium)) fail("invalid-app-request");
+                if (!items.some(v => v.kind === "connection" &&
+                    v.data.session_id === action.sessionId && v.data.participant_id === peer.id &&
+                    ["ready", "active"].includes(v.data.state))) fail(action.medium === "audio" ? "app-resync-required" : "invalid-app-request");
+                const device = items.find(v => v.kind === "connection" && v.data.session_id === action.sessionId &&
+                    v.data.participant_id === peer.id && ["ready", "active"].includes(v.data.state)).data.connection_id;
+                const source = items.find(v => v.kind === "stream" && v.data.connection_id === device &&
+                    v.data.medium === action.medium && v.data.state !== "ended")?.data.stream_id;
+                // A telephone shows no stream here, so one listens to its person. For any
+                // other device the stream is named: Connect does not switch a call to a
+                // telephone while somebody in it listens to a person as such.
+                return { scope, sdk: { selectors: { first: source ? { stream: source } : { participant: peer.id,
+                    kinds: { first: action.medium, rest: [] } }, rest: [] }, expectedStreamRevision: connection.streamRevision } };
             }
             let streams = [], revision = connection.streamRevision;
             if (["mute", "unmute"].includes(action.action)) {
@@ -472,7 +526,7 @@ export class AppGateway {
             expectedTopologyRevision: session.topologyRevision } : { reasonCode: action.type === "session.reject" ? 486 : 200,
             reason: "Reference app decision", expectedTopologyRevision: session.topologyRevision } };
     }
-    #restore(client, saved) { return client.operations.restore(savedReference(saved, consultationContinuation(this.#journal, saved)), client.operationKinds[kinds[saved.intent.command]]); }
+    #restore(client, saved) { return client.operations.restore(savedReference(saved, deviceContinuation(saved) ?? consultationContinuation(this.#journal, saved)), client.operationKinds[kinds[saved.intent.command]]); }
     /** Idempotent by the saved action's ID, so it runs before the action counts
      * as attempted: an interrupted upload can simply be submitted again. */
     async #upload(saved) {
@@ -494,6 +548,8 @@ export class AppGateway {
         const session = conversation.sessions.byId(scope.sessionId);
         if (Object.hasOwn(consultationActions, input.request.type)) return submitConsultation({ client, journal: this.#journal, session,
             entry: saved, options, restore: (owner, entry) => this.#restore(owner, entry) });
+        if (Object.hasOwn(deviceActions, input.request.type)) return submitDevice({ client, journal: this.#journal, session,
+            entry: saved, options, restore: (owner, entry) => this.#restore(owner, entry) });
         if (command === "connection.offer") return session.connections.offer(sdk, options);
         if (command === "connection.end") return session.connections.byId(scope.connectionId).end(sdk, options);
         if (command === "stream.subscribe" || command === "stream.unsubscribe")
@@ -513,6 +569,8 @@ export class AppGateway {
                 saved.intent.command === "message.send" ? { conversationId: scope.conversationId, messageId: value.messageId } :
                 saved.intent.command === "conversation.participant.add" ? { conversationId: scope.conversationId } :
                 ["session.consult", "session.consult.return", "session.handoff", "operation.cancel"].includes(saved.intent.command) ? scope :
+                // The device that took the call has an ID of its own.
+                saved.intent.command === "connection.replace" ? { ...scope, movedConnectionId: value.connection.id } :
                 saved.intent.command.startsWith("connection.") || saved.intent.command.startsWith("stream.") ?
                     { ...scope, connectionId: value.connection?.id ?? value.id ?? scope.connectionId } :
                 { ...scope, sessionId: value.session?.id ?? value.id ?? scope.sessionId };
@@ -546,7 +604,7 @@ export class AppGateway {
                 saved = this.#journal.prepare(clientKey, { actor: role, command: commandFor(action.type),
                     scope: prepared.scope, input: { request: action, sdk: prepared.sdk } });
             }
-            this.#restore(this.#client(role), saved);
+            this.#restore(this.#clientFor(role, action.type), saved);
             return { operation: this.progress(role).find(value => value.operationId === saved.operationId) };
         })().finally(() => this.#flights.delete(key));
         this.#flights.set(key, { action, work }); return work;
@@ -554,7 +612,7 @@ export class AppGateway {
     async #execute(role, clientKey, action) {
         let saved = this.#journal.lookup(clientKey), submitted = false;
         if (saved && (saved.intent.actor !== role || !isDeepStrictEqual(saved.intent.input.request, action))) fail("different-original-intent");
-        const client = this.#client(role);
+        const client = this.#clientFor(role, action.type);
         if (!saved) {
             const prepared = await this.#prepare(role, action);
             saved = this.#journal.prepare(clientKey, { actor: role, command: commandFor(action.type),
@@ -587,11 +645,11 @@ export class AppGateway {
     reconnect(role) {
         this.#actor(role);
         const existing = this.#reconnects.get(role); if (existing) return existing;
-        const current = this.#clients.get(role);
+        const owned = [role, role + ":phone"].flatMap(name => this.#clients.get(name) ?? []);
         const work = (async () => {
             await this.#media.closeRole(role);
-            if (current) await current.close({ timeoutMs: 5000 });
-            this.#clients.delete(role);
+            for (const client of owned) await client.close({ timeoutMs: 5000 });
+            this.#clients.delete(role); this.#clients.delete(role + ":phone");
             const actor = this.#actor(role); // Closing the gateway fences replacement after the old owner joins.
             const client = this.#factory(actor); this.#clients.set(role, client);
             const value = await client.capabilities.refresh(this.#options());

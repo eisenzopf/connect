@@ -118,7 +118,7 @@ export class AppIntents {
             if (saved.result !== null && (saved.snapshot?.state !== "completed" ||
                 !saved.result || Array.isArray(saved.result) || typeof saved.result !== "object" ||
                 Object.entries(saved.result).some(([key, value]) =>
-                    !["conversationId", "sessionId", "connectionId", "messageId", "identityId"].includes(key) || !identifier(value))))
+                    !["conversationId", "sessionId", "connectionId", "movedConnectionId", "messageId", "identityId"].includes(key) || !identifier(value))))
                 fail("invalid-app-intent");
             return saved;
         } catch { fail("corrupt-app-state"); }
@@ -227,7 +227,7 @@ export class AppIntents {
             if (saved.phase !== "observed" || saved.snapshot?.state !== "completed" ||
                 !result || Array.isArray(result) || typeof result !== "object" || !Object.keys(result).length ||
                 Object.entries(result).some(([key, value]) =>
-                    !["conversationId", "sessionId", "connectionId", "messageId", "identityId"].includes(key) || !identifier(value)) ||
+                    !["conversationId", "sessionId", "connectionId", "movedConnectionId", "messageId", "identityId"].includes(key) || !identifier(value)) ||
                 Object.entries(saved.intent.scope).some(([key, value]) => key in result && result[key] !== value) ||
                 (saved.result !== null && json(saved.result) !== encoded)) fail("different-operation-result");
             this.#db.prepare("UPDATE intents SET result_json=? WHERE operation_id=?").run(encoded, operationId);

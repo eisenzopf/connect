@@ -32,3 +32,12 @@ export function unpack(packet) {
     if (start > end || end > packet.length) throw Error("RTP bounds");
     return { type: packet[1] & 127, sequence: packet.readUInt16BE(2), timestamp: packet.readUInt32BE(4), ssrc: packet.readUInt32BE(8), payload: packet.subarray(start, end) };
 }
+/** The names of the markers that one packet carries clearly. */
+export function tones(payload, frequencies) {
+    const samples = Array.from(payload, decode);
+    return Object.entries(frequencies).filter(([, hz]) => {
+        let real = 0, imaginary = 0;
+        for (const [index, sample] of samples.entries()) { const angle = 2 * Math.PI * hz * index / 8000; real += sample * Math.cos(angle); imaginary += sample * Math.sin(angle); }
+        return Math.hypot(real, imaginary) / samples.length > 400;
+    }).map(([name]) => name).sort();
+}

@@ -29,12 +29,21 @@ async function checkedAsset(root, name, expected, executable = false) {
         !/^[a-f0-9]{64}$/.test(expected) || await digest(path) !== expected) fail("app-asset-changed");
     return path;
 }
+async function privateBytes(path) {
+    const info = await lstat(path);
+    if (!info.isFile() || info.isSymbolicLink() || info.size > 65536 || (info.mode & 0o077) || await realpath(path) !== path) fail("invalid-app-configuration");
+    return readFile(path, "utf8");
+}
 async function main() {
     process.umask(0o077);
-    const args = process.argv.slice(2);
-    const simulatedAssistant = args.length === 4 && args[2] === "--assistant" && args[3] === "simulated";
-    if ((args.length !== 2 && !simulatedAssistant) || args[0] !== "--config") fail("invalid-app-configuration");
-    const configPath = resolve(args[1]), directory = dirname(configPath), info = await lstat(configPath);
+    const args = process.argv.slice(2), options = {};
+    for (let index = 0; index < args.length; index += 2) {
+        if (!["--config", "--assistant", "--phone"].includes(args[index]) || !args[index + 1] || Object.hasOwn(options, args[index])) fail("invalid-app-configuration");
+        options[args[index]] = args[index + 1];
+    }
+    const simulatedAssistant = options["--assistant"] === "simulated";
+    if (!options["--config"] || (options["--assistant"] && !simulatedAssistant)) fail("invalid-app-configuration");
+    const configPath = resolve(options["--config"]), directory = dirname(configPath), info = await lstat(configPath);
     if (!directory.split(sep).includes(".local") || !info.isFile() || info.isSymbolicLink() ||
         info.size > 65536 || (info.mode & 0o077) || (await lstat(directory)).mode & 0o077 ||
         await realpath(directory) !== directory) fail("invalid-app-configuration");
@@ -55,6 +64,14 @@ async function main() {
         for (const [name, expected] of Object.entries(actor.assets)) await checkedAsset(directory, name, expected);
         actors[role] = { identityId: actor.identityId, label: actor.label, config: inside(directory, actor.config),
             files: inside(directory, dirname(actor.config) + "/application.toml") };
+    }
+    if (options["--phone"]) {
+        // A person's own phone, set up by the operator, with the right to move to it.
+        const path = inside(directory, relative(directory, resolve(options["--phone"]))), phone = JSON.parse(await privateBytes(path));
+        if (phone.profile !== "parley-local-phone/1" || !actors[phone.role] || !phone.assets || !Object.hasOwn(phone.assets, phone.config) ||
+            Object.keys(phone.assets).length > 32) fail("invalid-app-configuration");
+        for (const [name, expected] of Object.entries(phone.assets)) await checkedAsset(directory, name, expected);
+        actors[phone.role].phone = { endpointId: phone.endpointId, config: inside(directory, phone.config) };
     }
     const journal = await AppIntents.open(resolve(directory, "application-state"));
     let profiler;

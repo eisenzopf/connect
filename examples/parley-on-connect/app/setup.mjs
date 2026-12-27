@@ -61,7 +61,7 @@ export async function writeExact(path, bytes) {
 export async function verifyBootstrap(directory, newlyInitialized) {
     const installation = join(directory, "installation"), files = {};
     for (const name of (await readdir(installation)).sort()) {
-        if (!/^[a-z0-9.-]+\.(?:toml|der|pub)$/.test(name) || name === "operator.sdk.toml") continue;
+        if (!/^[a-z0-9.-]+\.(?:toml|der|pub)$/.test(name) || ["operator.sdk.toml", "server.local.toml"].includes(name)) continue;
         const bytes = await privateBytes(join(installation, name));
         files[name] = createHash("sha256").update(bytes).digest("hex");
     }

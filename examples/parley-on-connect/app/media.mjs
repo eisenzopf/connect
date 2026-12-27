@@ -55,9 +55,17 @@ export class AppMediaBridge {
     }
     async #supervise(lease) {
         try {
-            while (!lease.abort.signal.aborted) {
+            for (let busy = 0; !lease.abort.signal.aborted;) {
                 await delay(500, undefined, { signal: lease.abort.signal, ref: false });
-                const current = await lease.handle.controlCheck(this.#controlOptions());
+                let current;
+                try { current = await lease.handle.controlCheck(this.#controlOptions()); busy = 0; }
+                catch (error) {
+                    // While Connect changes the call it cannot answer for a moment.
+                    // That says nothing about this device; without an answer for
+                    // longer than a few looks, the sound still stops.
+                    if (error?.problem?.code !== 503 || ++busy > 5) throw error;
+                    continue;
+                }
                 if (current.generation !== lease.handle.generation || !["ready", "active"].includes(current.state))
                     fail("app-media-stopped");
             }
