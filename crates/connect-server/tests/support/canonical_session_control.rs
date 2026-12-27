@@ -202,13 +202,33 @@ async fn signed_and_http_general_session_lifecycle_share_four_party_receipts_and
             media: vec!["video".into()],
         },
     );
-    assert!(http_clients[1]
-        .session_command(camera.clone())
-        .await
-        .is_err());
+    // The phone person's own credential may reach the owner only. An upgrade
+    // touches everybody present, so the rights refuse it before the media is
+    // looked at: somebody without the right learns nothing about the media.
+    let mut limited = camera.clone();
+    limited.operation_id = "general-phone-camera-limited".into();
+    let refused = http_clients[1].session_command(limited).await;
+    assert!(
+        matches!(&refused, Err(connect_client::ClientError::Application(error)) if error.code == "forbidden"),
+        "{refused:?}"
+    );
+    // With the right to reach everybody, the same person gets the media answer.
+    let wide = f
+        .server
+        .store
+        .issue(
+            &identities[2],
+            Scope::collaboration(identities.clone()),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let mut config = canonical_http_config(&f);
+    config.credential = wide.token.clone();
+    let mut phone_wide = CanonicalHttpClient::open(config).await.unwrap();
+    assert!(phone_wide.session_command(camera.clone()).await.is_err());
     let raw = raw_replay(
         &f,
-        &tokens[1],
+        &wide.token,
         "general-camera-refusal",
         &camera,
         json!({"kind":"medium-upgrade","details":{"media":["video"]}}),
@@ -216,7 +236,14 @@ async fn signed_and_http_general_session_lifecycle_share_four_party_receipts_and
     )
     .await;
     assert_eq!(raw["envelopes"][0]["type"], "error");
-    let failed = http_clients[1]
+    assert_eq!(
+        raw["envelopes"][0]["payload"]["reason"],
+        "unsupported_feature"
+    );
+    // A refusal before admission is not saved (contracts/connect-operations.md,
+    // "Refusal before admission needs no append"). So nobody holds this
+    // operation ID, and its own sender is answered like anyone else.
+    let unread = phone_wide
         .operation_get(
             "general-phone-camera",
             CommandScope {
@@ -225,10 +252,11 @@ async fn signed_and_http_general_session_lifecycle_share_four_party_receipts_and
                 ..Default::default()
             },
         )
-        .await
-        .unwrap();
-    assert_eq!(serde_json::to_value(failed.state).unwrap(), json!("failed"));
-    assert!(failed.result.is_none());
+        .await;
+    assert!(
+        matches!(&unread, Err(connect_client::ClientError::Application(error)) if error.code == "forbidden"),
+        "{unread:?}"
+    );
     let role = request(
         &room.id,
         "general-role",

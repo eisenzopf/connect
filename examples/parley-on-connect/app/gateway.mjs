@@ -4,6 +4,7 @@ import { AppMediaBridge } from "./media.mjs";
 import { checkedFile } from "./files.mjs";
 import { checkConsultation, consultationActions, consultationContinuation, describeConsultation, openSteps, prepareConsultation, submitConsultation } from "./consultation.mjs";
 import { describeDevice, deviceActions, deviceContinuation, openMoves, prepareDevice, submitDevice } from "./devices.mjs";
+import { steady } from "./steady.mjs";
 import { sessionAllowsMedia } from "./ui/media-session.mjs";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual, inspect } from "node:util";
@@ -136,7 +137,7 @@ export class AppGateway {
         const currentOwner = () => !this.#closed && !this.#reconnects.has(role) && this.#clients.get(role) === client;
         // Share only an identical read already in flight on this exact actor
         // and SDK owner. There is no retained snapshot or authorization cache.
-        slot.work = Promise.resolve().then(() => {
+        slot.work = steady(async () => {
             if (!currentOwner()) fail("app-resync-required");
             return read(client);
         }).then(value => {
@@ -441,9 +442,7 @@ export class AppGateway {
         const session = await conversation.sessions.byId(action.sessionId).refresh(options);
         if (Object.hasOwn(deviceActions, action.type)) return prepareDevice({ journal: this.#journal, role, phone: this.#actor(role).phone, action, scope,
             topologyRevision: session.topologyRevision, items: await this.#topology(role, action.conversationId, options, client),
-            own: current.participants.find(p => p.identityId === this.#actor(role).identityId && p.active) ?? fail("app-resync-required"),
-            roleOf: member => { const identityId = current.participants.find(p => p.id === member)?.identityId;
-                return Object.entries(this.#actors).find(([, actor]) => actor.identityId === identityId)?.[0]; } });
+            own: current.participants.find(p => p.identityId === this.#actor(role).identityId && p.active) ?? fail("app-resync-required") });
         if (Object.hasOwn(consultationActions, action.type)) return prepareConsultation({ journal: this.#journal, role, action, scope,
             topologyRevision: session.topologyRevision, items: await this.#topology(role, action.conversationId, options, client),
             members: name => current.participants.find(p => p.identityId === this.#actor(name).identityId && p.active) ?? fail("app-consultation-unavailable") });
@@ -600,7 +599,7 @@ export class AppGateway {
             let saved = this.#journal.lookup(clientKey);
             if (saved && (saved.intent.actor !== role || !isDeepStrictEqual(saved.intent.input.request, action))) fail("different-original-intent");
             if (!saved) {
-                const prepared = await this.#prepare(role, action);
+                const prepared = await steady(() => this.#prepare(role, action)); // only reads
                 saved = this.#journal.prepare(clientKey, { actor: role, command: commandFor(action.type),
                     scope: prepared.scope, input: { request: action, sdk: prepared.sdk } });
             }
@@ -614,7 +613,7 @@ export class AppGateway {
         if (saved && (saved.intent.actor !== role || !isDeepStrictEqual(saved.intent.input.request, action))) fail("different-original-intent");
         const client = this.#clientFor(role, action.type);
         if (!saved) {
-            const prepared = await this.#prepare(role, action);
+            const prepared = await steady(() => this.#prepare(role, action)); // only reads
             saved = this.#journal.prepare(clientKey, { actor: role, command: commandFor(action.type),
                 scope: prepared.scope, input: { request: action, sdk: prepared.sdk } });
         }

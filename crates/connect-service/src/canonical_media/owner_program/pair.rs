@@ -293,6 +293,28 @@ impl Pair {
             &owner_of,
             &entry_of,
         )?;
+        let saved = root
+            .runtime
+            .upgrade()
+            .and_then(|runtime| runtime.replacer.get()?.saved_move(&root.original));
+        let ending = |of_target: bool| {
+            let peer = match (&successor, entry) {
+                // A phone has no ordinary route for its own side, and a phone
+                // that came along still needs the programme of the new device.
+                (Successor::Telephone(_), _) if of_target => return None,
+                _ if of_target && root.sip.is_some() => return None,
+                _ if of_target => Peer::Native(root.retained.physical_retirement.clone()),
+                (Successor::Telephone(line), _) => Peer::Telephone(line.upgrade()?.ended()),
+                (Successor::Native { .. }, entry) => {
+                    Peer::Native(entry?.physical_retirement.clone())
+                }
+            };
+            Some(Ending {
+                peer,
+                before: ConnectionId::from_string(root.source.origin.runtime_connection_id()),
+                saved: saved.clone()?,
+            })
+        };
         let target = &root.candidate;
         let remote = ConnectionId::from_string(root.retained.origin.runtime_connection_id());
         // Only the signed native role can select a one-way programme.
@@ -355,6 +377,7 @@ impl Pair {
                 owner.may_route_source = true;
                 let program = Arc::new(Program {
                     replaced: replaced.clone(),
+                    ending: ending(this == target),
                     others: Vec::new(),
                     sip: None,
                     principal: principal.clone(),
@@ -453,6 +476,7 @@ impl Pair {
             };
             let program = Arc::new(Program {
                 replaced: replaced.clone(),
+                ending: ending(this == target),
                 others: if this == target {
                     std::mem::take(&mut carried)
                 } else {

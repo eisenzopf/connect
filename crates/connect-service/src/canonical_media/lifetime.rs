@@ -29,6 +29,8 @@ pub(crate) struct PhysicalRetirement {
     pub(crate) changed: tokio::sync::Notify,
     physical: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
     durable: std::sync::OnceLock<Option<tokio_util::sync::CancellationToken>>,
+    /// This device's connection left the call while its peer may live on.
+    detached: std::sync::atomic::AtomicBool,
 }
 
 impl PhysicalRetirement {
@@ -53,6 +55,17 @@ impl PhysicalRetirement {
         self.physical
             .get()
             .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+    }
+
+    pub(super) fn detach(&self) {
+        self.detached
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// This device is gone for good. A lost right, an expiry or a renewed
+    /// credential is not such an end.
+    pub(super) fn ended(&self) -> bool {
+        self.detached.load(std::sync::atomic::Ordering::Acquire) || self.peer_ended()
     }
 
     pub(crate) fn notice(&self) -> Option<tokio_util::sync::CancellationToken> {

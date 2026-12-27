@@ -36,10 +36,28 @@ impl Slots {
     }
 }
 
+/// The end of a public programme: the move is saved and the device at the
+/// other end is gone for good. Neither fact is ever taken back.
+#[derive(Clone)]
+struct Ending {
+    peer: Peer,
+    /// The device from before the move. It stays out of the call.
+    before: ConnectionId,
+    saved: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Clone)]
+enum Peer {
+    Native(Arc<PhysicalRetirement>),
+    Telephone(tokio_util::sync::CancellationToken),
+}
+
 struct Program {
     /// The device that a public native move replaced. Any source other than
     /// this one and `peer` is not a matter of this programme.
     replaced: Option<ConnectionId>,
+    /// When this programme has nothing left to decide.
+    ending: Option<Ending>,
     /// The other people who came along with the new device.
     others: Vec<Arc<Carried>>,
     sip: Option<super::sip_installed::RetainedProgramme>,
@@ -225,9 +243,16 @@ impl Direction {
                 // Its predecessor's presence reader retires at this cut.
                 return true;
             }
+            // A device that the Session owns says by itself whether it is
+            // still live: its sign-in, its right and its presence end there
+            // at once. Asking the registry's presence reader instead would
+            // silence both directions for as long as an unrelated save
+            // holds the conversation, because the save withdraws that
+            // reader. Only an origin that no Session owns is read there.
             remote
                 .origin
-                .runtime_successor_current()
+                .session_offer_live()
+                .or_else(|| remote.origin.runtime_successor_current())
                 .unwrap_or_else(|| {
                     remote.lifetime.snapshot().is_ok_and(|lifetime| {
                         lifetime
@@ -255,7 +280,37 @@ impl PacketEpoch for Direction {
     }
 }
 
+impl Ending {
+    /// A saved public move whose other device has ended for good.
+    fn over(&self, private: bool) -> bool {
+        !private
+            && self.saved.load(Ordering::Acquire)
+            && match &self.peer {
+                Peer::Native(device) => device.ended(),
+                Peer::Telephone(line) => line.is_cancelled(),
+            }
+    }
+}
+
 impl Program {
+    /// Only the other device's own end counts here. A lost right, an expiry
+    /// or a changed role is a refusal, and a private pair waits for its
+    /// return. The ordinary route decides anew for whoever joins next.
+    fn ended(&self) -> bool {
+        let private = self.epoch.audio.private.is_some();
+        self.ending
+            .as_ref()
+            .is_some_and(|ending| ending.over(private))
+    }
+
+    /// Whether this packet names the device that the move replaced, or the
+    /// one that ended since. Both stay out of the call.
+    fn from_the_past(&self, scope: &MediaScope<'_>) -> bool {
+        matches!((&self.ending, &scope.purpose), (Some(ending), MediaPurpose::Receive { source })
+            if source.connection == ending.before
+                || source.connection == *self.peer.connection.connection())
+    }
+
     fn carried(
         &self,
         scope: &MediaScope<'_>,
@@ -464,7 +519,8 @@ impl Routes {
         self.0
             .snapshot()
             .ok()?
-            .visible()?
+            .visible()
+            .filter(|program| !program.ended())?
             .sip
             .as_ref()?
             .admit(scope, transport, binding)
@@ -491,6 +547,11 @@ impl Routes {
         match self.0.snapshot() {
             Ok(slots) => {
                 let program = slots.visible()?;
+                if program.ended() {
+                    return program
+                        .from_the_past(scope)
+                        .then_some(Err(StreamControlError::Authority));
+                }
                 // A confirmed return owns a separate exact programme.
                 if program
                     .epoch
@@ -546,7 +607,8 @@ impl Routes {
         self.0
             .snapshot()
             .ok()?
-            .visible()?
+            .visible()
+            .filter(|program| !program.ended())?
             .carried(scope, source, transport, binding)
     }
 
@@ -666,5 +728,46 @@ impl Routes {
             return Err(deny());
         }
         Ok(hears)
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::*;
+    use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn only_a_saved_public_move_ends_and_only_with_its_other_device() {
+        type End = fn(&Peer);
+        let detached: End = |peer| match peer {
+            Peer::Native(device) => device.detach(),
+            Peer::Telephone(line) => line.cancel(),
+        };
+        let lost: End = |peer| match peer {
+            Peer::Native(device) => {
+                let lifetime = CancellationToken::new();
+                device.bind(&lifetime);
+                lifetime.cancel();
+            }
+            Peer::Telephone(line) => line.cancel(),
+        };
+        for (peer, end) in [
+            (Peer::Native(Default::default()), detached),
+            (Peer::Native(Default::default()), lost),
+            (Peer::Telephone(CancellationToken::new()), lost),
+        ] {
+            let ending = Ending {
+                peer,
+                before: ConnectionId::from_string("before"),
+                saved: Default::default(),
+            };
+            ending.saved.store(true, Ordering::Release);
+            assert!(!ending.over(false), "the other device still serves");
+            end(&ending.peer);
+            assert!(ending.over(false));
+            assert!(!ending.over(true), "a private pair waits for its return");
+            ending.saved.store(false, Ordering::Release);
+            assert!(!ending.over(false), "the move is not saved yet");
+        }
     }
 }

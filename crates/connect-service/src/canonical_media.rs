@@ -1245,6 +1245,7 @@ impl Policy {
         self.remove_private_rtp_member(id);
         if let Some(connection) = &removed {
             connection.origin.retire_runtime_successor();
+            connection.physical_retirement.detach();
             connection.physical_retirement.changed.notify_waiters();
         }
         removed
@@ -1793,12 +1794,12 @@ impl MediaPolicy for Policy {
         ) {
             return Err(StreamControlError::Authority);
         }
+        self.inside_or_outside(scope)?;
         let read = context
             .downcast_ref::<std::sync::Weak<dyn Any + Send + Sync>>()
             .and_then(std::sync::Weak::upgrade)
             .and_then(|read| read.downcast::<NativeMediaRead>().ok())
             .ok_or(StreamControlError::Authority)?;
-        self.inside_or_outside(scope)?;
         self.packet_current(scope, Some(read), true)
     }
     fn current_participant_receive(

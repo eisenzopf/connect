@@ -87,12 +87,15 @@ With simulated contacts the owner has a telephone too. "Continue on my phone" ca
 while the browser keeps the call. The switch happens only when the owner presses 1 on the
 phone, so a mailbox, a wrong key, a declined or an unanswered call leaves the browser call
 as it was. "Stay on this device" stops the ringing. If Connect cannot say how the attempt
-ended, the page shows that, and nothing is dialled again by itself. To come back, the owner
-hangs up on the phone itself and joins again from the browser in the same Session. Connect
-lets only a device end its own connection, so the page cannot hang up the phone, and the
-Node SDK cannot be the target of a device change. A call that the
-owner took over from the assistant stays in the browser: a change must name the other
-person's device, and Connect shows none to somebody who joined the running call.
+ended, the page shows that, and nothing is dialled again by itself. To come back, the
+owner hangs up on the phone itself and joins again from the browser in the same Session.
+That is a new device in the call, so the other person presses "Listen to Owner" and "Start
+microphone" once more to hear it. A call with anybody else in it, the assistant included,
+stays in the browser: Connect moves only a call between two to a phone. Connect lets only a device end
+its own connection, so the page cannot hang up the phone, and the Node SDK cannot be the
+target of a device change. A call that the owner took over from the assistant stays in the
+browser: a change must name the other person's device, and Connect shows none to somebody
+who joined the running call.
 
 The app's rehearsals drive these stages in Chromium against a real server. Their comments
 show the arguments:

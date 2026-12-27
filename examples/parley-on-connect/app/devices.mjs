@@ -19,16 +19,15 @@ function original(journal, action, role) {
     return move;
 }
 /** Fixes every ID from current records. The person who is spoken to stays where
- * they are, so exactly one of them has to be reachable: an agent that only
- * listens is not that person. */
-export function prepareDevice({ journal, role, phone, action, scope, own, roleOf, items, topologyRevision }) {
+ * they are, so exactly one other device has to be in the call: Connect moves only
+ * a call between two to a phone, and an agent that listens counts as well. */
+export function prepareDevice({ journal, role, phone, action, scope, own, items, topologyRevision }) {
     if (!phone) fail("app-phone-unavailable");
     if (action.type === "device.phone.cancel") { original(journal, action, role); return { scope, sdk: {} }; }
     const devices = items.filter(item => item.kind === "connection" && item.data.session_id === action.sessionId && usable(item.data.state)).map(item => item.data);
-    const others = devices.filter(device => device.participant_id !== own.id), people = others.filter(device => roleOf(device.participant_id) !== "assistant");
-    const retained = people.length ? people : others;
-    if (!devices.some(device => device.connection_id === action.connectionId && device.participant_id === own.id) || retained.length !== 1) fail("app-phone-unavailable");
-    return { scope: { ...scope, connectionId: action.connectionId }, sdk: { retain: retained[0].connection_id,
+    const others = devices.filter(device => device.participant_id !== own.id);
+    if (!devices.some(device => device.connection_id === action.connectionId && device.participant_id === own.id) || others.length !== 1) fail("app-phone-unavailable");
+    return { scope: { ...scope, connectionId: action.connectionId }, sdk: { retain: others[0].connection_id,
         target: { endpoint: phone.endpointId }, expectedTopologyRevision: topologyRevision } };
 }
 /** What a saved reference must say besides its command and scope. */
