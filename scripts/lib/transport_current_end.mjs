@@ -103,6 +103,7 @@ export async function endRetainedConnections({ routes, clients, ends, conversati
         // A failed sibling is preserved while successful siblings still observe.
         const ended = await Promise.allSettled(work);
         const failure = ended.find(value => value.status === "rejected");
+        let refusedReads = 0;
         let pending = ended.filter(value => value.status === "fulfilled").map(value => value.value);
         const receipts = [];
         while (pending.length) {
@@ -116,6 +117,7 @@ export async function endRetainedConnections({ routes, clients, ends, conversati
             }
             remaining();
             if (snapshot) {
+                refusedReads += snapshot.refusedReads;
                 const next = [];
                 for (const [index, original] of pending.entries()) {
                     const { end, route, reference, receiptAt } = original, current = snapshot.connections[index];
@@ -124,7 +126,7 @@ export async function endRetainedConnections({ routes, clients, ends, conversati
                     assert.ok(Number.isSafeInteger(current.generation) && current.generation >= route.generation);
                     if (current.state !== "retired" || current.generation <= route.generation) { next.push(original);continue; }
                     const result = { index: end.index, connection_id: route.connection.id, operation_id: end.operationId,
-                        original_reference: reference, mutation_submissions: 1,
+                        original_reference: reference, mutation_submissions: 1, refused_reads: refusedReads,
                         end_receipt_ms: receiptAt - endAt, retirement_observed_ms: now() - endAt,
                         original_cutoff_monotonic_ms: cutoff, limit_ms: 5000, owned_packet_tasks_joined: true };
                     await persist(end.index, "receipt", result); remaining();receipts.push(result);

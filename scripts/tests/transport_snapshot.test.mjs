@@ -56,9 +56,9 @@ test("current authority refusal propagates without retry or submitting a mutatio
 });
 
 
-const busy = () => Object.assign(Error("temporary current authority admission"), { kind: "application", certainty: "refused",
+const busy = () => Object.assign(Error("temporary current authority admission"), { kind: "application", certainty: "read-only",
     problem: { code: 503, category: "authorization", reason: "authority_unavailable" } });
-const resync = () => Object.assign(Error("current snapshot page evicted"), { kind: "conflict", certainty: "refused",
+const resync = () => Object.assign(Error("current snapshot page evicted"), { kind: "conflict", certainty: "read-only",
     problem: { code: 409, category: "state", reason: "resync_required" } });
 
 test("owned raw read avoids a synchronous validator and retries only signed temporary admission under the same budget", async () => {
@@ -67,6 +67,7 @@ test("owned raw read avoids a synchronous validator and retries only signed temp
     sdk.raw.request = () => assert.fail("no separate raw request");
     const result = await read(sdk);
     assert.equal(result.pages, 1); assert.equal(sdk.calls.length, 2);
+    assert.equal(result.refusedReads, 1, "a repeated read stays visible");
     assert.ok(sdk.calls[1].options.timeoutMs < sdk.calls[0].options.timeoutMs);
     assert.deepEqual(sdk.calls.map(call => call.request.payload), [{ limit: 100 }, { limit: 100 }]);
 });
@@ -91,7 +92,7 @@ test("only two continuation resyncs are allowed and first-page refusal is not re
 });
 
 test("uncertain, operation-bearing and genuine authorization refusals are never retried", async () => {
-    for (const failure of [Object.assign(busy(), { certainty: "uncertain" }),
+    for (const failure of [Object.assign(busy(), { certainty: "uncertain" }), Object.assign(busy(), { certainty: "refused" }),
         Object.assign(busy(), { operation: { operation_id: "original" } }),
         Object.assign(busy(), { observation: { state: "original" } }),
         Object.assign(busy(), { problem: { code: 403, category: "authorization", reason: "forbidden" } })]) {

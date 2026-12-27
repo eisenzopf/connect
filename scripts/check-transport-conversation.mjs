@@ -570,6 +570,7 @@ try {
             })), { timeoutMs: remaining });
             const retired = snapshot.connections;
             report.data_workload.retirement_observations++;
+            report.data_workload.refused_reads = (report.data_workload.refused_reads ?? 0) + snapshot.refusedReads;
             report.data_workload.retirement_snapshot_pages = snapshot.pages;
             report.data_workload.retirement_snapshot_revision = snapshot.revision;
             report.data_workload.after_end_states = retired.map(v => v.state);
