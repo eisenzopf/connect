@@ -255,6 +255,8 @@ fn a_restored_entry_needs_the_right_to_speak_and_a_standing_one_keeps_its_number
     let first = number(&s).unwrap();
     restore(&mut s, edge.clone()).unwrap();
     assert_eq!(number(&s), Some(first));
+    // The membership owner takes the right to speak, then the routes end.
+    permit(&mut s, "moved", false);
     s.restrict_observer(&ParticipantId::new("moved").unwrap())
         .unwrap();
     assert!(restore(&mut s, edge.clone()).is_err());
