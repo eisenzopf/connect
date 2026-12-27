@@ -20,6 +20,36 @@ pub(crate) struct Invitation {
     record: String,
 }
 
+/// Test only: something else uses the Store while the next answer takes its
+/// place.
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+pub(crate) struct BusyAnswer(std::sync::Mutex<Option<Duration>>);
+#[cfg(feature = "test-support")]
+impl BusyAnswer {
+    pub(crate) fn arm(&self, hold: Duration) {
+        *self.0.lock().unwrap() = Some(hold);
+    }
+    pub(crate) fn armed(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+    fn occupy(&self, store: &Arc<connect_store::Store>) {
+        let Some(hold) = self.0.lock().unwrap().take() else {
+            return;
+        };
+        let store = store.clone();
+        let (held, holding) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let hold = || {
+                held.send(()).unwrap();
+                std::thread::sleep(hold);
+            };
+            store.occupied_for_test(hold).unwrap();
+        });
+        holding.recv().unwrap();
+    }
+}
+
 /// The rows that lead to the open invitation. Every other one closes it.
 pub(super) fn keeps_open(effects: &[Command]) -> bool {
     effects.iter().any(|effect| {
@@ -118,6 +148,8 @@ impl Runtime {
         let started = tokio::time::Instant::now();
         let until = offer_deadline(proof(a)?.expires_at(), started, chrono::Utc::now())?
             .min(started + CLAIM_WAIT);
+        #[cfg(feature = "test-support")]
+        self.busy_answer.occupy(&self.media.store);
         loop {
             let (store, offer) = (self.media.store.clone(), a.clone());
             let (claimed, mut wake) = self

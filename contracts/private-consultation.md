@@ -246,6 +246,53 @@ The right ends at the first of these events:
 Moving a device, and returning after such a move, still need the completed
 consultation. Each route also keeps its own expiry.
 
+## Answer a consultation
+
+The consulted person joins with a `connection.offer` of their own, signed with their
+own credential. It is an ordinary offer of a new Connection in the same Conversation
+and Session, plus one marker:
+
+    "private_consultation": {
+      "profile": "connect-private-audio-v1",
+      "operation_record_id": "<record of the accepted session.consult>"
+    }
+
+The offer has exactly one stream, `sendrecv` audio. The marker excludes
+`handoff_preparation`. There is no separate command, permission or operation kind:
+operation ID, replay, status and cancellation are those of `connection.offer`.
+
+The record ID names the consultation and grants nothing. The server takes the offer
+only from the person whom `session.consult` names, at the membership epoch recorded
+then, on a verified Endpoint of their own, while the consultation is `preparing`. It
+answers everybody else `forbidden`, also when there is no such consultation. A second
+device of the same person gets `conflict` until the call is switched and `forbidden`
+after it. A person whose configured phone the server calls answers there and not with
+an offer. While other work holds the Store, the server waits a short bounded time and
+then refuses with 503 `authorization/authority_unavailable`. Nothing was taken then,
+and the same offer with the same operation ID may be sent again.
+
+`completed` means that the device is ready and still muted. The signed result then
+carries the same profile and record ID with `prepared_muted: true`. It says neither
+that the call was switched nor that anybody was heard. The server goes on to the
+switch by itself. One consultation takes one answer: if the device fails or leaves
+before the switch, the consultation ends and the agent asks again.
+
+| Language | Join | Read from the completed Connection |
+| --- | --- | --- |
+| Rust | `Session::answer_consultation` | `Connection::prepared_consultation` |
+| Node | `connections.answerConsultation` | `preparedConsultation` |
+| Browser | `connections.answerConsultation` | not shown; completion says only that the device is ready |
+| Python | `connections.answer_consultation` | `prepared_consultation` |
+
+The method takes the new Connection ID, the record ID, the one audio stream and the
+usual mutation options. It refuses any other medium or direction before it sends
+anything. A transport that cannot carry a private leg is refused as well: today only
+native QUIC and WebTransport can.
+
+`prepared_consultation` only reads. It returns the record ID from the server's signed
+result of this offer and nothing for any other Connection. It sends no request and is
+no permission. A handle built from an ID alone does not have it.
+
 ## Evidence boundary
 
 The qualification driver is `scripts/check-gate6-private-consult.py`. Its report

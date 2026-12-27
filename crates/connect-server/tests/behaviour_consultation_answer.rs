@@ -505,6 +505,103 @@ async fn a_device_that_may_not_listen_leaves_the_place_free() {
     over(call, vec![candidate, mute]).await;
 }
 
+/// The agent is somebody whom the answering credential must be allowed to reach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_credential_that_may_not_reach_the_agent_leaves_the_place_free() {
+    let mut call = started().await;
+    let (mut desk, mut candidate) = Desk::new(&mut call).await;
+    let caller = call
+        .f
+        .server
+        .store
+        .authenticate(&call.retained_config.credential);
+    let others = vec![desk.identity.clone(), caller.unwrap().identity_id];
+    let agent = call.f.client.identity_id.clone();
+    let device = |recipients: Vec<String>, index| {
+        let mut scope = Scope::collaboration(recipients);
+        scope.operations.push("stream.subscribe".into());
+        device_with(&call, &desk.identity, index, scope)
+    };
+    let mut without = device(others.clone(), 237).await;
+    let mut with = device([others, vec![agent]].concat(), 238).await;
+    let asked = desk.ask(&call, "consult").await;
+    refused(&call, &mut without, &asked, "without-the-agent").await;
+    // The same names and the agent are enough, so it was the agent's absence.
+    let offered = Desk::claim(&call, &mut with, &asked, "consulted").await;
+    offered.answer(&mut with).await.unwrap();
+    desk.settled(&call, "consult").await;
+    candidate.close();
+    over(call, vec![with, without]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_follows_the_release_of_a_store_in_use() {
+    let mut call = started().await;
+    let (mut desk, mut candidate) = Desk::new(&mut call).await;
+    let asked = desk.ask(&call, "consult").await;
+    let hold = Duration::from_millis(400);
+    let service = call.f.server.service.clone();
+    service.hold_store_at_next_answer_for_test(hold).unwrap();
+    let sent = Instant::now();
+    let offered = Desk::claim(&call, &mut candidate, &asked, "consulted").await;
+    let took = sent.elapsed();
+    assert!(!service
+        .store_hold_at_next_answer_pending_for_test()
+        .unwrap());
+    // It ended with the release and not with the limit.
+    assert!(
+        took >= hold && took < Duration::from_millis(1900),
+        "{took:?}"
+    );
+    offered.answer(&mut candidate).await.unwrap();
+    desk.settled(&call, "consult").await;
+    over(call, vec![candidate]).await;
+}
+
+/// A Store in use for longer refuses the answer and keeps nothing of it.
+async fn refused_by_a_store_in_use(same_device: bool) {
+    let mut call = started().await;
+    let (mut desk, mut candidate) = Desk::new(&mut call).await;
+    let mut second = device(&call, &desk.identity, 239).await;
+    let at_caller = listen(&call.retained);
+    let story = async {
+        let asked = desk.ask(&call, "consult").await;
+        let service = call.f.server.service.clone();
+        let hold = Duration::from_millis(2500);
+        service.hold_store_at_next_answer_for_test(hold).unwrap();
+        let sent = Instant::now();
+        let offer = private_offer(&asked.record);
+        let reply = send_offer(&call.cid, &mut candidate, "consulted", offer).await;
+        let took = sent.elapsed();
+        let refused = refusal(&reply);
+        // Contention as `contracts/connect-uctp.md` defines it.
+        let busy = json!({"category":"authorization","code":503,"reason":"authority_unavailable"});
+        assert_eq!(refused, busy);
+        assert!(took >= Duration::from_secs(2) && took < hold, "{took:?}");
+        tokio::time::sleep_until(sent + hold + Duration::from_millis(300)).await;
+        // Had it kept the place, only the same device could go on.
+        let (device, connection) = if same_device {
+            (&mut candidate, "consulted")
+        } else {
+            (&mut second, "consulted-elsewhere")
+        };
+        let offered = Desk::claim(&call, device, &asked, connection).await;
+        still_public(&at_caller, "the call beside the Store in use").await;
+        offered.answer(device).await.unwrap();
+        desk.settled(&call, "consult").await;
+    };
+    during_the_call(&call, &AtomicU8::new(PUBLIC), story).await;
+    over(call, vec![candidate, second]).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_refused_by_a_store_in_use_can_be_sent_again() {
+    refused_by_a_store_in_use(true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_refused_by_a_store_in_use_leaves_the_place_free() {
+    refused_by_a_store_in_use(false).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_withdrawn_device_does_not_join() {
     let mut call = started().await;

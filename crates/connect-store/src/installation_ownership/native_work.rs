@@ -361,6 +361,14 @@ impl Store {
         });
     }
 
+    /// Be the other user of this Store's connection while `work` runs.
+    #[cfg(feature = "test-support")]
+    pub fn occupied_for_test(&self, work: impl FnOnce()) -> Result<()> {
+        let _connection = self.connection()?;
+        work();
+        Ok(())
+    }
+
     /// One recorded BEGIN IMMEDIATE, rolled back. Lets a caller's tests make
     /// a recording attempt lose its BEGIN to a Session journal turn.
     #[cfg(any(test, feature = "test-positions"))]

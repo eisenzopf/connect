@@ -130,6 +130,8 @@ pub(crate) struct Runtime {
     #[cfg(feature = "test-support")]
     pub(crate) held_start: crate::canonical_webrtc::HeldStart,
     #[cfg(feature = "test-support")]
+    pub(crate) busy_answer: crate::canonical_consultation::BusyAnswer,
+    #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
     pub(crate) publisher_probe: crate::canonical_native_subscriptions::publisher_probe::Slot,
@@ -529,6 +531,8 @@ impl Runtime {
             tone_gate: Default::default(),
             #[cfg(feature = "test-support")]
             held_start: Default::default(),
+            #[cfg(feature = "test-support")]
+            busy_answer: Default::default(),
             #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
             #[cfg(feature = "test-support")]
