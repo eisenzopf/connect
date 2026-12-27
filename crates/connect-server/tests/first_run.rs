@@ -76,20 +76,14 @@ fn conflicts_partial_state_and_permissions_are_actionable_and_preserved() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("occupied");
     let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    assert!(
-        first_run::initialize(&path, port.local_addr().unwrap(), local())
-            .unwrap_err()
-            .to_string()
-            .contains("occupied")
-    );
+    let refused = |bind, http_bind| {
+        let error = first_run::initialize(&path, bind, http_bind).unwrap_err();
+        assert!(error.to_string().contains("occupied"), "{error:#}");
+    };
+    refused(port.local_addr().unwrap(), local());
     assert!(!path.exists());
     let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    assert!(
-        first_run::initialize(&path, local(), http.local_addr().unwrap())
-            .unwrap_err()
-            .to_string()
-            .contains("occupied")
-    );
+    refused(local(), http.local_addr().unwrap());
     assert!(!path.exists());
     let partial = dir.path().join("partial");
     std::fs::create_dir(&partial).unwrap();
