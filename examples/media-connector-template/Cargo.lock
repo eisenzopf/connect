@@ -324,6 +324,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio-util",
 ]
 
 [[package]]
@@ -340,6 +341,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1814,6 +1816,7 @@ dependencies = [
 name = "rvoip-core"
 version = "0.3.12"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "base64 0.22.1",
  "bytes",
@@ -1843,6 +1846,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "dashmap",
  "serde",
  "serde_json",
  "sha2",
@@ -1879,6 +1883,7 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "apodize",
+ "arc-swap",
  "async-trait",
  "biquad",
  "bytes",
