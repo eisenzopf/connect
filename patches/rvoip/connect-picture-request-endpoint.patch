@@ -98,13 +98,14 @@ diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_endpoint.rs 
 new file mode 100644
 --- /dev/null
 +++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_endpoint.rs
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,108 @@
 +//! The picture request of one original RTC video source.
 +//!
 +//! Everything here is fixed when the source Port is prepared or is a published
 +//! lifetime fact. A request takes no lock that signaling can hold, so a route,
 +//! installation or allocation change in progress cannot lose it.
 +use super::*;
++use parking_lot::Mutex as SyncMutex;
 +use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 +use rvoip_core::staged_streams::video_feedback_endpoint::VideoFeedbackEndpoint;
 +
@@ -117,7 +118,9 @@ new file mode 100644
 +    source_stop: CancellationToken,
 +    track: Weak<dyn webrtc::media_stream::track_remote::TrackRemote>,
 +    source_ssrc: u32,
-+    sender_ssrc: u32,
++    // Read per request, as this peer may add its own video later. The cell
++    // guards one number and is never held across other work.
++    sender_ssrc: Arc<SyncMutex<Option<u32>>>,
 +    #[cfg(test)]
 +    queue_full: Arc<std::sync::atomic::AtomicUsize>,
 +}
@@ -135,6 +138,14 @@ new file mode 100644
 +                .port
 +                .upgrade()
 +                .is_some_and(|port| port.status() == PortStatus::Active)
++    }
++}
++
++/// Only a full queue may take the same request later. A closed one is final.
++pub(super) fn not_queued(error: &webrtc::error::Error) -> StreamControlError {
++    match error {
++        webrtc::error::Error::ErrBufferFull => StreamControlError::Backpressure,
++        _ => StreamControlError::Cancelled,
 +    }
 +}
 +
@@ -159,15 +170,15 @@ new file mode 100644
 +        {
 +            return Err(StreamControlError::Backpressure);
 +        }
-+        // The track hands the packet to its driver's queue without waiting. A
-+        // refusal there means that the packet was not queued.
++        let sender_ssrc = (*self.sender_ssrc.lock()).unwrap_or(0);
++        // The track hands the packet to its driver's queue without waiting.
 +        track
 +            .write_rtcp(vec![Box::new(PictureLossIndication {
-+                sender_ssrc: self.sender_ssrc,
++                sender_ssrc,
 +                media_ssrc: self.source_ssrc,
 +            })])
 +            .await
-+            .map_err(|_| StreamControlError::Backpressure)
++            .map_err(|error| not_queued(&error))
 +    }
 +}
 +
@@ -190,7 +201,7 @@ new file mode 100644
 +            source_stop: job.stop.clone(),
 +            track,
 +            source_ssrc: source.ssrc,
-+            sender_ssrc: peer.local_video_ssrc().unwrap_or(0),
++            sender_ssrc: peer.local_video_ssrc_cell(),
 +            #[cfg(test)]
 +            queue_full: self.picture_queue_full.clone(),
 +        }))
@@ -200,7 +211,7 @@ diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_cau
 new file mode 100644
 --- /dev/null
 +++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests/held_signaling.rs
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,157 @@
 +//! A lost picture is asked for and repaired while signaling holds the source
 +//! connection's own records: its route entry, installation and peer allocation.
 +use super::*;
@@ -302,8 +313,10 @@ new file mode 100644
 +    a_picture_is_repaired_while(Held::All).await;
 +}
 +
-+#[tokio::test]
-+async fn a_picture_request_that_was_not_queued_is_asked_again() {
++/// `refusals` full-queue answers await the first request. Returns whether the
++/// camera was asked for it, how many answers remain, and whether the camera is
++/// asked for a later request of the receiver once the queue has room.
++async fn ask_with_a_full_queue(refusals: usize) -> (bool, usize, bool) {
 +    let mut h = Harness::new();
 +    let result = std::panic::AssertUnwindSafe(async {
 +        h.setup().await;
@@ -315,11 +328,15 @@ new file mode 100644
 +            .local_video_ssrc()
 +            .unwrap();
 +        let full = h.backends[0].picture_queue_full.clone();
-+        full.store(2, Ordering::Release);
++        full.store(refusals, Ordering::Release);
 +        let camera = h.remote[0].video_keyframe_requests();
 +        receiver_asks_for_a_picture(&h, output_ssrc).await;
-+        let asked = tokio::time::timeout_at(until(), camera.notified()).await;
-+        (asked.is_ok(), full.load(Ordering::Acquire))
++        // Four turns, so a third or fourth try would be seen.
++        let first = tokio::time::timeout(Duration::from_secs(1), camera.notified()).await;
++        let left = full.swap(0, Ordering::AcqRel);
++        receiver_asks_for_a_picture(&h, output_ssrc).await;
++        let later = tokio::time::timeout_at(until(), camera.notified()).await;
++        (first.is_ok(), left, later.is_ok())
 +    })
 +    .catch_unwind()
 +    .await;
@@ -328,7 +345,29 @@ new file mode 100644
 +        std::panic::resume_unwind(panic);
 +    }
 +    assert!(clean, "every peer, worker and controller joins");
-+    assert_eq!(result.unwrap(), (true, 0));
++    result.unwrap()
++}
++
++#[tokio::test]
++async fn a_picture_request_that_was_not_queued_is_asked_again() {
++    assert_eq!(ask_with_a_full_queue(1).await, (true, 0, true));
++}
++#[tokio::test]
++async fn a_picture_request_is_repeated_once_and_then_left_to_the_receiver() {
++    assert_eq!(ask_with_a_full_queue(10).await, (false, 8, true));
++}
++#[test]
++fn only_a_full_queue_may_take_the_same_picture_request_later() {
++    use super::super::picture_endpoint::not_queued;
++    use webrtc::error::Error;
++    assert!(matches!(
++        not_queued(&Error::ErrBufferFull),
++        StreamControlError::Backpressure
++    ));
++    assert!(matches!(
++        not_queued(&Error::ErrClosedPipe),
++        StreamControlError::Cancelled
++    ));
 +}
 diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
 --- a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
@@ -438,7 +477,7 @@ diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs b/crates/webrtc/r
                      self.picture_next.clone(),
                      io.health.stop.clone(),
                  ))?;
-@@ -1569,12 +1574,13 @@
+@@ -1569,12 +1574,15 @@
      pictures: PictureRequests,
      requests: Arc<tokio::sync::Notify>,
      repair_requests: Arc<crate::peer::handler::VideoRepairRequests>,
@@ -446,15 +485,17 @@ diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs b/crates/webrtc/r
      picture_next: Arc<tokio::sync::Mutex<tokio::time::Instant>>,
      stop: CancellationToken,
  ) -> ControlResult<()> {
-+    // A request that its source could not queue. It takes the next turn.
++    // A request that its source's full queue refused. It takes the next turn
++    // once. After that the receiver, which still lacks a picture, asks again.
 +    let mut unsent = None;
      loop {
 -        let request = tokio::select! {biased;
++        let repeated = unsent.is_some();
 +        let request = if let Some(request) = unsent.take() { request } else { tokio::select! {biased;
              _=stop.cancelled()=>return Ok(()),
              _=requests.notified()=>None,
              _=pictures.source_changed()=>{
-@@ -1589,77 +1595,21 @@
+@@ -1589,77 +1597,23 @@
                  };
                  Some(request)
              },
@@ -532,7 +573,9 @@ diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs b/crates/webrtc/r
              match attempt {
                  Ok(PictureAttempt::Invoked) | Err(_) => break,
 +                Ok(PictureAttempt::NotSubmitted) => {
-+                    unsent = Some(request);
++                    if !repeated {
++                        unsent = Some(request);
++                    }
 +                    break;
 +                }
                  Ok(PictureAttempt::MetadataRefused) => {
@@ -723,3 +766,79 @@ diff --git a/crates/webrtc/rvoip-webrtc/src/peer/session.rs b/crates/webrtc/rvoi
      /// Canonical feedback names one source SSRC observed inside the current
      /// Core delivery guard. Never substitute another camera after a rebind.
      pub(crate) async fn request_picture_for_source(&self, ssrc: u32) -> Result<()> {
+@@ -949,6 +950,11 @@
+         *self.local_video_ssrc.lock()
+     }
+ 
++    /// The same fact for a holder that must not keep this peer alive.
++    pub(crate) fn local_video_ssrc_cell(&self) -> Arc<SyncMutex<Option<u32>>> {
++        Arc::clone(&self.local_video_ssrc)
++    }
++
+     // Exact role lookup only. Existing public preview APIs retain their
+     // original channels; reserved B never wakes or drains those consumers.
+     #[cfg(test)]
+diff --git a/crates/webrtc/rvoip-webrtc-stack/src/media_stream/track_remote/static_rtp.rs b/crates/webrtc/rvoip-webrtc-stack/src/media_stream/track_remote/static_rtp.rs
+--- a/crates/webrtc/rvoip-webrtc-stack/src/media_stream/track_remote/static_rtp.rs
++++ b/crates/webrtc/rvoip-webrtc-stack/src/media_stream/track_remote/static_rtp.rs
+@@ -3,7 +3,7 @@
+ use crate::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
+ use crate::peer_connection::driver::PeerConnectionDriverEvent;
+ use crate::peer_connection::driver::mailbox::DriverEventSender;
+-use crate::runtime::{Mutex, Receiver};
++use crate::runtime::{Mutex, Receiver, TrySendError};
+ use rtc::media_stream::{
+     MediaStreamId, MediaStreamTrack, MediaStreamTrackId, MediaStreamTrackState,
+     MediaTrackCapabilities, MediaTrackConstraints, MediaTrackSettings,
+@@ -148,10 +148,50 @@
+                 self.receiver_id,
+                 packets,
+             ))
+-            .map_err(|e| Error::Other(format!("{:?}", e)))
++            .map_err(|refusal| match refusal {
++                TrySendError::Full(_) => Error::ErrBufferFull,
++                TrySendError::Disconnected(_) => Error::ErrClosedPipe,
++            })
+     }
+ 
+     async fn poll(&self) -> Option<TrackRemoteEvent> {
+         self.evt_rx.lock().await.recv().await
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::peer_connection::driver::mailbox::one_slot_driver_channel_for_test;
++    use crate::runtime::channel;
++
++    #[tokio::test]
++    async fn receiver_feedback_tells_a_full_queue_from_a_closed_one() {
++        let (driver, events) = one_slot_driver_channel_for_test();
++        let (_track_events, evt_rx) = channel(1);
++        let track = TrackRemoteStaticRTP::new(
++            MediaStreamTrack::new(
++                "stream".into(),
++                "track".into(),
++                "video".into(),
++                RtpCodecKind::Video,
++                vec![],
++            ),
++            RTCRtpReceiverId::default(),
++            driver,
++            evt_rx,
++        );
++        track.write_rtcp(vec![]).await.unwrap();
++        assert_eq!(
++            track.write_rtcp(vec![]).await,
++            Err(Error::ErrBufferFull),
++            "a full queue may take the same packet later"
++        );
++        drop(events);
++        assert_eq!(
++            track.write_rtcp(vec![]).await,
++            Err(Error::ErrClosedPipe),
++            "a closed queue is final"
++        );
++    }
++}

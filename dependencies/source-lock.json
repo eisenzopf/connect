@@ -4452,8 +4452,8 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-picture-request-endpoint.patch",
-      "sha256": "02e999900e4dbd5a0b2919d3ec73a39946caa5325b03ea95756f620bbad36c01",
-      "source": "Send a receiver's picture request through an endpoint that each video source port installs once, so a route, installation or peer allocation held by signaling cannot lose it. Count a request that the source's queue refused as not sent and ask again in the next turn. A test hook holds those three records of one connection."
+      "sha256": "37877231b861bcf3a5051affd0cc5f44d772f7438732c76c40c8df5c703d514d",
+      "source": "Send a receiver's picture request through an endpoint that each video source port installs once, so a route, installation or peer allocation held by signaling cannot lose it. Repeat a request once in the next turn when the full queue of its source refused it, and tell a full queue from a closed one. A test hook holds those three records of one connection."
     }
   ]
 }
