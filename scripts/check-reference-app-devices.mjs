@@ -39,7 +39,13 @@ await rehearse("connect/reference-app-devices/1", async ({ start, person, check 
         await calls(); await shot(name + "-ringing");
         await act("answer"); await rings("answered"); await owner.plays(["booker"]); await guest.plays(["owner"]);
         const early = await desk("/heard?phone=owner&from=" + (Date.now() - 1000)); assert.equal(early.names.booker ?? 0, 0, "the call is not on the phone before the key");
-        await act("key", { key: "1" }); await says("#connections", "You are speaking on your phone", 30000); await shot(name + "-switched");
+        await act("key", { key: "1" });
+        // A change that takes long keeps the call; it still has to end. Say how it did.
+        const step = async () => (await latest(owner, id)).sessions.find(value => value.id === before.session).device?.step, late = Date.now();
+        await says("#connections", "You are speaking on your phone", 30000).catch(async error => {
+            const ended = await until(step, value => value !== "calling", "the end of the change", 90000);
+            assert.fail(`${error.message}; the change ended as ${ended} after ${Date.now() - late} ms`); });
+        await shot(name + "-switched");
         await hears("booker"); await guest.plays(["owner"]); assert.deepEqual(await other(id), before);
         await owner.page.waitForFunction(() => document.querySelector("#media-status").dataset.state === "stopped");
         return { before, mine };
@@ -102,6 +108,6 @@ await says("#connections", "A call that you took over cannot continue on your ph
     await until(async () => (await desk("/state")).phones.find(value => value.name === "organizer"), value => value.call?.state === "ringing", "the organizer's phone");
     await desk("/act", { phone: "organizer", action: "hang-up" });
     for (const who of people) { await who.press("Join audio"); await who.settled(); }
-    await says("#connections", "A call with more than two people cannot continue on your phone"); assert.equal(await owner.page.getByRole("button", { name: "Continue on my phone" }).count(), 0);
+    await says("#connections", "Only a call between two can continue on your phone"); assert.equal(await owner.page.getByRole("button", { name: "Continue on my phone" }).count(), 0);
     await shot("077-three-people"); check("a-call-with-three-people-offers-no-change-to-the-phone");
 });
