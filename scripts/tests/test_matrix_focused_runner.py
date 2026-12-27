@@ -31,6 +31,22 @@ MAC_REMOTE = ARM_REMOTE.replace("ubuntu24-arm64", "macos-arm64")
 
 
 class LinuxOnly(unittest.TestCase):
+    def test_a_host_other_than_the_arm_ubuntu_guest_is_refused_before_any_tool_is_asked(self):
+        driver = script("run-gate6-transport-matrix")
+        ubuntu = dict(ID="ubuntu", VERSION_ID="24.04")
+        for system, machine, release, message in (
+                ("Darwin", "arm64", ubuntu, "Only the owner's local Ubuntu ARM guest"),
+                ("Linux", "x86_64", ubuntu, "Only the owner's local Ubuntu ARM guest"),
+                ("Linux", "aarch64", dict(ID="debian", VERSION_ID="12"), "Ubuntu24.04 required")):
+            with self.subTest(system=system, machine=machine, release=release), \
+                    patch.object(driver.platform, "system", return_value=system), \
+                    patch.object(driver.platform, "machine", return_value=machine), \
+                    patch.object(driver.platform, "freedesktop_os_release", return_value=release), \
+                    patch.object(driver, "command_version") as version, \
+                    self.assertRaisesRegex(ValueError, message):
+                driver.probe()
+            version.assert_not_called()
+
     def test_removed_mac_options_and_guest_browser_overrides_refuse_before_any_run(self):
         driver = script("run-gate6-transport-matrix")
         for options in (["--mac-local-only"], ["--mac-local-scratch-parent", "/tmp/scratch"],

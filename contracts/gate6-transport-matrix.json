@@ -150,7 +150,7 @@
         "Skip local Mac in gates",
         "Linux only"
       ],
-      "owner_confirmation": "2026-12-27: \"Yes\" to removing the eight Mac-server cells with a Linux client as well, and to keeping the release criteria for a local macOS setup and macOS packages.",
+      "owner_confirmation": "2026-12-27: \"Yes\". The statement it answered is in the evidence file.",
       "evidence": "docs/evidence/gate-6/owner-linux-only-matrix.json",
       "previous_required_cell_count": 32,
       "removed_cells": "All 16 cells with a Mac server: eight Mac loopback cells and eight remote-profile cells whose client runs in the Linux guest.",

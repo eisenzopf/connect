@@ -983,7 +983,7 @@
     "contracts/gate6-authentication-evidence.json": "732c8c10a25030f11a1c9ecc8ea0470c931d72c84f3a6b749fc00441e220a31c",
     "contracts/gate6-authority-writers.json": "540921f9dc6da9c8509f55a4eaf0f19e506bda86c45d1cb8425bba15f1cf44f7",
     "contracts/gate6-event-writers.json": "69933d440d44b0ed94292f892381486c97a792f47f939ec4134ecbd0b8093e1f",
-    "contracts/gate6-transport-matrix.json": "50418306e5edf832577590f61d5eca6cb05ba4d6c202ec974a7995e329d7007a",
+    "contracts/gate6-transport-matrix.json": "b4247e2aaf632ff4580a5759ac54d2c5e12075d672e6aa976fa84385b8395e7d",
     "contracts/http-endpoints.json": "3287bf8e196bfa402795a1f881675332225bd3c17ef15c089e5279d5b7fe7b2b",
     "contracts/native-activation-profile.md": "813a7f4e78e7addc162e7ceb90a5de93807b771534cb81b0906305e7624a1244",
     "contracts/native-codec-profile.md": "adedb1a419c20301866abeb9064aaadeacc491dfb3f98457c6e466829019e299",

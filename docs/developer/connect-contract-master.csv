@@ -3288,7 +3288,7 @@ Item/gate6-event-writers/session_participant_writer/function,Structured contract
 Item/gate6-event-writers/session_participant_writer/insert_sites,Structured contract,session_participant_writer/insert_sites,contracts/gate6-event-writers.json#/session_participant_writer/insert_sites,,,Boundary,session_participant_writer · Journal.projection,,,,
 Item/gate6-event-writers/session_participant_writer/versions,Structured contract,session_participant_writer/versions,contracts/gate6-event-writers.json#/session_participant_writer/versions,,,Boundary,session_participant_writer · Journal.projection,,,,
 Item/gate6-event-writers/session_participant_writer/provenance,Structured contract,session_participant_writer/provenance,contracts/gate6-event-writers.json#/session_participant_writer/provenance,,,Boundary,session_participant_writer · Journal.projection,,,,
-File/gate6-transport-matrix.json,Artifact,qualification-profile,contracts/gate6-transport-matrix.json,,,Boundary,Proof.matrix · sha256 50418306e5edf832577590f61d5eca6cb05ba4d6c202ec974a7995e329d7007a,,,,
+File/gate6-transport-matrix.json,Artifact,qualification-profile,contracts/gate6-transport-matrix.json,,,Boundary,Proof.matrix · sha256 b4247e2aaf632ff4580a5759ac54d2c5e12075d672e6aa976fa84385b8395e7d,,,,
 Item/gate6-transport-matrix/format,Structured contract,format,contracts/gate6-transport-matrix.json#/format,,,Boundary,format · Proof.matrix,,,,
 Item/gate6-transport-matrix/task,Structured contract,task,contracts/gate6-transport-matrix.json#/task,,,Boundary,task · Proof.matrix,,,,
 Item/gate6-transport-matrix/profile,Structured contract,profile,contracts/gate6-transport-matrix.json#/profile,,,Boundary,profile · Proof.matrix,,,,

@@ -1,4 +1,5 @@
 """Matrix scheduling must preserve failed, missing and mismatched cell evidence."""
+import contextlib
 import copy
 import importlib.util
 import json
@@ -19,6 +20,12 @@ loader.loader.exec_module(driver)
 
 
 class MatrixExecution(unittest.TestCase):
+    def setUp(self):
+        # Scheduling is under test. The real lease waits for the ARM guest.
+        lease = patch.object(driver, "GuardedVmWorkloadLease", side_effect=contextlib.nullcontext)
+        lease.start()
+        self.addCleanup(lease.stop)
+
     def test_preflight_rejects_wrong_chrome_product_at_pinned_version(self):
         expected = driver.load_contract(ROOT)["expected_browsers_by_client_platform"]["ubuntu24-arm64"]["chrome"]
         for product, matches in (("Google Chrome", False), ("Google Chrome for Testing", True)):

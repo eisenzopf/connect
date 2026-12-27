@@ -7,11 +7,25 @@ import json
 import re
 from pathlib import Path
 
+from lib.transport_matrix import REQUIRED_CELLS, REQUIRED_VERDICTS
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "docs/evidence/gate-6/g6-058-blockers.json"
 PAGE = ROOT / "docs/developer/g6-058-matrix-status.html"
 START = "<!-- G6-058-BLOCKERS-START -->"
 END = "<!-- G6-058-BLOCKERS-END -->"
+
+
+# Runs recorded before the owner limited the matrix to Linux on 2026-12-27.
+FORMER_MATRIX = (32, 432)
+
+
+def matrix_size(matrix):
+    """The cell and check counts of the matrix that this run had to fill."""
+    size = (len(matrix["cells"]), sum(len(cell["checks"]) for cell in matrix["cells"]))
+    former = any("/macos-arm64/" in cell["id"] for cell in matrix["cells"])
+    assert size == (FORMER_MATRIX if former else (REQUIRED_CELLS, REQUIRED_VERDICTS)), "Incomplete matrix run"
+    return size
 
 
 def latest_matrix_section(data):
@@ -25,10 +39,11 @@ def latest_matrix_section(data):
     mapping = json.loads(mapping_path.read_text())
     assert hashlib.sha256(matrix_path.read_bytes()).hexdigest() == mapping["source_evidence"]["sha256"]
     cells = matrix["cells"]
-    assert len(cells) == 32 and len({cell["id"] for cell in cells}) == 32
+    required_cells, required_checks = matrix_size(matrix)
+    assert len({cell["id"] for cell in cells}) == required_cells
     totals = {status: sum(row["status"] == status for cell in cells for row in cell["checks"].values())
               for status in ("passed", "failed", "blocked")}
-    assert sum(totals.values()) == 432 and all(totals[k] == matrix["summary"]["checks"][k] for k in totals)
+    assert sum(totals.values()) == required_checks and all(totals[k] == matrix["summary"]["checks"][k] for k in totals)
     rows = mapping["failure_mapping"]
     expected = {(cell["id"], name) for cell in cells for name, row in cell["checks"].items()
                 if row["status"] in {"failed", "blocked"}}
@@ -49,8 +64,8 @@ def latest_matrix_section(data):
             + " / " + esc(counts["blocked"]) + "</td><td><details><summary>Saved failure or missing prerequisite</summary>"
             + detail + "</details></td></tr>")
     summary = matrix["summary"]
-    return ('<!-- G6-058-LATEST32-START --><section id="latest-adjudicated-matrix"><h2>Latest complete 32-cell run — '
-        + esc(latest["label"]) + '</h2><p>' + esc(summary["cells"]["passed"]) + ' of 32 cells qualified. Requirement rows: '
+    return ('<!-- G6-058-LATEST32-START --><section id="latest-adjudicated-matrix"><h2>Latest complete ' + esc(required_cells) + '-cell run — '
+        + esc(latest["label"]) + '</h2><p>' + esc(summary["cells"]["passed"]) + ' of ' + esc(required_cells) + ' cells qualified. Requirement rows: '
         + esc(totals["passed"]) + ' passed, ' + esc(totals["failed"]) + ' failed, ' + esc(totals["blocked"]) + ' blocked. '
         + 'Original producer outcomes and requirement results are evaluated independently. '
         + 'Missing capture/control prerequisites are distinguished from measured quality failures. Targeted component verification does not establish a fix for every saved cell.</p>'
@@ -90,7 +105,7 @@ def main():
         )
     components = ('<h3>Targeted component verification</h3>'
         + '<p>These are separate component suites. The final combined batch and '
-        + '32-cell qualification remain separate requirements.</p>'
+        + 'full-matrix qualification remain separate requirements.</p>'
         + '<table><thead><tr><th>Scope</th><th>Result</th><th>Evidence</th></tr></thead>'
         + '<tbody>' + "".join(component_rows) + '</tbody></table>') if component_rows else ""
     for item in data["blockers"]:
@@ -103,7 +118,7 @@ def main():
     section = (START + '<section id="blocker-progress"><h2>Current blocker progress</h2>'
         + '<p class="note">' + esc(data["run_status"]) + '</p>'
         + '<p>Updated ' + esc(data["updated"]) + '. Implemented fixes stay open until their stated runtime checks pass. '
-        + 'Component verification does not change the 32-cell matrix totals. '
+        + 'Component verification does not change the matrix totals. '
         + '<a href="../evidence/gate-6/g6-058-blockers.json">Blocker ledger</a></p>'
         + components + workplan
         + '<table><thead><tr><th>Blocker</th><th>Status</th><th>Change</th><th>Evidence / commit</th><th>Next verification</th></tr></thead>'
@@ -125,7 +140,7 @@ def main():
         cells, checks = summary["cells"], summary["checks"]
         overview = ('<p id="next-full-run-status"><a href="'
             + esc(latest["status_url"]) + '">Completed ' + esc(latest["label"])
-            + ' run — all 32 cell results</a>. Full-cell qualification is '
+            + ' run — all ' + esc(summary["required_cells"]) + ' cell results</a>. Full-cell qualification is '
             + esc(cells["passed"]) + ' of ' + esc(summary["required_cells"])
             + '. ' + esc(cells["failed"]) + ' cells failed and '
             + esc(cells["blocked"]) + ' were blocked. Individual requirement checks: '

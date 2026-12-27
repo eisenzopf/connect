@@ -14,8 +14,8 @@
   "confirmation": {
     "instruction": "Yes",
     "answers": [
-      "May the Linux configurations needed from here on be run, including the full 16 when they are ready?",
-      "Eight of the removed configurations pair a Mac server with a Linux client and go too. The release criteria that promise a local macOS setup and macOS packages stay as they are."
+      "May I run whichever Linux configurations are needed from here on, including the full 16 when they are ready?",
+      "Eight of the removed configurations pair a Mac server with a Linux client. I read \"Linux only\" as removing those too. The release criteria that promise a local macOS setup and macOS packages stay as they are unless you say otherwise."
     ]
   },
   "removed_cells": {

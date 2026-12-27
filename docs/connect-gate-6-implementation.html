@@ -3417,7 +3417,10 @@ bash scripts/format.sh --check</pre></article><article class="runstep"><h3>2 · 
     },
     {
       "date": "2026-12-27",
-      "instruction": "Skip local Mac in gates. Linux only",
+      "instruction": "Skip local Mac in gates",
+      "clarification": {
+        "instruction": "Linux only"
+      },
       "evidence": "docs/evidence/gate-6/owner-linux-only-matrix.json",
       "work_order": "G6-058 is the 16 cells with an Ubuntu 24.04 ARM64 server and client. The 16 cells with a Mac server are removed. Every check of a Linux cell stays. The owner approved the runs, the full 16-cell run included.",
       "removed_cells": 16,
