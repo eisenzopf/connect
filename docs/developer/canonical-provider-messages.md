@@ -24,6 +24,7 @@ secret_reference = "VAPI_CHAT_ACCOUNT"
 [[provider_messages.endpoints]]
 route_id = "assistant-chat"
 connector = "vapi"
+transport = "vapi-chat"
 endpoint_id = "verified-assistant-chat-endpoint"
 account_credential_id = "current-account-owner-credential"
 secret_reference = "VAPI_CHAT_ACCOUNT"

@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect server HTTP reference</title><link rel="stylesheet" href="../developer-docs.css"></head><body>
+<a class="dev-skip" href="#main">Skip to content</a>
+<!-- CONNECT:NAV:START -->
+<nav class="dev-nav" aria-label="Developer documentation"><div class="dev-shell"><ul>
+<li><a href="../start/index.html#install">Install</a></li>
+<li><a href="../start/index.html#first-message">First message</a></li>
+<li><a href="index.html#voice">Voice and video</a></li>
+<li><a href="index.html#handoff">Handoff</a></li>
+<li><a href="../tutorials/parley.html">Parley tutorial</a></li>
+<li><a href="../concepts/index.html">Concepts</a></li>
+<li><a href="../hosting/index.html">Hosting</a></li>
+<li><a href="index.html">SDK and HTTP reference</a></li>
+<li><a href="../../CONTRIBUTING.md">Contribute</a></li>
+<li><a href="../engineering/index.html">Engineering</a></li>
+</ul></div></nav>
+<!-- CONNECT:NAV:END -->
+<header class="dev-shell dev-hero"><p class="dev-eyebrow"><a href="../index.html">Build with Connect</a> / <a href="index.html">Reference</a> / Server HTTP</p><h1>Server HTTP reference</h1><p class="dev-lead">Send commands, read state, move files and manage access with plain HTTP. Audio and video travel on other connections.</p></header>
+<main id="main" tabindex="-1" class="dev-shell">
+<p class="dev-status">This is a Gate 6 draft for the current source, which is not released. The tables come from the OpenAPI files and the server's own command table. Listing a route here is not a test result.</p>
+<nav aria-label="On this page"><ul><li><a href="#start">Start here</a></li><li><a href="#access">Access</a></li><li><a href="#routes">Routes</a></li><li><a href="#commands">Commands</a></li><li><a href="#operations">Long-running operations</a></li><li><a href="#pages">Pages and event cursors</a></li><li><a href="#files">Files</a></li><li><a href="#named">Named application operations</a></li><li><a href="#webhooks">Webhooks</a></li><li><a href="#problems">Problems</a></li><li><a href="#limits">Limits</a></li></ul></nav>
+<section id="start" class="dev-section"><h2>Start here</h2><p>Follow the <a href="http-examples.md">curl examples</a> first. They create a Conversation, send a message, start and end a Session, and recover an operation after a lost reply. You need a server, <code>curl</code> and <code>jq</code>, and no SDK.</p>
+<p>Most requests go to one of two routes:</p><ul>
+<li><code>POST /v2/commands</code> takes one conversation command as a <a href="protocol.html#envelope">UCTP v2 envelope</a>. It uses the same rules and the same state as a signed native client.</li>
+<li><code>POST /v1/operations</code> takes one <a href="#named">named application operation</a>, such as a file upload or a health read. It refuses conversation commands.</li></ul></section>
+<section id="access" class="dev-section"><h2>Access</h2>
+<p>Send <code>Authorization: Bearer &lt;credential&gt;</code>. The credential decides who you are. A name in the request body never does. The server checks the credential, the operations it lists, the recipients it lists, and current membership on every request, including a repeated one.</p>
+<ul><li>An application credential lists literal operations and recipients. The <a href="#commands">command table</a> gives the permission each command needs.</li>
+<li>Administration routes need a current administrator credential. They refuse browser origins. Keep that credential on your backend.</li>
+<li>A client can hold its own key and <a href="../developer/remote-enrollment.md">claim an approved enrollment</a>. That claim is signed and carries no bearer.</li>
+<li>A credential that was enrolled for a browser works only from its exact origin.</li></ul>
+<p>Plain HTTP listens on loopback only. For other hosts, configure HTTPS listeners. Each listener serves one surface: application, administration, callbacks or health. <a href="../hosting/remote.md">Remote hosting</a> shows how.</p></section>
+<section id="routes" class="dev-section"><h2>Routes</h2><p>The schema link has every request and response field.</p>
+<!-- CONNECT:ROUTES:START -->
+<div class="dev-table" role="region" tabindex="0" aria-label="Every HTTP route"><table><caption>Every HTTP route</caption><thead><tr><th scope="col">Route</th><th scope="col">Use</th><th scope="col">HTTPS surface</th><th scope="col">Authentication</th><th scope="col">Statuses</th><th scope="col">Schema</th></tr></thead><tbody>
+<tr><th scope="row"><code>POST</code> <code>/v2/commands</code></th><td>Send one conversation command, read or operation decision as a UCTP v2 envelope.</td><td>Application</td><td>Bearer</td><td>200, 400, 401, 403, 404, 409, 410, 413, 429, 488, 500, 501, 502, 503, 504</td><td><a href="../../contracts/openapi-canonical-http.json">openapi-canonical-http</a></td></tr>
+<tr><th scope="row"><code>GET</code> <code>/v2/discovery</code></th><td>Read the configured WebTransport and secure WebSocket contacts and the control limits.</td><td>Application</td><td>Bearer</td><td>200, 400, 401, 403, 404, 413, 429, 503</td><td><a href="../../contracts/openapi-canonical-http.json">openapi-canonical-http</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/credentials</code></th><td>Issue a credential with listed operations, listed recipients and an expiry.</td><td>Administration</td><td>Bearer</td><td>200, 400, 401, 403, 409, 410, 413, 429, 503</td><td><a href="../../contracts/openapi-protected-http.json">openapi-protected-http</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/enrollments</code></th><td>Approve one client&#x27;s own key, device, transport and origin.</td><td>Administration</td><td>Bearer</td><td>200, 400, 401, 403, 409, 410, 413, 429, 503</td><td><a href="../../contracts/openapi-enrollment.json">openapi-enrollment</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/enrollments/{id}/revoke</code></th><td>Revoke an enrollment with its credential and key.</td><td>Administration</td><td>Bearer</td><td>200, 400, 401, 403, 409, 410, 413, 429, 503</td><td><a href="../../contracts/openapi-enrollment.json">openapi-enrollment</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/enrollments/{id}/claim</code></th><td>Claim an approved enrollment with a signature from the client&#x27;s key. No bearer is sent.</td><td>Application</td><td>Signed claim</td><td>200, 400, 401, 403, 409, 410, 413, 429, 503</td><td><a href="../../contracts/openapi-enrollment.json">openapi-enrollment</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v1/task-access</code></th><td>Issue, resume or revoke a grant that lets a model act on one Task.</td><td>Administration</td><td>Bearer</td><td>200, 400, 401, 403, 413, 415, 422, 503</td><td><a href="../../contracts/openapi-protected-http.json">openapi-protected-http</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/incoming-contacts</code></th><td>List, read, resolve or reject contacts whose identity is not known yet.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-incoming-contacts.json">openapi-incoming-contacts</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/identities</code></th><td>Create an Identity.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/credentials/{id}/revoke</code></th><td>Revoke a credential for good.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/identities/{id}/record-read-role</code></th><td>Give an Identity the tenant role that reads records, or take it away.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/identities/{id}/signing-keys</code></th><td>Enroll a Device&#x27;s public signing key and bind it to a credential.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/signing-keys/{id}/revoke</code></th><td>Revoke a signing key for good.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/devices/{id}/revoke</code></th><td>Revoke a Device and retire its Endpoints.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/identities/{id}/endpoints</code></th><td>Add an Endpoint to an Identity. It starts unverified.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/identities/{id}/revoke</code></th><td>Revoke an Identity with its credentials, Devices and Endpoints.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/conversations/{id}/participants</code></th><td>Add an Identity to a Conversation. Earlier history is not shared.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/endpoints/{id}/verify</code></th><td>Record who verified an Endpoint and on what evidence.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/endpoints/{id}/revoke</code></th><td>Revoke an Endpoint and remove its secret reference.</td><td>Administration</td><td>Administrator bearer</td><td>200, 400, 401, 403, 409, 410, 413, 503</td><td><a href="../../contracts/openapi-provisioning.json">openapi-provisioning</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v1/operations</code></th><td>Call one named application operation, such as files, membership, contacts, telephone status or health.</td><td>Application</td><td>Bearer</td><td>200, 400, 401, 403, 413, 415, 422, 429, 501, 503</td><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>GET</code> <code>/v1/conversations/{conversation_id}/artifacts/{artifact_id}</code></th><td>Read a range of a file&#x27;s bytes.</td><td>Application</td><td>Bearer</td><td>200, 400, 401, 403, 503</td><td><a href="../../contracts/openapi-protected-http.json">openapi-protected-http</a></td></tr>
+<tr><th scope="row"><code>PUT</code> <code>/v1/conversations/{conversation_id}/artifacts/{artifact_id}</code></th><td>Append one chunk to a file that is being uploaded.</td><td>Application</td><td>Bearer</td><td>200, 400, 401, 403, 413, 503</td><td><a href="../../contracts/openapi-protected-http.json">openapi-protected-http</a></td></tr>
+<tr><th scope="row"><code>GET</code> <code>/v1/conversations/{conversation_id}/artifacts/{artifact_id}/links/{token}</code></th><td>Read a file&#x27;s bytes through a scoped download link.</td><td>Application</td><td>Bearer</td><td>200, 401, 403</td><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>PUT</code> <code>/v1/conversations/{conversation_id}/artifacts/{artifact_id}/links/{token}</code></th><td>Append a chunk through a scoped upload link.</td><td>Application</td><td>Bearer</td><td>200, 400, 403, 409</td><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/webhooks/telnyx</code></th><td>Receive a signed Telnyx message event. Connect checks the signature over the raw body.</td><td>Callbacks</td><td>Telnyx signature</td><td>204, 400, 401, 403, 413, 503</td><td><a href="../../contracts/openapi-provider-observations.json">openapi-provider-observations</a></td></tr>
+<tr><th scope="row"><code>GET</code> <code>/healthz</code></th><td>Read one boolean: whether the configured workers are ready. It says nothing about media.</td><td>Health</td><td>None</td><td>200, 403, 503</td><td><a href="../../contracts/openapi-canonical-http.json">openapi-canonical-http</a></td></tr>
+<tr><th scope="row"><code>GET</code> <code>/v2/record-references/{token}</code></th><td>Download a record that is too large for a command reply, through a short-lived reference.</td><td>Record listener</td><td>Bearer</td><td>200, 400, 401, 403, 404, 409, 429, 501, 503</td><td><a href="../../contracts/openapi-canonical-http.json">openapi-canonical-http</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/records/{id}/mutations</code></th><td>Redact or delete a record.</td><td>Application</td><td>Bearer</td><td>200, 400, 401, 403, 404, 409, 413, 429, 501, 503</td><td><a href="../../contracts/openapi-record-mutations.json">openapi-record-mutations</a></td></tr>
+<tr><th scope="row"><code>POST</code> <code>/v2/user-delegations</code></th><td>Issue a credential for a command that needs a user&#x27;s own approval.</td><td>Administration</td><td>Bearer</td><td>200, 400, 401, 403, 409, 413, 429, 503</td><td><a href="../../contracts/openapi-canonical-http.json">openapi-canonical-http</a></td></tr>
+</tbody></table></div>
+<!-- CONNECT:ROUTES:END -->
+<p>There is no <code>GET</code> route for a Conversation or an operation. Read them with the <code>conversation.get</code> and <code>operation.get</code> commands.</p></section>
+<section id="commands" class="dev-section"><h2>Commands</h2><p>Put the command name in <code>type</code> and its fields in <code>payload</code>. Give each envelope a new <code>id</code> and the current time in <code>ts</code>. Resource IDs go on the envelope: <code>cid</code> for the Conversation, <code>sid</code> for the Session and <code>connid</code> for the Connection. Leave out <code>signature</code> and <code>in_reply_to</code>.</p>
+<!-- CONNECT:COMMANDS:START -->
+<div class="dev-table" role="region" tabindex="0" aria-label="Commands and their permissions"><table><caption>Commands and their permissions</caption><thead><tr><th scope="col">Command</th><th scope="col">Permission</th><th scope="col">Over HTTP</th><th scope="col">Required envelope fields</th><th scope="col">Required payload fields</th></tr></thead><tbody>
+<tr><th scope="row"><code>conversation.create</code></th><td><code>create</code></td><td>Yes</td><td><code>operation_id</code></td><td><code>tenant_id</code>, <code>policy</code></td></tr>
+<tr><th scope="row"><code>conversation.list</code></th><td><code>conversation.list</code></td><td>Yes</td><td>None</td><td>None</td></tr>
+<tr><th scope="row"><code>conversation.get</code></th><td><code>conversation.get</code></td><td>Yes</td><td><code>cid</code></td><td>None</td></tr>
+<tr><th scope="row"><code>conversation.close</code></th><td><code>close</code></td><td>Yes</td><td><code>cid</code>, <code>operation_id</code></td><td>None</td></tr>
+<tr><th scope="row"><code>conversation.participant.add</code></th><td><code>conversation.participant.add</code></td><td>Yes</td><td><code>cid</code>, <code>operation_id</code></td><td><code>identity_id</code>, <code>kind</code>, <code>role</code></td></tr>
+<tr><th scope="row"><code>conversation.participant.update</code></th><td><code>conversation.participant.update</code></td><td>Yes</td><td><code>cid</code>, <code>operation_id</code></td><td><code>participant_id</code>, <code>role</code></td></tr>
+<tr><th scope="row"><code>conversation.participant.remove</code></th><td><code>conversation.participant.remove</code></td><td>Yes</td><td><code>cid</code>, <code>operation_id</code></td><td><code>participant_id</code></td></tr>
+<tr><th scope="row"><code>conversation.subscribe</code></th><td><code>conversation.subscribe</code></td><td>Yes</td><td><code>cid</code></td><td>None</td></tr>
+<tr><th scope="row"><code>message.send</code></th><td><code>send</code></td><td>Yes</td><td><code>cid</code>, <code>operation_id</code></td><td><code>msg_id</code>, <code>to</code>, <code>content_type</code>, <code>body</code></td></tr>
+<tr><th scope="row"><code>message.history</code></th><td><code>history</code></td><td>Yes</td><td><code>cid</code></td><td>None</td></tr>
+<tr><th scope="row"><code>message.read</code></th><td><code>history</code></td><td>Yes</td><td><code>cid</code>, <code>operation_id</code></td><td><code>msg_id</code>, <code>read_at</code></td></tr>
+<tr><th scope="row"><code>session.invite</code></th><td><code>session.invite</code></td><td>Yes</td><td><code>cid</code>, <code>sid</code>, <code>operation_id</code></td><td><code>to</code>, <code>medium</code>, <code>intent</code>, <code>capabilities_offer</code></td></tr>
+<tr><th scope="row"><code>session.accept</code></th><td><code>session.accept</code></td><td>Yes</td><td><code>cid</code>, <code>sid</code>, <code>operation_id</code></td><td><code>capabilities_answer</code></td></tr>
+<tr><th scope="row"><code>session.reject</code></th><td><code>session.reject</code></td><td>Yes</td><td><code>cid</code>, <code>sid</code>, <code>operation_id</code></td><td><code>reason_code</code>, <code>reason</code></td></tr>
+<tr><th scope="row"><code>session.cancel</code></th><td><code>session.cancel</code></td><td>Yes</td><td><code>cid</code>, <code>sid</code>, <code>operation_id</code></td><td><code>reason_code</code>, <code>reason</code></td></tr>
+<tr><th scope="row"><code>session.update</code></th><td><code>session.update</code></td><td>Yes</td><td><code>cid</code>, <code>sid</code>, <code>operation_id</code></td><td><code>kind</code>, <code>details</code></td></tr>
+<tr><th scope="row"><code>session.end</code></th><td><code>session.end</code></td><td>Yes</td><td><code>cid</code>, <code>sid</code>, <code>operation_id</code></td><td><code>reason_code</code>, <code>reason</code></td></tr>
+<tr><th scope="row"><code>session.consult</code></th><td><code>session.consult</code></td><td>Yes</td><td><code>cid</code>, <code>sid</code>, <code>operation_id</code></td><td><code>retained_connid</code>, <code>private_participants</code></td></tr>
+<tr><th scope="row"><code>session.consult.return</code></th><td><code>session.consult.return</code></td><td>Yes</td><td><code>cid</code>, <code>sid</code>, <code>connid</code>, <code>operation_id</code></td><td><code>consultation_record_id</code>, <code>retained_connid</code></td></tr>
+<tr><th scope="row"><code>session.handoff</code></th><td><code>session.handoff</code></td><td>Yes</td><td><code>cid</code>, <code>sid</code>, <code>operation_id</code></td><td><code>source_participant</code>, <code>target_participant</code>, <code>retained_connid</code>, <code>outgoing</code></td></tr>
+<tr><th scope="row"><code>connection.replace</code></th><td><code>connection.replace</code></td><td>Yes</td><td><code>cid</code>, <code>sid</code>, <code>connid</code>, <code>operation_id</code></td><td><code>retained_connid</code></td></tr>
+<tr><th scope="row"><code>connection.update</code></th><td><code>connection.update</code></td><td>No, 501</td><td><code>cid</code>, <code>sid</code>, <code>connid</code>, <code>operation_id</code></td><td><code>action</code></td></tr>
+<tr><th scope="row"><code>connection.end</code></th><td><code>connection.end</code></td><td>No, 501</td><td><code>cid</code>, <code>sid</code>, <code>connid</code>, <code>operation_id</code></td><td><code>reason_code</code>, <code>reason</code></td></tr>
+<tr><th scope="row"><code>stream.subscribe</code></th><td><code>stream.subscribe</code></td><td>No, 501</td><td><code>cid</code>, <code>sid</code>, <code>connid</code>, <code>operation_id</code></td><td><code>subscriptions</code></td></tr>
+<tr><th scope="row"><code>stream.unsubscribe</code></th><td><code>stream.unsubscribe</code></td><td>No, 501</td><td><code>cid</code>, <code>sid</code>, <code>connid</code>, <code>operation_id</code></td><td><code>strm_ids</code></td></tr>
+<tr><th scope="row"><code>dtmf.send</code></th><td><code>dtmf.send</code></td><td>No, 501</td><td><code>cid</code>, <code>sid</code>, <code>connid</code>, <code>operation_id</code></td><td><code>digits</code>, <code>duration_ms</code>, <code>method</code></td></tr>
+<tr><th scope="row"><code>operation.get</code></th><td><code>operation.get</code></td><td>Yes</td><td>None</td><td><code>operation_id</code></td></tr>
+<tr><th scope="row"><code>operation.cancel</code></th><td><code>operation.cancel</code></td><td>Yes</td><td><code>operation_id</code></td><td><code>operation_id</code></td></tr>
+<tr><th scope="row"><code>operation.reconcile</code></th><td><code>operation.reconcile</code></td><td>Yes</td><td><code>operation_id</code></td><td><code>operation_id</code>, <code>outcome</code></td></tr>
+</tbody></table></div>
+<!-- CONNECT:COMMANDS:END -->
+<p>A command that changes membership or a Session also needs <code>expected_revision</code>, except when it creates something new. Read the current revision first. The <a href="../../contracts/connect-operations.md">operation contract</a> says which revision each command uses.</p>
+<p>The commands marked 501 belong to the client that carries the media. HTTP can still read or cancel their operations. A <code>message.send</code> that names a Session or a Connection is a media-peer command too.</p>
+<p>A reply is a batch: <code>{"profile": "connect/2", "request_id": "...", "envelopes": [...]}</code>. Read it to the end. The last envelope is <code>ack</code> or <code>error</code>. The <code>ack</code> closes the reply. It does not say that a longer operation is finished.</p></section>
+<section id="operations" class="dev-section"><h2>Long-running operations</h2><p>Every change carries an <code>operation_id</code> that you choose. Save it, with the full request, before you send. Then:</p><ol>
+<li>If the reply is lost, send <code>operation.get</code> with that ID. Do not make a new ID.</li>
+<li>If you repeat the same request with the same ID, you get the original result and no second effect. A different request with that ID is refused with <code>409 conflict/operation_conflict</code>.</li>
+<li>To stop it, send <code>operation.cancel</code>. The target goes in the payload. The cancel has its own <code>operation_id</code>.</li>
+<li>If the state is <code>unknown</code>, an outside effect may have happened. Don't dial or send again. <code>operation.reconcile</code> records a decision and needs evidence that the server can check.</li></ol>
+<p>The <a href="sdk.html#states">state table</a> shows which states are final.</p></section>
+<section id="pages" class="dev-section"><h2>Pages and event cursors</h2><ul>
+<li>Lists and history return an opaque cursor when there is more. Send it back unchanged.</li>
+<li><code>conversation.get</code> returns a snapshot with a <code>next_page</code> token until the snapshot is complete.</li>
+<li>Over HTTP, read events with <code>conversation.subscribe</code> and <code>"live": false</code>. The first answer is a snapshot. Every <code>ack</code> has the next cursor in <code>details.cursor</code>. Save it after you handled the events, and send it as <code>after</code> next time.</li>
+<li>A cursor works only for the same Identity, Conversation and permissions. If the server answers <code>resync_required</code>, read a new snapshot.</li>
+<li>A history cursor and an event cursor are not interchangeable.</li></ul>
+<p>Live events need a native, WebTransport or secure WebSocket client. HTTP does not hold a request open to wait for events.</p></section>
+<section id="files" class="dev-section"><h2>Files</h2><ol><li><code>artifact_begin</code> declares the name, type, size and SHA-256.</li><li><code>PUT</code> each chunk with its own <code>request_id</code> and the byte <code>offset</code>. Repeat a lost chunk with the same three values.</li><li><code>artifact_finish</code> checks the size and hash. The file can be read only after this.</li></ol>
+<p>Upload and download links do the same through a scoped URL. A link still needs the bearer. See <a href="../developer/attachments-and-receipts.md">files and receipts</a>.</p></section>
+<section id="named" class="dev-section"><h2>Named application operations</h2><p>Send <code>{"op": "...", ...}</code> to <code>POST /v1/operations</code>. The answer has <code>result.Ok</code> or <code>result.Err</code>. Check both, because some refusals come with status 200. Older operation names that a conversation command replaced answer 501.</p>
+<!-- CONNECT:APPLICATION:START -->
+<div class="dev-table" role="region" tabindex="0" aria-label="Named application operations"><table><caption>Named application operations</caption><thead><tr><th scope="col">Value of op</th><th scope="col">Schema and policy notes</th></tr></thead><tbody>
+<tr><th scope="row"><code>session_observations</code></th><td><a href="../../contracts/openapi-events.json">openapi-events</a></td></tr>
+<tr><th scope="row"><code>participant_route</code></th><td><a href="../../contracts/openapi-routing.json">openapi-routing</a></td></tr>
+<tr><th scope="row"><code>contact_pairing_start</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>contact_pairing_complete</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>contact_pairing_revoke</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>contact_state</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>task</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>resolve</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>capabilities</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>browser_binding</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>context_deliveries</code></th><td><a href="../../contracts/openapi-context.json">openapi-context</a></td></tr>
+<tr><th scope="row"><code>membership</code></th><td><a href="../../contracts/openapi-membership.json">openapi-membership</a></td></tr>
+<tr><th scope="row"><code>membership_snapshot</code></th><td><a href="../../contracts/openapi-membership.json">openapi-membership</a></td></tr>
+<tr><th scope="row"><code>membership_invitations</code></th><td><a href="../../contracts/openapi-membership.json">openapi-membership</a></td></tr>
+<tr><th scope="row"><code>message_receipts</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>message_receipt</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>receipt_preferences_get</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>receipt_preferences_set</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>inbox</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>provider_status</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>call_status</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>sip_status</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>context_view</code></th><td><a href="../../contracts/openapi-context.json">openapi-context</a></td></tr>
+<tr><th scope="row"><code>availability_set</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>availability_get</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>artifact_begin</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>artifact_append</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>artifact_finish</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>artifact_get</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>artifact_inspect</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>artifact_upload_link</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>artifact_download_link</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>artifact_link_get</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>artifact_link_append</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>artifact_delete</code></th><td><a href="../../contracts/openapi-attachments.json">openapi-attachments</a></td></tr>
+<tr><th scope="row"><code>health</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>call_release</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+<tr><th scope="row"><code>sip_release</code></th><td><a href="../../contracts/openapi-application-http.json">openapi-application-http</a></td></tr>
+</tbody></table></div>
+<!-- CONNECT:APPLICATION:END --></section>
+<section id="webhooks" class="dev-section"><h2>Webhooks</h2><p>Telnyx sends message events to <code>POST /webhooks/telnyx</code> on a listener of its own. That listener has no other route. Connect checks Telnyx's Ed25519 signature and timestamp over the exact body before it reads the event. A bearer does not open this route. See <a href="../hosting/providers.md#sms-with-telnyx">SMS setup</a>.</p></section>
+<section id="problems" class="dev-section"><h2>Problems</h2><p>A refused command ends its batch with an <code>error</code> envelope that has <code>code</code>, <code>category</code> and <code>reason</code>. The HTTP status is the same as <code>code</code>. If the request can't be read or the credential is not accepted, the body is <code>{"profile": "connect/2", "problem": {...}}</code>.</p>
+<!-- CONNECT:PROBLEMS:START -->
+<div class="dev-table" role="region" tabindex="0" aria-label="Problems and what they mean for a change"><table><caption>Problems and what they mean for a change</caption><thead><tr><th scope="col">Problem</th><th scope="col">Status</th><th scope="col">SDK error kind</th><th scope="col">If you sent a change</th></tr></thead><tbody>
+<tr><th scope="row"><code>validation/invalid_request</code></th><td>400</td><td>validation</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>auth/authentication_failed</code></th><td>401</td><td>authentication</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>auth/forbidden</code></th><td>403</td><td>authentication</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>state/resource_not_found</code></th><td>404</td><td>application</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>conflict/operation_conflict</code></th><td>409</td><td>conflict</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>conflict/revision_conflict</code></th><td>409</td><td>conflict</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>state/conversation_closed</code></th><td>409</td><td>conflict</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>state/operation_cancelled</code></th><td>409</td><td>conflict</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>state/reconciliation_required</code></th><td>409</td><td>conflict</td><td>Uncertain. Read the original operation first.</td></tr>
+<tr><th scope="row"><code>state/record_view_changed</code></th><td>409</td><td>conflict</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>state/resource_closed</code></th><td>409</td><td>conflict</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>state/resource_expired</code></th><td>409</td><td>conflict</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>state/resync_required</code></th><td>409</td><td>resync-required</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>state/operation_gone</code></th><td>410</td><td>receipt-unavailable</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>validation/request_too_large</code></th><td>413</td><td>validation</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>capacity/capacity_exceeded</code></th><td>429</td><td>application</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>media/incompatible_capabilities</code></th><td>488</td><td>unsupported</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>internal/internal_error</code></th><td>500</td><td>application</td><td>Uncertain. Read the original operation first.</td></tr>
+<tr><th scope="row"><code>unsupported/unsupported_feature</code></th><td>501</td><td>unsupported</td><td>Refused. Nothing happened.</td></tr>
+<tr><th scope="row"><code>provider/upstream_failed</code></th><td>502</td><td>application</td><td>Uncertain. Read the original operation first.</td></tr>
+<tr><th scope="row"><code>authorization/authority_unavailable</code></th><td>503</td><td>application</td><td>Uncertain. Read the original operation first.</td></tr>
+<tr><th scope="row"><code>state/operation_pending</code></th><td>503</td><td>application</td><td>Uncertain. Read the original operation first.</td></tr>
+<tr><th scope="row"><code>state/session_unavailable</code></th><td>503</td><td>application</td><td>Uncertain. Read the original operation first.</td></tr>
+<tr><th scope="row"><code>state/temporarily_unavailable</code></th><td>503</td><td>application</td><td>Uncertain. Read the original operation first.</td></tr>
+<tr><th scope="row"><code>storage/record_delivery_unavailable</code></th><td>503</td><td>application</td><td>Uncertain. Read the original operation first.</td></tr>
+<tr><th scope="row"><code>storage/storage_unavailable</code></th><td>503</td><td>application</td><td>Uncertain. Read the original operation first.</td></tr>
+<tr><th scope="row"><code>timeout/deadline_exceeded</code></th><td>504</td><td>deadline</td><td>Uncertain. Read the original operation first.</td></tr>
+</tbody></table></div>
+<!-- CONNECT:PROBLEMS:END -->
+<p>For a read, every problem is safe to try again later. For a change, "uncertain" means it may have taken effect.</p></section>
+<section id="limits" class="dev-section"><h2>Limits</h2><ul>
+<li>A command request holds at most 64 KiB. A reply holds at most 2 MiB and 128 envelopes.</li>
+<li>Administration requests hold at most 64 KiB and must finish within five seconds.</li>
+<li>A file chunk holds 32 KiB by default. The server's <code>artifact_chunk_bytes</code> setting changes it.</li>
+<li>A connection closes after 30 seconds without data, and after 120 seconds in any case. The change you sent may still have been accepted.</li>
+<li>There is no published request rate. When the server is full it answers 429 or 503. Wait, then repeat the same request with the same <code>operation_id</code>.</li></ul>
+<p>The server never tries a change again on its own. Responses with private content carry <code>Cache-Control: no-store</code>.</p></section>
+</main><footer class="dev-shell"><a href="index.html">All references</a> · <a href="../engineering/index.html#gate-6">What has been proven so far</a></footer></body></html>

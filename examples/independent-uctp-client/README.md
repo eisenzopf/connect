@@ -1,5 +1,12 @@
 # Independent UCTP/QUIC control client
 
+This folder has two clients:
+
+- [`connect2.py`](connect2.py) speaks the current `connect/2` protocol over `uctp/2`. Start here,
+  with the [independent client guide](../../docs/contributing/independent-client.md).
+- [`client.py`](client.py) speaks the Gate 5 protocol `connect-control/1` over `uctp/1`. Current
+  servers refuse it. The rest of this page describes that client.
+
 This Python implementation reads the published [wire profile](../../contracts/connect-control-v1.md)
 and shared vectors. It uses `aioquic`'s independent QUIC/TLS stack and its own
 Connect framing/parser. It has no Connect SDK/helper dependency and no media stack.
