@@ -58,6 +58,9 @@ struct Program {
     replaced: Option<ConnectionId>,
     /// When this programme has nothing left to decide.
     ending: Option<Ending>,
+    /// What the retained person never chose to receive from the moving device.
+    /// Their own later choice is a matter of their ordinary route.
+    unchosen: Vec<Medium>,
     /// The other people who came along with the new device.
     others: Vec<Arc<Carried>>,
     sip: Option<super::sip_installed::RetainedProgramme>,
@@ -325,6 +328,59 @@ impl Program {
         Some(Ok(Arc::new(CarriedLease(other.clone()))))
     }
 
+    /// The new device's own sound or picture, when the retained person never
+    /// chose to receive it. Each person who came along holds their own
+    /// direction. One that is current is enough to send, and which of them
+    /// receives is still decided for each by itself. `None` says that the
+    /// retained person's programme decides.
+    fn to_others(
+        self: &Arc<Self>,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> Option<Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>>> {
+        let medium = binding.negotiated.requested.medium;
+        if !matches!(scope.purpose, MediaPurpose::Publish)
+            || self
+                .send
+                .get()
+                .is_some_and(|send| send.for_port(medium).is_ok())
+        {
+            return None;
+        }
+        let mut own = self
+            .others
+            .iter()
+            .filter(|other| {
+                &other.edge.source.connection == self.owner.connection.connection()
+                    && other.edge.source.binding.negotiated.requested.medium == medium
+            })
+            .peekable();
+        let saved = own.peek()?.saved.load(Ordering::Acquire);
+        if saved {
+            // As for the receivers: the ordinary route decides from here on.
+            return Some(None);
+        }
+        let granted = own.find(|other| {
+            other.edge.source.matches(transport, binding)
+                && scope.connection == self.owner.connection.connection()
+                && scope.conversation == self.owner.member.conversation()
+                && scope.session == self.owner.presence.session()
+                && same_credential(scope.principal, &self.principal)
+                && other.epoch.current()
+        });
+        Some(Some(
+            granted
+                .map(|other| {
+                    Arc::new(Lease {
+                        program: self.clone(),
+                        epoch: other.epoch.clone(),
+                    }) as Arc<dyn MediaAuthorityLease + Sync>
+                })
+                .ok_or(StreamControlError::Authority),
+        ))
+    }
+
     fn unmapped_native_video(&self, scope: &MediaScope<'_>, transport: Transport) -> bool {
         let Some(send) = self.send.get() else {
             return false;
@@ -582,6 +638,12 @@ impl Routes {
                 if let (Some(replaced), MediaPurpose::Receive { source }) =
                     (&program.replaced, &scope.purpose)
                 {
+                    if program
+                        .unchosen
+                        .contains(&binding.negotiated.requested.medium)
+                    {
+                        return None;
+                    }
                     if source.connection != *program.peer.connection.connection()
                         && source.connection != *replaced
                     {
@@ -589,6 +651,9 @@ impl Routes {
                         // with them and their ordinary route decides.
                         return program.carried(scope, source, transport, binding);
                     }
+                }
+                if let Some(decided) = program.to_others(scope, transport, binding) {
+                    return decided;
                 }
                 Some(program.admit(scope, transport, binding))
             }

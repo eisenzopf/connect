@@ -94,22 +94,23 @@ fn audio(asked: &Value) -> u16 {
     audio.unwrap()["stream_local_id"].as_u64().unwrap() as u16
 }
 
-/// The call as this person reads it, and how often they were told of its start
-/// before the answer came.
-async fn call(peer: &mut Http3Peer, cid: &str) -> (SessionSnapshot, usize) {
+/// The call as this person reads it, and how often they were told before the
+/// answer came that it has started, and that their own connection is ready.
+async fn call(peer: &mut Http3Peer, cid: &str) -> (SessionSnapshot, [usize; 2]) {
     let mut request = envelope("conversation.get", json!({"limit":100}));
     request["cid"] = json!(cid);
     let id = peer.send(request, true).await;
-    let (mut call, mut starts) = (None, 0);
+    let (mut call, mut told) = (None, [0; 2]);
     loop {
         let frame = peer.read().await;
-        starts += usize::from(frame.kind() == "session.started");
+        told[0] += usize::from(frame.kind() == "session.started");
+        told[1] += usize::from(frame.kind() == "connection.ready");
         if frame.original()["in_reply_to"] != id {
             continue;
         }
         assert_ne!(frame.kind(), "error", "{:?}", frame.original());
         if frame.kind() == "ack" {
-            return (call.expect("the call in its Conversation"), starts);
+            return (call.expect("the call in its Conversation"), told);
         }
         let items = frame.original()["payload"]["items"].as_array().cloned();
         for item in items.into_iter().flatten() {
@@ -158,7 +159,7 @@ async fn a_webtransport_call_with_a_quiet_camera_and_data_stream_starts_and_move
         }
     }
     let (before, told) = call(&mut peers[0], &cid).await;
-    assert_eq!((before.state.as_str(), told), ("accepted", 0));
+    assert_eq!((before.state.as_str(), told), ("accepted", [0; 2]));
 
     {
         let [a, b] = &peers;
@@ -168,24 +169,27 @@ async fn a_webtransport_call_with_a_quiet_camera_and_data_stream_starts_and_move
         );
     }
     for peer in &mut peers {
-        let mut told = 0;
+        let mut told = [0; 2];
+        let add = |all: &mut [usize; 2], more: [usize; 2]| {
+            all.iter_mut().zip(more).for_each(|(a, b)| *a += b);
+        };
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let (now, starts) = call(peer, &cid).await;
-            told += starts;
-            if now.state == "active" && told > 0 {
+            let (now, more) = call(peer, &cid).await;
+            add(&mut told, more);
+            if now.state == "active" && told.iter().all(|times| *times > 0) {
                 break;
             }
             assert!(
                 tokio::time::Instant::now() < until,
-                "audio flows both ways and the call is {}, told {told}",
+                "audio flows both ways and the call is {}, told {told:?}",
                 now.state
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
-        told += call(peer, &cid).await.1;
-        assert_eq!(told, 1, "everybody is told of the start once");
+        add(&mut told, call(peer, &cid).await.1);
+        assert_eq!(told, [1; 2], "started and ready, each told once");
     }
 
     let mut new = f.client.clone();

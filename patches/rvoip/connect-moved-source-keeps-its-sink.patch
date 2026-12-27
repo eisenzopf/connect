@@ -1,0 +1,218 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs
+@@ -175,6 +175,15 @@
+             .map(|(receiver, _)| receiver.clone())
+             .collect()
+     }
++    /// Whether this sink shows a source of another name, as after its source
++    /// moved to another device.
++    pub(super) fn feeds_another(&self, sink: &StreamId) -> bool {
++        let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
++        state
++            .program
++            .get(sink)
++            .is_some_and(|route| &route.selection.source.logical != sink)
++    }
+     /// Publish media descriptors with the exact scope and delivery ticket. The
+     /// publication never takes ownership of a Route's control-side retirement.
+     fn publish(self: &Arc<Self>, routing: &Routing) {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/subscription_plan.rs b/crates/foundation/rvoip-core/src/staged_streams/subscription_plan.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/subscription_plan.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/subscription_plan.rs
+@@ -561,7 +561,20 @@
+                     }
+                     target.binding.negotiated.requested.logical_id.clone()
+                 } else {
+-                    id.clone()
++                    // After a source moved to another device its receivers keep
++                    // their own sink. Choosing the source by its present name
++                    // must not add a second sink for the same picture.
++                    let routes = &target.controller.direct_subscriptions;
++                    let own = routes.receivers_for_sources(std::slice::from_ref(id));
++                    match own.into_iter().next() {
++                        Some(sink) => sink,
++                        // Somebody else took the name the source had before.
++                        // Their picture must not replace the one shown here.
++                        None if routes.feeds_another(id) => {
++                            return Err(MediaTransitionError::Conflict.into());
++                        }
++                        None => id.clone(),
++                    }
+                 };
+                 if !receivers.insert(receiver.clone()) {
+                     return Err(StreamControlError::Unsupported);
+@@ -649,7 +662,25 @@
+                         .direct_subscriptions
+                         .receivers_for_sources(ids)
+                 } else {
+-                    ids.clone()
++                    // A sink normally has the name of its source, but keeps its
++                    // own when the source moves to another device. Either name
++                    // ends it. Once somebody else's source has the old name, it
++                    // means that source, which is not shown here.
++                    let routes = &target.controller.direct_subscriptions;
++                    let mut sinks = routes.receivers_for_sources(ids);
++                    for id in ids {
++                        if routes.feeds_another(id)
++                            && catalog
++                                .iter()
++                                .any(|(_, b)| &b.negotiated.requested.logical_id == id)
++                        {
++                            return Err(MediaTransitionError::Conflict.into());
++                        }
++                        if !sinks.contains(id) {
++                            sinks.push(id.clone());
++                        }
++                    }
++                    sinks
+                 };
+                 MediaSubscriptionChange {
+                     selection: None,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions.rs
+@@ -1624,6 +1624,16 @@
+ }
+ 
+ async fn fixed_video_scene(two_sinks: bool) -> Scene {
++    let mut sink = desired(Medium::Video);
++    sink.logical_id = StreamId::from_string("camera-target");
++    let mut sinks = vec![sink.clone()];
++    if two_sinks {
++        sink.logical_id = StreamId::from_string("camera-other");
++        sinks.push(sink);
++    }
++    video_scene_with(&sinks).await
++}
++async fn video_scene_with(sinks: &[DesiredStream]) -> Scene {
+     let f = Fixture::new(8);
+     f.a.change(
+         0,
+@@ -1634,16 +1644,9 @@
+     )
+     .await
+     .unwrap();
+-    let mut sink = desired(Medium::Video);
+-    sink.logical_id = StreamId::from_string("camera-target");
+-    let mut sinks = vec![sink.clone()];
+-    if two_sinks {
+-        sink.logical_id = StreamId::from_string("camera-other");
+-        sinks.push(sink);
+-    }
+     f.b.change(
+         0,
+-        &sinks,
++        sinks,
+         &BTreeSet::new(),
+         deadline(),
+         CancellationToken::new(),
+@@ -1756,6 +1759,108 @@
+     );
+     assert_eq!(s.f.b.stream_open_budget(), budget);
+ }
++/// A source that moved to another device feeds the sink its receiver already
++/// had, under that sink's own name.
++#[tokio::test]
++async fn a_sink_with_its_own_name_is_reused_and_ends_by_either_name() {
++    use crate::staged_streams::subscription_plan::{MediaSelection, MediaSelectionChange};
++    let mut own = desired(Medium::Video);
++    own.logical_id = StreamId::from_string("camera-target");
++    own.direction = StreamDirection::Send;
++    let s = video_scene_with(&[own]).await;
++    let mut out = current(&s.f.b, "camera-target").take_egress().unwrap();
++    let source = desired(Medium::Video).logical_id;
++    let sink = StreamId::from_string("camera-target");
++    let select = MediaSelectionChange::Subscribe(vec![MediaSelection::Stream(source.clone())]);
++    let mut stamp = 20;
++    for name in [&source, &sink] {
++        let feed = s
++            .scene
++            .plan_selection_existing_ports(&s.f.b.connection, s.f.b.revision(), &select)
++            .unwrap();
++        apply(&s, feed.routing().clone()).await.unwrap();
++        // Choosing the source again adds no second sink.
++        let again = s
++            .scene
++            .plan_selection(&s.f.b.connection, s.f.b.revision(), &select)
++            .unwrap();
++        assert_eq!(again.desired().len(), 1);
++        assert_eq!(again.desired()[0].logical_id, sink);
++        let Some(DirectSubscriptionChange::Subscribe(items)) = &again.routing().direct else {
++            panic!()
++        };
++        assert_eq!((&items[0].source.logical, &items[0].receiver), (&source, &sink));
++        apply(&s, again.routing().clone()).await.unwrap();
++        s.publish(Medium::Video, stamp);
++        s.scene.tick();
++        outgoing(&mut out)
++            .await
++            .deliver(|_| async { Ok(()) })
++            .await
++            .unwrap();
++        assert!(out.try_recv().is_err());
++        let remove = s
++            .scene
++            .plan_selection(
++                &s.f.b.connection,
++                s.f.b.revision(),
++                &MediaSelectionChange::Unsubscribe(vec![name.clone()]),
++            )
++            .unwrap();
++        apply(&s, remove.routing().clone()).await.unwrap();
++        s.publish(Medium::Video, stamp + 1);
++        s.scene.tick();
++        assert!(out.try_recv().is_err(), "{name} did not end the picture");
++        stamp += 2;
++    }
++}
++/// The old name of a moved source is somebody else's by now. That name means
++/// the other source, so choosing or ending it here is refused.
++#[tokio::test]
++async fn a_sink_name_that_another_source_took_leaves_its_picture_alone() {
++    use crate::staged_streams::subscription_plan::{MediaSelection, MediaSelectionChange};
++    // The sink sends and receives, so its name is also that of a source.
++    let s = fixed_video_scene(false).await;
++    let mut out = current(&s.f.b, "camera-target").take_egress().unwrap();
++    let source = desired(Medium::Video).logical_id;
++    let taken = StreamId::from_string("camera-target");
++    let select = MediaSelectionChange::Subscribe(vec![MediaSelection::Stream(source.clone())]);
++    let plan = s
++        .scene
++        .plan_selection_existing_ports(&s.f.b.connection, s.f.b.revision(), &select)
++        .unwrap();
++    apply(&s, plan.routing().clone()).await.unwrap();
++    let revision = s.f.b.revision();
++    for change in [
++        MediaSelectionChange::Subscribe(vec![MediaSelection::Stream(taken.clone())]),
++        MediaSelectionChange::Unsubscribe(vec![taken.clone()]),
++        MediaSelectionChange::Unsubscribe(vec![source.clone(), taken]),
++    ] {
++        assert!(matches!(
++            s.scene.plan_selection(&s.f.b.connection, revision, &change),
++            Err(StreamControlError::Model(MediaTransitionError::Conflict))
++        ));
++    }
++    let remove = MediaSelectionChange::Unsubscribe(vec![source]);
++    for shown in [true, false] {
++        s.publish(Medium::Video, if shown { 30 } else { 31 });
++        s.scene.tick();
++        if shown {
++            outgoing(&mut out)
++                .await
++                .deliver(|_| async { Ok(()) })
++                .await
++                .unwrap();
++            let plan = s
++                .scene
++                .plan_selection(&s.f.b.connection, revision, &remove)
++                .unwrap();
++            apply(&s, plan.routing().clone()).await.unwrap();
++        } else {
++            assert!(out.try_recv().is_err());
++        }
++    }
++}
+ #[tokio::test]
+ async fn existing_port_selection_refuses_ambiguous_sinks_and_future_video_without_changes() {
+     use crate::staged_streams::subscription_plan::{MediaSelection, MediaSelectionChange};
