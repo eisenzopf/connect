@@ -105,6 +105,14 @@ class WakePipeCustody(unittest.TestCase):
             os.close(reader)
             self.assertEqual(len(matrix_archive.inventory(root)), 4)
 
+    def test_wake_pipe_of_another_user_refuses(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, pipe = self.cell(temp)
+            with patch.object(matrix_archive.os, 'getuid', return_value=os.getuid() + 1), \
+                 self.assertRaisesRegex(ValueError, 'live or special resource'):
+                matrix_archive.inventory(root)
+            self.assertEqual(len(matrix_archive.inventory(root)), 4)
+
     def test_wake_pipe_never_replaces_the_owner_join(self):
         with tempfile.TemporaryDirectory() as temp:
             root, pipe = self.cell(temp)
