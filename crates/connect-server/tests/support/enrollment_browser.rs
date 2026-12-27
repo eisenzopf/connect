@@ -38,7 +38,7 @@ pub(super) async fn page_with_handoff(
     handoff_identity: Option<String>,
 ) -> Page {
     let mut files = HashMap::new();
-    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/typescript/dist");
+    let sdk = installed_sdks::typescript_dist();
     for entry in std::fs::read_dir(sdk).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().to_str().unwrap().to_owned();

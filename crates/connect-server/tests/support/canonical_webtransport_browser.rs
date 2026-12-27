@@ -33,7 +33,7 @@ impl Drop for Page {
 }
 async fn page(sdk: bool, media: bool, native: Option<Arc<native_actor::Coordination>>) -> Page {
     let mut sdk_files = if sdk {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/typescript/dist");
+        let root = installed_sdks::typescript_dist();
         [
             "browser_client.js",
             "browser_control_transport.js",

@@ -443,6 +443,8 @@ mod canonical_webtransport_media;
 #[cfg(unix)]
 #[path = "support/canonical_webtransport_browser.rs"]
 mod canonical_webtransport_browser;
+#[path = "support/installed_sdks.rs"]
+mod installed_sdks;
 
 #[path = "support/canonical_webtransport_discovery.rs"]
 mod canonical_webtransport_discovery;

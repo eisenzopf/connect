@@ -49,6 +49,8 @@ mod canonical_stdio;
 mod credential_installation;
 #[path = "support/credential_issuance.rs"]
 mod credential_issuance;
+#[path = "support/installed_sdks.rs"]
+mod installed_sdks;
 #[path = "support/revision6_sdk_targets.rs"]
 mod revision6_sdk_targets;
 

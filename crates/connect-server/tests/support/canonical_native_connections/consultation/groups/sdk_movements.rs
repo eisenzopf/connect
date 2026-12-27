@@ -1,4 +1,5 @@
 //! Actual SDK controller transitions retain independent native media owners.
+use super::super::sdk_controls::Surface;
 use super::*;
 use connect_client::sdk::{
     self, Client, HandoffInput, HandoffRole, MoveInput, MoveTarget, MutationOptions, Outgoing,
@@ -685,23 +686,21 @@ pub(super) fn shutdown_joined(node: bool) {
     }
 }
 fn node_witness(scenario: &str, algorithms: &[&str], cases: usize) {
-    let python = super::super::sdk_controls::NodeMovementProbe::python();
-    assert!(scenario.starts_with(if python {
-        "installed_python_"
-    } else {
-        "installed_node_"
-    }));
+    let lane = super::super::sdk_controls::NodeMovementProbe::selected().unwrap();
+    let language = lane.language();
+    assert!(scenario.starts_with(&format!("installed_{language}_")));
     let (helpers, servers) = super::super::sdk_controls::NodeMovementProbe::joined();
     assert_eq!(helpers, cases * 2);
     assert_eq!(servers, cases);
+    let profile = match lane {
+        Surface::Node => "node-movements/3",
+        Surface::Python => "python-movements/1",
+        Surface::Browser("webtransport") => "browser-webtransport-movements/1",
+        Surface::Browser(_) => "browser-wss-movements/1",
+    };
     eprintln!(
-        "{} {}",
-        if python {
-            "installed-python-movement-witness"
-        } else {
-            "installed-node-movement-witness"
-        },
-        json!({"profile":if python {"python-movements/1"} else {"node-movements/3"},"scenario":scenario,
+        "installed-{language}-movement-witness {}",
+        json!({"profile":profile,"scenario":scenario,
         "algorithms":algorithms,"helpers_joined":helpers,"servers_joined":servers,"cases":cases,
         "physical_peers_drained":true,"media_readers_drained":true})
     );
@@ -906,9 +905,7 @@ async fn installed_node_es256_move_candidate() {
     node_witness("installed_node_es256_move_candidate", &["ES256"], 1);
 }
 
-async fn python_movement_case(algorithm: &'static str, scenario: &str, handoff: bool) {
-    assert!(super::super::sdk_controls::NodeMovementProbe::python());
-    assert!(std::env::var_os("CONNECT_GATE6_PYTHON_MOVEMENT_CONSUMER").is_some());
+async fn movement_case(algorithm: &'static str, scenario: &str, handoff: bool) {
     if handoff {
         super::handoff::handoff_case_with_sdk(
             connect_protocol::transitions::OutgoingDisposition::Observe,
@@ -933,7 +930,8 @@ macro_rules! python_movement_case {
         #[tokio::test]
         #[ignore = "Requires installed Python movement consumer and explicit CONNECT_GATE6_PYTHON_MOVEMENTS=1"]
         async fn $name() {
-            python_movement_case($algorithm,stringify!($name),$handoff).await;
+            assert_eq!(super::super::sdk_controls::NodeMovementProbe::selected(), Some(Surface::Python));
+            movement_case($algorithm,stringify!($name),$handoff).await;
         }
     };
 }
@@ -949,3 +947,25 @@ python_movement_case!(
 );
 python_movement_case!(installed_python_eddsa_move_speaker, "EdDSA", false);
 python_movement_case!(installed_python_es256_move_speaker, "ES256", false);
+
+macro_rules! browser_movement_case {
+    ($name:ident,$algorithm:literal,$handoff:literal) => {
+        #[tokio::test]
+        #[ignore = "Requires the installed browser package, Chromium and CONNECT_GATE6_BROWSER_MOVEMENTS"]
+        async fn $name() {
+            movement_case($algorithm,stringify!($name),$handoff).await;
+        }
+    };
+}
+browser_movement_case!(
+    installed_browser_eddsa_session_handoff_observe,
+    "EdDSA",
+    true
+);
+browser_movement_case!(
+    installed_browser_es256_session_handoff_observe,
+    "ES256",
+    true
+);
+browser_movement_case!(installed_browser_eddsa_move_speaker, "EdDSA", false);
+browser_movement_case!(installed_browser_es256_move_speaker, "ES256", false);

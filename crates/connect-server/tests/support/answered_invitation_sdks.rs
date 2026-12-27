@@ -114,27 +114,17 @@ async fn rust(owner: CanonicalClientConfig, peer: CanonicalClientConfig, spec: &
 }
 
 async fn process(name: &str, root: &Path, spec: PathBuf) -> Value {
-    let (variable, program, script) = match name {
-        "node" => (
-            "CONNECT_GATE6_NODE",
-            "node",
-            "answered_invitation_probe.mjs",
-        ),
-        "python" => (
-            "CONNECT_GATE6_PYTHON",
-            "python3",
-            "answered_invitation_probe.py",
-        ),
+    let tests = root.join("sdk/tests");
+    let mut command = match name {
+        "node" => installed_sdks::node(&tests.join("answered_invitation_probe.mjs")),
+        "python" => installed_sdks::python(&tests.join("answered_invitation_probe.py")),
         _ => unreachable!(),
     };
     let output = tokio::time::timeout(
         Duration::from_secs(180),
-        tokio::process::Command::new(std::env::var_os(variable).unwrap_or_else(|| program.into()))
-            .arg(root.join("sdk/tests").join(script))
+        command
             .arg(spec)
-            .env("PYTHONPATH", root.join("sdk/python"))
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .current_dir(root.join("sdk/tests"))
+            .current_dir(tests)
             .kill_on_drop(true)
             .output(),
     )

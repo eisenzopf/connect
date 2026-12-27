@@ -62,7 +62,13 @@ def prepare(output, build_python=Path(sys.executable)):
     shutil.copyfile(ROOT/'sdk/tests/python_administrative_server_consumer.py',administrative)
     consultation=project/'consultation-consume.py'
     shutil.copyfile(ROOT/'sdk/tests/python_consultation_server_consumer.py',consultation)
-    result={'codec_utility_sha256':digest(codec),'profile':'python-native-package/1','python':str(python.relative_to(ROOT)),
+    custody=project/'custody-consume.py'
+    shutil.copyfile(ROOT/'sdk/tests/python_custody_server_consumer.py',custody)
+    view=project/'view-consume.py'
+    shutil.copyfile(ROOT/'sdk/tests/python_view_server_consumer.py',view)
+    result={'view_consumer':str(view.relative_to(ROOT)),'view_consumer_sha256':digest(view),
+        'custody_consumer':str(custody.relative_to(ROOT)),'custody_consumer_sha256':digest(custody),
+        'codec_utility_sha256':digest(codec),'profile':'python-native-package/1','python':str(python.relative_to(ROOT)),
         'consumer':str(consumer.relative_to(ROOT)),'consumer_sha256':digest(consumer),
         'movement_consumer':str(movement.relative_to(ROOT)),'movement_consumer_sha256':digest(movement),
         'administrative_consumer':str(administrative.relative_to(ROOT)),'administrative_consumer_sha256':digest(administrative),

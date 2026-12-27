@@ -37,6 +37,8 @@ mod browser_sdk;
 mod enrollment_browser;
 #[path = "support/enrollment_transport.rs"]
 mod enrollment_transport;
+#[path = "support/installed_sdks.rs"]
+mod installed_sdks;
 
 struct Hosted {
     f: Fixture,
