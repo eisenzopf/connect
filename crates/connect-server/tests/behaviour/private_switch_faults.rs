@@ -862,7 +862,14 @@ async fn no_packet_sent_after_the_switch_reaches_the_caller() {
         assert!(switched < LAST, "the switch came after the last mark");
         // This test's speakers share one task with the request, so the
         // agent may have sent nothing while it was made. That the call is
-        // heard until the switch is another test's subject.
+        // heard until the switch is another test's subject. The line below
+        // says how much this run compared, so that a set of runs can show
+        // how many of them had something to compare.
+        eprintln!(
+            "marks around the switch: the caller heard {} counted marks, the last was {:?}, the switch was at {switched:#x}",
+            public.len(),
+            public.iter().max()
+        );
         for last in public {
             assert!(
                 last < switched,
