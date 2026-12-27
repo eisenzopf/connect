@@ -178,7 +178,7 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
     #[cfg(feature = "test-support")]
     original.retained(&f, &candidate);
     if cancel {
-        retained_marker.as_ref().unwrap().pause();
+        retained_marker.as_ref().unwrap().pause().await;
     }
     let response = submit_original_ready(
         &mut target_peer,
