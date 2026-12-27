@@ -403,6 +403,19 @@ impl Service {
             .register(adapter)
             .map_err(|_| Error::new("conflict", "Canonical transport registration refused"))
     }
+    /// Whether a native adapter still holds the route of this runtime
+    /// connection: the question the runtime itself asks before it gives a
+    /// call back. An observation for diagnosis and for conformance tests
+    /// only. It retains nothing and grants nothing. Product code must not
+    /// decide anything from it and must not ask it again and again, and it
+    /// stays out of every transport. `Some(false)` for a route that is gone
+    /// or was never known, `None` without a runtime.
+    pub fn canonical_native_connection_live(&self, connection: &str) -> Option<bool> {
+        let id = rvoip_core::ids::ConnectionId::from_string(connection.to_owned());
+        self.canonical_runtime
+            .get()
+            .map(|runtime| runtime.native_connection_live(&id))
+    }
     pub fn canonical_runtime_snapshot(&self) -> Option<CanonicalRuntimeSnapshot> {
         self.canonical_runtime
             .get()
