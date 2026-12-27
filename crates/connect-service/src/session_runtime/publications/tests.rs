@@ -23,13 +23,17 @@ fn setup() -> (Arc<SessionRuntime>, SlotRef, Observation) {
             16,
         )
         .unwrap();
-    let generation = owner
-        .read(slot, |s| s.attachment(&id).unwrap().generation)
+    let (generation, stay) = owner
+        .read(slot, |s| {
+            let a = s.attachment(&id).unwrap();
+            (a.generation, a.stay)
+        })
         .unwrap();
     let cut = Observation {
         topology: 16,
         runtime: id,
         generation,
+        stay,
         identity: "owner".into(),
         origin: Origin::Native(Weak::new(), None),
         claimed_candidate: false,
@@ -160,4 +164,50 @@ async fn telephone_commit_needs_the_exact_record_and_cannot_revive_a_retired_rou
     assert!(views[0].current_identity.is_none());
     owner.close(slot).unwrap();
     assert!(snapshot().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_changed_role_retires_no_moved_device() {
+    let (owner, slot, cut) = setup();
+    let party = ParticipantId::new("party").unwrap();
+    let role = |may_send| {
+        owner
+            .turn(slot, |s| {
+                let effects = s.permit_for_test(
+                    &party,
+                    Some(connect_session_runtime::Permit {
+                        epoch: 7,
+                        may_send,
+                        may_receive: true,
+                    }),
+                );
+                ((), effects)
+            })
+            .unwrap();
+        owner
+            .read(slot, |s| {
+                (
+                    s.attachment(&cut.runtime).unwrap().generation,
+                    cut.attached(s),
+                )
+            })
+            .unwrap()
+    };
+    let (speaker, _) = role(true);
+    let (listener, attached) = role(false);
+    assert!(listener > speaker && attached);
+    let (again, attached) = role(true);
+    assert!(again > listener && attached);
+    // Another member's device, another stay under the same connection and a
+    // detached device are not this one.
+    let mut earlier = cut.clone();
+    earlier.stay -= 1;
+    assert!(!owner.read(slot, |s| earlier.attached(s)).unwrap());
+    let mut other = cut.clone();
+    other.target.participant_id = "someone".into();
+    assert!(!owner.read(slot, |s| other.attached(s)).unwrap());
+    owner
+        .turn(slot, |s| ((), s.detach_device(&cut.runtime)))
+        .unwrap();
+    assert!(!owner.read(slot, |s| cut.attached(s)).unwrap());
 }
