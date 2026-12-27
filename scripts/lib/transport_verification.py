@@ -78,7 +78,16 @@ def verify_live_upgrade(value):
         "live-upgrade-original-session-capabilities-missing")
 
 
+def asks_for_call_starts(revision):
+    """Whether the programme of this revision had to record the start of its calls."""
+    # An unknown revision must not pass for one that did not ask.
+    subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"], cwd=ROOT, check=True, capture_output=True)
+    return bool(subprocess.check_output(["git", "ls-tree", "--name-only", revision, "--", "scripts/lib/calls_started.mjs"], cwd=ROOT))
+
+
 def verify_media_calls(child):
+    require(child["format"] == "connect/transport-conversation-control/4" or
+        not asks_for_call_starts(child["source_revision"]), "media-format-omits-call-starts")
     if child["format"] != "connect/transport-conversation-control/1":
         verify_live_upgrade(child.get("live_data_session_upgrade"))
     if child["format"] == "connect/transport-conversation-control/4":
@@ -210,8 +219,8 @@ def verify_rehearsal(report, component, members):
     raw = members.get(component + "/conversation.json")
     require(raw is not None and hashlib.sha256(raw).hexdigest() == report["conversation_report_sha256"], "conversation-report-binding-mismatch")
     child = decode(raw)
-    # Reports of format 2 come from revisions that did not ask whether the calls
-    # had started. Format 3 belongs to the matrix programme.
+    # Format 3 belongs to the matrix programme. Media in format 1 or 2 counts
+    # only for a revision that did not ask yet whether the calls had started.
     require(child["format"] in {"connect/transport-conversation-control/" + v for v in ("1", "2", "4")}, "wrong-conversation-format")
     for field in ("source_revision", "signing_algorithm"):
         require(child[field] == report[field], "conversation-runtime-binding-mismatch")
