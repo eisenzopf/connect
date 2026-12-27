@@ -1567,8 +1567,10 @@ impl MediaPolicy for Policy {
                 return Some(result);
             }
         }
-        if let (Transport::Quic | Transport::WebTransport, MediaPurpose::Receive { source }) =
-            (transport, &scope.purpose)
+        if let (
+            Transport::Quic | Transport::WebTransport | Transport::WebRtc,
+            MediaPurpose::Receive { source },
+        ) = (transport, &scope.purpose)
         {
             let carried = match self.staged_targets.active(&source.connection) {
                 Ok(Some(staged)) => staged

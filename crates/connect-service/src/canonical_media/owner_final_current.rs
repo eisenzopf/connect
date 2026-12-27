@@ -165,7 +165,7 @@ impl<'a> Current<'a> {
             && root.edges.remote_current()
             && (!root.moves_others() || root.edges.others().current())
             && self.proofs.iter().all(NativeMediaRead::current)
-            && (if observer { !root.publishes_video() } else { root.edges.local_current() })
+            && (if observer { !root.publishes_video() } else { root.heard() })
             && root.video_selected()
             && !root.source.physical_retirement.peer_ended()
             && !root.retained.physical_retirement.peer_ended()
