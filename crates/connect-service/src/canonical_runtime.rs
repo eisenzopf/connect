@@ -214,6 +214,7 @@ pub(crate) struct Runtime {
     pub(crate) session_initializers: Mutex<crate::session_init::Registry>,
     pub(crate) consultation_audiences:
         Mutex<std::collections::BTreeMap<String, crate::canonical_consultation::AppliedAudience>>,
+    pub(crate) receiver_drains: crate::canonical_media::receiver_drains::ReceiverDrains,
 }
 struct Retirement {
     stop: tokio_util::sync::CancellationToken,
@@ -574,6 +575,7 @@ impl Runtime {
             consultation_initializer: std::sync::OnceLock::new(),
             session_initializers: Mutex::new(Default::default()),
             consultation_audiences: Mutex::new(Default::default()),
+            receiver_drains: Default::default(),
         });
         crate::session_runtime::publications::install(&runtime, &store)?;
         let live = crate::back_reference::BackRef::from(Arc::downgrade(&runtime));

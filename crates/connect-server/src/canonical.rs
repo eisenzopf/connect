@@ -918,6 +918,9 @@ impl RunningCanonicalServer {
         self.public_assistants.as_ref().map(|h| &h.0)
     }
     pub async fn shutdown(mut self) -> Result<()> {
+        // End old receivers of finished device moves before their transports
+        // close, so that they record a shutdown and not a lost permission.
+        self.service.end_receiver_drains();
         self.stop.cancel();
         if let Some(http) = &self.http {
             http.begin_shutdown()
@@ -1079,6 +1082,7 @@ impl Drop for RunningCanonicalServer {
         self.service.cancel_session_initialization();
         self.service.cancel_consultation_initialization();
         self.installation.retire();
+        self.service.end_receiver_drains();
         self.stop.cancel();
         if let Some(ws) = &self.websocket {
             ws.begin_shutdown();

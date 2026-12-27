@@ -1200,6 +1200,14 @@ impl Service {
             .media
             .with_native_binding_for_test(connection_id, hold)
     }
+    /// Call before closing any transport at server shutdown. Receivers that
+    /// a finished device move still serves end here, as a shutdown.
+    pub fn end_receiver_drains(&self) {
+        if let Some(runtime) = self.canonical_runtime.get() {
+            runtime.receiver_drains.shut_down();
+        }
+    }
+
     /// Drain the registered adapter's owned work after physical intake stops.
     /// Use one bounded deadline across worker groups and report any
     /// refused or unjoined retirement; physical closure alone is not completion.
