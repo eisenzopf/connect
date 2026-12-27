@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { inspect } from "node:util";
 import { marker, rtp, decode } from "../fixtures/pcm.mjs";
+import { steady } from "./steady.mjs";
 
 const ANSWERED = new Set(["accepted", "ready", "active"]);
 const ENDED = new Set(["ended", "failed", "cancelled"]);
@@ -117,18 +118,7 @@ export class SimulatedAssistant {
         this.#calls.set(sessionId, work);
     }
     async #settle(operation) { return (await operation.wait(this.#options(8000))).value; }
-    /** Connect answers 503 while it is changing the very call somebody asks
-     * about. The same read, or the same operation under its own ID, may then
-     * be asked again. Every other answer stands. */
-    async #steady(ask) {
-        for (let attempt = 1; ; attempt++) {
-            try { return await ask(); }
-            catch (error) {
-                if (error?.problem?.code !== 503 || attempt === 8) throw error;
-                await pause(attempt * 100, this.#stop.signal); this.#stop.signal.throwIfAborted();
-            }
-        }
-    }
+    #steady(ask) { return steady(ask, this.#stop.signal); }
     async #call(invitation) {
         const session = invitation.session, sessionId = session.id, conversationId = session.conversationId;
         const conversation = this.#client.conversations.byId(conversationId);

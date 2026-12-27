@@ -72,7 +72,9 @@ await rehearse("connect/reference-app-devices/1", async ({ start, person, check 
 
     // Back to the browser: the person hangs up on the phone, the conversation and the call stay.
     await act("hang-up"); await rings(null); await press("Join audio"); await settled(); await owner.page.getByRole("button", { name: "Listen to Booker" }).waitFor({ timeout: 30000 });
-    await press("Listen to Booker"); await settled(); await press("Start microphone"); await owner.plays(["booker"]); await guest.plays(["owner"]);
+    await press("Listen to Booker"); await settled(); await press("Start microphone"); await owner.plays(["booker"]);
+    // The owner's browser is a new device in the call, so who stayed chooses it once more.
+    await guest.press("Listen to Owner"); await guest.settled(); await guest.press("Start microphone"); await owner.plays(["booker"]); await guest.plays(["owner"]);
     assert.deepEqual(await other(booking), before); await shot("077-back"); check("back-in-the-browser-in-the-same-call");
     await press("End session"); await settled();
 
@@ -87,4 +89,19 @@ await rehearse("connect/reference-app-devices/1", async ({ start, person, check 
     await owner.plays(["booker"]); await guest.plays(["owner"]); check("the-owner-took-over-from-the-assistant");
 await says("#connections", "A call that you took over cannot continue on your phone"); assert.equal(await owner.page.getByRole("button", { name: "Continue on my phone" }).count(), 0);
     await shot("077-after-takeover"); check("a-taken-over-call-offers-no-change-to-the-phone");
+    await press("End session"); await settled();
+
+    // Three people. The organizer's phone rings as well; they decline there and use a browser.
+    const third = await person("organizer"), people = [owner, guest, third];
+    await open(booking); await press("Add Organizer"); await says("#participants", "Organizer"); await settled();
+    await third.page.goto(app.origin); await third.says("#notice", "Connected");
+    await third.page.locator("#actor").getByLabel("Organizer", { exact: true }).check(); await third.says("#notice", "Connected");
+    await third.page.locator(`#conversations li[data-conversation="${booking}"] button`).click(); await third.says("#conversation-title", /^Conversation$/);
+    await owner.audience("#invite-contacts", ["Booker", "Organizer"]); await owner.page.locator("#medium").selectOption("voice"); await press("Invite"); await settled();
+    for (const who of [guest, third]) { await who.press("Accept"); await who.settled(); }
+    await until(async () => (await desk("/state")).phones.find(value => value.name === "organizer"), value => value.call?.state === "ringing", "the organizer's phone");
+    await desk("/act", { phone: "organizer", action: "hang-up" });
+    for (const who of people) { await who.press("Join audio"); await who.settled(); }
+    await says("#connections", "A call with more than two people cannot continue on your phone"); assert.equal(await owner.page.getByRole("button", { name: "Continue on my phone" }).count(), 0);
+    await shot("077-three-people"); check("a-call-with-three-people-offers-no-change-to-the-phone");
 });

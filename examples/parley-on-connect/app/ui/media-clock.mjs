@@ -22,6 +22,23 @@ export class PlayoutLine {
     }
     clear() { this.#next = undefined; }
 }
+/** Sound that comes a longer way, such as from a telephone, can arrive later
+ * than the usual delay allows, every frame of it. Then everything in this page
+ * is played that much later; one late frame alone changes nothing. The delay
+ * only grows, up to a limit, and sound and picture share it. */
+export class PlayoutDelay {
+    #extra = 0; #sources = new Map();
+    get seconds() { return this.#extra; }
+    /** Seconds until this source's frame is due; negative when it is too late. */
+    observe(source, due) {
+        if (due >= -1 / 48000) { this.#sources.delete(source); return; }
+        const late = this.#sources.get(source) ?? { frames: 0, most: 0 };
+        late.frames++; late.most = Math.max(late.most, -due); this.#sources.set(source, late);
+        if (late.frames < 5) return;
+        this.#extra = Math.min(0.08, this.#extra + late.most + 0.02); this.#sources.clear();
+    }
+    clear() { this.#extra = 0; this.#sources.clear(); }
+}
 export function rtpTimestamp(timestampUs, rate) {
     if (!Number.isSafeInteger(timestampUs) || timestampUs < 0 || ![48000, 90000].includes(rate)) fail();
     return Number(BigInt.asUintN(32, (BigInt(timestampUs) * BigInt(rate) + 500000n) / 1000000n));
