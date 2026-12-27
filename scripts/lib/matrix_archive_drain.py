@@ -56,8 +56,9 @@ def forced_browser_custody(report):
 def build_abort_joined(report):
     """Accept a build that exited before any server or media owner started.
 
-    Cargo's original exit status is the physical custody. A timed-out build,
-    a guest, a capture or any other started owner still needs its own joins.
+    Cargo waits for its compilers before it exits by itself, so that exit
+    status is the physical custody. A build killed by a signal or a timeout may
+    leave compilers running, and any other started owner needs its own joins.
     """
     builds = {
         'connect/transport-fixture-rehearsal/1': {
@@ -67,7 +68,7 @@ def build_abort_joined(report):
     }.get(report.get('format'), {})
     exit_field = builds.get((report.get('failure') or {}).get('phase'))
     return (exit_field is not None
-            and type(report.get(exit_field)) is int
+            and type(report.get(exit_field)) is int and report[exit_field] >= 0
             and report.get('passed') is False
             and report.get('servers') == []
             and (report.get('browser_owner_started') is False
@@ -88,6 +89,8 @@ def pre_programme_abort_joined(report):
     """Accept a native failure after its servers joined, before any media owner.
 
     cleanup_evidence has already checked the servers, capture and namespace.
+    As after a programme, a joined server may have exited with an error: that
+    failure stays in the report and does not mean that a process is still alive.
     The producer records entry to the authority controls before starting them;
     a report without that explicit record cannot claim they never ran.
     """

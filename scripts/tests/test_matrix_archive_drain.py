@@ -48,6 +48,7 @@ class BuildAbortCustody(unittest.TestCase):
         native, browser = 'compile-independent-physical-media-peer', 'production-build'
         for phase, change in [
                 (native, dict(peer_compile_exit_code='timeout')),
+                (native, dict(peer_compile_exit_code=-9)),
                 (native, dict(peer_compile_exit_code=None)),
                 (native, dict(peer_compile_exit_code=True)),
                 (native, dict(failure=dict(phase='seed-server'))),
@@ -64,6 +65,7 @@ class BuildAbortCustody(unittest.TestCase):
                 (native, dict(failure_cleanup={})),
                 (native, dict(physical_peer_startup={})),
                 (browser, dict(compile_exit_code='timeout')),
+                (browser, dict(compile_exit_code=-9)),
                 (browser, dict(browser_owner_started=True)),
                 (browser, dict(remote_client_owner={})),
                 (browser, dict(host_packet_capture={})),
@@ -109,9 +111,22 @@ class PreProgrammeCustody(unittest.TestCase):
                 dict(current_authority={}), dict(remote_client_owner={}), dict(network_namespace={})]:
             with self.subTest(change=change):
                 self.assertFalse(drain.original_owners_joined(dict(pre_programme_report(), **change)))
-        missing = pre_programme_report()
-        del missing['current_authority_started']
-        self.assertFalse(drain.original_owners_joined(missing))
+        for field in ('current_authority_started', 'public_control_owner_cleanup'):
+            missing = pre_programme_report()
+            del missing[field]
+            self.assertFalse(drain.original_owners_joined(missing), field)
+
+    def test_joined_server_error_is_custody_but_never_a_build_abort(self):
+        report = pre_programme_report()
+        report['servers'][0].update(original_exit_code=1, original_joined=False)
+        self.assertTrue(drain.original_owners_joined(report))
+        self.assertFalse(report['passed'])
+        # The runner asks this directly before it skips the guest payload.
+        for phase in ('compile', 'production-build'):
+            report = build_abort_report(phase)
+            self.assertTrue(drain.build_abort_joined(report))
+            report['servers'] = pre_programme_report()['servers']
+            self.assertFalse(drain.build_abort_joined(report))
 
 
 class DurableArchiveCustody(unittest.TestCase):
