@@ -64,11 +64,14 @@ def native_three_cycle_quality(cycles):
 
 
 DIMENSIONS = {
-    "server": {"macos-arm64", "ubuntu24-arm64"},
+    "server": {"ubuntu24-arm64"},
     "network": {"local", "remote-profile-fixture"},
     "transport": {"native-quic", "chrome-webtransport", "chrome-wss-webrtc", "firefox-wss-webrtc"},
     "signing": {"EdDSA", "ES256"},
 }
+# Written out, not derived: a dimension cannot shrink without changing these too.
+REQUIRED_CELLS = 16
+REQUIRED_VERDICTS = 216
 REQUIRED_CHECKS = {
     "identified-candidate-client-server-versions", "normal-tls-and-current-device-key-authority",
     "selected-transport-and-authenticated-discovery", "one-service-contract-and-original-operation-recovery",
@@ -109,6 +112,19 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def check_removed_platforms(contract):
+    """A platform leaves the matrix only with the owner's dated words."""
+    removed = contract.get("removed_server_platforms")
+    if not isinstance(removed, dict) or set(removed) != {"macos-arm64"} or set(removed) & DIMENSIONS["server"]:
+        raise ValueError("Removed server platforms differ")
+    record = removed["macos-arm64"]
+    instructions = record.get("owner_instructions")
+    if (record.get("date") != "2026-12-27" or record.get("previous_required_cell_count") != 32
+            or not isinstance(instructions, list) or not instructions
+            or not all(isinstance(words, str) and words.strip() for words in instructions)):
+        raise ValueError("Owner decision for the removed server platform is missing")
+
+
 def load_contract(root):
     path = root / "contracts/gate6-transport-matrix.json"
     contract = json.loads(path.read_text())
@@ -130,8 +146,9 @@ def load_contract(root):
         supplied = contract["dimensions"][key]
         if len(supplied) != len(required) or set(supplied) != required:
             raise ValueError("Required matrix dimension omitted or duplicated")
-    if contract["required_cell_count"] != 32:
+    if contract["required_cell_count"] != REQUIRED_CELLS:
         raise ValueError("Required matrix cell count differs")
+    check_removed_platforms(contract)
     if len(contract["required_checks"]) != 12 or set(contract["required_checks"]) != REQUIRED_CHECKS:
         raise ValueError("Incomplete matrix behavior checklist")
     if len(contract["browser_selection_checks"]) != 2 or set(contract["browser_selection_checks"]) != SELECTION_CHECKS:
@@ -169,15 +186,15 @@ def inventory(root, revision):
             checks.extend(contract["browser_selection_checks"])
         cells.append(dict(id="/".join(("G6-058", server, network, transport, signing)),
             server=server, network=network, transport=transport, signing=signing,
-            expected_client_platform="ubuntu24-arm64" if network == "remote-profile-fixture" else server,
+            expected_client_platform=server,
             status="not-run", reason="full-cell-executor-not-run", required_checks=checks,
             client_versions=None, server_version=None, actual_topology=None,
             packet_capture=None, decoded_media=None, outcome=None))
-    if len(cells) != 32 or len({cell["id"] for cell in cells}) != 32:
+    if len(cells) != REQUIRED_CELLS or len({cell["id"] for cell in cells}) != REQUIRED_CELLS:
         raise ValueError("Required cell inventory differs")
     return dict(format="connect/gate6-transport-matrix-report/1", task="G6-058",
         source_revision=revision, contract_inputs={name: digest(root / name) for name in bound},
-        service_contract_sha256=identity, required_cells=32, cells=cells,
+        service_contract_sha256=identity, required_cells=REQUIRED_CELLS, cells=cells,
         supporting_control=None, matrix_qualified=False, task_complete=False,
         whole_gate_qualified=False,
         scope="All required current local/Remote-profile transport cells. No inherited component, named WAN host or media result. G6-054 remains deferred; its verification is not waived.")

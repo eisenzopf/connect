@@ -43,7 +43,7 @@ body{max-width:53rem;margin:auto;padding:1.4rem;font:1.08rem/1.55 system-ui,sans
     parts.append('</ul>')
     for row in review["reviews"]:
         parts.append('<details><summary>'+html.escape(row['review_id']+' · '+row['reviewer'])+'</summary><p>'+html.escape(row['basis'])+'</p></details>')
-    parts.append('<p>The evidence tracker records local component results. The 32-cell matrix remains a separate owner decision.</p></main></body></html>')
+    parts.append('<p>The evidence tracker records local component results. The 16-cell Linux matrix runs separately; the owner approved it on December 27, 2026.</p></main></body></html>')
     return '\n'.join(parts)+'\n'
 
 

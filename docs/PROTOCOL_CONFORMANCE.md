@@ -1,5 +1,9 @@
 # Independent native control conformance
 
+This page describes the Gate 5 profile, `connect-control/1` over `uctp/1`. Current servers
+refuse it. For `connect/2`, use the [independent client guide](contributing/independent-client.md)
+and the [protocol reference](reference/protocol.html).
+
 The [Connect control wire profile](../contracts/connect-control-v1.md#exact-native-reliable-control-framing-gate-5-protocol-kit)
 is the implementation input. [Shared wire vectors](../contracts/fixtures/wire/)
 and the existing application fixtures are language-neutral test data. Protocol

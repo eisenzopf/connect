@@ -6,7 +6,7 @@ work items, not skipped passes. No result crosses platform, network or key cohor
 import copy
 import re
 
-from .transport_matrix import DIMENSIONS, media_quality_bound
+from .transport_matrix import DIMENSIONS, REQUIRED_CELLS, media_quality_bound
 
 
 COMPLETION_GAPS = [
@@ -76,9 +76,7 @@ def configure_execution(matrix, environment, stage="media"):
                 if not environment["browsers"][browser]["matches_frozen_version"]:
                     blockers.append("frozen-" + browser + "-runtime-unavailable-in-this-environment")
         if cell["network"] != "local":
-            if cell["server"] == "macos-arm64":
-                blockers.append("mac-server-linux-client-full-workload-producer-not-connected")
-            elif cell["server"] == environment["server"] and not environment["owned_systemd_vm"]:
+            if cell["server"] == environment["server"] and not environment["owned_systemd_vm"]:
                 blockers.append("owned-ubuntu-systemd-and-client-netns-environment-unavailable")
         if cell["server"] == environment["server"]:
             blockers.extend(environment["execution_blockers"])
@@ -102,7 +100,7 @@ def configure_execution(matrix, environment, stage="media"):
 
 
 def full_producer_gaps(cell):
-    """Every full cell has a real native or browser owner, including Mac/Linux.
+    """Every full cell has a real native or browser owner.
 
     This only describes executable wiring. Actual environment, trust, media,
     authority and idle failures are evaluated from each original cell run.
@@ -133,8 +131,8 @@ def full_run_preflight(matrix):
     failures and library refusals are evaluated during the original execution.
     """
     ids = [cell["id"] for cell in matrix["cells"]]
-    if len(ids) != 32 or len(set(ids)) != 32 or matrix.get("requested_stage") != "full":
-        raise ValueError("Every G6-058 run requires all 32 complete workloads")
+    if len(ids) != REQUIRED_CELLS or len(set(ids)) != REQUIRED_CELLS or matrix.get("requested_stage") != "full":
+        raise ValueError("Every G6-058 run requires all " + str(REQUIRED_CELLS) + " complete workloads")
     missing = []
     for cell in matrix["cells"]:
         execution = cell["execution"]
@@ -143,7 +141,7 @@ def full_run_preflight(matrix):
                     if gap.endswith("-not-connected") or gap.endswith("-not-implemented"))
         if gaps:
             missing.append(dict(cell_id=cell["id"], gaps=sorted(set(gaps))))
-    return dict(format="connect/g6-058-full-run-preflight/1", required_cells=32,
+    return dict(format="connect/g6-058-full-run-preflight/1", required_cells=REQUIRED_CELLS,
                 selected_cells=ids, all_workloads_connected=not missing,
                 missing=missing, tests_executed=False,
                 scope="Wiring and environment preflight only; never behavior qualification.")
@@ -156,21 +154,6 @@ def select_cells(matrix, ids):
     if not set(ids) <= set(by_id):
         raise ValueError("Unknown matrix cell ID")
     return [by_id[name] for name in ids]
-
-
-def mac_local_cell_ids(matrix):
-    """Select the original Mac loopback cells for prequalification."""
-    selected = [cell for cell in matrix["cells"]
-                if cell["server"] == "macos-arm64" and cell["network"] == "local"]
-    expected = {("G6-058/macos-arm64/local/" + transport + "/" + signing,
-                 transport, signing)
-                for transport in DIMENSIONS["transport"] for signing in DIMENSIONS["signing"]}
-    actual = {(cell["id"], cell["transport"], cell["signing"]) for cell in selected}
-    if len(selected) != len(expected) or actual != expected or any(
-        cell["expected_client_platform"] != "macos-arm64" for cell in selected
-    ):
-        raise ValueError("Original Mac-local cell inventory differs")
-    return [cell["id"] for cell in selected]
 
 
 def record_native_result(matrix, cell, report, report_sha256, exit_code):
@@ -489,7 +472,7 @@ def merge_hosts(base, reports):
                 or report.get("service_contract_sha256") != merged["service_contract_sha256"]):
             raise ValueError("Host candidate or contract differs")
         cells = report.get("cells", [])
-        if len(cells) != 32 or {c["id"] for c in cells} != set(by_id):
+        if len(cells) != REQUIRED_CELLS or {c["id"] for c in cells} != set(by_id):
             raise ValueError("Incomplete or duplicate host cell inventory")
         for cell in cells:
             original = by_id[cell["id"]]

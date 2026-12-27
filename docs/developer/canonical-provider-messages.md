@@ -7,11 +7,11 @@ audiences, context selections, provider jobs and original mutation receipts.
 The application does not start a provider worker or invoke an application task
 or handoff command to send a message.
 
-A trusted operator configures the existing immutable connector routes, provisions
-and verifies their Endpoints, then selects their exact accounts in protected
-server TOML. Public callers cannot install a route, choose a private key or
-supply their own endpoint ownership through a message payload. Route and
-Endpoint IDs below refer to already-created administrative state.
+A trusted operator provisions and verifies the Endpoints, then sets up the
+immutable connector routes and selects their exact accounts in protected server
+TOML. Public callers cannot install a route, choose a private key or supply
+their own endpoint ownership through a message payload. Endpoint IDs below refer
+to already-created administrative state.
 
 ```toml
 [provider_messages]
@@ -24,6 +24,7 @@ secret_reference = "VAPI_CHAT_ACCOUNT"
 [[provider_messages.endpoints]]
 route_id = "assistant-chat"
 connector = "vapi"
+transport = "vapi-chat"
 endpoint_id = "verified-assistant-chat-endpoint"
 account_credential_id = "current-account-owner-credential"
 secret_reference = "VAPI_CHAT_ACCOUNT"
@@ -43,6 +44,41 @@ itself. The same origin serves number lookup and account setup. The rules match
 `CONNECT_VAPI_API_BASE_URL`: plain public HTTP, embedded credentials, path
 prefixes and selectors are refused at startup. The selected origin receives the
 account key, so only an operator sets it in the server's own environment.
+
+## Set up a route
+
+Each route goes under `[[provider_messages.routes]]`. Its `id` must be the
+`route_id` of one selected Endpoint with the same connector:
+
+```toml
+[[provider_messages.routes]]
+id = "assistant-chat"
+connector = "vapi"
+identity_id = "assistant-identity"
+credential_id = "assistant-delegate-credential"
+conversation_id = "conversation"
+target = "12345678-1234-1234-1234-123456789012"
+incoming_to = "all"
+enabled = true
+```
+
+`identity_id` is the member behind the provider address. `credential_id` is a
+credential of that member with the `send` right. Issue it with
+`issue_scoped_credential`; the answer also gives the operator's own credential ID
+as `issuer_credential_id`. `target` is the address of the Endpoint. An SMS route
+also needs `source`, which is your own number. `incoming_to` says who gets what
+arrives from the provider: `"all"` or a list of Participant IDs. `enabled` must be
+`true`; to stop a route, remove it and its Endpoint block and restart.
+
+The server saves a new route switched off, binds it to the verified Endpoint and
+account, and only then switches it on. It refuses to start when a check fails. A
+later start with the same settings changes nothing. A saved route also works
+without its block. Its terms can't change: use a new ID for another member,
+address or audience. A server that is composed in Rust can pass routes as
+`CanonicalConnectors.message_routes` instead, but not the same ID twice.
+
+`connect route` works on the older configuration files only. It refuses the files
+that `connect init` writes.
 
 The registered binding freezes the route destination/delegated credential,
 verified Endpoint revision/address/capabilities, active Device facts, intended

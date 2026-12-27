@@ -1,0 +1,456 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -382,6 +382,16 @@ impl Orchestrator {
+         if media.is_some() && self.guarded_conferences_closed.load(Ordering::Acquire) {
+             return Err(RvoipError::InvalidState("guarded conference workers are draining").into());
+         }
++        // The Conversation before its Session, as in every participant change.
++        let conversation_id = session
++            .read()
++            .expect("session lock poisoned")
++            .conversation_id
++            .clone();
++        let conversation = self.conversation(&conversation_id);
++        let conversation = conversation
++            .as_ref()
++            .map(|c| c.read().expect("conversation lock poisoned"));
+         let session = session.write().expect("session lock poisoned");
+         if session.state != SessionState::Initiating
+             || !session.participants.is_empty()
+@@ -391,10 +401,8 @@ impl Orchestrator {
+         {
+             return Err(ParticipantTransitionError::Conflict.into());
+         }
+-        let conversation = self
+-            .conversation(&session.conversation_id)
+-            .ok_or_else(|| RvoipError::ConversationNotFound(session.conversation_id.clone()))?;
+-        let conversation = conversation.read().expect("conversation lock poisoned");
++        let conversation =
++            conversation.ok_or_else(|| RvoipError::ConversationNotFound(conversation_id))?;
+         if conversation.state != ConversationState::Open {
+             return Err(ParticipantTransitionError::Ended.into());
+         }
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests/lock_order.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests/lock_order.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests/lock_order.rs
+@@ -0,0 +1,194 @@
++//! A participant change holds the Conversation while it waits for the Session.
++//! Whoever else needs both must not wait for the Conversation while holding the
++//! Session, or the two stop each other and with them the server.
++use super::*;
++use crate::{
++    commands::RecordingTarget,
++    harness::{RecordingArtifact, RecordingSink},
++    orchestrator::peer_sessions::{PeerSessionAuthority, PeerSessionAuthorityLease},
++};
++use std::time::Duration;
++
++struct SessionAuthority(PeerSessionAuthority);
++impl PeerSessionAuthorityLease for SessionAuthority {
++    fn authority(&self) -> &PeerSessionAuthority {
++        &self.0
++    }
++}
++
++/// Alice, with what admits their device to the Session and to a Connection.
++struct Person {
++    principal: AuthenticatedPrincipal,
++    peers: PeerAdmissionOwner,
++    member: Membership,
++    endpoint: EndpointBinding,
++}
++fn alice(f: &Fixture) -> Person {
++    let mut principal = principal("alice");
++    principal.expires_at = Some(Utc::now() + chrono::Duration::minutes(5));
++    principal.assurance = IdentityAssurance::Identified {
++        credential_kind: CredentialKind::Oidc,
++    };
++    let member = f.policy.0.read().unwrap().members[&participant("alice")].clone();
++    let identity =
++        IdentityBinding::from_authenticated(&principal, member.identity().clone(), Utc::now())
++            .unwrap();
++    let device = DeviceId::new();
++    let mut endpoint = EndpointBinding::provision(
++        identity.clone(),
++        EndpointId::new(),
++        device.clone(),
++        Transport::Quic,
++        "fixture".into(),
++    )
++    .unwrap();
++    endpoint
++        .verify(&identity, "fixture-proof".into(), Utc::now())
++        .unwrap();
++    let peers = PeerAdmissionOwner::new(
++        &principal,
++        member.identity().clone(),
++        device,
++        CancellationToken::new(),
++        Default::default(),
++    )
++    .unwrap();
++    Person {
++        principal,
++        peers,
++        member,
++        endpoint,
++    }
++}
++
++/// Runs `other` while a participant change has the Conversation, and then takes
++/// the Session as that change does. True if the Session could be had.
++fn session_stays_free<T: Send>(
++    f: &Fixture,
++    session: &SessionId,
++    other: impl FnOnce() -> T + Send,
++) -> (bool, T) {
++    let conversation = f.orch.conversation(&f.conversation).unwrap();
++    let session = f.orch.session(session).unwrap();
++    std::thread::scope(|scope| {
++        let change = conversation.write().unwrap();
++        let (started, running) = std::sync::mpsc::channel();
++        let other = scope.spawn(move || {
++            started.send(()).unwrap();
++            other()
++        });
++        running.recv().unwrap();
++        // Long enough for `other` to reach the Conversation and stop there.
++        std::thread::sleep(Duration::from_millis(200));
++        assert!(!other.is_finished(), "never asked for the Conversation");
++        let free = session.try_write().is_ok();
++        // Let it go in every case, so that a failure ends and does not hang.
++        drop(change);
++        (free, other.join().unwrap())
++    })
++}
++
++#[tokio::test]
++async fn attaching_a_device_leaves_the_session_to_a_participant_change() {
++    let f = Fixture::new().await;
++    let alice = alice(&f);
++    let lease = SessionAuthority(PeerSessionAuthority {
++        actor: alice.member.clone(),
++        invitees: vec![],
++        may_create: false,
++        may_attach: true,
++    });
++    let (free, attached) = session_stays_free(&f, &f.session, || {
++        f.orch
++            .attach_peer_session(alice.peers.peer(), &alice.principal, &f.session, &lease)
++    });
++    assert!(free);
++    assert_eq!(attached, Ok(()));
++    assert_eq!(alice.peers.peer().snapshot().sessions, 1);
++}
++
++#[tokio::test]
++async fn preparing_a_connection_leaves_the_session_to_a_participant_change() {
++    let f = Fixture::new().await;
++    let adapter = HookAdapter::new(Transport::Quic);
++    f.orch.register(adapter.clone()).unwrap();
++    let alice = alice(&f);
++    let lease = Authority(PeerNativeAuthority {
++        actor: alice.member.clone(),
++        endpoint: alice.endpoint.clone(),
++        may_prepare: true,
++    });
++    let runtime = tokio::runtime::Handle::current();
++    let (free, refused) = session_stays_free(&f, &f.session, || {
++        let _runtime = runtime.enter();
++        let intent = PeerNativeIntent {
++            session: f.session.clone(),
++            connection: ConnectionId::new(),
++            transport: Transport::Quic,
++        };
++        f.orch
++            .prepare_peer_native_connection(
++                alice.peers.peer(),
++                &alice.principal,
++                intent,
++                &lease,
++                Arc::new(()),
++            )
++            .err()
++    });
++    assert!(free);
++    // The authority check passed: only the dormant adapter refuses.
++    assert_eq!(refused, Some(PeerNativeError::Adapter));
++    assert_eq!(adapter.observed.lock().unwrap().len(), 1);
++}
++
++#[tokio::test]
++async fn enabling_participant_control_leaves_the_session_to_a_participant_change() {
++    let f = Fixture::new().await;
++    let session = f
++        .orch
++        .start_session(f.conversation.clone(), SessionMedium::Voice, vec![])
++        .await
++        .unwrap();
++    let runtime = tokio::runtime::Handle::current();
++    let (free, enabled) = session_stays_free(&f, &session, || {
++        let _runtime = runtime.enter();
++        f.orch
++            .enable_participant_control(&session, f.policy.clone(), ParticipantLimits::default())
++    });
++    assert!(free);
++    enabled.unwrap();
++}
++
++struct NoRecording;
++#[async_trait::async_trait]
++impl RecordingSink for NoRecording {
++    async fn write(&self, _: crate::stream::MediaFrame) -> crate::Result<()> {
++        unreachable!("nothing is recorded")
++    }
++    async fn close(&self) -> crate::Result<RecordingArtifact> {
++        unreachable!("nothing is recorded")
++    }
++}
++
++#[tokio::test]
++async fn finding_the_tenant_leaves_the_session_to_a_participant_change() {
++    let f = Fixture::new().await;
++    f.orch
++        .register_recording_sink("fixture", Arc::new(NoRecording));
++    let runtime = tokio::runtime::Handle::current();
++    let (free, recording) = session_stays_free(&f, &f.session, || {
++        runtime.block_on(
++            f.orch
++                .start_recording(RecordingTarget::Session(f.session.clone()), "fixture"),
++        )
++    });
++    assert!(free);
++    // The tenant was found; the Session simply has nobody to record.
++    assert!(matches!(
++        recording,
++        Err(RvoipError::AdmissionRejected(
++            "recording target has no Connections"
++        ))
++    ));
++}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests.rs
+@@ -1,5 +1,6 @@
+ //! Actual retained managed runtime -> original Core adapter preparation hook.
+ //! Dormant adapters allocate no transport, codec or media resources.
++mod lock_order;
+ mod retirement;
+ use super::*;
+ use chrono::Utc;
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
+@@ -310,23 +310,26 @@ impl Orchestrator {
+             .usable_by(&authority.actor)
+             .map_err(|_| PeerNativeError::Authority)?;
+         let session = self
+-            .sessions
+-            .get(&intent.session)
++            .session(&intent.session)
+             .ok_or(PeerNativeError::Authority)?;
+-        let session = session.read().expect("session lock poisoned");
++        // Never wait for the Conversation while holding its Session: a
++        // participant change takes them in the other order.
++        let (state, conversation_id) = {
++            let session = session.read().expect("session lock poisoned");
++            (session.state, session.conversation_id.clone())
++        };
+         if matches!(
+-            session.state,
++            state,
+             SessionState::Ending | SessionState::Ended | SessionState::Failed
+-        ) || registry.closing.contains(&session.conversation_id)
++        ) || registry.closing.contains(&conversation_id)
+         {
+             return Err(PeerNativeError::Closed);
+         }
+-        if authority.actor.conversation() != &session.conversation_id {
++        if authority.actor.conversation() != &conversation_id {
+             return Err(PeerNativeError::Authority);
+         }
+         let conversation = self
+-            .conversations
+-            .get(&session.conversation_id)
++            .conversation(&conversation_id)
+             .ok_or(PeerNativeError::Authority)?;
+         let conversation = conversation.read().expect("conversation lock poisoned");
+         if conversation.state != ConversationState::Open {
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_sessions.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_sessions.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/peer_sessions.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_sessions.rs
+@@ -181,8 +181,7 @@ impl Orchestrator {
+             return Err(PeerSessionError::Authority);
+         }
+         let current = self
+-            .conversations
+-            .get(conversation)
++            .conversation(conversation)
+             .ok_or(PeerSessionError::Authority)?;
+         if &current
+             .read()
+@@ -309,22 +308,18 @@ impl Orchestrator {
+             .lock()
+             .expect("external projection lock poisoned");
+         let mut registry = self.peer_sessions.lock().unwrap_or_else(|p| p.into_inner());
+-        let current = self
+-            .sessions
+-            .get(session)
+-            .ok_or(PeerSessionError::Conflict)?;
+-        let current = current.read().expect("session lock poisoned");
+-        self.check_peer_session_actor(&peer, principal, &current.conversation_id, authority)?;
+-        if matches!(
+-            current.state,
+-            SessionState::Ended | SessionState::Failed | SessionState::Ending
+-        ) || registry.closing.contains(&current.conversation_id)
+-        {
+-            return Err(PeerSessionError::Closed);
+-        }
++        let current = self.session(session).ok_or(PeerSessionError::Conflict)?;
++        // The Conversation comes before its Session everywhere: a participant
++        // change holds the first while it waits for the second. A Session never
++        // changes its Conversation, so the ID alone is read ahead.
++        let conversation_id = current
++            .read()
++            .expect("session lock poisoned")
++            .conversation_id
++            .clone();
++        self.check_peer_session_actor(&peer, principal, &conversation_id, authority)?;
+         let conversation = self
+-            .conversations
+-            .get(&current.conversation_id)
++            .conversation(&conversation_id)
+             .ok_or(PeerSessionError::Authority)?;
+         if conversation
+             .read()
+@@ -334,6 +329,14 @@ impl Orchestrator {
+         {
+             return Err(PeerSessionError::Closed);
+         }
++        let current = current.read().expect("session lock poisoned");
++        if matches!(
++            current.state,
++            SessionState::Ended | SessionState::Failed | SessionState::Ending
++        ) || registry.closing.contains(&conversation_id)
++        {
++            return Err(PeerSessionError::Closed);
++        }
+         if let Some(origin) = registry.origins.get(session) {
+             let actor = MemberEpoch::from(&authority.actor);
+             if actor != origin.creator && !origin.invitees.contains(&actor) {
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -7049,6 +7049,25 @@ impl Orchestrator {
+         self.sessions.get(id).map(|e| Arc::clone(e.value()))
+     }
+ 
++    /// The tenant of a live Session. Its Conversation is read only after the
++    /// Session has been let go: a participant change holds the Conversation
++    /// while it waits for the Session, so the other order can stop both.
++    fn session_tenant(&self, id: &SessionId) -> Option<TenantId> {
++        let session = self.session(id)?;
++        let conversation_id = session
++            .read()
++            .expect("session lock poisoned")
++            .conversation_id
++            .clone();
++        let conversation = self.conversation(&conversation_id)?;
++        let tenant = conversation
++            .read()
++            .expect("conversation lock poisoned")
++            .tenant_id
++            .clone();
++        Some(tenant)
++    }
++
+     /// P1.10 — Connection has gone away (adapter `Ended` / `Failed`).
+     /// If it was bound to a Session, remove it from
+     /// `Session.connections`. When the removal drops the last
+@@ -11003,45 +11022,21 @@ impl Orchestrator {
+             RecordingTarget::Connection(c) => {
+                 let tid = self
+                     .session_of(&c)
+-                    .and_then(|sid| {
+-                        self.sessions.get(&sid).map(|e| {
+-                            self.conversations
+-                                .get(
+-                                    &e.value()
+-                                        .read()
+-                                        .expect("sess lock poisoned")
+-                                        .conversation_id,
+-                                )
+-                                .map(|c| {
+-                                    c.value()
+-                                        .read()
+-                                        .expect("conv lock poisoned")
+-                                        .tenant_id
+-                                        .clone()
+-                                })
+-                        })
+-                    })
+-                    .flatten();
++                    .and_then(|sid| self.session_tenant(&sid));
+                 (vec![c], tid)
+             }
+             RecordingTarget::Session(sid) => {
+-                let (cs, tid) = self
+-                    .sessions
+-                    .get(&sid)
+-                    .map(|e| {
+-                        let s = e.value().read().expect("sess lock poisoned");
+-                        let conns = s.connections.keys().cloned().collect::<Vec<_>>();
+-                        let tid = self.conversations.get(&s.conversation_id).map(|c| {
+-                            c.value()
+-                                .read()
+-                                .expect("conv lock poisoned")
+-                                .tenant_id
+-                                .clone()
+-                        });
+-                        (conns, tid)
+-                    })
+-                    .ok_or_else(|| RvoipError::SessionNotFound(sid))?;
+-                (cs, tid)
++                let session = self
++                    .session(&sid)
++                    .ok_or_else(|| RvoipError::SessionNotFound(sid.clone()))?;
++                let conns = session
++                    .read()
++                    .expect("session lock poisoned")
++                    .connections
++                    .keys()
++                    .cloned()
++                    .collect::<Vec<_>>();
++                (conns, self.session_tenant(&sid))
+             }
+         };
+         if conns.is_empty() {
+@@ -11323,25 +11318,7 @@ impl Orchestrator {
+         // P6 — tenant attribution + AI quota enforcement.
+         let tenant_id = self
+             .session_of(&connection_id)
+-            .and_then(|sid| {
+-                self.sessions.get(&sid).map(|e| {
+-                    self.conversations
+-                        .get(
+-                            &e.value()
+-                                .read()
+-                                .expect("sess lock poisoned")
+-                                .conversation_id,
+-                        )
+-                        .map(|c| {
+-                            c.value()
+-                                .read()
+-                                .expect("conv lock poisoned")
+-                                .tenant_id
+-                                .clone()
+-                        })
+-                })
+-            })
+-            .flatten();
++            .and_then(|sid| self.session_tenant(&sid));
+         // V2.B — per-tenant Semaphore admission. Permit stored in the
+         // AiAttachmentHandle and released by Drop on detach.
+         let ai_permit = if let Some(ref tid) = tenant_id {

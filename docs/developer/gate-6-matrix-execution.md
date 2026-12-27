@@ -1,8 +1,15 @@
 # Gate 6 transport matrix execution
 
-The 32-cell matrix is the acceptance framework for G6-058. A failure in one
-cell must not postpone attempts in other executable cells. Workloads run on the
-owner's Mac Studio and local Ubuntu24.04 ARM64 guest. G6-054 remains deferred.
+The 16-cell matrix is the acceptance framework for G6-058. A failure in one
+cell must not postpone attempts in other executable cells. Every workload runs
+in the local Ubuntu 24.04 ARM64 guest on the owner's Mac Studio. G6-054 remains
+deferred.
+
+On December 27, 2026 the owner limited gate 6 to Linux. The 16 cells with a Mac
+server left the matrix, including the eight whose client ran in the Linux guest.
+The remaining cells keep all their checks: 16 cells, 216 required checks. See the
+[owner record](../evidence/gate-6/owner-linux-only-matrix.json). Numbers such as
+32 cells and 432 checks below belong to earlier runs.
 
 ## Status after the Session runtime migration
 
@@ -17,9 +24,9 @@ The resource check binds the server's thread capacity to exact copies of
 configuration and renew them before a run. A stale digest fails the resource
 check in every configuration. `scripts/tests/test_matrix_plateau.py` detects it.
 
-Before a full run, repeat single configurations on the Mac and the ARM guest for
-native QUIC, both Chrome transports and Firefox. The full matrix requires
-separate owner approval.
+Before a full run, repeat single configurations in the ARM guest for native
+QUIC, both Chrome transports and Firefox with `scripts/run-g6-058-focused.py`.
+The owner approved these runs and the full matrix on December 27, 2026.
 
 ## Status before the migration
 
@@ -58,15 +65,18 @@ and runner inputs unchanged until both original workers joined.
 
 ## Runner
 
-`scripts/run-gate6-transport-matrix.py --phase run` starts the complete two-host
-coordinator from the Mac Studio. Every run schedules all 32 configurations and
-evaluates all 432 required checks. Each host continues after an individual
-failure, and the coordinator merges their original reports. It rejects stale
-candidates, changed contracts, duplicate host reports and evidence assigned to
-another platform, transport or signing cohort. Raw output stays under ignored
-`.local/`. Per-cell selection and partial execution stages are not accepted.
+`scripts/run-gate6-transport-matrix.py --phase run` starts the coordinator on
+the Mac Studio and one worker in the ARM guest. Every run schedules all 16
+configurations and evaluates all 216 required checks. The worker continues after
+an individual failure. The coordinator rejects stale candidates, changed
+contracts, duplicate host reports and evidence assigned to another platform,
+transport or signing cohort. Before the guest starts, it checks the lock file of
+every example on the Mac, where dependencies can be resolved. Raw output stays
+under ignored `.local/`. This command accepts no per-cell selection and no
+partial execution stage. `scripts/run-g6-058-focused.py --cell <id>` runs one
+exact Linux cell for diagnosis and never qualifies the matrix.
 
-Native/browser, Mac-server/Linux-client, capture, current-authority and
+Native/browser, capture, current-authority and
 ten-second idle producers are integrated. Their focused checks prove harness
 boundaries, not runtime qualification. A configuration passes only after every
 required observation satisfies the full contract. The next complete attempt
@@ -313,8 +323,8 @@ no matrix cell or Gate task was promoted.
    budget before qualifying any cell. Do not inherit a requirement from another
    platform, transport, signing cohort or source revision.
 6. Use matrix failures to choose focused corrections and validate those fixes.
-   Then rerun all 32 configurations in one fresh complete attempt. Close G6-058
-   only when all 32 satisfy the complete contract.
+   Then rerun all 16 configurations in one fresh complete attempt. Close G6-058
+   only when all 16 satisfy the complete contract.
 
 ## Commands
 
@@ -328,20 +338,18 @@ python3 scripts/run-gate6-transport-matrix.py --phase run \
   --output .local/gate-6/full-matrix-next
 
 python3 scripts/run-gate6-transport-matrix.py --phase merge \
-  --host-report .local/gate-6/matrix-candidate/mac/matrix.json \
   --host-report .local/gate-6/matrix-candidate/linux/matrix.json \
   --output .local/gate-6/matrix-candidate/combined
 ```
 
 Run requires matching clean commits on the Mac and `/workspace` in the existing
-`connect-gate6` ARM VM. The coordinator starts both original host workers; do not
-launch them separately. It uses the exact installed ARM browser image recorded
-in the coordinator. Optional `--chrome` and `--firefox` paths select the Mac's
-frozen browser binaries. Mac executable overrides are not forwarded to Linux
-clients; those clients use their pinned Linux bundle. Each fixture verifies the
-actual browser version.
+`connect-gate6` ARM VM. The coordinator starts the guest worker; do not launch it
+separately. It uses the exact installed ARM browser image recorded in the
+coordinator and the guest's pinned Firefox. It refuses `--chrome` and
+`--firefox`. Each fixture verifies the actual browser version. `--phase probe`
+runs in the guest.
 
-Every run includes all 32 configurations. Partial `--stage` values are accepted
+Every run includes all 16 configurations. Partial `--stage` values are accepted
 only with `--phase probe`, which executes no workload. Run prepares dependencies
 and builds the current TypeScript SDK before the guarded workloads. Producers
 retain actual capture and original process ownership. Build/test sources must

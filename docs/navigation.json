@@ -7,7 +7,7 @@
     { "id": "handoff", "label": "Handoff", "href": "reference/index.html#handoff", "scope": "Development consultation, handoff and movement guides with current limits." },
     { "id": "parley", "label": "Parley tutorial", "href": "tutorials/parley.html", "scope": "Shared scenario and deterministic fixtures; runnable installed tutorial pending." },
     { "id": "concepts", "label": "Concepts", "href": "concepts/index.html", "scope": "Current contract-traced model and lifecycle guide; runtime qualification remains separate." },
-    { "id": "hosting", "label": "Hosting", "href": "hosting/index.html", "scope": "Local source operation; Linux deployment qualification and guide pending." },
+    { "id": "hosting", "label": "Hosting", "href": "hosting/index.html", "scope": "Local and Linux ARM64 hosting drafts; deployment qualification remains open." },
     { "id": "reference", "label": "SDK and HTTP reference", "href": "reference/index.html", "scope": "Current source guides, generated contracts and published-version references." },
     { "id": "contribute", "label": "Contribute", "href": "../CONTRIBUTING.md", "scope": "Server, SDK, connector and protocol contribution entry." },
     { "id": "engineering", "label": "Engineering", "href": "engineering/index.html", "scope": "Release history, plans, decisions and scoped verification evidence." }
@@ -28,6 +28,11 @@
     { "name": "Handoff / device movement", "meaning": "Handoff changes Participant responsibility and the selected media audience. Device movement changes one Participant's leg. Both preserve the retained remote leg when committed." }
   ],
   "references": [
+    { "label": "Server HTTP reference", "href": "reference/server-http.html", "scope": "Gate 6 draft: routes, commands, problems and limits, generated from the current contracts." },
+    { "label": "Connect with curl", "href": "reference/http-examples.md", "scope": "Gate 6 draft: first Message, Session and operation recovery without an SDK." },
+    { "label": "SDK reference", "href": "reference/sdk.html", "scope": "Gate 6 draft: methods, events, states and errors for four languages." },
+    { "label": "UCTP protocol reference", "href": "reference/protocol.html", "scope": "Gate 6 draft: envelopes, transports and the conformance ledger, with no recorded run yet." },
+    { "label": "Independent client guide", "href": "contributing/independent-client.md", "scope": "Gate 6 draft for people who write a client without an SDK." },
     { "label": "Typed Rust SDK", "href": "developer/rust-sdk.md", "scope": "Source implementation and recorded local verification; installable candidates are separate." },
     { "label": "Node canonical HTTP foundation", "href": "developer/canonical-node-http.md", "scope": "Finite loopback controls; full typed Node SDK remains planned." },
     { "label": "Browser canonical client", "href": "developer/browser-canonical-client.md", "scope": "Development implementation; complete WT/fallback qualification remains open." },

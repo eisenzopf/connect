@@ -865,7 +865,7 @@
     },
     {
       "path": "connect-orchestration-delivery-loop.html",
-      "sha256": "0f29162847a5ff97a867341daa314ba3acef3559384b7064a7137ca2af1802c3"
+      "sha256": "d452e7074fb94a1ef802b5daccef0012c315fb59cb2c3c56d058feb9565a418c"
     },
     {
       "path": "connect-orchestration-implementation-details.html",
@@ -877,7 +877,7 @@
     },
     {
       "path": "connect-orchestration-readiness.html",
-      "sha256": "b51080f87f8ff21ae067f37cd5fba330a54d2000ba538c4a7fddb1513ecfdd24"
+      "sha256": "e60047aa5e0abea269a1565e7daaad92a620bc7674884646c76eebbb90eeb213"
     },
     {
       "path": "connect-uctp-conformance-audit.json",
@@ -11779,7 +11779,7 @@
         "attempts": [],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Document a reversible enablement/rollback rehearsal; reserve the 32-cell run for separate owner authorization.",
+        "next_action": "Document a reversible enablement/rollback rehearsal; the owner authorized the 16-cell Linux run on 2026-12-27.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T01",
@@ -11805,7 +11805,7 @@
           "counterexample": "Let old and new writers overlap or readmit stale work after reassignment; attempt hot fallback with an unsettled physical outcome. The epoch/original-effect assertions must reject each fault. Inject an unbounded slow-reader queue to exercise the agreed pressure bound.",
           "restored": "Restore correct fencing and queue bounds, repeat the same failure schedules and recover an uncertain original without reissuing the cut. Verify cleanup and retained evidence at configured capacity.",
           "receipt": "Exact source/build/owner epochs; offered/admitted/rejected operations, queue depth, throughput, RSS/heap after churn, joins, p99/p99.9/max, independent decoded media traces. Report residents and actively forwarding media separately.",
-          "promotion": "No numerical carrier claim before a declared workload passes. Preserve the existing 32-cell profiles and resource checks. Present the coordinator report and obtain owner permission before the full matrix."
+          "promotion": "No numerical carrier claim before a declared workload passes. Preserve the existing 16-cell Linux matrix profiles and resource checks. Present the coordinator report before the full matrix; the owner approved the run on 2026-12-27."
         }
       }
     ],
@@ -11864,7 +11864,7 @@
     "alignment_status": "53 tracked findings. 53 corrected at source. 0 remain open, including 0 P1s. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "8151f53030057c49a606cd302f0e58bfe9c0ad45d347b3e59730d07677ba42a4",
+    "validation_requirements_sha256": "178634da3f12f20ecf41fb2d08abc16b6c806be13a934d6908fbb5f0fb16334a",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",

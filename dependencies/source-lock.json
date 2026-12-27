@@ -4448,6 +4448,24 @@
       "path": "patches/rvoip/connect-handoff-busy-locks.patch",
       "sha256": "2d74c7f224b32fbd6e12735f6f1cd2181f4eba22b5fc28ae692751a874fbe5f6",
       "source": "A handoff that finds a lock of the scene in use answers MetadataBusy and not Conflict: the incoming connection's state while the handoff is planned, and the mixer's members where the cut takes them. An async mutex that refuses records its turn (refused_turn), and a recorded call can carry its recording to a worker thread that does part of its work (current, Recording::enter), so that the waiting caller is told of the release."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-picture-request-endpoint.patch",
+      "sha256": "37877231b861bcf3a5051affd0cc5f44d772f7438732c76c40c8df5c703d514d",
+      "source": "Send a receiver's picture request through an endpoint that each video source port installs once, so a route, installation or peer allocation held by signaling cannot lose it. Repeat a request once in the next turn when the full queue of its source refused it, and tell a full queue from a closed one. A test hook holds those three records of one connection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-retire-an-already-closed-device.patch",
+      "sha256": "78b259cb914b5141d2e531a4eb5a83ef11b7beb914611a0c0b9618e5c7191700",
+      "source": "A device may close its old connection while its receive-only drain still runs. The cleanup after a cut then asked for the adapter of an entry that was already gone and reported a failure, which stops the host. Keep the transport of each retiring connection from before the cut, and call the retirement complete when that adapter no longer holds the connection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-conversation-before-session.patch",
+      "sha256": "8dda74fa0a4ed21ac8c8cf95e3b8710a3b9cce5b457a037575fbf4887c92c26f",
+      "source": "Take the Conversation before its Session wherever both are needed, as every participant change does. Attaching a peer to a Session, preparing its connection, enabling participant control and finding the tenant of a recording or an AI attachment held the Session while they waited for the Conversation: together with a participant change each waited for the other for ever."
     }
   ]
 }

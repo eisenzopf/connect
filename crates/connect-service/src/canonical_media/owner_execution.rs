@@ -180,6 +180,7 @@ impl Completion {
             })
         };
         if let Some(overlap) = root.video.as_ref().and_then(|v| v.overlap()) {
+            runtime.receiver_drains.follow(overlap.control());
             if !self
                 .owner
                 .owner()
@@ -407,6 +408,7 @@ impl NativeMove {
                             host.retirement_failed.store(true, Ordering::Release);
                             host.stop.cancel();
                         }
+                        host.receiver_drains.release_finished();
                     }
                     published.retire_source().await;
                 };

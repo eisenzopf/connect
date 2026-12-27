@@ -230,6 +230,7 @@ async fn setup() -> Setup {
             account_credential_id: operator.credential_id.clone(),
             secret_reference: "isolated-fixture-key".into(),
         }],
+        routes: vec![],
         telnyx_callbacks: None,
     });
     let route = MessageRoute {

@@ -599,6 +599,10 @@ pub struct ReadyGate {
 }
 
 impl ReadyGate {
+    /// The stream revision of the muted start, which every challenge names.
+    /// A receiver signs this value. The live revision moves on during preroll.
+    pub const STREAM_REVISION: u64 = 2;
+
     /// From the snapshot's [`ReadyInputs`]: one send-and-receive audio
     /// stream and at most one sending video stream (only the mapped ones
     /// when a mapping is given). The target generation must follow the
@@ -647,7 +651,7 @@ impl ReadyGate {
             "nonce": self.nonce,
             "source_generation": self.source_generation,
             "target_generation": self.target_generation,
-            "stream_revision": 2,
+            "stream_revision": Self::STREAM_REVISION,
         })
     }
 
@@ -683,7 +687,7 @@ impl ReadyGate {
         if o.nonce != self.nonce
             || o.source_generation != self.source_generation
             || o.target_generation != self.target_generation
-            || o.stream_revision != 2
+            || o.stream_revision != Self::STREAM_REVISION
             || o.audio.stream_id != self.audio
             || o.audio.decoded_samples == 0
             || video_mismatch

@@ -6968,7 +6968,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_move.rs": {
-  "sha256": "7366bdd8c1d6ad356e346b81e7518e513c490e96a924c97fe7431ffe1d289b10",
+  "sha256": "4af9a6b6276045688abdd98101cd86ef6826ab8a70a90d1f2bcc0d218645bf25",
   "sites": {
    "68": [
     [
@@ -16670,12 +16670,12 @@
   }
  },
  "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs": {
-  "sha256": "f35a0ecb057e46d0816909023639a4179bb7ead63223f029fd870de296955485",
+  "sha256": "d83a94a6e2b6b3c49248cd94d0435106b61c6c8cafb22276b8741bb20dd2ea56",
   "sites": {
-   "166": [
+   "168": [
     [
-     166,
-     204,
+     168,
+     206,
      "Subject<'a>::resident_grant"
     ],
     []

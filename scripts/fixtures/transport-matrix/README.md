@@ -1,5 +1,10 @@
 # Gate 6 transport matrix
 
+Owner update, December 27: gate 6 runs on Linux only. The matrix has 16 required
+cells, all with an Ubuntu 24.04 ARM64 server and client. The 16 cells with a Mac
+server left it. See the
+[owner record](../../../docs/evidence/gate-6/owner-linux-only-matrix.json).
+
 Owner update, November 2: the active Linux target is **Ubuntu24.04 ARM64** on
 the local Mac Studio VZ guest. x86 is deferred. The32 cells retain MacARM64 and
 UbuntuARM64, both network profiles, all4transports and both signing cohorts.
@@ -10,36 +15,11 @@ The owned systemd/netns lane requires
 `CONNECT_GATE6_OWNED_LINUX_VM=connect-gate6`, a native ARM Ubuntu24.04 guest and
 an ordinary user. No named host, provider or model account is enabled by it.
 
-## Mac-local prequalification
-
-Run the eight original Mac Studio loopback cells serially from a clean,
-committed candidate. This mode uses the same three-cycle producers, capture
-requirements, evidence archive and cell verdicts as the complete matrix.
-
-```sh
-python3 scripts/run-gate6-transport-matrix.py --phase run --mac-local-only \
-  --output .local/g6-058-mac-local \
-  --mac-local-scratch-parent /private/tmp/connect-gate6-runtime
-```
-
-The output contains a live `status.html` and preserves all 32 cell descriptors in
-`matrix.json`. The 24 unselected cells remain pending. The receiver and server
-run on the Mac Studio without starting the ARM guest. Full matrix qualification
-requires its separately authorized two-host run.
-
-The alternate scratch must be on a separate fast volume and owned by the
-current user with mode 0700. The Mac loopback server executable, SQLite state,
-browser profiles and timed browser, authority and resource markers use it.
-Packet capture, top-level logs and durable evidence stay in the selected output.
-After all original owners join, the verified `runtime-scratch.tar.gz` inside
-the cell's private archive retains the original browser evidence at
-`.local/browser`, including per-cycle authority and resource markers.
-
 ## Non-A/V execution
 
 Use `scripts/run-gate6-transport-matrix.py --phase run --stage non-av
 --all-cells --browser-image <verified-local-arm-image-id> --output <fresh-.local-directory>`
-on the owned ARM VM. This explicitly selects all 32 cells and continues after
+on the owned ARM VM. This explicitly selects all 16 cells and continues after
 individual failures. It runs native data/control workloads and available real
 browser admission/control stages without requiring decoded A/V quality first.
 The browser admission stage negotiates media connections, but does not run the
@@ -55,7 +35,7 @@ continue separately under the owner's latest instruction.
 
 
 [The matrix contract](../../../contracts/gate6-transport-matrix.json) preserves
-32 required cells: two server platforms, Local and isolated Remote-profile
+16 required cells: one server platform, Local and isolated Remote-profile
 topologies, native QUIC/Chrome WT/Chrome WSS-WebRTC/Firefox WSS-WebRTC, and both
 signing cohorts. [The operating profile](../../../docs/decisions/015-gate-6-operating-profile.md)
 and media budgets remain binding. Named remote hosts use the separate concrete
@@ -205,7 +185,7 @@ The isolated `transport-fixture` CI lane builds the normal production CLI,
 creates a synthetic stopped backup, materializes it and exercises native reads of
 the original conversation/operation. It also requires unchanged seed bytes,
 private output modes, occupied-output/signing/browser refusal and original server
-shutdown. Its result is configuration-stage evidence only; all 32 complete cells
+shutdown. Its result is configuration-stage evidence only; all 16 complete cells
 remain unqualified. Raw logs and state stay private; only curated hashes and
 outcomes are uploaded.
 
@@ -471,7 +451,7 @@ inspect every packet for the exact owned UDP addresses and server port.
 This is a required component of complete cells. Paired decoded AV alignment,
 source-age measurements, live upgrade/replacement, impairment, resource profile
 and all browser paths still require their own observations. A green component
-retains `cell_qualified: false` and cannot promote any of the 32 matrix cells.
+retains `cell_qualified: false` and cannot promote any of the 16 matrix cells.
 
 ## Local Linux native process observations
 

@@ -317,6 +317,9 @@ pub fn backup(server_path: &Path, operator_path: &Path, output: &Path) -> Result
             .files
             .insert(INSTALLATION.into(), hash(&stage.0.join(INSTALLATION))?);
     }
+    // The program that restores accepts only its own built-in chart. The path
+    // would name a file that stays behind with the original.
+    server.orchestration_model = None;
     server.certificate = assets.import(&server.certificate)?;
     server.private_key = assets.import(&server.private_key)?;
     server.signing_private_key = assets.import(&server.signing_private_key)?;

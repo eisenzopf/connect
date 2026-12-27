@@ -24,30 +24,32 @@ class FullMatrix(unittest.TestCase):
         return configure_execution(inventory(ROOT, "a" * 40),
             dict(server=host, execution_blockers=[], browsers={}), "full")
 
-    def test_browser_overrides_belong_to_actual_client_host_not_remote_mac_server(self):
-        for host in ("macos-arm64", "ubuntu24-arm64"):
-            args = SimpleNamespace(chrome=Path("/host-specific/chrome"), firefox=Path("/host-specific/firefox"))
-            expected = ["--chrome", str(args.chrome), "--firefox", str(args.firefox)]
-            for cell in self.configured(host)["cells"]:
-                if cell["server"] != host or cell["transport"] == "native-quic":
-                    continue
-                with self.subTest(cell=cell["id"]):
-                    remote_mac = host == "macos-arm64" and cell["network"] == "remote-profile-fixture"
-                    self.assertEqual(driver.browser_runtime_arguments(cell, args), [] if remote_mac else expected)
-                    self.assertEqual(driver.browser_runtime_arguments(cell, SimpleNamespace(chrome=None, firefox=None)), [])
+    def former_mac(self, matrix):
+        """Mac cells left the matrix; the custody rules of their code remain."""
+        matrix["execution_environment"]["server"] = "macos-arm64"
+        for cell in matrix["cells"]:
+            cell["server"] = "macos-arm64"
+        return matrix
 
-    def test_every_transport_and_network_gets_a_real_executor_on_its_host(self):
-        all_ids = set()
-        for host in ("macos-arm64", "ubuntu24-arm64"):
-            matrix = self.configured(host)
-            cells = [c for c in matrix["cells"] if c["execution"]["runnable"]]
-            self.assertEqual(len(cells), 16)
-            self.assertEqual({c["transport"] for c in cells},
-                {"native-quic", "chrome-webtransport", "chrome-wss-webrtc", "firefox-wss-webrtc"})
-            self.assertTrue(all(c["execution"]["executor"] and c["execution"]["verifier"] for c in cells))
-            self.assertFalse(all_ids & {c["id"] for c in cells})
-            all_ids.update(c["id"] for c in cells)
-        self.assertEqual(len(all_ids), 32)
+    def test_browser_overrides_reach_every_browser_of_the_worker(self):
+        args = SimpleNamespace(chrome=Path("/host-specific/chrome"), firefox=Path("/host-specific/firefox"))
+        expected = ["--chrome", str(args.chrome), "--firefox", str(args.firefox)]
+        for cell in self.configured("ubuntu24-arm64")["cells"]:
+            if cell["transport"] == "native-quic":
+                continue
+            with self.subTest(cell=cell["id"]):
+                self.assertEqual(driver.browser_runtime_arguments(cell, args), expected)
+                self.assertEqual(driver.browser_runtime_arguments(cell, SimpleNamespace(chrome=None, firefox=None)), [])
+
+    def test_every_transport_and_network_gets_a_real_executor(self):
+        matrix = self.configured("ubuntu24-arm64")
+        cells = [c for c in matrix["cells"] if c["execution"]["runnable"]]
+        self.assertEqual(len(cells), len(matrix["cells"]))
+        self.assertEqual(len({c["id"] for c in cells}), 16)
+        self.assertEqual({(c["transport"], c["network"]) for c in cells}, {(t, n)
+            for t in ("native-quic", "chrome-webtransport", "chrome-wss-webrtc", "firefox-wss-webrtc")
+            for n in ("local", "remote-profile-fixture")})
+        self.assertTrue(all(c["execution"]["executor"] and c["execution"]["verifier"] for c in cells))
 
     def test_first_exception_does_not_stop_any_other_cell_and_no_check_disappears(self):
         reports, visited, admitted, archived, drained, guest_drained, leases = [], [], [], [], [], [], []
@@ -94,8 +96,7 @@ class FullMatrix(unittest.TestCase):
         with patch.object(driver.platform, "system", return_value="Linux"), \
                 patch.object(driver, "GuardedVmWorkloadLease", UnitLease), \
                 patch("lib.matrix_archive.archive_joined", side_effect=archive):
-            for host in ("macos-arm64", "ubuntu24-arm64"):
-                matrix = self.configured(host)
+            for matrix in (self.configured("ubuntu24-arm64"),):
 
                 def execute(cell):
                     visited.append(cell["id"])
@@ -112,20 +113,17 @@ class FullMatrix(unittest.TestCase):
                 reports.append(matrix)
         merged = merge_hosts(inventory(ROOT, "a" * 40), reports)
         self.assertEqual(len(visited), len(set(visited)))
-        self.assertEqual(len(visited), 32)
+        self.assertEqual(len(visited), 16)
         self.assertEqual(admitted, visited)
-        self.assertEqual(len(leases), 32)
+        self.assertEqual(len(leases), 16)
         self.assertTrue(all(lease.exited for lease in leases))
-        self.assertEqual(sum(lease.completed for lease in leases), 31)
-        self.assertEqual(len(archived), 31)
+        self.assertEqual(sum(lease.completed for lease in leases), 15)
+        self.assertEqual(len(archived), 15)
         self.assertEqual(drained, visited[1:])
-        expected_guest = {cell["id"] for cell in merged["cells"]
-                          if cell["server"] == "macos-arm64" and cell["network"] == "remote-profile-fixture"}
-        self.assertEqual(set(guest_drained), expected_guest)
-        self.assertEqual(len(guest_drained), 8)
+        self.assertEqual(guest_drained, [], "only a Mac server had a separate guest payload")
         first = next(cell for cell in merged["cells"] if cell["id"] == visited[0])
         self.assertEqual(first["execution"]["failure_class"], "RuntimeError")
-        self.assertEqual(sum(len(c["check_results"]) for c in merged["cells"]), 432)
+        self.assertEqual(sum(len(c["check_results"]) for c in merged["cells"]), 216)
         self.assertEqual(merged["summary"]["checks"]["not-run"], 0)
         self.assertEqual(merged["summary"]["checks"]["passed"], 0)
         self.assertFalse(merged["matrix_qualified"])
@@ -268,7 +266,7 @@ class FullMatrix(unittest.TestCase):
         self.assertEqual(cell["check_results"]["participant-add-update-remove-and-current-audiences"]["status"], "failed")
 
     def test_joined_remote_preflight_refusal_does_not_drain_or_block_next_cell(self):
-        matrix = self.configured("macos-arm64")
+        matrix = self.former_mac(self.configured("ubuntu24-arm64"))
         selected = [cell for cell in matrix["cells"]
                     if cell["execution"]["runnable"] and cell["network"] == "remote-profile-fixture"][:2]
         visited = []
@@ -334,7 +332,7 @@ class FullMatrix(unittest.TestCase):
         self.assertTrue(all(not c["execution"]["attempted"] for c in matrix["cells"]))
 
     def test_mac_native_scratch_archive_retains_cell_verdict_and_normal_next_route(self):
-        matrix = self.configured("macos-arm64")
+        matrix = self.former_mac(self.configured("ubuntu24-arm64"))
         native = next(cell for cell in matrix["cells"] if driver.is_mac_local_native(cell))
         browser = next(cell for cell in matrix["cells"]
                        if cell["server"] == "macos-arm64" and cell["network"] == "local"
@@ -358,19 +356,19 @@ class FullMatrix(unittest.TestCase):
         self.assertEqual(native["status"], "failed")
         self.assertEqual(browser["status"], "failed")
 
-    def test_missing_macos_capture_does_not_gate_independent_requirements(self):
+    def test_missing_capture_does_not_gate_independent_requirements(self):
         def version(command):
             return {"rustc": "rustc 1.97.1 (fixture)", "node": "v22.16.0"}.get(command[0], "1.0")
-        with patch.object(driver.platform, "system", return_value="Darwin"), \
-                patch.object(driver.platform, "machine", return_value="arm64"), \
+        with patch.object(driver.platform, "system", return_value="Linux"), \
+                patch.object(driver.platform, "machine", return_value="aarch64"), \
+                patch.object(driver.platform, "freedesktop_os_release",
+                             return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}), \
                 patch.object(driver, "command_version", side_effect=version), \
                 patch.object(driver.shutil, "which", side_effect=lambda name: None if name == "tcpdump" else "/fixture/" + name), \
-                patch.object(driver.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024**3)), \
-                patch.object(driver.os, "access", return_value=False):
+                patch.object(driver.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024**3)):
             environment = driver.probe()
         self.assertEqual(environment["execution_blockers"], [])
-        self.assertEqual(environment["capture_blockers"],
-                         ["missing-tool-tcpdump", "macos-bpf-capture-permission-unavailable"])
+        self.assertEqual(environment["capture_blockers"], ["missing-tool-tcpdump"])
         matrix = configure_execution(inventory(ROOT, "a" * 40), environment, "full")
         self.assertEqual(sum(c["execution"]["runnable"] for c in matrix["cells"]), 16)
         cell = next(c for c in matrix["cells"] if c["execution"]["runnable"])
@@ -387,7 +385,7 @@ class FullMatrix(unittest.TestCase):
         self.assertEqual(cell["status"], "failed")
 
     def test_early_native_setup_failure_keeps_sealed_identity_independent(self):
-        matrix = self.configured("macos-arm64")
+        matrix = self.configured("ubuntu24-arm64")
         cell = next(c for c in matrix["cells"] if c["execution"]["runnable"]
                     and c["network"] == "remote-profile-fixture" and c["transport"] == "native-quic")
         report = dict(source_revision="a" * 40, host=dict(platform=cell["server"]),
@@ -404,7 +402,7 @@ class FullMatrix(unittest.TestCase):
         self.assertEqual(cell["check_results"]["identified-candidate-client-server-versions"]["status"], "failed")
 
     def test_native_data_replay_and_prior_controls_cannot_substitute_original_helper_recovery(self):
-        matrix = self.configured("macos-arm64")
+        matrix = self.configured("ubuntu24-arm64")
         cell = next(c for c in matrix["cells"] if c["execution"]["runnable"]
                     and c["network"] == "local" and c["transport"] == "native-quic")
         recovery = ["independent-device-explicitly-activates-original-config-after-original-sdk-owner-joins",

@@ -247,22 +247,19 @@ class NativeMatrixProducers(unittest.TestCase):
                 if change=="wrong-original":value["original_reference_preserved"]=False
                 self.assertFalse(authority_verdict(value,kind),change)
 
-    def test_all_32_are_attemptable_while_mac_remote_producer_gaps_remain_honest(self):
-        all_ids=set()
-        for host in ("macos-arm64","ubuntu24-arm64"):
-            # Exercise the explicit incomplete-producer state even after a
-            # later cross-host implementation fills those real code paths.
-            with patch("lib.transport_matrix_execution.full_producer_gaps", side_effect=lambda cell:
-                    ["macos-server-linux-client-remote-producer-not-connected"]
-                    if cell["server"]=="macos-arm64" and cell["network"]!="local" else []):
-                matrix=configure_execution(inventory(ROOT,"a"*40),dict(server=host,execution_blockers=[],browsers={}),"full")
-            all_ids.update(c["id"] for c in matrix["cells"] if c["execution"]["runnable"])
-            preflight=full_run_preflight(matrix)
-            self.assertFalse(preflight["all_workloads_connected"])
-            self.assertEqual(len(preflight["missing"]),8)
-            self.assertTrue(all("macos-arm64/remote" in value["cell_id"] for value in preflight["missing"]))
-            self.assertFalse(preflight["tests_executed"])
-        self.assertEqual(len(all_ids),32)
+    def test_all_16_are_attemptable_while_producer_gaps_remain_honest(self):
+        with patch("lib.transport_matrix_execution.full_producer_gaps", side_effect=lambda cell:
+                ["remote-producer-not-connected"] if cell["network"]!="local" else []):
+            matrix=configure_execution(inventory(ROOT,"a"*40),dict(server="ubuntu24-arm64",execution_blockers=[],browsers={}),"full")
+        self.assertEqual(len({c["id"] for c in matrix["cells"] if c["execution"]["runnable"]}),16)
+        preflight=full_run_preflight(matrix)
+        self.assertFalse(preflight["all_workloads_connected"])
+        self.assertEqual(len(preflight["missing"]),8)
+        self.assertTrue(all("/remote-profile-fixture/" in value["cell_id"] for value in preflight["missing"]))
+        self.assertFalse(preflight["tests_executed"])
+        for cells in (matrix["cells"][1:], matrix["cells"][1:]+matrix["cells"][1:2]):
+            with self.assertRaisesRegex(ValueError,"all 16"):
+                full_run_preflight(dict(matrix,cells=cells))
 
     def test_native_independent_checks_survive_av_failure_but_missing_original_join_fails_idle(self):
         matrix=configure_execution(inventory(ROOT,"a"*40),dict(server="ubuntu24-arm64",execution_blockers=[],browsers={}),"full")

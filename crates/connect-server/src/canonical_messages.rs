@@ -12,6 +12,10 @@ pub struct CanonicalMessagesConfig {
     pub operator_credential_id: String,
     pub accounts: Vec<MessageAccount>,
     pub endpoints: Vec<ProviderMessageEndpoint>,
+    /// Routes to set up at startup, each named by one of `endpoints`. A saved
+    /// route keeps its terms: other terms under the same ID are refused.
+    #[serde(default)]
+    pub routes: Vec<MessageRoute>,
     pub telnyx_callbacks: Option<TelnyxCallbacks>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -113,9 +117,11 @@ impl Host {
         service: Arc<Service>,
         injected: Option<Vec<Arc<dyn Connector>>>,
         policy: Option<Arc<dyn crate::SmsPolicy>>,
-        routes: Vec<MessageRoute>,
+        injected_routes: Vec<MessageRoute>,
     ) -> Result<Self> {
         config.validate(service.store.limits().connections)?;
+        let mut routes = config.routes.clone();
+        routes.extend(injected_routes);
         let test_composition = injected.is_some();
         let drivers = match injected {
             Some(drivers) => drivers,

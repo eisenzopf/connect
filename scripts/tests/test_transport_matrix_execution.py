@@ -1,4 +1,5 @@
 """Matrix scheduling must preserve failed, missing and mismatched cell evidence."""
+import contextlib
 import copy
 import importlib.util
 import json
@@ -19,16 +20,42 @@ loader.loader.exec_module(driver)
 
 
 class MatrixExecution(unittest.TestCase):
-    def test_mac_preflight_rejects_wrong_chrome_product_at_pinned_version(self):
-        expected = driver.load_contract(ROOT)["expected_browsers_by_client_platform"]["macos-arm64"]["chrome"]
-        for product, matches in (("Google Chrome for Testing", False), ("Google Chrome", True)):
+    def setUp(self):
+        # Scheduling is under test. The real lease waits for the ARM guest.
+        lease = patch.object(driver, "GuardedVmWorkloadLease", side_effect=contextlib.nullcontext)
+        lease.start()
+        self.addCleanup(lease.stop)
+
+    def test_preflight_rejects_wrong_chrome_product_at_pinned_version(self):
+        expected = driver.load_contract(ROOT)["expected_browsers_by_client_platform"]["ubuntu24-arm64"]["chrome"]
+        for product, matches in (("Google Chrome", False), ("Google Chrome for Testing", True)):
             with self.subTest(product=product), \
-                 patch.object(driver.platform, "system", return_value="Darwin"), \
-                 patch.object(driver.platform, "machine", return_value="arm64"), \
+                 patch.object(driver.platform, "system", return_value="Linux"), \
+                 patch.object(driver.platform, "machine", return_value="aarch64"), \
+                 patch.object(driver.platform, "freedesktop_os_release",
+                              return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}), \
                  patch.object(driver, "command_version", side_effect=lambda argv:
                               f"{product} {expected}" if argv[0] == "/pinned/chrome" else None):
                 chrome = driver.probe(chrome="/pinned/chrome")["browsers"]["chrome"]
                 self.assertIs(chrome["matches_frozen_version"], matches)
+
+    def test_only_the_arm_linux_guest_can_execute_a_configuration(self):
+        for system, machine in (("Darwin", "arm64"), ("Linux", "x86_64")):
+            with self.subTest(system=system), patch.object(driver.platform, "system", return_value=system), \
+                 patch.object(driver.platform, "machine", return_value=machine), \
+                 self.assertRaisesRegex(ValueError, "Ubuntu ARM guest"):
+                driver.probe()
+        with self.assertRaisesRegex(ValueError, "Unapproved execution platform"):
+            self.matrix("macos-arm64")
+
+    def test_full_run_checks_every_example_before_the_guest_starts(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(driver.subprocess, "run") as prepare, \
+             patch.object(driver, "check_example_lockfiles") as check:
+            driver.prepare_host(Path(temp))
+        self.assertEqual(prepare.call_args.args[0], ["bash", "scripts/prepare-dependencies.sh"])
+        check.assert_called_once()
+        self.assertEqual(check.call_args.args[0], ROOT)
+        self.assertEqual(len(check.call_args.args), 2, "no limit to the examples built in the guest")
 
     def matrix(self, host="ubuntu24-arm64"):
         return configure_execution(inventory(ROOT, "a" * 40), dict(server=host,
@@ -44,9 +71,9 @@ class MatrixExecution(unittest.TestCase):
     def local_cells(self, matrix):
         return [c for c in matrix["cells"] if c["execution"]["runnable"]]
 
-    def test_all_32_cells_remain_visible_when_only_two_workloads_are_runnable(self):
+    def test_all_16_cells_remain_visible_when_only_two_workloads_are_runnable(self):
         matrix = self.matrix()
-        self.assertEqual(len(matrix["cells"]), 32)
+        self.assertEqual(len(matrix["cells"]), 16)
         ready = self.local_cells(matrix)
         self.assertEqual(len(ready), 2)
         self.assertEqual({c["signing"] for c in ready}, {"EdDSA", "ES256"})
@@ -70,7 +97,7 @@ class MatrixExecution(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp:
                 driver.execute_selected(matrix, [c["id"] for c in cells], Path(temp), execute)
                 saved = json.loads((Path(temp) / "matrix.json").read_text())
-                self.assertEqual(len(saved["cells"]), 32)
+                self.assertEqual(len(saved["cells"]), 16)
                 self.assertFalse(saved["matrix_qualified"])
             self.assertEqual(visited, [c["id"] for c in cells])
             self.assertEqual([c["status"] for c in cells], ["failed", "incomplete"])
@@ -200,18 +227,23 @@ class MatrixExecution(unittest.TestCase):
             with self.assertRaises(ValueError):
                 record_native_result(matrix, cell, self.result(cell), "b" * 64, 0)
 
-    def test_merge_keeps_hosts_distinct_and_rejects_stale_duplicate_or_omitted_rows(self):
+    def test_merge_keeps_the_original_and_rejects_stale_duplicate_or_omitted_rows(self):
         base = inventory(ROOT, "a" * 40)
-        mac, linux = self.matrix("macos-arm64"), self.matrix()
+        linux = self.matrix()
         cell = self.local_cells(linux)[0]
         record_native_result(linux, cell, self.result(cell, False), "b" * 64, 1)
-        merged = merge_hosts(base, [mac, linux])
-        self.assertEqual(len(merged["cells"]), 32)
+        merged = merge_hosts(base, [linux])
+        self.assertEqual(len(merged["cells"]), 16)
         self.assertEqual([c["id"] for c in merged["cells"] if c["status"] == "failed"], [cell["id"]])
         self.assertFalse(merged["matrix_qualified"])
         self.assertEqual(merged["missing_host_reports"], [])
+        self.assertEqual(merge_hosts(base, [])["missing_host_reports"], ["ubuntu24-arm64"])
         with self.assertRaises(ValueError):
-            merge_hosts(base, [mac, mac])
+            merge_hosts(base, [linux, linux])
+        mac = copy.deepcopy(linux)
+        mac["execution_environment"]["server"] = "macos-arm64"
+        with self.assertRaises(ValueError):
+            merge_hosts(base, [linux, mac])
         for mutation in (lambda r: r.update(source_revision="d" * 40),
                          lambda r: r["cells"].pop(),
                          lambda r: r["cells"][0].update(status="passed"),
@@ -219,7 +251,7 @@ class MatrixExecution(unittest.TestCase):
             invalid = copy.deepcopy(linux)
             mutation(invalid)
             with self.assertRaises(ValueError):
-                merge_hosts(base, [mac, invalid])
+                merge_hosts(base, [invalid])
 
     def test_no_implicit_all_or_duplicate_attempt_selection(self):
         matrix = self.matrix()
