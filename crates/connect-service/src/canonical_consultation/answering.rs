@@ -5,9 +5,12 @@
 //! Here is only what the server needs to go on afterwards. It is live state. A
 //! restart loses it, and the original with it.
 use super::*;
-use crate::{canonical_native::workers::Registration, StoreInvocationAuthority};
+use crate::canonical_native::{offer_deadline, proof, workers::Registration};
 use connect_session_runtime::{Command, SessionConsultation as At};
 use rvoip_uctp::v2::auth_dispatch::AuthorizedEnvelope;
+
+/// How long an answer may wait for a Store that is in use.
+const CLAIM_WAIT: Duration = Duration::from_secs(2);
 
 /// What the agent asked for. It names their credential and grants nothing.
 #[derive(Clone)]
@@ -89,17 +92,7 @@ impl Runtime {
         registration: Option<&Registration>,
     ) -> Result<()> {
         let registration = registration.ok_or_else(Error::forbidden)?;
-        let (store, offer) = (self.media.store.clone(), a.clone());
-        let Some(record) = self
-            .owned_store_call(move || {
-                let proof = offer
-                    .authority::<StoreInvocationAuthority>()
-                    .and_then(StoreInvocationAuthority::peer_guard)
-                    .ok_or_else(Error::forbidden)?;
-                store.answer_private_consultation(proof)
-            })
-            .await?
-        else {
+        let Some(record) = self.claim_consultation(a).await? else {
             return Ok(());
         };
         // Without it the original ended in the meantime.
@@ -112,6 +105,38 @@ impl Runtime {
             .ok_or_else(Error::forbidden)?;
         registration.answer(invitation);
         Ok(())
+    }
+
+    /// Something else may use the Store at this moment. Each attempt only tries
+    /// and takes nothing when it is refused. The next one follows the release
+    /// that the refusal named. The offer holds its readers meanwhile, so this
+    /// lasts for a moment only. The same offer can be sent again after it.
+    async fn claim_consultation(&self, a: &Arc<AuthorizedEnvelope>) -> Result<Option<String>> {
+        use crate::canonical_webrtc::recovery;
+        let invocation = a.invocation_cancellation();
+        let stops = [&self.stop, &invocation];
+        let started = tokio::time::Instant::now();
+        let until = offer_deadline(proof(a)?.expires_at(), started, chrono::Utc::now())?
+            .min(started + CLAIM_WAIT);
+        loop {
+            let (store, offer) = (self.media.store.clone(), a.clone());
+            let (claimed, mut wake) = self
+                .owned_store_call(move || {
+                    let proof = proof(&offer)?;
+                    Ok(recovery::recorded(|| {
+                        store.answer_private_consultation(proof)
+                    }))
+                })
+                .await?;
+            match claimed {
+                Err(error) if error.code == "authority-busy" && wake.blocked() => {
+                    if !recovery::park(&mut wake, &stops, Some(until)).await {
+                        return Err(error);
+                    }
+                }
+                claimed => return claimed,
+            }
+        }
     }
 
     /// The muted leg is ready. The worker reads the rights of both people again.

@@ -411,7 +411,8 @@ fn invited(
         })
     };
     let found = find().map_err(|error| match error.code.as_str() {
-        // Only a lock that is in use. It says nothing about the consultation.
+        // Only a lock that is in use. Whoever was not asked never gets here:
+        // the live Session refused them before anything was read for them.
         "authority-busy" => error,
         _ => Error::forbidden(),
     })?;
@@ -429,9 +430,11 @@ fn invited(
 impl Store {
     /// The person who was asked answers with this signed and fully checked
     /// offer. The caller still holds the readers of its admission, which cover
-    /// the original, both people and the Conversation, so nothing here waits.
-    /// The one journal entry decides between two devices. `None` for an offer
-    /// that has no invitation to answer or answers one that it holds already.
+    /// the original, both people and the Conversation, so nothing here waits:
+    /// a lock or a journal turn in use is `authority-busy`, and nothing is
+    /// taken then. The one journal entry decides between two devices. `None`
+    /// for an offer that has no invitation to answer or answers one that it
+    /// holds already.
     pub fn answer_private_consultation(
         &self,
         proof: &crate::PeerAuthorityGuard,
@@ -465,10 +468,8 @@ impl Store {
         // Another device of this person was first.
         let pending = links::stage_mounted(self, &found.parent, links::Link::Candidate(found.leg))
             .map_err(|_| conflict())?;
-        let mut writer = self.connection()?;
-        let tx = writer
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let mut writer = self.try_connection()?;
+        let tx = self.recording_immediate_transaction(&mut writer)?;
         if crate::now() >= until
             || found.target.withdrawn()
             || !pending.current()
