@@ -99,19 +99,24 @@ export async function rehearse(format, story) {
         app.kill = () => { apps.delete(app); process.kill(-child.pid, "SIGKILL"); return finished; };
         /** The server stops answering, as one does whose machine hangs. */
         app.hang = () => process.kill(Number(execFileSync("pgrep", ["-g", String(child.pid), "-f", " serve --config "], { encoding: "utf8" }).trim().split("\n").at(-1)), "SIGSTOP");
-        /** What Connect itself shows one person of a conversation, read with that person's own credential. */
-        app.shows = async (actor, cid) => {
+        /** Ask Connect itself, with the own credential of one person of the app. */
+        const asks = async (actor, question) => {
             const { NodeClient } = await import(pathToFileURL(join(consumer, "node_modules/@rudeless/connect/dist/index.js")));
             const state = join(work, ".local/parley"), config = JSON.parse(await readFile(join(state, "app.json"), "utf8")).actors[actor].config;
-            const client = new NodeClient({ config: join(state, config), executable: join(state, "runtime/connect") }), items = [];
-            try {
-                for (let page; ;) {
-                    const frames = await client.raw.read({ v: 2, id: "rehearsal_" + randomUUID(), ts: new Date().toISOString(), type: "conversation.get", payload: page ? { page } : {}, cid }, { timeoutMs: 5000 });
-                    const snapshot = frames.map(frame => frame.value).find(frame => frame.type === "conversation.snapshot").payload;
-                    items.push(...snapshot.items); if (!snapshot.has_more) return items; page = snapshot.next_page;
-                }
-            } finally { await client.close({ timeoutMs: 5000 }); }
+            const client = new NodeClient({ config: join(state, config), executable: join(state, "runtime/connect") });
+            const read = async (cid, type, payload) => (await client.raw.read({ v: 2, id: "rehearsal_" + randomUUID(), ts: new Date().toISOString(), type, payload, cid }, { timeoutMs: 5000 })).map(frame => frame.value);
+            try { return await question(read); } finally { await client.close({ timeoutMs: 5000 }); }
         };
+        /** Every current record of a conversation that this person may see. */
+        app.shows = (actor, cid) => asks(actor, async read => {
+            for (let items = [], page; ;) {
+                const snapshot = (await read(cid, "conversation.get", page ? { page } : {})).find(frame => frame.type === "conversation.snapshot").payload;
+                items.push(...snapshot.items); if (!snapshot.has_more) return items; page = snapshot.next_page;
+            }
+        });
+        /** Connect's own record of one operation, for the person who asked for it. */
+        app.operation = (actor, cid, operationId) => asks(actor, async read =>
+            (await read(cid, "operation.get", { operation_id: operationId })).find(frame => frame.type === "operation.updated").payload);
         apps.add(app); return app;
     }
     /** A browser of their own for one person, with that person's tone. */

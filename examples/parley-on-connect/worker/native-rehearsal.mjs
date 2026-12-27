@@ -131,6 +131,10 @@ try {
     else await worker.run(gateway.events(baseline), { maximumEvents: 1 });
     assert.equal(worker.snapshot().waiting, "approval-required"); assert.equal(submissions, 0);
     const intent = worker.snapshot().intent;
+    // The same notification again while the action waits: no new model turn and no action.
+    for (let count = 0; count < 2; count++) await worker.accept(trigger);
+    assert.equal(worker.snapshot().waiting, "approval-required"); assert.deepEqual(worker.snapshot().intent, intent);
+    assert.equal(submissions, 0); assert.equal(modelCalls, retained ? 0 : 1);
     const basePlan = worker.snapshot();
     // Controlled replay snapshots exercise the SAME retained model answer.
     // They never call a model or submit an effect. Session/speech metadata here
@@ -176,11 +180,18 @@ try {
     const original = worker.snapshot().pending.reference;
     state.close(); state = await WorkerState.open(stateOptions);
     worker = new DecisionWorker({ state, sdk, app, model, bindings });
-    await worker.wake(); assert.equal(worker.snapshot().pending, null);
-    await worker.accept(trigger);
+    // Nobody knows yet whether the action arrived. The notification comes again,
+    // before anything else: the worker asks after its original operation.
+    assert.ok(worker.snapshot().pending); await worker.accept(trigger); assert.equal(worker.snapshot().pending, null);
+    for (let count = 0; count < 2; count++) await worker.accept(trigger);
     assert.equal(submissions, 1); assert.equal(modelCalls, retained ? 0 : 1); assert.equal(observations, 1);
     assert.equal(worker.snapshot().stage, "proposal");
     assert.deepEqual(Object.values(worker.snapshot().slots)[0].reference, original);
+    // Done once, by the worker's own journal and by what the owner received.
+    state.close(); state = await WorkerState.open(stateOptions);
+    const done = Object.values(state.read().value.slots); assert.deepEqual(done.map(slot => slot.state), ["completed"]);
+    const received = (await ownerRoom.history({ limit: 100 }, options)).messages.filter(message => message.sender === agentMember.id);
+    assert.equal(received.length, 1);
     // Replaying an original event through the current SDK after membership
     // removal must fail. The worker has no cached-content authorization path.
     const ownerCurrent = await ownerRoom.refresh(options);
@@ -189,8 +200,9 @@ try {
         eventId: trigger.eventId, cursor: trigger.cursor }), error => ["authentication", "resync-required"].includes(error.kind));
     console.log(JSON.stringify({ profile: "parley-worker-native-outcome/1", actualModelRequested: Boolean(input.modelConfig),
         realSignedNativeJournal: true, ownerAttributionAndExactApproval: true,
-        modelCalls, resumedOriginal: Boolean(retained), retainedLogicalModelRequests: worker.snapshot().proposals,
+        modelCalls, resumedOriginal: Boolean(retained), retainedLogicalModelRequests: state.read().value.proposals,
         submissions, originalStatusReads: observations, restartRecoveredOriginal: true,
+        repeatedNotifications: 5, actionsInWorkerJournal: done.length, messagesFromWorker: received.length,
         currentMembershipReplayRefused: true, businessStageUnchanged: true, policyCases }));
 } finally {
     state?.close();

@@ -97,8 +97,10 @@ export function openSteps(journal, sessionId) {
         .filter(entry => entry && !["prepared", "refused"].includes(entry.phase) && !(over.has(entry.snapshot?.state) && (entry.snapshot.state !== "completed" || entry.result)));
 }
 /** The latest private talk of one call, for the two people in it. Asked, ready,
- * private, returned and handed over are separate recorded facts. */
-export function describeConsultation(journal, sessionId, role) {
+ * private, returned and handed over are separate recorded facts. Connect ends a
+ * talk by itself when the person's device is gone, which no step here records:
+ * `items`, what Connect shows now, says so. */
+export function describeConsultation(journal, sessionId, role, items = []) {
     const consult = journal.findLast(entry => entry.intent.command === "session.consult" && entry.intent.scope.sessionId === sessionId);
     if (!consult) return null;
     const { with: person, retain } = consult.intent.input.request;
@@ -106,12 +108,14 @@ export function describeConsultation(journal, sessionId, role) {
     const later = type => journal.findLast(entry => entry.intent.input.request.type === type && entry.intent.input.request.operationId === consult.operationId);
     const state = entry => entry ? entry.phase === "refused" ? "refused" : entry.snapshot?.state ?? "uncertain" : null;
     const join = joinOf(journal, consult.operationId, person), back = later("session.consult.return"), move = later("session.handoff");
-    const step = state(move) === "completed" ? "handed-over" : state(back) === "completed" ? "returned" :
+    const device = join?.intent.scope.connectionId ?? null;
+    const gone = items.some(item => item.kind === "connection" && item.data.connection_id === device && item.data.state === "retired");
+    const reached = state(move) === "completed" ? "handed-over" : state(back) === "completed" ? "returned" :
         ["cancelled", "failed", "refused"].includes(state(consult)) ? "ended" :
         state(consult) === "completed" ? (move && !["failed", "cancelled", "refused"].includes(state(move)) ? "handing-over" :
             back && !["failed", "cancelled", "refused"].includes(state(back)) ? "returning" : "private") :
         join && !["failed", "cancelled", "refused"].includes(state(join)) ? "joining" : "asked";
-    return { operationId: consult.operationId, agent: consult.intent.actor, person, retained: retain, step,
-        connectionId: join?.intent.scope.connectionId ?? null,
+    const step = gone && ["joining", "private"].includes(reached) ? "ended" : reached;
+    return { operationId: consult.operationId, agent: consult.intent.actor, person, retained: retain, step, connectionId: device,
         states: { consultation: state(consult), device: state(join), return: state(back), handoff: state(move) } };
 }

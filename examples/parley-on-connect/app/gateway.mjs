@@ -168,12 +168,24 @@ export class AppGateway {
         return saved?.intent.input.request.context ?? [];
     }
     /** The private talk of one call, for the two people it is about. */
-    async #consultation(role, sessionId) {
+    async #consultation(role, sessionId, items) {
         if (!describeConsultation(this.#journal, sessionId, role)) return null;
         // Every open step is read again under the actor who asked for it.
         await Promise.all(openSteps(this.#journal, sessionId).map(entry =>
             this.recover(entry.intent.actor, entry.operationId).catch(error => this.#onError(error, { phase: "consultation-status" }))));
-        return describeConsultation(this.#journal, sessionId, role);
+        return describeConsultation(this.#journal, sessionId, role, items);
+    }
+    /** Nobody looks at this person's page any more. Their device lives in this
+     * process, so Connect cannot see that they left. In a private talk somebody
+     * else is on hold for them: ending their device lets Connect end the talk and
+     * give the call back. Any other call stays as it is. */
+    async leave(role) {
+        const talk = this.#journal.findLast(entry => entry.intent.command === "session.consult" && entry.intent.input.request.with === role);
+        if (!talk) return;
+        const { conversationId, sessionId } = talk.intent.scope, items = await steady(() => this.#topology(role, conversationId, this.#options()));
+        const current = await this.#consultation(role, sessionId, items);
+        if (!["joining", "private"].includes(current?.step)) return;
+        await this.command(role, "left_" + talk.operationId, { type: "connection.end", conversationId, sessionId, connectionId: current.connectionId });
     }
     /** The last change of device in one call, for the person who asked for it. */
     async #device(role, sessionId) {
@@ -292,7 +304,7 @@ export class AppGateway {
                 .sort((one, other) => (one.created_at ?? 0) - (other.created_at ?? 0) || open(one) - open(other));
             const appearances = items.filter(item => item.kind === "session_participant" &&
                 item.data.participant_id === own.id && item.data.membership_epoch === own.membershipEpoch).map(item => item.data);
-            const talks = new Map(await Promise.all(sessions.map(async session => [session.id, await this.#consultation(role, session.id)])));
+            const talks = new Map(await Promise.all(sessions.map(async session => [session.id, await this.#consultation(role, session.id, items)])));
             const moves = new Map(await Promise.all(sessions.map(async session => [session.id, await this.#device(role, session.id)])));
             return { conversation: { id: cid, closed: conversation.closed }, participants, messages, phone: Boolean(this.#actor(role).phone),
                 historyCursor: history.find(frame => frame.type === "ack")?.payload?.next_cursor ?? null,
