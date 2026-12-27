@@ -113,26 +113,53 @@ fn provider_delivery_is_correlated_and_published_only_with_a_journal_witness() {
     assert_eq!(routes.jobs["bound"].receipt(), observed);
 }
 
-/// The SDKs refuse a receipt whose provenance the protocol does not name.
 #[test]
-fn an_outcome_that_no_provider_reported_is_told_as_connects_own_record() {
+fn a_receipt_without_an_observation_names_the_provider_only_after_its_admission() {
+    let told = |routes: &Routes| {
+        let receipt = routes.jobs["bound"].receipt();
+        (receipt.state, receipt.provenance)
+    };
+    let own = |state| (state, "journal".to_owned());
     let mut held_back = Routes::default();
     held_back.install(1, &source()).unwrap();
     let mut p = held_back.jobs["bound"].next("cancelled").unwrap();
     p.denied = Some("enrollment-required-or-expired".into());
     held_back.progress(1, p).unwrap();
-    let receipt = held_back.jobs["bound"].receipt();
-    assert_eq!(receipt.state, DeliveryState::Failed);
-    assert_eq!(receipt.provenance, "journal");
-    for state in ["accepted", "uncertain", "failed"] {
+    assert_eq!(told(&held_back), own(DeliveryState::Failed));
+
+    // On its way, before and after the admission: `sending`, told as unknown.
+    let admitted = || {
         let mut routes = claimed();
-        let p = routes.jobs["bound"].next(state).unwrap();
+        assert_eq!(told(&routes), own(DeliveryState::Unknown));
+        let mut p = routes.jobs["bound"].next("sending").unwrap();
+        p.admit = true;
         routes.progress(2, p).unwrap();
-        assert_eq!(
-            routes.jobs["bound"].receipt().provenance,
-            "journal",
-            "{state}"
-        );
+        assert_eq!(told(&routes), own(DeliveryState::Unknown));
+        routes
+    };
+    // `uncertain` does not outrank unknown, so a restart changes nothing.
+    for (state, before, after) in [
+        (
+            "accepted",
+            own(DeliveryState::Accepted),
+            (DeliveryState::Accepted, "provider_state".to_owned()),
+        ),
+        (
+            "failed",
+            own(DeliveryState::Failed),
+            (DeliveryState::Failed, "provider_state".to_owned()),
+        ),
+        (
+            "uncertain",
+            own(DeliveryState::Unknown),
+            own(DeliveryState::Unknown),
+        ),
+    ] {
+        for (mut routes, expected) in [(claimed(), before), (admitted(), after)] {
+            let p = routes.jobs["bound"].next(state).unwrap();
+            routes.progress(2, p).unwrap();
+            assert_eq!(told(&routes), expected, "{state}");
+        }
     }
 }
 

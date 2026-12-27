@@ -191,7 +191,6 @@ fn stop_and_start_do_not_revive_the_old_effect_or_cancel_the_task() {
     );
 }
 
-/// Every SDK refuses a page with a provenance that the protocol does not name.
 #[test]
 fn the_receipts_of_a_held_back_text_name_connects_own_record() {
     use connect_protocol::{receipts::DeliveryState, Outcome};

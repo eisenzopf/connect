@@ -22,7 +22,7 @@ export interface BrowserDeliveryObservation {
     readonly channel: string;
     readonly deliveryId: string;
     readonly state: "queued" | "accepted" | "delivered" | "read" | "failed" | "unknown";
-    readonly provenance: "journal" | "client_reported" | "provider_observation" | "local_attempt";
+    readonly provenance: "journal" | "client_reported" | "provider_observation" | "provider_state" | "local_attempt";
     readonly observedAt: number;
 }
 export declare function applicationReadOrigin(value: string): string;

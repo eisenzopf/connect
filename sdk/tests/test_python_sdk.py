@@ -207,6 +207,10 @@ class TypedPythonSdk(PythonSdkFixture):
         values=await room.receipts(MessageId('message'),OPTIONS)
         self.assertIsInstance(values,tuple);self.assertEqual(values[0].provenance,'client_reported')
         with self.assertRaises(FrozenInstanceError):values[0].state='read'
+        text={'participantId':'participant','membershipEpoch':1,'channel':'provider','deliveryId':'text','state':'accepted','provenance':'provider_state','observedAt':1}
+        answered=self.client({'receipts':[text]})
+        self.assertEqual((await answered.conversations.by_id('room').receipts(MessageId('message'),OPTIONS))[0].provenance,'provider_state')
+        await answered.close(OPTIONS)
         for mode in ['receipt-cid','receipt-mid','receipt-duplicate','receipt-state-array','receipt-provenance','receipt-epoch','receipt-time','receipt-channel','receipt-overflow']:
             broken=self.client({'mode':mode})
             with self.assertRaises(SdkError) as observed:await broken.conversations.by_id('room').receipts(MessageId('message'),OPTIONS)

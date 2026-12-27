@@ -510,7 +510,7 @@ impl Routes {
             job.state = "cancelled".into();
             job.denied = Some("opted-out".into());
             job.rank = DeliveryState::Failed;
-            // Connect held the text back; no provider reported anything.
+            // Connect held the text back; there is no verified provider observation.
             job.provenance = "journal".into();
             job.reported = at;
             job.updated = at;
@@ -842,13 +842,22 @@ impl Routes {
         } else {
             (
                 match j.state.as_str() {
+                    // Not live: every server path that ends in `delivered` brings an
+                    // observation, and `finish_provider_job` refuses the state.
                     "delivered" => DeliveryState::Delivered,
                     "failed" | "cancelled" => DeliveryState::Failed,
                     "accepted" | "completed" => DeliveryState::Accepted,
                     _ => DeliveryState::Unknown,
                 },
-                // Without an observation it is Connect's own record.
-                "journal".to_string(),
+                // No verified provider observation. Only a job that was handed to
+                // the provider can have a state from there. `sending` stays
+                // `journal`: its claim ranks first and the admission not higher.
+                if j.admitted {
+                    "provider_state"
+                } else {
+                    "journal"
+                }
+                .to_string(),
             )
         };
         if publish_delivery
