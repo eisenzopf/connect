@@ -167,6 +167,9 @@ impl Session {
                     }
                     a.sends = false;
                     a.generation = g;
+                    if withdrawal.receive() {
+                        a.stay = g;
+                    }
                 }
             }
         }
