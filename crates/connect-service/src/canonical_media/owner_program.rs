@@ -293,9 +293,11 @@ impl Ending {
 }
 
 impl Program {
-    /// Only the other device's own end counts here. A lost right, an expiry
-    /// or a changed role is a refusal, and a private pair waits for its
-    /// return. The ordinary route decides anew for whoever joins next.
+    /// Only the other device's own end counts here, for whatever reason it left
+    /// (`PhysicalRetirement::ended`). While it is still there, a lost right, an
+    /// expiry or a changed role is a refusal. A private pair waits for its
+    /// return. The ordinary route decides anew for whoever joins next, and
+    /// `from_the_past` keeps the ended and the replaced device out.
     fn ended(&self) -> bool {
         let private = self.epoch.audio.private.is_some();
         self.ending
@@ -367,6 +369,35 @@ impl Program {
             }
             MediaPurpose::Control => false,
         }
+    }
+
+    /// The switch has no audio left for this purpose. A changed role or a new
+    /// choice ended the direction it selected, or the mover only listened and
+    /// got none. A direction never comes back, so once the move is saved the
+    /// ordinary route decides, with every check that an ordinary route makes.
+    fn audio_ended(&self, scope: &MediaScope<'_>, medium: Medium) -> bool {
+        let Successor::Native {
+            origin,
+            private_membership: None,
+            ..
+        } = &self.epoch.audio.successor
+        else {
+            return false;
+        };
+        if medium != Medium::Audio || self.sip.is_some() || self.epoch.audio.private.is_some() {
+            return false;
+        }
+        let ended =
+            |tracks: &Tracks| matches!(tracks.audio.granted.get(), Some(edge) if !edge.current());
+        let ended = match scope.purpose {
+            MediaPurpose::Publish => self.send.get().is_none_or(ended),
+            MediaPurpose::Receive { source } => {
+                source.connection == *self.peer.connection.connection()
+                    && (self.incoming.is_empty() || ended(&self.epoch))
+            }
+            MediaPurpose::Control => false,
+        };
+        ended && origin.successor_stream_revision().is_some()
     }
 
     fn admit(
@@ -589,6 +620,9 @@ impl Routes {
                         // with them and their ordinary route decides.
                         return program.carried(scope, source, transport, binding);
                     }
+                }
+                if program.audio_ended(scope, binding.negotiated.requested.medium) {
+                    return None;
                 }
                 Some(program.admit(scope, transport, binding))
             }
