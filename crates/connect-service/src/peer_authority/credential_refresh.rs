@@ -1,7 +1,7 @@
 //! One owned, bounded refresh of the exact physical peer's current media.
 use super::*;
-use crate::canonical_media::credential_refresh::Invocation;
-use rvoip_core::ids::ConnectionId;
+use crate::canonical_media::{credential_refresh::Invocation, sip_installed::packet_prepare_error};
+use rvoip_core::{ids::ConnectionId, staged_streams::metadata_release};
 use rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh;
 use std::collections::BTreeMap;
 
@@ -250,6 +250,143 @@ async fn join_refresh_admission<T>(
     }
 }
 
+/// Clients wait as long for their answer as the proof lasts, five seconds. A
+/// busy answer sent as the proof ends would reach a client that has given up.
+const ANSWER_TIME: Duration = Duration::from_secs(1);
+
+/// Read or stage a part of the selected routes for the successor credential. The
+/// step takes no lock by waiting, so another holder can refuse it for a
+/// moment. Such a refusal has changed nothing: the step runs again when that
+/// exact lock is released. The wait keeps the admitted write scopes, so it
+/// ends before their proof does, and the refresh is then told as busy.
+async fn stage_when_free<T>(
+    runtime: &crate::canonical_runtime::Runtime,
+    refresh: &VerifiedCredentialRefresh,
+    lease: &AuthorityLease,
+    proof_expires_at: i64,
+    progress: &mut WorkerProgress,
+    #[cfg(feature = "test-support")] busy: &str,
+    #[cfg(feature = "test-support")] pairs: &[(
+        Arc<crate::canonical_media::Connection>,
+        Arc<crate::canonical_media::Connection>,
+    )],
+    mut stage: impl FnMut() -> connect_protocol::Result<T>,
+) -> Result<T, DispatchError> {
+    let cancelled = refresh.cancellation();
+    // A proof that has just ended leaves nothing to wait with.
+    let proof_end = crate::canonical_native::offer_deadline(
+        proof_expires_at,
+        tokio::time::Instant::now(),
+        chrono::Utc::now(),
+    )
+    .map_err(|_| DispatchError::AuthorityBusy)?;
+    let answer_by = proof_end.checked_sub(ANSWER_TIME).unwrap_or(proof_end);
+    let cutoff = refresh.deadline().min(answer_by);
+    loop {
+        if !refresh.current() || !lease.current() || runtime.stop.is_cancelled() {
+            return Err(DispatchError::Closed);
+        }
+        let ((staged, mut store), metadata) =
+            metadata_release::recording(|| connect_store::Store::contended_attempt(&mut stage));
+        let error = match staged {
+            Ok(staged) => return Ok(staged),
+            Err(error) => error,
+        };
+        let refused = progress.refusal(error);
+        if refused != DispatchError::AuthorityBusy || !(store.blocked() || !metadata.is_empty()) {
+            return Err(refused);
+        }
+        #[cfg(feature = "test-support")]
+        for (_, next) in pairs {
+            runtime
+                .media
+                .await_replacement_projection_for_test(
+                    &format!("{busy}:{}", next.origin.connection_id()),
+                    false,
+                    refresh.deadline(),
+                    &runtime.stop,
+                )
+                .await
+                .map_err(store_error)?;
+        }
+        tracing::debug!(
+            phase = progress.phase,
+            "A credential refresh waits for a held lock"
+        );
+        let released = async {
+            if store.blocked() {
+                store.released().await
+            } else {
+                metadata.released().await
+            }
+        };
+        tokio::select! { biased;
+            _ = runtime.stop.cancelled() => return Err(DispatchError::Closed),
+            _ = cancelled.cancelled() => return Err(DispatchError::Closed),
+            _ = tokio::time::sleep_until(cutoff) => return Err(refused),
+            _ = released => {}
+        }
+        progress.store_code = None;
+    }
+}
+
+/// The registrations that follow the published credential. Core answers a lock
+/// in use by the live media in the same way as missing rights, and an error
+/// here ends the person's connection. The recorded refusal tells them apart.
+struct Installation<'a> {
+    runtime: &'a crate::canonical_runtime::Runtime,
+    refresh: &'a VerifiedCredentialRefresh,
+    lease: &'a AuthorityLease,
+    cutoff: tokio::time::Instant,
+}
+
+impl Installation<'_> {
+    /// Register, and after a refusal by a held lock wait for its release.
+    async fn when_free(
+        &self,
+        connection: &str,
+        mut register: impl FnMut() -> Result<(), DispatchError>,
+    ) -> Result<(), DispatchError> {
+        let cancelled = self.refresh.cancellation();
+        loop {
+            let (registered, metadata) = metadata_release::recording(&mut register);
+            let Err(refused) = registered else {
+                return Ok(());
+            };
+            if metadata.is_empty() {
+                return Err(refused);
+            }
+            tracing::debug!(connection, "A credential refresh waits for media in use");
+            #[cfg(feature = "test-support")]
+            self.pause("credential-refresh-install-busy", connection)
+                .await?;
+            tokio::select! { biased;
+                _ = self.runtime.stop.cancelled() => return Err(DispatchError::Closed),
+                _ = cancelled.cancelled() => return Err(DispatchError::Closed),
+                _ = tokio::time::sleep_until(self.cutoff) => return Err(refused),
+                _ = metadata.released() => {}
+            }
+            if !self.refresh.current() || !self.lease.current() {
+                return Err(DispatchError::Closed);
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn pause(&self, point: &str, connection: &str) -> Result<(), DispatchError> {
+        self.runtime
+            .media
+            .await_replacement_projection_for_test(
+                &format!("{point}:{connection}"),
+                false,
+                self.cutoff,
+                &self.runtime.stop,
+            )
+            .await
+            .map_err(store_error)
+    }
+}
+
 async fn worker(
     runtime: Arc<crate::canonical_runtime::Runtime>,
     physical: Arc<crate::canonical_runtime::Physical>,
@@ -377,10 +514,39 @@ async fn worker(
         return Err(DispatchError::Authority);
     }
     progress.phase = "selected-mixed-rtp-preflight";
-    let selected_rtp = runtime
-        .media
-        .prepare_credential_rtp_selection(&runtime.core, &rtp_owners)
-        .map_err(|error| progress.refusal(error))?;
+    #[cfg(feature = "test-support")]
+    for (_, next) in &pairs {
+        runtime
+            .media
+            .await_replacement_projection_for_test(
+                &format!(
+                    "credential-refresh-selection:{}",
+                    next.origin.connection_id()
+                ),
+                false,
+                refresh.deadline(),
+                &runtime.stop,
+            )
+            .await
+            .map_err(|error| progress.refusal(error))?;
+    }
+    let selected_rtp = stage_when_free(
+        &runtime,
+        &refresh,
+        &lease,
+        grant.proof.expires_at(),
+        progress,
+        #[cfg(feature = "test-support")]
+        "credential-refresh-selection-busy",
+        #[cfg(feature = "test-support")]
+        &pairs,
+        || {
+            runtime
+                .media
+                .prepare_credential_rtp_selection(&runtime.core, &rtp_owners)
+        },
+    )
+    .await?;
     progress.phase = "reserve-result-custody";
     let mut receipt_slot = {
         let mut receipts = runtime
@@ -405,19 +571,46 @@ async fn worker(
         .store
         .prepare_native_credential_refresh(&plan, &grant.proof, refresh.refresh_id())
         .map_err(|error| progress.refusal(error))?;
-    let staged = (|| {
+    let staged = async {
         progress.phase = "stage-selected-ordinary-rtp";
-        let public = runtime
-            .media
-            .stage_credential_rtp(
-                &runtime.core,
-                &plan,
-                &attempt,
-                &grant.proof,
-                &rtp_owners,
-                selected_rtp,
-            )
-            .map_err(|error| progress.refusal(error))?;
+        #[cfg(feature = "test-support")]
+        for (_, next) in &pairs {
+            runtime
+                .media
+                .await_replacement_projection_for_test(
+                    &format!(
+                        "credential-refresh-ordinary:{}",
+                        next.origin.connection_id()
+                    ),
+                    false,
+                    refresh.deadline(),
+                    &runtime.stop,
+                )
+                .await
+                .map_err(|error| progress.refusal(error))?;
+        }
+        let public = stage_when_free(
+            &runtime,
+            &refresh,
+            &lease,
+            grant.proof.expires_at(),
+            progress,
+            #[cfg(feature = "test-support")]
+            "credential-refresh-ordinary-busy",
+            #[cfg(feature = "test-support")]
+            &pairs,
+            || {
+                runtime.media.stage_credential_rtp(
+                    &runtime.core,
+                    &plan,
+                    &attempt,
+                    &grant.proof,
+                    &rtp_owners,
+                    selected_rtp.clone(),
+                )
+            },
+        )
+        .await?;
         progress.phase = "stage-retained-telephone-rtp";
         let mut telephone = Vec::new();
         for rotation in rtp_owners.values() {
@@ -429,16 +622,44 @@ async fn worker(
             }
         }
         progress.phase = "stage-selected-private-rtp";
-        let private = runtime
-            .media
-            .stage_private_credential_routes(&rtp_owners, &plan, &attempt, &grant.proof)
-            .map_err(|_| DispatchError::Authority)?;
+        #[cfg(feature = "test-support")]
+        for (_, next) in &pairs {
+            runtime
+                .media
+                .await_replacement_projection_for_test(
+                    &format!("credential-refresh-private:{}", next.origin.connection_id()),
+                    false,
+                    refresh.deadline(),
+                    &runtime.stop,
+                )
+                .await
+                .map_err(|error| progress.refusal(error))?;
+        }
+        let private = stage_when_free(
+            &runtime,
+            &refresh,
+            &lease,
+            grant.proof.expires_at(),
+            progress,
+            #[cfg(feature = "test-support")]
+            "credential-refresh-private-busy",
+            #[cfg(feature = "test-support")]
+            &pairs,
+            || {
+                runtime
+                    .media
+                    .stage_private_credential_routes(&rtp_owners, &plan, &attempt, &grant.proof)
+                    .map_err(packet_prepare_error)
+            },
+        )
+        .await?;
         progress.phase = "verify-staged-rtp";
         if !public.is_ready() || !private.is_ready() {
             return Err(DispatchError::Authority);
         }
         Ok((public, private, telephone))
-    })();
+    }
+    .await;
     let (staged_rtp, staged_private, staged_telephone) = match staged {
         Ok(staged) => staged,
         Err(error) => {
@@ -627,13 +848,31 @@ async fn worker(
     staged_rtp.finish();
     staged_private.finish();
     drop(staged_telephone);
+    let installation = Installation {
+        runtime: &runtime,
+        refresh: &refresh,
+        lease: &lease,
+        cutoff,
+    };
     for ((_, next), result) in pairs.iter().zip(results) {
         let id = ConnectionId::from_string(next.origin.runtime_connection_id());
         result.install_data_origin()?;
         runtime.refresh_native_lifecycle(&id, &result, &physical)?;
         runtime.refresh_native_dtmf(&id, &result, &physical)?;
-        runtime.refresh_capability_delivery(&id, &result, &physical)?;
-        runtime.refresh_native_reconciliation(&id, &result, &physical)?;
+        #[cfg(feature = "test-support")]
+        installation
+            .pause("credential-refresh-install", next.origin.connection_id())
+            .await?;
+        installation
+            .when_free(next.origin.connection_id(), || {
+                runtime.refresh_capability_delivery(&id, &result, &physical)
+            })
+            .await?;
+        installation
+            .when_free(next.origin.connection_id(), || {
+                runtime.refresh_native_reconciliation(&id, &result, &physical)
+            })
+            .await?;
     }
     if !lease.current() {
         return Err(DispatchError::Authority);
