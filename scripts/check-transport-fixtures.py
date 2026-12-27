@@ -172,7 +172,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             LIBOPUS_NO_PKG="1", CMAKE_POLICY_VERSION_MINIMUM="3.5")
     report = dict(format="connect/transport-fixture-rehearsal/1", source_revision=subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(), passed=False, checks=[], commands=[],
-        servers=[], native_programme_started=False, signing_algorithm=signing_algorithm, network_profile=network_profile, host=host, task_complete=False, matrix_qualified=False, cell_qualified=False, whole_gate_qualified=False,
+        servers=[], native_programme_started=False, current_authority_started=False, signing_algorithm=signing_algorithm, network_profile=network_profile, host=host, task_complete=False, matrix_qualified=False, cell_qualified=False, whole_gate_qualified=False,
         scope="Native macOS-arm64 or Ubuntu24.04 ARM64 production CLI configuration and public Node SDK native stages. Optional data workload holds six actual data Connections across four participants/two Sessions, transfers six64KiB payloads, observes the owned UDP listener and actual client/server topology and requires private packet capture. Optional media workload adds six Opus/VP8 sources with an independently decoded 60-second native component. Paired AV-sync, live upgrade/replacement media ownership, browser, complete remote transport cells, SIP, TURN and model/provider execution remain unqualified. All complete matrix cells remain unqualified.")
     if scratch is not None:
         report["mac_local_scratch"] = scratch
@@ -664,6 +664,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
                         authority_options = dict(owner_factory=RemoteNativeAuthorityFactory(remote),
                             client_executable=remote.client_binary, client_binary_sha256=remote.client_binary_sha256,
                             client_platform="ubuntu24-arm64")
+                    report["current_authority_started"] = True
                     report["current_authority"] = run_native_authority(root=ROOT,
                         directory=PRIVATE / "current-authority", instance=output,
                         admin=state / "operator.application.toml", binary=binary, env=env, execute=run,
