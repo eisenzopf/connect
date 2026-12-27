@@ -223,15 +223,18 @@ pub(super) async fn verify(phase: &'static str, delay_retirement: bool) {
     assert_eq!(prior.effects.len(), 1);
     assert_eq!(prior.effects[0].attempt, 1);
 
-    // R was explicitly put on hold by C2; losing D grants no B/R public
-    // audience. B and R continue submitting distinct PCMU markers.
-    let held = audio.range(Duration::from_millis(500)).await;
+    // C2 put R on hold to talk to D in private. D is gone, so that talk is
+    // over and the server gives the call back by itself: R and B hear each
+    // other again, and nobody hears D. The failed handoff grants nothing;
+    // the restored audience is the one from before the consultation.
+    // B and R continue submitting distinct PCMU markers.
+    let restored = audio.range(Duration::from_millis(500)).await;
     audio.require_routes(
-        "candidate loss leaves the retained caller on private hold",
-        &held,
-        &[],
+        "candidate loss gives the retained caller back to the agent",
+        &restored,
+        &[(0, 1), (1, 0)],
     );
-    let sent = audio.sent_by_source(&held);
+    let sent = audio.sent_by_source(&restored);
     assert!(
         sent[0] > 10 && sent[1] > 10 && sent[2] == 0,
         "expected two live senders, got {sent:?}"
@@ -257,7 +260,7 @@ pub(super) async fn verify(phase: &'static str, delay_retirement: bool) {
         json!({
             "session":SID,"first_original":h.first_original,"second_original":h.second_original,
             "ready_then_closed_physical":candidate,"earlier_duplex":audio.receipt("candidate_ready",&duplex),
-            "after_failed_original":audio.receipt("continued_private_hold",&held),"state":status.state,
+            "after_failed_original":audio.receipt("call_given_back",&restored),"state":status.state,
             "phase":phase,"delayed_retirement":delayed_window,"problem":status.problem,"second_effects":settled.effects.len(),
         "physical_attempts":settled.effects.iter().map(|e| e.attempt).sum::<u64>(),
         "reservation_history":settled.effects.iter().map(|e| json!({"id": e.id, "state":e.state,"attempt":e.attempt,"submission_generation":e.submission_generation})).collect::<Vec<_>>(),"first_effects":prior.effects.len(),
