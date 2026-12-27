@@ -27,6 +27,8 @@ use rvoip_core::{
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+#[cfg(feature = "test-support")]
+pub(crate) use answering::BusyAnswer;
 pub(crate) use answering::Invitation;
 
 pub(crate) struct AppliedAudience {
@@ -419,7 +421,6 @@ impl Runtime {
         tracing::debug!(target: "connect_service::canonical_consultation",
             original = %record, phase = "classify-session-owner", eligible = session_owner.is_some(),
             "Classified the physical receivers for native Session ownership");
-        let preparing = std::time::Instant::now();
         changes_nothing_on_error(plan.audience())?;
         let descriptor = descriptor(plan.audience())?;
         // Consumes/drops planning readers before its metadata writer. The
@@ -493,37 +494,10 @@ impl Runtime {
                 return Err(error);
             }
         };
-        let seal = retry_metadata(&self.media.store, &self.stop, || {
-            std::future::ready(if read.current() {
-                self.media
-                    .store
-                    .seal_native_private_consultation(&attempt, &read)
-            } else {
-                Err(Error::forbidden())
-            })
-        })
-        .await;
-        let private_seal = match seal {
-            Ok(seal) => seal,
-            Err(error) => {
-                tracing::debug!(target: "connect_service::canonical_consultation",
-                        original = %record, phase = "store-private-seal", reason = %error.code,
-                        elapsed_ms = preparing.elapsed().as_millis() as u64,
-                        current = read.current(),
-                        remaining_seconds = read.expires_at().saturating_sub(chrono::Utc::now().timestamp()),
-                        "Started private consultation could not confirm its audience");
-                drop(read);
-                self.tell_session(sid.as_str(), &record, Report::Refused);
-                // Core was never entered for this attempt.
-                self.settle_unchanged_consultation(attempt).await?;
-                return Err(error);
-            }
-        };
         // The begin is confirmed. It may have come too late, or for people who
         // changed while it was written.
         if !self.consultation_may_switch(sid.as_str(), &record) {
             drop(read);
-            drop(private_seal);
             // Core was never asked.
             self.tell_session(sid.as_str(), &record, Report::Refused);
             self.settle_unchanged_consultation(attempt).await?;
@@ -553,7 +527,10 @@ impl Runtime {
         // holder of that very lock never waits behind an idle consultation,
         // and are taken afresh, with every right read again, for the next ask.
         let until = tokio::time::Instant::now() + Duration::from_secs(remaining);
-        let mut first = Some((read, private_seal));
+        // The seal is made in the ask too, also the first one. When the
+        // Store is busy then, the begin's read and its Writer are let go
+        // like every later one, and nobody waits behind them.
+        let mut first = Some(read);
         let applied = switch_when_free(
             MovementWait::new(&self.media.store),
             &wanted,
@@ -565,18 +542,16 @@ impl Runtime {
                 let (attempt, plan, sid) = (&attempt, &plan, &sid);
                 async move {
                     let store = &self.media.store;
-                    let (read, seal) = match held {
-                        Some(held) => held,
-                        None => {
-                            let read = store
-                                .try_native_consultation_started_read(attempt)
-                                .map_err(NotSwitched::Store)?;
-                            let seal = store
-                                .seal_native_private_consultation(attempt, &read)
-                                .map_err(NotSwitched::Store)?;
-                            (read, seal)
-                        }
+                    let read = match held {
+                        Some(read) if read.current() => read,
+                        Some(_) => return Err(NotSwitched::Store(Error::forbidden())),
+                        None => store
+                            .try_native_consultation_started_read(attempt)
+                            .map_err(NotSwitched::Store)?,
                     };
+                    let seal = store
+                        .seal_native_private_consultation(attempt, &read)
+                        .map_err(NotSwitched::Store)?;
                     let left = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
                     let invocation = AudienceInvocation {
                         policy: self.media.clone(),

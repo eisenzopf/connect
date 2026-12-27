@@ -36,6 +36,12 @@ function intent(value) {
         if (!["conversationId", "sessionId", "connectionId"].includes(key) || !identifier(target)) fail("invalid-app-intent");
     return json(value);
 }
+/** A consultation's reference learns its record ID once Connect recorded it. */
+function sameReference(before, after) {
+    if (before.continuation?.kind === "consultation" && before.continuation.record_id === undefined && after.continuation)
+        before = { ...before, continuation: { ...before.continuation, ...("record_id" in after.continuation ? { record_id: after.continuation.record_id } : {}) } };
+    return json(before) === json(after);
+}
 function live(pid) {
     if (!Number.isSafeInteger(pid) || pid < 1) fail("corrupt-app-owner");
     try { process.kill(pid, 0); return true; }
@@ -112,7 +118,7 @@ export class AppIntents {
             if (saved.result !== null && (saved.snapshot?.state !== "completed" ||
                 !saved.result || Array.isArray(saved.result) || typeof saved.result !== "object" ||
                 Object.entries(saved.result).some(([key, value]) =>
-                    !["conversationId", "sessionId", "connectionId", "messageId", "identityId"].includes(key) || !identifier(value))))
+                    !["conversationId", "sessionId", "connectionId", "movedConnectionId", "messageId", "identityId"].includes(key) || !identifier(value))))
                 fail("invalid-app-intent");
             return saved;
         } catch { fail("corrupt-app-state"); }
@@ -187,7 +193,7 @@ export class AppIntents {
             if (!["attempted", "uncertain", "observed"].includes(saved.phase)) fail("invalid-app-transition");
             this.#observation(saved, reference, snapshot);
             const ref = json(reference), observed = json(snapshot);
-            if (saved.reference && json(saved.reference) !== ref) fail("different-operation-observation");
+            if (saved.reference && !sameReference(saved.reference, reference)) fail("different-operation-observation");
             if (saved.snapshot && (snapshot.revision < saved.snapshot.revision ||
                 (snapshot.revision === saved.snapshot.revision && observed !== json(saved.snapshot)) ||
                 (terminal.has(saved.snapshot.state) && observed !== json(saved.snapshot)))) fail("stale-operation-observation");
@@ -203,6 +209,15 @@ export class AppIntents {
         const row = this.#db.prepare("SELECT * FROM intents WHERE client_key=?").get(clientKey);
         return row ? this.#decode(row) : null;
     }
+    /** The one saved action that matches, for app-owned choices kept with it. */
+    find(matches) {
+        this.#owned();
+        return this.#db.prepare("SELECT * FROM intents ORDER BY rowid").all().map(row => this.#decode(row)).find(matches) ?? null;
+    }
+    findLast(matches) {
+        this.#owned();
+        return this.#db.prepare("SELECT * FROM intents ORDER BY rowid DESC").all().map(row => this.#decode(row)).find(matches) ?? null;
+    }
     /** Persist SDK-returned resource IDs for discovery after restart. These
      * hints grant no access: the requested actor must refresh via its SDK. */
     rememberResult(operationId, result) {
@@ -212,7 +227,7 @@ export class AppIntents {
             if (saved.phase !== "observed" || saved.snapshot?.state !== "completed" ||
                 !result || Array.isArray(result) || typeof result !== "object" || !Object.keys(result).length ||
                 Object.entries(result).some(([key, value]) =>
-                    !["conversationId", "sessionId", "connectionId", "messageId", "identityId"].includes(key) || !identifier(value)) ||
+                    !["conversationId", "sessionId", "connectionId", "movedConnectionId", "messageId", "identityId"].includes(key) || !identifier(value)) ||
                 Object.entries(saved.intent.scope).some(([key, value]) => key in result && result[key] !== value) ||
                 (saved.result !== null && json(saved.result) !== encoded)) fail("different-operation-result");
             this.#db.prepare("UPDATE intents SET result_json=? WHERE operation_id=?").run(encoded, operationId);

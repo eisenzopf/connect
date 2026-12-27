@@ -180,6 +180,9 @@ impl registry::Registration for PrivateGroup {
     fn staged(&self) -> bool {
         self.cut.staged.load(Ordering::Acquire)
     }
+    fn selected(&self) -> bool {
+        PrivateGroup::selected(self)
+    }
 }
 
 impl PrivateGroup {
@@ -248,6 +251,10 @@ enum Stage {
 struct Staged {
     group: Arc<PrivateGroup>,
     stage: Stage,
+    /// The Store closed the call's audience for the start of a consultation
+    /// before Core got this stage. It stays closed unless Core certainly
+    /// published nothing.
+    closed: Option<connect_store::PublicAudienceClosed>,
 }
 
 impl PrivateAudioPublication for Staged {
@@ -279,6 +286,11 @@ impl Drop for Staged {
         match &self.stage {
             Stage::Start { policy } if !self.group.cut.publication.is_published() => {
                 self.group.cut.staged.store(false, Ordering::Release);
+                // Core's own bit says that it published nothing, so the call
+                // is as it was and its people may hear each other again.
+                if let Some(closed) = &self.closed {
+                    closed.nothing_published();
+                }
                 if let Some(policy) = policy.upgrade() {
                     policy.remove_private_group(&self.group);
                 }
@@ -668,9 +680,28 @@ impl Policy {
             successor: false,
             alive,
         };
-        invocation.policy.register_private_group(group, None, || {
+        // Fail closed, in this order: the Store closes the call to everybody
+        // but the consulted person before Core gets anything to publish. If
+        // that is refused, nothing is staged and Core publishes nothing. If
+        // anything fails after it, the call stays closed unless Core's own
+        // bit says that nothing was published (`Drop for Staged`).
+        let closed = seal
+            .close_public_audience()
+            .map_err(|error| refused("close", error))?;
+        let staged = invocation.policy.register_private_group(group, None, || {
             !invocation.cancel.is_cancelled() && read.current()
-        })
+        });
+        match staged {
+            Ok(mut staged) => {
+                staged.closed = Some(closed);
+                Ok(staged)
+            }
+            Err(error) => {
+                // Core never saw a stage.
+                closed.nothing_published();
+                Err(error)
+            }
+        }
     }
 
     fn register_private_group(
@@ -686,6 +717,7 @@ impl Policy {
             stage: Stage::Start {
                 policy: Arc::downgrade(self).into(),
             },
+            closed: None,
         })
     }
 
@@ -1029,6 +1061,7 @@ impl Policy {
                 policy: Arc::downgrade(self).into(),
                 exit,
             },
+            closed: None,
         })
     }
 
@@ -1143,6 +1176,38 @@ impl Policy {
             "runtime_connection":id.as_str(),
             "groups":observations,
         }))
+    }
+
+    /// From the moment Core's switch of a private consultation is visible,
+    /// no packet of any medium passes between somebody inside that private
+    /// group and anybody outside it. It reads Core's own publication bit, so
+    /// it holds in the same step as the switch and does not depend on the
+    /// record of the switch being saved. Two people who are both outside,
+    /// and the two inside, are answered by the routes below. A group that
+    /// Core did not publish, or whose call is restored, refuses nothing.
+    pub(crate) fn outside_private_group(
+        &self,
+        scope: &MediaScope<'_>,
+    ) -> Option<StreamControlError> {
+        let MediaPurpose::Receive { source } = &scope.purpose else {
+            return None;
+        };
+        self.apart(scope.connection, &source.connection)
+            .then_some(StreamControlError::Authority)
+    }
+
+    /// Whether a visible switch keeps these two connections apart.
+    pub(crate) fn apart(&self, one: &ConnectionId, other: &ConnectionId) -> bool {
+        self.private_rtp.snapshot().apart(one, other)
+    }
+
+    /// The same answer for the policy's other packet questions: a picture on
+    /// its bridge or warm route, a data message, a queued packet and a packet
+    /// of a stream that Core published later. Only delivery is refused. What
+    /// an inside member publishes reaches nobody outside, because every
+    /// delivery of it is asked here.
+    pub(crate) fn inside_or_outside(&self, scope: &MediaScope<'_>) -> ControlResult<()> {
+        self.outside_private_group(scope).map_or(Ok(()), Err)
     }
 
     pub(crate) fn current_private_rtp_packet(

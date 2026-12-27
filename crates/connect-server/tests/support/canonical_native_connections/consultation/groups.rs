@@ -920,13 +920,13 @@ fn installed_private_endpoints(f: &Fixture) -> usize {
 #[tokio::test]
 async fn production_disjoint_private_consultations_preserve_each_others_audio_and_return_independently(
 ) {
-    disjoint_private_consultations(false, false).await;
+    disjoint_private_consultations(false, Renewal::None).await;
 }
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn production_private_candidate_revocation_stops_exact_audio_keeps_disjoint_public_route() {
-    disjoint_private_consultations(true, false).await;
+    disjoint_private_consultations(true, Renewal::None).await;
 }
 
 #[path = "groups/credential_refresh.rs"]
@@ -1048,7 +1048,26 @@ async fn public_call() -> (Fixture, Vec<Peer>, String) {
     let peers = original_pair(&f, clients, &cid, sh, th).await;
     (f, peers, cid)
 }
-async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
+/// How the private members renew their sign-in during their consultations.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Renewal {
+    None,
+    Free,
+    /// Another holder has the Store when the first member's routes are staged.
+    StoreHeld,
+    /// That holder stays past the end of the first renewal's proof.
+    StoreStaysHeld,
+    /// Another holder has the first member's live metadata when that member's
+    /// connection registers with the published credential.
+    MediaHeld,
+    /// The same holder, met before the credential is published: when the first
+    /// member's routes are staged and the second member's are read.
+    MediaHeldEarly,
+    /// The first member first renews with the credential it already has, while
+    /// another holder has that member's live metadata.
+    UnchangedMediaHeld,
+}
+async fn disjoint_private_consultations(revoke_second_candidate: bool, renewal: Renewal) {
     let (mut f, mut peers, cid) = public_call().await;
     // Both ends of B accept before either offer is admitted, so each offer
     // addresses the other.
@@ -1155,9 +1174,38 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         })
         .await;
     }
-    if refresh_private {
-        credential_refresh::rotate(&mut f, &mut peers, PA).await;
-        credential_refresh::rotate(&mut f, &mut peers, CA).await;
+    #[cfg(feature = "test-support")]
+    if renewal == Renewal::StoreStaysHeld {
+        credential_refresh::renewal_ends_busy_while_the_store_stays_held(&f, &mut peers, PA).await;
+    }
+    if renewal == Renewal::UnchangedMediaHeld {
+        credential_refresh::renew_unchanged_while_the_media_is_held(&f, &mut peers, PA).await;
+    }
+    if renewal != Renewal::None {
+        match renewal {
+            Renewal::StoreHeld => {
+                credential_refresh::rotate_while_the_store_is_held(&mut f, &mut peers, PA).await
+            }
+            Renewal::MediaHeld => {
+                credential_refresh::rotate_while_the_media_is_held(
+                    &mut f, &mut peers, PA, "install",
+                )
+                .await
+            }
+            Renewal::MediaHeldEarly => {
+                credential_refresh::rotate_while_the_media_is_held(
+                    &mut f, &mut peers, PA, "ordinary",
+                )
+                .await
+            }
+            _ => credential_refresh::rotate(&mut f, &mut peers, PA).await,
+        }
+        if renewal == Renewal::MediaHeldEarly {
+            credential_refresh::rotate_while_the_media_is_held(&mut f, &mut peers, CA, "selection")
+                .await;
+        } else {
+            credential_refresh::rotate(&mut f, &mut peers, CA).await;
+        }
         credential_refresh::rotate(&mut f, &mut peers, CB).await;
         for (source, receiver, name) in [
             (PA, CA, "credential-refreshed-private-a"),

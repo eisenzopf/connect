@@ -10,6 +10,8 @@ pub(in crate::canonical_media) trait Registration {
     fn record(&self) -> &str;
     fn members(&self) -> impl Iterator<Item = &ConnectionId>;
     fn staged(&self) -> bool;
+    /// Core's switch for this group is visible, and the call is not restored.
+    fn selected(&self) -> bool;
 }
 
 const FANOUT: usize = 32;
@@ -112,6 +114,25 @@ impl<G> Clone for Snapshot<G> {
 impl<G: Registration> Snapshot<G> {
     pub(in crate::canonical_media) fn get(&self, id: &ConnectionId) -> Option<&Vec<Arc<G>>> {
         self.members.get(id.as_str())
+    }
+
+    /// One of the two is inside a private group whose switch is visible, and
+    /// the other is not inside that same group. Two who are both outside, and
+    /// two inside one group, are not apart. A group that was only staged, or
+    /// whose call is restored, keeps nobody apart.
+    pub(in crate::canonical_media) fn apart(
+        &self,
+        one: &ConnectionId,
+        other: &ConnectionId,
+    ) -> bool {
+        let inside = |id: &ConnectionId| {
+            self.get(id)
+                .into_iter()
+                .flatten()
+                .filter(|group| group.selected())
+        };
+        let together = inside(one).any(|group| group.members().any(|id| id == other));
+        !together && (inside(one).next().is_some() || inside(other).next().is_some())
     }
 
     pub(super) fn for_record(&self, record: &str) -> impl Iterator<Item = &Arc<G>> {

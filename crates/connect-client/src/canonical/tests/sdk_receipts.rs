@@ -105,6 +105,10 @@ async fn http() -> Http {
                 "zero-epoch" => page.receipts[0].membership_epoch = 0,
                 "unsafe-epoch" => page.receipts[0].membership_epoch = 9_007_199_254_740_992,
                 "bad-provenance" => page.receipts[0].provenance = "human_action".into(),
+                "provider-state" => {
+                    page.receipts = vec![fact(message, "provider", 1)];
+                    page.receipts[0].provenance = "provider_state".into();
+                }
                 "bad-time" => page.receipts[0].observed_at = -1,
                 "bad-participant" => page.receipts[0].participant_id = "bad participant".into(),
                 "duplicate" => page.receipts.push(page.receipts[0].clone()),
@@ -211,6 +215,11 @@ async fn receipt_pages_preserve_channels_epochs_provenance_and_do_not_imply_huma
     assert_eq!(receipts[0].membership_epoch, 1);
     assert!(!format!("{:?}", receipts[0]).contains("private-delivery"));
     assert_eq!(http.bodies.lock().await.len(), 3);
+    let state = room
+        .receipts("provider-state".parse().unwrap(), options())
+        .await
+        .unwrap();
+    assert_eq!(state[0].provenance, "provider_state");
     finish(&client, host, http).await;
 }
 #[tokio::test]

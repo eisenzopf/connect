@@ -18,7 +18,11 @@ export const participantOperations = Object.freeze([
     "send", "history", "inbox", "operation.get", "health", "session_get", "session.observation",
     "session.invite", "session.accept", "session.reject", "session.cancel", "session.end", "session.update",
     "connection.offer", "connection.update", "connection.end", "stream.subscribe", "stream.unsubscribe", "capability.advertise",
+    "artifact_begin", "artifact_append", "artifact_finish", "artifact_get",
 ].sort());
+/** What a new setup adds: people in an existing conversation, and a private
+ * talk before somebody takes over a call. A saved plan keeps what it granted. */
+const takeoverOperations = ["conversation.participant.add", "operation.cancel", "session.consult", "session.consult.return", "session.handoff"];
 export async function digest(path) {
     const hash = createHash("sha256"); for await (const block of createReadStream(path)) hash.update(block); return hash.digest("hex");
 }
@@ -57,7 +61,7 @@ export async function writeExact(path, bytes) {
 export async function verifyBootstrap(directory, newlyInitialized) {
     const installation = join(directory, "installation"), files = {};
     for (const name of (await readdir(installation)).sort()) {
-        if (!/^[a-z0-9.-]+\.(?:toml|der|pub)$/.test(name) || name === "operator.sdk.toml") continue;
+        if (!/^[a-z0-9.-]+\.(?:toml|der|pub)$/.test(name) || ["operator.sdk.toml", "server.local.toml"].includes(name)) continue;
         const bytes = await privateBytes(join(installation, name));
         files[name] = createHash("sha256").update(bytes).digest("hex");
     }
@@ -72,7 +76,7 @@ export async function verifyBootstrap(directory, newlyInitialized) {
 export function newSetupPlan(binarySha256, ports) {
     const prefix = "parley-" + randomUUID().replaceAll("-", "");
     return { profile: "parley-local-setup/3", sdkVersion: "0.1.0", binarySha256, ports,
-        expiresAt: Math.floor(Date.now() / 1000) + 86400,
+        expiresAt: Math.floor(Date.now() / 1000) + 86400, operations: [...participantOperations, ...takeoverOperations].sort(),
         actors: actorDefinitions.map(actor => ({ ...actor, alias: prefix + "-" + actor.role,
             identityOperationId: "identity_" + randomUUID(), credentialOperationId: "credential_" + randomUUID(),
             endpointOperationId: "endpoint_" + randomUUID(), verificationOperationId: "verify_" + randomUUID() })) };
@@ -82,7 +86,8 @@ function validatePlan(plan) {
         !/^[a-f0-9]{64}$/.test(plan.binarySha256) || !Number.isSafeInteger(plan.expiresAt) ||
         plan.expiresAt <= Math.floor(Date.now() / 1000) || !plan.ports || Object.keys(plan.ports).sort().join() !== "http,native,ui" ||
         Object.values(plan.ports).some(value => !Number.isSafeInteger(value) || value < 1024 || value > 65535) ||
-        plan.ports.http === plan.ports.ui || !Array.isArray(plan.actors) || plan.actors.length !== 4) fail("app-setup-plan-refused");
+        plan.ports.http === plan.ports.ui || (plan.operations !== undefined &&
+            JSON.stringify(plan.operations) !== JSON.stringify([...participantOperations, ...takeoverOperations].sort())) || !Array.isArray(plan.actors) || plan.actors.length !== 4) fail("app-setup-plan-refused");
     const originals = new Set();
     for (const [index, actor] of plan.actors.entries()) {
         const expected = actorDefinitions[index];
@@ -137,7 +142,7 @@ export async function configureActors({ directory, plan, execute, createAdminist
     for (const actor of plan.actors) {
         signal?.throwIfAborted();
         const request = { operation_id: actor.credentialOperationId, identity_id: identities[actor.role],
-            operations: participantOperations, recipients: Object.entries(identities).filter(([role]) => role !== actor.role).map(([, identity]) => identity).sort(),
+            operations: plan.operations ?? participantOperations, recipients: Object.entries(identities).filter(([role]) => role !== actor.role).map(([, identity]) => identity).sort(),
             expires_at: plan.expiresAt };
         const requestPath = join(directory, "requests", actor.role + ".json"), output = join(directory, "actors", actor.role);
         await writeExact(requestPath, encode(request));

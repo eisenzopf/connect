@@ -12,6 +12,7 @@ struct Group {
     record: &'static str,
     pair: [ConnectionId; 2],
     staged: AtomicBool,
+    selected: AtomicBool,
 }
 
 impl Group {
@@ -20,6 +21,7 @@ impl Group {
             record,
             pair: [ConnectionId::from_string(a), ConnectionId::from_string(b)],
             staged: AtomicBool::new(true),
+            selected: AtomicBool::new(false),
         })
     }
 }
@@ -33,6 +35,52 @@ impl Registration for Group {
     fn staged(&self) -> bool {
         self.staged.load(Ordering::Acquire)
     }
+    fn selected(&self) -> bool {
+        self.selected.load(Ordering::Acquire)
+    }
+}
+
+/// A staged private group keeps nobody apart. From the moment its switch is
+/// visible, each of its two is apart from everybody else, in both directions,
+/// and they are not apart from each other. Two people outside never are. A
+/// restored call keeps nobody apart again.
+#[test]
+fn a_visible_switch_keeps_the_private_two_apart_from_everybody_else() {
+    let registry = Registry::new(4);
+    let private = Group::new("consult", "agent", "consulted");
+    registry.register(&private, None, || true).unwrap();
+    let id = ConnectionId::from_string;
+    let pairs = |snapshot: &Snapshot<Group>| {
+        [
+            ("agent", "caller"),
+            ("caller", "agent"),
+            ("consulted", "caller"),
+            ("caller", "consulted"),
+            ("agent", "third"),
+            ("agent", "consulted"),
+            ("consulted", "agent"),
+            ("caller", "third"),
+        ]
+        .map(|(one, other)| snapshot.apart(&id(one), &id(other)))
+    };
+    assert_eq!(pairs(&registry.snapshot()), [false; 8]);
+    private.selected.store(true, Ordering::Release);
+    // The same snapshot answers: the bit is read, nothing is registered anew.
+    assert_eq!(
+        pairs(&registry.snapshot()),
+        [true, true, true, true, true, false, false, false]
+    );
+    // A second group of other people does not join them to the first.
+    let other = Group::new("consult-2", "caller", "third");
+    registry.register(&other, None, || true).unwrap();
+    other.selected.store(true, Ordering::Release);
+    assert_eq!(
+        pairs(&registry.snapshot()),
+        [true, true, true, true, true, false, false, false]
+    );
+    other.selected.store(false, Ordering::Release);
+    private.selected.store(false, Ordering::Release);
+    assert_eq!(pairs(&registry.snapshot()), [false; 8]);
 }
 
 fn contains(snapshot: &Snapshot<Group>, group: &Arc<Group>) -> bool {

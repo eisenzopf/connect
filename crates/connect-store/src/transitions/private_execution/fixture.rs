@@ -150,7 +150,47 @@ impl Consulted<'_> {
         held: &Arc<crate::AuthorityGuardSet>,
         approve: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        claim(self.store, self.key, self.retained, record, held, approve)
+        let selection = serde_json::json!({"remote":{"connection_id":self.retained}});
+        claim(self.store, self.key, &selection, record, held, approve)
+    }
+
+    /// The same commit for a consultation whose selection names everybody,
+    /// as the command's does: the person who waits and those beside the call.
+    pub(crate) fn open_among(
+        &self,
+        record: &str,
+        held: &Arc<crate::AuthorityGuardSet>,
+        outside: &[&str],
+    ) -> Result<()> {
+        let outside = outside
+            .iter()
+            .map(|id| serde_json::json!({"connection_id":id}))
+            .collect::<Vec<_>>();
+        let selection = serde_json::json!({"remote":{"connection_id":self.retained},
+            "private":[],"outside":outside});
+        claim(self.store, self.key, &selection, record, held, || Ok(()))
+    }
+
+    /// The step before the engine is given the switch of a begun
+    /// consultation, and its undoing when the engine published nothing.
+    pub(crate) fn engine_closes(&self, record: &str, published: bool) {
+        let c = self.store.connection().unwrap();
+        let attempt = control::physical(&c, record).unwrap();
+        assert!(attempt.is_some_and(|p| p.spent));
+        let id = find_attempt(&c, record);
+        let cut = control::audience_cut(&c, record, &id).unwrap();
+        cut.close();
+        if !published {
+            cut.nothing_published();
+        }
+    }
+
+    /// Record the engine's switch of a begun consultation as doubted.
+    pub(crate) fn doubt(&self, record: &str, held: &Arc<crate::AuthorityGuardSet>) {
+        let mut c = self.store.connection_with_authority(held).unwrap();
+        let tx = writer(&mut c);
+        let pending = stage(self.store, &tx, record, Change::Uncertain).unwrap();
+        commit(self.store, tx, pending).unwrap();
     }
 
     /// Record that the private audience was handed to the engine.
@@ -158,7 +198,10 @@ impl Consulted<'_> {
         let mut c = self.store.connection_with_authority(held).unwrap();
         let tx = writer(&mut c);
         let pending = stage(self.store, &tx, record, Change::Begin).unwrap();
+        let handed_out = control::hand_out(&tx, record).unwrap();
         commit(self.store, tx, pending).unwrap();
+        // The command's begin gives its caller the attempt here.
+        handed_out.done().unwrap();
     }
 
     /// Settle a consultation that stops here, whatever it has reached.
@@ -194,10 +237,16 @@ pub(crate) fn replace_phone_selection(store: &Store, id: &str, selection: &serde
     plan.selection = selection.to_string();
 }
 
+fn find_attempt(c: &Connection, record: &str) -> String {
+    let owner = crate::authority_facts::active_owner(c).unwrap();
+    let state = owner.private_executions.get().unwrap().0.read().unwrap();
+    state.records[record].plan.as_ref().unwrap().attempt.clone()
+}
+
 pub(crate) fn claim(
     store: &Store,
     key: &str,
-    retained: &str,
+    selection: &serde_json::Value,
     record: &str,
     held: &Arc<crate::AuthorityGuardSet>,
     approve: impl FnOnce() -> Result<()>,
@@ -219,7 +268,7 @@ pub(crate) fn claim(
                 effect: format!("nce_{}", uuid::Uuid::new_v4()),
                 digest: hex::encode(Sha256::digest(plan.as_bytes())),
                 plan,
-                selection: serde_json::json!({"remote":{"connection_id":retained}}).to_string(),
+                selection: selection.to_string(),
                 worker: store.transition_runtime.clone(),
                 until,
             },

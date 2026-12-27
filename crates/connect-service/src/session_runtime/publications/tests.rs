@@ -23,13 +23,17 @@ fn setup() -> (Arc<SessionRuntime>, SlotRef, Observation) {
             16,
         )
         .unwrap();
-    let generation = owner
-        .read(slot, |s| s.attachment(&id).unwrap().generation)
+    let (generation, stay) = owner
+        .read(slot, |s| {
+            let a = s.attachment(&id).unwrap();
+            (a.generation, a.stay)
+        })
         .unwrap();
     let cut = Observation {
         topology: 16,
         runtime: id,
         generation,
+        stay,
         identity: "owner".into(),
         origin: Origin::Native(Weak::new(), None),
         claimed_candidate: false,
@@ -194,7 +198,11 @@ async fn a_changed_role_retires_no_moved_device() {
     assert!(listener > speaker && attached);
     let (again, attached) = role(true);
     assert!(again > listener && attached);
-    // Another member's device and a detached one are not this one.
+    // Another member's device, another stay under the same connection and a
+    // detached device are not this one.
+    let mut earlier = cut.clone();
+    earlier.stay -= 1;
+    assert!(!owner.read(slot, |s| earlier.attached(s)).unwrap());
     let mut other = cut.clone();
     other.target.participant_id = "someone".into();
     assert!(!owner.read(slot, |s| other.attached(s)).unwrap());

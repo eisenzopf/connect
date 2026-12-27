@@ -34,8 +34,9 @@ try {
         } finally { journal.close(); }
     }
     const room = retained ? agent.conversations.byId(retained.conversation_id) :
-        (await (await agent.conversations.create({ participants: [input.ownerIdentity], policy: "persistent" },
-        mutate("worker-native-room"))).wait(options)).value;
+        // The person opens the room, so the person may remove the worker later.
+        agent.conversations.byId((await (await owner.conversations.create({ participants: [input.agentIdentity], policy: "persistent" },
+        mutate("worker-native-room"))).wait(options)).value.id);
     const snapshot = await room.refresh(options);
     const ownerMember = snapshot.participants.find(p => p.identityId === input.ownerIdentity);
     const agentMember = snapshot.participants.find(p => p.identityId === input.agentIdentity);
@@ -182,8 +183,6 @@ try {
     assert.deepEqual(Object.values(worker.snapshot().slots)[0].reference, original);
     // Replaying an original event through the current SDK after membership
     // removal must fail. The worker has no cached-content authorization path.
-    const current = await room.refresh(options);
-    await (await room.participants.byId(ownerMember.id).update({ role: "owner", expectedConversationRevision: current.revision }, mutate("worker-native-owner-role"))).wait(options);
     const ownerCurrent = await ownerRoom.refresh(options);
     await (await ownerRoom.participants.byId(agentMember.id).remove({ expectedConversationRevision: ownerCurrent.revision }, mutate("worker-native-remove-worker"))).wait(options);
     await assert.rejects(gateway.readEvent({ conversationId: room.id, previousCursor: baseline,

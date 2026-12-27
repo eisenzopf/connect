@@ -519,6 +519,20 @@ impl Service {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         Ok(runtime.held_start.armed())
     }
+    /// Something else uses the Store, for `hold`, from the moment at which the
+    /// next person answers a private consultation.
+    #[cfg(feature = "test-support")]
+    pub fn hold_store_at_next_answer_for_test(&self, hold: std::time::Duration) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        runtime.busy_answer.arm(hold);
+        Ok(())
+    }
+    /// Whether that hold still waits for an answer.
+    #[cfg(feature = "test-support")]
+    pub fn store_hold_at_next_answer_pending_for_test(&self) -> Result<bool> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.busy_answer.armed())
+    }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
     pub fn canonical_session_metadata_for_test(
@@ -819,6 +833,45 @@ impl Service {
                 &format!("credential-refresh-begin:{connection_id}"),
                 false,
             )
+    }
+
+    /// Pause an exact refresh just before one of its steps: `selection`,
+    /// `ordinary`, `private` or `install`. With `-busy` behind the step, enter
+    /// only after a lock in use refused it.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_native_credential_refresh_step_for_test(
+        &self,
+        connection_id: &str,
+        step: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("credential-refresh-{step}:{connection_id}"),
+                false,
+            )
+    }
+
+    /// Own the live control metadata of one connection as another holder
+    /// would, until the returned value drops.
+    #[cfg(feature = "test-support")]
+    pub fn hold_canonical_connection_metadata_for_test(
+        &self,
+        runtime_connection_id: &str,
+    ) -> Result<impl Sized + Send> {
+        let id = rvoip_core::ids::ConnectionId::from_string(runtime_connection_id);
+        let controller = self
+            .canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .connection_native_adapter(&id)?
+            .media_controller(&id)
+            .map_err(|_| Error::forbidden())?;
+        Ok(canonical_native_streams::selection_probe::hold_metadata(
+            controller,
+        ))
     }
 
     /// Enter only after the original attempted Applied write returns Busy.

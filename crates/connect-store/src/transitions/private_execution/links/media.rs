@@ -390,6 +390,7 @@ fn mounted_private_floor_withdraws_on_observed_return_without_sql() {
         started: true,
         unchanged: false,
         handed_out: Default::default(),
+        cut: Default::default(),
         uncertain: true,
         applied: None,
         decoded: false,

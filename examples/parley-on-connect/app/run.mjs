@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createServer, createConnection } from "node:net";
 import { createSocket } from "node:dgram";
 import { AppIntents } from "./intents.mjs";
-import { privateDirectory, digest, loadOrCreatePlan, configureActors, verifyBootstrap } from "./setup.mjs";
+import { privateDirectory, digest, loadOrCreatePlan, configureActors, verifyBootstrap, actorDefinitions } from "./setup.mjs";
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
 let stage = "arguments";
@@ -39,28 +39,32 @@ async function executablePath(name) {
     }
     fail("installed-connect-required");
 }
-async function unusedPort(udp = false) {
+/** Take a local port, any free one for 0, until it is released. */
+async function holdPort(port = 0, udp = false) {
     const socket = udp ? createSocket("udp4") : createServer();
-    try {
-        await new Promise((done, reject) => { socket.once("error", reject); udp ? socket.bind(0, "127.0.0.1", done) : socket.listen(0, "127.0.0.1", done); });
-        return socket.address().port;
-    } finally { await new Promise(done => socket.close(done)); }
+    await new Promise((done, reject) => { socket.once("error", reject); udp ? socket.bind(port, "127.0.0.1", done) : socket.listen(port, "127.0.0.1", done); });
+    return { port: socket.address().port, release: () => new Promise(done => socket.close(done)) };
 }
+async function unusedPort(udp = false) { const held = await holdPort(0, udp); await held.release(); return held.port; }
 async function main() {
     process.umask(0o077);
-    let state = resolve(".local/parley"), selected = "connect", cpuProfile = false, nativeAudioTrace = false;
+    let state = resolve(".local/parley"), selected = "connect", cpuProfile = false, assistant = false, simulatedContacts = false, nativeAudioTrace = false, serverLog = false;
     const args = process.argv.slice(2), seen = new Set();
     for (let index = 0; index < args.length; index += 2) {
         const flag = args[index], value = args[index + 1];
-        if (!["--state", "--connect", "--cpu-profile", "--native-audio-trace"].includes(flag) || !value || seen.has(flag)) fail("invalid-app-arguments");
+        if (!["--state", "--connect", "--assistant", "--contacts", "--cpu-profile", "--native-audio-trace", "--server-log"].includes(flag) || !value || seen.has(flag)) fail("invalid-app-arguments");
         seen.add(flag);
         if (flag === "--state") state = resolve(value);
         else if (flag === "--connect") selected = value;
-        else {
+        else if (flag === "--assistant" || flag === "--contacts") {
+            if (value !== "simulated") fail("invalid-app-arguments");
+            if (flag === "--assistant") assistant = true; else simulatedContacts = true;
+        } else {
             if (value !== "bounded") fail("invalid-app-arguments");
-            if (flag === "--cpu-profile") cpuProfile = true; else nativeAudioTrace = true;
+            if (flag === "--cpu-profile") cpuProfile = true; else if (flag === "--server-log") serverLog = true; else nativeAudioTrace = true;
         }
     }
+    const serverLogLimit = serverLog ? 32 * 1024 * 1024 : nativeAudioTrace ? 8 * 1024 * 1024 : undefined;
     // Resolve a regular installed package before creating any Connect state.
     stage = "installed-sdk";
     const entry = fileURLToPath(import.meta.resolve("@rudeless/connect"));
@@ -76,16 +80,18 @@ async function main() {
     // Reuse the journal's transactional live-owner fencing. This is a separate,
     // empty application journal, never Connect's own authoritative database.
     const ownership = await AppIntents.open(join(state, "run-ownership"));
-    const controller = new AbortController(), children = [], runId = randomUUID(); let sequence = 0, forced = false;
+    const controller = new AbortController(), children = [], runId = randomUUID(); let sequence = 0, forced = false, desk = null;
     const stop = () => controller.abort(Object.assign(Error(), { code: "app-stopped" }));
     process.once("SIGINT", stop); process.once("SIGTERM", stop);
-    async function child(file, argv, name, maximum = 2 * 1024 * 1024) {
+    async function child(file, argv, name, maximum = 2 * 1024 * 1024, settings = {}) {
         controller.signal.throwIfAborted();
         const path = join(state, "logs", runId + "-" + sequence++ + "-" + name + ".log");
         const log = await open(path, "wx", 0o600);
         const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT"].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
         if (cpuProfile && name === "app") env.PARLEY_APP_CPU_PROFILE = "1";
         if (nativeAudioTrace && name === "server") env.RUST_LOG = "warn,rvoip_core::audio_path=trace";
+        else if (serverLog && name === "server") env.RUST_LOG = "warn,connect_service=debug,connect_store=debug";
+        Object.assign(env, settings);
         const processChild = spawn(file, argv, { env, stdio: ["ignore", "pipe", "pipe"] });
         const record = { process: processChild, failed: null, bytes: 0, writing: Promise.resolve() };
         let diagnosticBuffer = "";
@@ -168,16 +174,41 @@ async function main() {
         // installation is preserved and refused, never replaced or repaired.
         await verifyBootstrap(state, !initialized);
         stage = "server-startup";
-        const server = await child(runtime, ["serve", "--config", join(installation, "server.toml")], "server", nativeAudioTrace ? 8 * 1024 * 1024 : undefined);
+        let server = await child(runtime, ["serve", "--config", join(installation, "server.toml")], "server", serverLogLimit);
         await ready(server, plan.ports.http);
         stage = "scoped-actor-setup";
-        await configureActors({ directory: state, plan, execute, signal: controller.signal,
-            createAdministrativeClient: config => new NodeAdministrativeClient({ config, executable: runtime }),
-            createParticipantClient: config => new NodeClient({ config, executable: runtime }) });
+        const createAdministrativeClient = config => new NodeAdministrativeClient({ config, executable: runtime });
+        const createParticipantClient = config => new NodeClient({ config, executable: runtime });
+        const { actors } = await configureActors({ directory: state, plan, execute, signal: controller.signal, createAdministrativeClient, createParticipantClient });
+        if (simulatedContacts) {
+            // Telephone and texts are the operator's settings, so the server
+            // starts once more with them. Only this process knows their keys.
+            stage = "simulated-contacts";
+            const [{ ContactDesk, numbers }, { configureContacts, writeContactServer, consents }, { loadScenario }] = await Promise.all(
+                [import("../fixtures/desk.mjs"), import("./contacts.mjs"), import("../scenario.mjs")]);
+            const contacts = await configureContacts({ directory: state, plan, actors, numbers, execute, createAdministrativeClient, createParticipantClient, signal: controller.signal });
+            server.process.kill("SIGTERM"); await bounded(server, 15000);
+            const scenario = await loadScenario(), tones = Object.fromEntries(["owner", "assistant", "booker", "organizer"].map(role => [role, scenario.actors[role].marker_hz]));
+            // The app does not listen yet and the server has stopped. Their ports
+            // stay taken while the phones and the new listeners get theirs.
+            const kept = [await holdPort(plan.ports.ui), await holdPort(plan.ports.http), await holdPort(plan.ports.native, true)];
+            desk = await ContactDesk.start({ stateDirectory: join(state, "simulated-contacts"), tones, people: Object.fromEntries(actorDefinitions
+                .filter(actor => actor.kind === "human").map(actor => [actor.role, { label: actor.label, markerHz: scenario.actors[actor.role].marker_hz }])) });
+            const own = { sip: await unusedPort(true), callbacks: await unusedPort(), media: Math.min(await unusedPort(true), 65000) & ~1 };
+            await Promise.all(kept.map(held => held.release()));
+            desk.consent(consents(contacts), "http://127.0.0.1:" + own.callbacks);
+            const settings = await writeContactServer({ directory: state, contacts, numbers, ports: own, verificationKey: desk.verificationKey,
+                authorities: { owner: desk.sipAuthority("owner"), organizer: desk.sipAuthority("organizer") }, confirmationDigit: String(scenario.business_policy.phone_confirmation.digit) });
+            stage = "server-startup";
+            server = await child(runtime, ["serve", "--config", settings], "server", serverLogLimit, desk.serverEnvironment);
+            await ready(server, plan.ports.http);
+        }
         stage = "application-startup";
-        const app = await child(process.execPath, [fileURLToPath(new URL("./main.mjs", import.meta.url)), "--config", join(state, "app.json")], "app");
+        const app = await child(process.execPath, [fileURLToPath(new URL("./main.mjs", import.meta.url)), "--config", join(state, "app.json"),
+            ...(assistant ? ["--assistant", "simulated"] : []), ...(simulatedContacts ? ["--phone", join(state, "phone.json")] : [])], "app");
         await ready(app, plan.ports.ui);
         controller.signal.throwIfAborted();
+        if (desk) process.stdout.write("Simulated phones: " + desk.origin + "\n");
         process.stdout.write("Parley local synthetic app: http://127.0.0.1:" + plan.ports.ui + "\n");
         stage = "application-running";
         // A stopped component ends this owned run. Never silently respawn it.
@@ -194,6 +225,7 @@ async function main() {
             // failure, not evidence that its joined process leaked at cleanup.
             if (running && (result.code !== 0 || result.signal || result.error || record.failed)) forced = true;
         }
+        await desk?.close().catch(() => { forced = true; });
         process.removeListener("SIGINT", stop); process.removeListener("SIGTERM", stop); ownership.close();
         if (forced) fail("app-cleanup-incomplete");
     }

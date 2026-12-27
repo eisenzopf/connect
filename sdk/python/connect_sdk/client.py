@@ -524,7 +524,7 @@ def _receipts(value: Any, cid: ConversationId, mid: MessageId) -> tuple[Delivery
                 or type(item["channel"]) is not str or not re.fullmatch(r"[\x21-\x7e]{1,64}", item["channel"])
                 or type(item["deliveryId"]) is not str or not re.fullmatch(r"[\x21-\x7e]{1,512}", item["deliveryId"])
                 or type(item["state"]) is not str or item["state"] not in ("queued", "accepted", "delivered", "read", "failed", "unknown")
-                or type(item["provenance"]) is not str or item["provenance"] not in ("journal", "client_reported", "provider_observation", "local_attempt")
+                or type(item["provenance"]) is not str or item["provenance"] not in ("journal", "client_reported", "provider_observation", "provider_state", "local_attempt")
                 or not _natural(item["observedAt"])):
             return _bad()
         key = (item["participantId"], item["membershipEpoch"], item["channel"], item["deliveryId"])

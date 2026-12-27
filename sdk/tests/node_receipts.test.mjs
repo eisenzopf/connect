@@ -20,6 +20,8 @@ test('receipt reads preserve independent recipient channel epoch and provenance 
   else assert.deepEqual(facts,[]);
   const requests=await calls(dir);assert.equal(requests.length,1);assert.deepEqual(requests[0].request.action,{type:'message_receipts',conversation_id:'room',message_id:'message'});
  });
+ const text={participantId:'participant',membershipEpoch:1,channel:'provider',deliveryId:'text',state:'accepted',provenance:'provider_state',observedAt:1};
+ await fixture({receipts:[text]},async client=>assert.deepEqual(await client.conversations.byId('room').receipts('message',opts),[text]));
  await fixture({mode:'caps-no-receipts'},async(client)=>{
   assert.equal((await client.capabilities.refresh(opts)).features.has('message-receipts'),false);
   await assert.rejects(client.capabilities.require('message-receipts',opts),error('unsupported','read-only'));

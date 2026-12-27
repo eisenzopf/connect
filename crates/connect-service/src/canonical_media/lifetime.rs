@@ -62,8 +62,13 @@ impl PhysicalRetirement {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    /// This device is gone for good. A lost right, an expiry or a renewed
-    /// credential is not such an end.
+    /// This device is gone for good: its connection ended, or its entry left
+    /// the registry (`Policy::take_selected`). The entry leaves when the person
+    /// hangs up or changes device, and also once the server has retired a device
+    /// that was taken out of the call or lost its access. The loss alone is not
+    /// an end, and neither is an expiry: until that retirement the entry stays
+    /// and is refused. A renewed credential puts the new entry in its place.
+    /// This is a fact about the device and never a grant.
     pub(super) fn ended(&self) -> bool {
         self.detached.load(std::sync::atomic::Ordering::Acquire) || self.peer_ended()
     }

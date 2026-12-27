@@ -136,7 +136,7 @@ async fn refused_selection(client: &mut CanonicalClient, cid: &str, revision: u6
     }
 }
 
-/// Gives the moved person another role in the call that goes on.
+/// Gives a person another role in the call that goes on.
 async fn change_role(
     f: &Fixture,
     client: &mut CanonicalClient,
@@ -2123,12 +2123,33 @@ async fn replacement_with_av_transfer_body(
                         source_role.as_str(),
                     ]
                 };
+                #[cfg(feature = "test-support")]
+                let decides =
+                    |from: &str, to: &str| f.server.service.switch_decides_voice_for_test(from, to);
+                #[cfg(feature = "test-support")]
+                let (moved, kept) = (candidate, "codec-source");
+                #[cfg(feature = "test-support")]
+                {
+                    assert_eq!(decides(kept, moved), [true, true]);
+                    if !observer {
+                        assert_eq!(decides(moved, kept), [true, true]);
+                    }
+                }
                 for (step, role) in roles.into_iter().enumerate() {
                     let operation = format!("moved-role-{step}");
                     change_role(&f, &mut peers[2].client, &cid, &owner, (role, &operation)).await;
                     let heard: &[usize] = if role == "observer" { &[] } else { &[0] };
                     probe(&mut peers, 2, heard, &format!("replace-{operation}-{role}")).await;
                     probe(&mut peers, 0, &[2], &format!("replace-{operation}-hears")).await;
+                }
+                #[cfg(feature = "test-support")]
+                {
+                    // The lost direction is the ordinary route's from here on.
+                    // The other one still belongs to the switch.
+                    if !observer {
+                        assert_eq!(decides(moved, kept), [false, false]);
+                    }
+                    assert_eq!(decides(kept, moved), [true, true]);
                 }
                 // The same two changes for the person who stayed on one device.
                 let (kept_role, _) = current_connections(&f, &key.id, &cid, &remote);

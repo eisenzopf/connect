@@ -593,6 +593,31 @@ async fn someone_who_hung_up_the_phone_joins_again_and_everyone_hears_everyone()
     host.finish().await;
 }
 
+/// Being taken out of the call is not the same as hanging up. The owner may not
+/// join again on any device, and the person who stayed hears neither the phone
+/// nor the device from before the move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn someone_taken_out_while_on_the_phone_cannot_join_again() {
+    let mut moved = Moved::new().await;
+    let cid = moved.call.cid.clone();
+    let owner = &moved.host.owner.identity_id;
+    let (config, _) = moved.host.device(owner, "came-back", &["stream.subscribe"]);
+    let mut back = CanonicalClient::open(config).await.unwrap();
+    remove_owner(&moved.host, &moved.call).await;
+    for name in ["came-back", moved.phone.clone().as_str()] {
+        let joined = offer_audio(&mut back, &cid, &format!("back-{name}"), name).await;
+        assert!(joined.is_err(), "joined again as {name}: {joined:?}");
+        let remote = &mut moved.call.remote;
+        drain(remote).await;
+        let heard = hears_phone(&moved.route.phone, remote).await;
+        assert_eq!(heard, 0, "the phone of somebody who was taken out");
+        drain(remote).await;
+        assert!(!hears(&mut moved.call.old, remote).await, "old device");
+    }
+    let _ = back.shutdown().await;
+    moved.finish().await;
+}
+
 async fn both_heard(one: &mut Party, other: &mut Party, when: &str) {
     drain(other).await;
     assert!(

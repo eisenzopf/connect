@@ -104,7 +104,8 @@ test("four synthetic roles receive literal peer ceilings and public CLI-installe
     assert.equal(f.identities.size, 4); assert.equal(f.credentials.size, 4);
     assert.deepEqual(Object.keys(config.actors), ["owner", "assistant", "booker", "organizer"]);
     for (const request of f.credentials.values()) {
-        assert.deepEqual(request.operations, participantOperations);
+        assert.deepEqual(request.operations, f.plan.operations);
+        assert.ok(participantOperations.every(name => request.operations.includes(name)));
         assert.equal(request.recipients.length, 3); assert.ok(!request.recipients.includes(request.identity_id));
         assert.ok(!request.operations.includes("admin") && !request.operations.includes("*") && !request.recipients.includes("*"));
         assert.equal(request.expires_at, f.plan.expiresAt);
@@ -121,6 +122,13 @@ test("four synthetic roles receive literal peer ceilings and public CLI-installe
     assert.deepEqual(await privateBytes(join(f.directory, "app.json")), original);
     assert.equal(f.identities.size, 4); assert.equal(f.credentials.size, 4); assert.equal(f.adminCloses(), 4);
     assert.equal(f.calls.filter(value => value.cli?.[0] === "issue-resume").length, 4);
+});
+test("a setup saved before the takeover step keeps exactly the access it granted", async () => {
+    const f = await fixture(); await verifyBootstrap(f.directory, true); delete f.plan.operations;
+    await f.configure();
+    for (const request of f.credentials.values()) assert.deepEqual(request.operations, participantOperations);
+    f.plan.operations = [...participantOperations, "admin"];
+    await assert.rejects(f.configure(), { code: "app-setup-plan-refused" });
 });
 test("verified native media Endpoints bind original installed Devices and replay the same attributed decisions", async () => {
     const f = await fixture(), config = await f.configure();

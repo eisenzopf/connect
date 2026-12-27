@@ -1058,7 +1058,7 @@
     "crates/connect-protocol/src/provisioning.rs": "71888bee8348d4c9b8dc314294571f6da9e0023684a705bd3328dc22a4e3b94c",
     "crates/connect-protocol/src/readiness.rs": "dd9ffed3628f76e17d7c23b8e5f0cd28cabd3f6f81fe016677d267a9d22da0aa",
     "crates/connect-protocol/src/readiness_tests.rs": "a44649daab4711d37d5391759e34c14ac34aba886afe88eacec767b12247557d",
-    "crates/connect-protocol/src/receipts.rs": "def59e827fc0b5b658c0b5e091b45f1591a90401c12972054fccdd4a859d3f6a",
+    "crates/connect-protocol/src/receipts.rs": "849134cfdf73557e9da26deee70c6c12aa1feebd6d2f8054a4aa72b72ca493bc",
     "crates/connect-protocol/src/received_dtmf.rs": "99e322febcbdbc0fe839c0e256bb613347a67de8c2d829bf7df446d9599923df",
     "crates/connect-protocol/src/record_mutations.rs": "984346c16a8bffcc24de259bc9c878d11ab1e350eae274b897135b635a19ad20",
     "crates/connect-protocol/src/record_retention.rs": "69514b71bf86e3bf9fc3d143515a5983afc5f10844eafd9b6ccaac90cd9a4943",
@@ -1095,7 +1095,7 @@
     "crates/connect-protocol/tests/public_error_codes.rs": "e1045c67e9a40ee4f04019d4f9e7289db46e9623761b2530fba6f46b5ccf4215",
     "crates/connect-protocol/tests/task_contract.rs": "27d111e9c826d5d13080b9d7a8fd83bdcf200535d09f220aba149b75f6f3f942",
     "crates/connect-server/src/transports/http.rs": "3ddfcd6c990e3ccbc3d91e6e9a683789edb2526fa7b481a07ec939e95f827cf9",
-    "dependencies/source-lock.json": "b89ed7dd2606631049845e33dd031048eca479acaecd5619ad6867c99bf92c34",
+    "dependencies/source-lock.json": "97076fd2f4384fff383f26326b02d99fb69a42f20e97b1710c3fe1198687a97f",
     "scripts/generate-application-http-openapi.py": "446f18f31b5d737b61e5efd84bd0a6cbe7cc7729ac0ec73741efc6725db9c026"
   }
 }

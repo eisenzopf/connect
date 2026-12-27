@@ -114,6 +114,56 @@ fn provider_delivery_is_correlated_and_published_only_with_a_journal_witness() {
 }
 
 #[test]
+fn a_receipt_without_an_observation_names_the_provider_only_after_its_admission() {
+    let told = |routes: &Routes| {
+        let receipt = routes.jobs["bound"].receipt();
+        (receipt.state, receipt.provenance)
+    };
+    let own = |state| (state, "journal".to_owned());
+    let mut held_back = Routes::default();
+    held_back.install(1, &source()).unwrap();
+    let mut p = held_back.jobs["bound"].next("cancelled").unwrap();
+    p.denied = Some("enrollment-required-or-expired".into());
+    held_back.progress(1, p).unwrap();
+    assert_eq!(told(&held_back), own(DeliveryState::Failed));
+
+    // On its way, before and after the admission: `sending`, told as unknown.
+    let admitted = || {
+        let mut routes = claimed();
+        assert_eq!(told(&routes), own(DeliveryState::Unknown));
+        let mut p = routes.jobs["bound"].next("sending").unwrap();
+        p.admit = true;
+        routes.progress(2, p).unwrap();
+        assert_eq!(told(&routes), own(DeliveryState::Unknown));
+        routes
+    };
+    // `uncertain` does not outrank unknown, so a restart changes nothing.
+    for (state, before, after) in [
+        (
+            "accepted",
+            own(DeliveryState::Accepted),
+            (DeliveryState::Accepted, "provider_state".to_owned()),
+        ),
+        (
+            "failed",
+            own(DeliveryState::Failed),
+            (DeliveryState::Failed, "provider_state".to_owned()),
+        ),
+        (
+            "uncertain",
+            own(DeliveryState::Unknown),
+            own(DeliveryState::Unknown),
+        ),
+    ] {
+        for (mut routes, expected) in [(claimed(), before), (admitted(), after)] {
+            let p = routes.jobs["bound"].next(state).unwrap();
+            routes.progress(2, p).unwrap();
+            assert_eq!(told(&routes), expected, "{state}");
+        }
+    }
+}
+
+#[test]
 fn only_an_unbound_failure_can_be_discarded_and_only_for_original_epochs() {
     for (state, external, allowed) in [
         ("failed", None, true),
@@ -174,6 +224,7 @@ fn sms_stop_cancels_only_older_pending_jobs_on_the_selected_route() {
     assert_eq!(routes.jobs["second"].state, "cancelled");
     assert_eq!(routes.jobs["second"].receipt().state, DeliveryState::Failed);
     assert_eq!(routes.jobs["second"].reported, 42);
+    assert_eq!(routes.jobs["second"].receipt().provenance, "journal");
     assert_eq!(routes.jobs["foreign"].state, "pending");
     assert_eq!(routes.jobs["later"].state, "pending");
     assert_eq!(routes.pending.len(), 2);
