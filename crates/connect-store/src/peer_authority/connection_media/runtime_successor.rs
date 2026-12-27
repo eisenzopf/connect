@@ -252,6 +252,7 @@ impl Store {
                     &session.generation,
                     runtime_connection_id,
                     &target.record,
+                    Arc::downgrade(self.media_authorization_registry()),
                 )?,
                 credentials: target.installed.clone(),
                 endpoint: target.endpoint.clone(),

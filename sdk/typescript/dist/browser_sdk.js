@@ -1986,134 +1986,157 @@ export class BrowserSession {
                 !identifier(options.operationId))
                 invalid();
             fields(input, ["connectionId", "streams", "purpose"], invalid);
-            const streams = offeredStreams(input.streams, invalid);
-            if (input.purpose !== undefined &&
-                (input.purpose !== "handoff-preparation" ||
-                    streams.length !== 1 ||
-                    streams[0].kind !== "audio" ||
-                    streams[0].direction !== "sendrecv"))
+            return this.beginOffer(input, options);
+        },
+        /** Join the private consultation that names you, with a device of your
+         * own. The record of the agent's `session.consult` is a name, not a
+         * permission. The device stays muted until the server switches the
+         * call; the completed operation proves only that it is ready. A failed
+         * answer ends the consultation, and the agent asks again. */
+        answerConsultation: async (input, options) => {
+            if (!input ||
+                !identifier(input.connectionId) ||
+                !identifier(input.consultationRecordId) ||
+                !options ||
+                !identifier(options.operationId) ||
+                input.audio?.kind !== "audio" ||
+                input.audio.direction !== "sendrecv")
                 invalid();
-            const low = {
+            fields(input, ["connectionId", "consultationRecordId", "audio"], invalid);
+            return this.beginOffer({
+                connectionId: input.connectionId,
+                streams: { first: input.audio, rest: [] },
+            }, options, input.consultationRecordId);
+        },
+    };
+    async beginOffer(input, options, consultation) {
+        const streams = offeredStreams(input.streams, invalid);
+        if (input.purpose !== undefined &&
+            (input.purpose !== "handoff-preparation" ||
+                streams.length !== 1 ||
+                streams[0].kind !== "audio" ||
+                streams[0].direction !== "sendrecv"))
+            invalid();
+        const low = {
+            conversationId: this.conversationId,
+            sessionId: this.id,
+            connectionId: input.connectionId,
+            operationId: options.operationId,
+            purpose: input.purpose,
+            consultation,
+        };
+        const seen = new Set();
+        for (const stream of streams) {
+            if (!stream ||
+                !identifier(stream.id) ||
+                !["audio", "video", "screen", "data"].includes(stream.kind) ||
+                !["sendrecv", "sendonly", "recvonly", "inactive"].includes(stream.direction) ||
+                !Array.isArray(stream.codecs) ||
+                !stream.codecs.length)
+                invalid();
+            // The installed native browser backend currently owns these exact
+            // fixed codecs/directions. Unsupported choices never downgrade.
+            if (stream.direction !== "sendrecv" ||
+                stream.codecs.length !== 1 ||
+                (stream.kind === "audio"
+                    ? stream.codecs[0] !== "opus"
+                    : stream.kind === "data"
+                        ? !["text", "json", "binary"].includes(stream.codecs[0])
+                        : stream.codecs[0] !== "vp8") ||
+                (stream.kind !== "data" && seen.has(stream.kind)))
+                throw new BrowserSdkError("unsupported", "not-submitted");
+            seen.add(stream.kind);
+            if (stream.kind === "data")
+                (low.data ??= []).push({
+                    id: stream.id,
+                    protocol: stream.codecs[0],
+                });
+            else
+                low[stream.kind] = stream.id;
+        }
+        const connectionId = low.connectionId;
+        const budget = new Budget(options), s = current(this.client), peer = s.peer, epoch = s.owner.status.physicalEpoch;
+        const key = reference(referenceJson({
+            operationId: options.operationId,
+            command: "connection.offer",
+            scope: {
                 conversationId: this.conversationId,
                 sessionId: this.id,
                 connectionId: input.connectionId,
-                operationId: options.operationId,
-                purpose: input.purpose,
-            };
-            const seen = new Set();
-            for (const stream of streams) {
-                if (!stream ||
-                    !identifier(stream.id) ||
-                    !["audio", "video", "screen", "data"].includes(stream.kind) ||
-                    !["sendrecv", "sendonly", "recvonly", "inactive"].includes(stream.direction) ||
-                    !Array.isArray(stream.codecs) ||
-                    !stream.codecs.length)
-                    invalid();
-                // The installed native browser backend currently owns these exact
-                // fixed codecs/directions. Unsupported choices never downgrade.
-                if (stream.direction !== "sendrecv" ||
-                    stream.codecs.length !== 1 ||
-                    (stream.kind === "audio"
-                        ? stream.codecs[0] !== "opus"
-                        : stream.kind === "data"
-                            ? !["text", "json", "binary"].includes(stream.codecs[0])
-                            : stream.codecs[0] !== "vp8") ||
-                    (stream.kind !== "data" && seen.has(stream.kind)))
-                    throw new BrowserSdkError("unsupported", "not-submitted");
-                seen.add(stream.kind);
-                if (stream.kind === "data")
-                    (low.data ??= []).push({
-                        id: stream.id,
-                        protocol: stream.codecs[0],
-                    });
-                else
-                    low[stream.kind] =
-                        stream.id;
-            }
-            const connectionId = low.connectionId;
-            const budget = new Budget(options), s = current(this.client), peer = s.peer, epoch = s.owner.status.physicalEpoch;
-            const key = reference(referenceJson({
-                operationId: options.operationId,
-                command: "connection.offer",
-                scope: {
-                    conversationId: this.conversationId,
-                    sessionId: this.id,
-                    connectionId: input.connectionId,
-                },
-            }), browserOperationKinds.connection_offer);
-            if (s.local.has(connectionId) ||
-                s.pending.has(connectionId) ||
-                s.local.size + s.pending.size >= 8)
-                throw new BrowserSdkError("conflict", "not-submitted", key);
-            const reservation = {};
-            s.pending.set(connectionId, reservation);
-            let begun;
-            try {
-                if (peer.controlTransport === "websocket") {
-                    if (!low.audio ||
-                        low.data?.length ||
-                        (low.screen && low.video))
-                        throw new BrowserSdkError("unsupported", "not-submitted", key);
-                    const snapshot = await s.snapshot(this.conversationId, budget.options());
-                    s.observe(peer, epoch);
-                    const participant = snapshot.conversation.participants.find((v) => v.identityId === s.actor && v.active);
-                    const presence = participant
-                        ? snapshot.appearances.get(this.id + ":" + participant.id)
-                        : undefined;
-                    if (!participant ||
-                        !presence ||
-                        presence.state !== "present" ||
-                        presence.membership_epoch !==
-                            participant.membershipEpoch)
-                        throw new BrowserSdkError("application", "not-submitted", key);
-                    begun = BrowserRtcConnection.begin(peer, low, participant.id, s.rtcConfiguration, budget.options());
-                }
-                else
-                    begun = s.nativePeer().beginOfferConnection({
-                        ...low,
-                        nativeVideoFeedback: s.nativeVideoFeedback,
-                    }, budget.options());
-                const local = {
-                    cid: this.conversationId,
-                    sid: this.id,
-                    epoch,
-                    ready: begun.ready,
-                    rtc: begun.owner,
-                    offerOperation: key.operationId,
-                    generation: 1,
-                    audio: low.audio,
-                    video: low.video,
-                    screen: low.screen,
-                };
-                s.local.set(connectionId, local);
-                s.cleanup.track(begun.ready);
-                s.cleanup.track(begun.accepted);
-                const rtc = begun.owner;
-                rtc?.onClose(() => {
-                    // The Connection may end before Client.close. Keep its
-                    // asynchronous cleanup owned after removing the live handle.
-                    s.cleanup.track(rtc.shutdown(), true);
-                    if (s.local.get(connectionId) === local)
-                        s.local.delete(connectionId);
-                });
-                void begun.ready.catch(() => {
-                    if (s.local.get(connectionId) === local)
-                        s.local.delete(connectionId);
-                });
-                await begun.accepted;
+            },
+        }), browserOperationKinds.connection_offer);
+        if (s.local.has(connectionId) ||
+            s.pending.has(connectionId) ||
+            s.local.size + s.pending.size >= 8)
+            throw new BrowserSdkError("conflict", "not-submitted", key);
+        const reservation = {};
+        s.pending.set(connectionId, reservation);
+        let begun;
+        try {
+            if (peer.controlTransport === "websocket") {
+                if (!low.audio ||
+                    low.consultation ||
+                    low.data?.length ||
+                    (low.screen && low.video))
+                    throw new BrowserSdkError("unsupported", "not-submitted", key);
+                const snapshot = await s.snapshot(this.conversationId, budget.options());
                 s.observe(peer, epoch);
-                budget.options();
-                return new BrowserOperation(this.client, key, browserOperationKinds.connection_offer);
+                const participant = snapshot.conversation.participants.find((v) => v.identityId === s.actor && v.active);
+                const presence = participant
+                    ? snapshot.appearances.get(this.id + ":" + participant.id)
+                    : undefined;
+                if (!participant ||
+                    !presence ||
+                    presence.state !== "present" ||
+                    presence.membership_epoch !== participant.membershipEpoch)
+                    throw new BrowserSdkError("application", "not-submitted", key);
+                begun = BrowserRtcConnection.begin(peer, low, participant.id, s.rtcConfiguration, budget.options());
             }
-            catch (error) {
-                throw translated(error, begun?.submissionAttempted ? "uncertain" : "not-submitted", key);
-            }
-            finally {
-                if (s.pending.get(connectionId) === reservation)
-                    s.pending.delete(connectionId);
-            }
-        },
-    };
+            else
+                begun = s.nativePeer().beginOfferConnection({
+                    ...low,
+                    nativeVideoFeedback: s.nativeVideoFeedback,
+                }, budget.options());
+            const local = {
+                cid: this.conversationId,
+                sid: this.id,
+                epoch,
+                ready: begun.ready,
+                rtc: begun.owner,
+                offerOperation: key.operationId,
+                generation: 1,
+                audio: low.audio,
+                video: low.video,
+                screen: low.screen,
+            };
+            s.local.set(connectionId, local);
+            s.cleanup.track(begun.ready);
+            s.cleanup.track(begun.accepted);
+            const rtc = begun.owner;
+            rtc?.onClose(() => {
+                // The Connection may end before Client.close. Keep its
+                // asynchronous cleanup owned after removing the live handle.
+                s.cleanup.track(rtc.shutdown(), true);
+                if (s.local.get(connectionId) === local)
+                    s.local.delete(connectionId);
+            });
+            void begun.ready.catch(() => {
+                if (s.local.get(connectionId) === local)
+                    s.local.delete(connectionId);
+            });
+            await begun.accepted;
+            s.observe(peer, epoch);
+            budget.options();
+            return new BrowserOperation(this.client, key, browserOperationKinds.connection_offer);
+        }
+        catch (error) {
+            throw translated(error, begun?.submissionAttempted ? "uncertain" : "not-submitted", key);
+        }
+        finally {
+            if (s.pending.get(connectionId) === reservation)
+                s.pending.delete(connectionId);
+        }
+    }
     constructor(client, conversationId, id, receiptSnapshot, receiptConsultationReturn, codecWork) {
         this.client = client;
         this.conversationId = conversationId;

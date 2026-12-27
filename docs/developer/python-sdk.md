@@ -115,7 +115,7 @@ variants. Session state revision and Session topology revision remain distinct;
 mutations use `TopologyRevision`. Rejection/cancellation returns a
 `SessionDecision`, while end/update/accept completion returns a Session handle.
 
-Connection control includes offer, quality/gates/codecs, end, Stream selection
+Connection control includes offer, the answer to a private consultation, quality/gates/codecs, end, Stream selection
 and scoped Connection/Stream refresh. `StreamRevision` authorizes negotiated
 stream controls; `StreamResourceRevision` is a separate resource observation.
 `receipt_stream_revision` is historical and is absent on a by-ID handle. Null

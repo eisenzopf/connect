@@ -14,7 +14,7 @@ from .sdk_types import (
     CodecObservation, CodecOutcome, ConnectionCodecRenegotiate, ConnectionId,
     ConnectionSnapshot, ConnectionUpdate, ConnectionUpdateOutcome, ConnectionUpdateReceipt,
     ConversationId, Direction, GateOutcome, HoldConnection, MediaFormat, Medium,
-    Mute, MutationOptions, NegotiatedStream, NonEmpty, OfferedStream, OperationKey,
+    Mute, MutationOptions, NegotiatedStream, NonEmpty, OfferedStream, OperationKey, OperationRecordId,
     ParticipantStreams, Quality, QualityOutcome, IceRestartOutcome, RequestOptions, ResumeConnection,
     Scope, SessionId, SourceClock, StreamGateObservation, StreamId, StreamResourceRevision,
     StreamRevision, StreamSelectionReceipt, StreamSelector, StreamSnapshot, StreamTarget,
@@ -30,12 +30,13 @@ def _direction(value: Any) -> bool:
 
 
 def connection_handle(value: Any, client: Client, key: OperationKey) -> Connection:
-    if (not _object(value, ("id", "conversationId", "sessionId", "receiptStreamRevision"))
+    if (not _object(value, ("id", "conversationId", "sessionId", "receiptStreamRevision", *(("preparedConsultation",) if type(value) is dict and "preparedConsultation" in value else ())))
             or value["id"] != key.scope.connection_id or value["conversationId"] != key.scope.conversation_id
             or value["sessionId"] != key.scope.session_id
-            or value["receiptStreamRevision"] is not None and not _natural(value["receiptStreamRevision"],1)):
+            or value["receiptStreamRevision"] is not None and not _natural(value["receiptStreamRevision"],1)
+            or "preparedConsultation" in value and not identifier(value["preparedConsultation"])):
         return _bad()
-    return Connection(client, value["conversationId"], value["sessionId"], value["id"], value["receiptStreamRevision"])
+    return Connection(client, value["conversationId"], value["sessionId"], value["id"], value["receiptStreamRevision"], value.get("preparedConsultation"))
 
 
 def _codec(value: Any, generation: int, gates: bool = False) -> CodecObservation:
@@ -104,6 +105,12 @@ def stream_selection(value: Any, client: Client, key: OperationKey) -> StreamSel
     return StreamSelectionReceipt(connection_handle(value["connection"],client,key), value["connectionGeneration"], StreamRevision(value["streamRevision"]), value["resourcesChanged"], bindings)
 
 
+def _offered(s: OfferedStream) -> dict:
+    if not _medium(s.kind) or not _direction(s.direction):
+        return _invalid()
+    return {"id":_id(s.id), "kind":s.kind, "direction":s.direction, "codecs":_nonempty(s.codecs,_text)}
+
+
 @dataclass(frozen=True, repr=False)
 class Connections:
     _client: Client
@@ -114,12 +121,20 @@ class Connections:
         return Connection(self._client, self._cid, self._sid, _id(id))
 
     async def offer(self, connection_id: ConnectionId, streams: NonEmpty[OfferedStream], options: MutationOptions) -> Operation[Connection]:
-        values = []
-        for s in _nonempty(streams, lambda v:type(v) is OfferedStream):
-            if not _medium(s.kind) or not _direction(s.direction):
-                return _invalid()
-            values.append({"id":_id(s.id), "kind":s.kind, "direction":s.direction, "codecs":_nonempty(s.codecs,_text)})
+        values = [_offered(s) for s in _nonempty(streams, lambda v:type(v) is OfferedStream)]
         return await self.by_id(connection_id)._mutate({"type":"offer", "streams":values}, self._client.operation_kinds.connection_offer, options)
+
+    async def answer_consultation(self, connection_id: ConnectionId, consultation: OperationRecordId, audio: OfferedStream, options: MutationOptions) -> Operation[Connection]:
+        """Join the private consultation that names you, with a device of your own.
+
+        The record of the agent's ``session.consult`` is a name, not a permission. The device stays
+        muted until the server switches the call; the completed operation names the consultation in
+        ``prepared_consultation``. A failed answer ends the consultation, and the agent asks again.
+        """
+        if type(audio) is not OfferedStream or audio.kind != "audio" or audio.direction != "sendrecv":
+            return _invalid()
+        action = {"type":"answer_consultation", "consultation":_id(consultation), "audio":_offered(audio)}
+        return await self.by_id(connection_id)._mutate(action, self._client.operation_kinds.connection_offer, options)
 
 
 @dataclass(frozen=True, repr=False)
@@ -129,6 +144,7 @@ class Connection:
     session_id: SessionId
     id: ConnectionId
     receipt_stream_revision: StreamRevision | None = None
+    prepared_consultation: OperationRecordId | None = None
 
     @property
     def media(self) -> MediaConnection:

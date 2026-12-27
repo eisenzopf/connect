@@ -462,11 +462,11 @@ impl Host {
                     capabilities: vec!["audio".into()],
                     browser_origin: None,
                     operations: scope.into_iter().collect(),
-                    // The people in the call, and who provisioned the target.
+                    // Only the people in the call. The operator who provisioned
+                    // the device has no part in moving to it.
                     recipients: vec![
                         self.peer.identity_id.clone(),
                         self.owner.identity_id.clone(),
-                        actor.identity_id.clone(),
                     ],
                     credential_expires_at: now + 600,
                     challenge_expires_at: now + 300,

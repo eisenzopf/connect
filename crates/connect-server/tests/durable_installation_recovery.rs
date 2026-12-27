@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! A normal CLI installation, including the private material needed to
 //! interpret its existing operation and provider IDs after recovery.
 #![allow(clippy::unwrap_used)]
@@ -173,4 +174,29 @@ fn presence_assigns_distinct_local_identities_during_initialization() {
     });
     assert_eq!(keys[0].0, keys[1].0);
     assert_ne!(keys[0].1, keys[1].1);
+}
+
+#[tokio::test]
+async fn a_restored_backup_starts_after_the_original_directory_is_gone() {
+    use connect_server::canonical::{CanonicalServerConfig, RunningCanonicalServer};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let backup = dir.path().join("backup");
+    let restored = dir.path().join("restored");
+    canonical_init::initialize(&source, false, "127.0.0.1:0".parse().unwrap()).unwrap();
+    canonical_recovery::backup(
+        &source.join("server.toml"),
+        &source.join("operator.toml"),
+        &backup,
+    )
+    .unwrap();
+    fs::remove_dir_all(&source).unwrap();
+    canonical_recovery::restore(&backup, &restored).unwrap();
+    fs::remove_dir_all(&backup).unwrap();
+    let config = CanonicalServerConfig::load(&restored.join("server.toml")).unwrap();
+    assert_eq!(config.orchestration_model, None);
+    let server = Box::pin(RunningCanonicalServer::start(config))
+        .await
+        .unwrap();
+    server.shutdown().await.unwrap();
 }

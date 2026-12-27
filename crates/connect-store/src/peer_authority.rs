@@ -326,6 +326,10 @@ impl PeerAuthorityGuard {
     pub fn expires_at(&self) -> i64 {
         self.expires_at
     }
+    /// Whether the readers of this admission also protect these facts.
+    pub(crate) fn covers(&self, store: &Store, scopes: &[AuthorityScope]) -> bool {
+        store.authority_covers(&self._scopes, scopes)
+    }
 }
 impl std::fmt::Debug for PeerAuthorityGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

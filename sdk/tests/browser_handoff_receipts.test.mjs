@@ -136,6 +136,28 @@ test('CO-R043 signed takeover names the accepted publication and is sent once', 
     assert.equal(expired.present(['public-b']),undefined);
 });
 
+test('CO-R043 a picture presented before its notice still sends one signed takeover', async () => {
+    const both=[publicationProfile,receiverOverlapProfile];
+    await fixture(async f=>{
+        const client=await BrowserClient.open({...f.options,publicationReceipts:true,receiverOverlap:true});
+        try {
+            const stop=reserveReceipt(client,scope,performance.now()+5000,()=>true);
+            const sent=()=>f.sent.filter(frame=>frame.type.startsWith('handoff.')).map(frame=>frame.type);
+            client.reportHandoffPresented('move',['public-b']);
+            for(const remaining_ms of [4900,4700]) await f.socket().emit('handoff.published',{...identity,remaining_ms},undefined,outer);
+            await bounded(()=>sent().length===3);
+            assert.deepEqual(sent(),['handoff.received','handoff.presented','handoff.received']);
+            const presented=f.sent.find(frame=>frame.type==='handoff.presented');
+            assert.deepEqual({...presented.payload},{...identity,presented_track_ids:['public-b']});
+            client.reportHandoffPresented('move',['public-b']);
+            await f.socket().emit('handoff.published',{...identity,remaining_ms:4500},undefined,outer);
+            await bounded(()=>sent().length===4);
+            assert.equal(sent().filter(type=>type==='handoff.presented').length,1);
+            stop();
+        } finally { await client.shutdown(); }
+    },{challengeProfiles:both,sessionProfiles:both,handler:({frame})=>frame.type.startsWith('handoff.')});
+});
+
 test('CO-R043 receiver overlap is offered only with receipts and must be echoed exactly', async () => {
     const both=[publicationProfile,receiverOverlapProfile];
     await fixture(async f=>{

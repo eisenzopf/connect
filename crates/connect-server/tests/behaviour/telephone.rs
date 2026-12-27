@@ -1689,6 +1689,58 @@ async fn strict_route_revoked_while_ringing_finishes_failed() {
     host.finish().await;
 }
 
+/// Moving a call to a telephone places a call. Whoever may move calls but not
+/// dial is refused before anyone is dialled; with that permission it dials.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_who_may_not_dial_cannot_move_a_call_to_a_phone() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(false).await).await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "no-dial-reader", &[]);
+    for may_dial in [false, true] {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope
+            .operations
+            .extend(REPLACE_OPS.iter().map(|op| (*op).into()));
+        if !may_dial {
+            scope.operations.retain(|op| op != "sip_dial");
+        }
+        let key = host
+            .server()
+            .store
+            .issue(
+                &host.owner.identity_id,
+                scope,
+                chrono::Utc::now().timestamp() + 600,
+            )
+            .unwrap();
+        let mut controller = Controller::resume(&host, key.token).await;
+        let revision = topology_revision(&reader, &call.cid).await;
+        let id = format!("dial-{may_dial}");
+        let command = replace_command(&id, &call.cid, revision, &route.endpoint);
+        let submitted = controller.http.transition(command.clone()).await;
+        if may_dial {
+            submitted.unwrap();
+            route.phone.wait_for_call(Duration::from_secs(10)).await;
+            cancel(&mut controller, &command, "dial-cancel").await;
+            settle(&mut controller, &command).await;
+        } else {
+            let Err(connect_client::ClientError::Application(problem)) = submitted else {
+                panic!(
+                    "a person who may not dial must be refused, got {:?}",
+                    submitted.map(|r| state_of(&r))
+                );
+            };
+            assert_eq!(problem.code, "forbidden", "{problem:?}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(route.phone.calls(), 0, "nobody may be dialled");
+        }
+        natives_still_talk(&mut call, "after the refused or cancelled move").await;
+    }
+    close(call).await;
+    host.finish().await;
+}
+
 // ---------------------------------------------------------------------------
 // Restart
 // ---------------------------------------------------------------------------

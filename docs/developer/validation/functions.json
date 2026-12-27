@@ -1109,89 +1109,78 @@
   }
  },
  "crates/connect-client/src/sdk/connections.rs": {
-  "sha256": "5d43d6f51f86ce4d0819eb38dcc140ec9c1e136e377da2870db31d7058d104ae",
+  "sha256": "30a59dbfac5f69146c16fceb4e66384944d611e47db44e804b4cdcb10b86c908",
   "sites": {
    "165": [
     [
-     165,
-     167,
-     "Connection::id"
+     152,
+     166,
+     "Connection::new"
     ],
     []
    ],
    "168": [
     [
-     168,
-     170,
-     "Connection::session_id"
+     167,
+     169,
+     "Connection::id"
     ],
     []
    ],
    "171": [
     [
-     171,
-     173,
-     "Connection::conversation_id"
+     170,
+     172,
+     "Connection::session_id"
     ],
     []
    ],
    "174": [
     [
-     174,
-     176,
-     "Connection::receipt_stream_revision"
+     173,
+     175,
+     "Connection::conversation_id"
     ],
     []
    ],
    "177": [
     [
-     177,
-     187,
-     "Connection::refresh"
+     176,
+     178,
+     "Connection::receipt_stream_revision"
     ],
     []
    ],
    "190": [
     [
-     190,
-     194,
-     "Connection::native_negotiation"
+     185,
+     195,
+     "Connection::refresh"
     ],
-    []
+    [
+     "ok_or_else",
+     "Error::request"
+    ]
    ],
    "197": [
-    [
-     197,
-     204,
-     "Session::connection_by_id"
-    ],
+    null,
     []
    ],
    "205": [
-    [
-     205,
-     262,
-     "Session::offer_connection"
-    ],
+    null,
     []
    ],
    "226": [
-    [
-     205,
-     262,
-     "Session::offer_connection"
-    ],
+    null,
     []
    ],
    "242": [
     [
-     205,
-     262,
-     "Session::offer_connection"
+     232,
+     248,
+     "Session::answer_consultation"
     ],
-    [
-     "Some"
-    ]
+    []
    ]
   }
  },
@@ -1769,61 +1758,49 @@
   }
  },
  "crates/connect-client/src/sdk/helper/connection.rs": {
-  "sha256": "03892fa27b77c9a2fb4317dffc463b94a55952353d4f1205e41f8a6f9fcb7c30",
+  "sha256": "3d509f4f166861fd4bbef2d50b7a305979fc1a4b9fb57e69ba406d9b8c3c1285",
   "sites": {
    "156": [
     [
-     144,
-     231,
+     149,
+     249,
      "execute"
     ],
-    [
-     "reference_json",
-     "offer_connection"
-    ]
+    []
    ],
    "173": [
     [
-     144,
-     231,
+     149,
+     249,
      "execute"
     ],
-    [
-     "reference_json",
-     "update"
-    ]
+    []
    ],
    "186": [
     [
-     144,
-     231,
+     149,
+     249,
      "execute"
     ],
-    [
-     "reference_json",
-     "end"
-    ]
+    []
    ],
    "199": [
     [
-     144,
-     231,
+     149,
+     249,
+     "execute"
+    ],
+    []
+   ],
+   "216": [
+    [
+     149,
+     249,
      "execute"
     ],
     [
      "reference_json",
      "subscribe"
-    ]
-   ],
-   "216": [
-    [
-     144,
-     231,
-     "execute"
-    ],
-    [
-     "reference_json",
-     "unsubscribe"
     ]
    ]
   }
@@ -5190,7 +5167,7 @@
   }
  },
  "crates/connect-server/src/canonical.rs": {
-  "sha256": "14abdc40fc30db3763e1520ff3b881869cbb820d6dd58f5c29727712bfc3d2c5",
+  "sha256": "eb8058bf496791c9e954e4b787e8ed9686d0b47f1258a66c377f0e6aef04f2d9",
   "sites": {
    "338": [
     [
@@ -6443,39 +6420,39 @@
   }
  },
  "crates/connect-service/src/canonical_consultation.rs": {
-  "sha256": "0a152199d1ec4234b7d5bebadc11f5ca0d0d868b02bf96e033b0054a65d045e6",
+  "sha256": "ab67d1db7866760c1be483864efbde6db23e8890b75d61b068fa66da106ae07c",
   "sites": {
    "147": [
     [
-     147,
-     187,
-     "Runtime::queue_consultation"
+     129,
+     148,
+     "Runtime::carry_audio_audience_commit"
     ],
     []
    ],
    "333": [
     [
-     333,
-     645,
+     192,
+     336,
+     "Runtime::plan_consultation"
+    ],
+    [
+     "map_err"
+    ]
+   ],
+   "552": [
+    [
+     337,
+     698,
      "Runtime::apply_consultation"
     ],
     []
    ],
-   "552": [
-    [
-     333,
-     645,
-     "Runtime::apply_consultation"
-    ],
-    [
-     "start_private_consultation_with_held"
-    ]
-   ],
    "659": [
     [
-     659,
-     716,
-     "Runtime::settle_consultation"
+     337,
+     698,
+     "Runtime::apply_consultation"
     ],
     []
    ]
@@ -6863,7 +6840,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_execution.rs": {
-  "sha256": "72d6069d5f2ccf5ba8826c003dd2d17e527538749cb677e4e6d55ad099b8e47d",
+  "sha256": "8f5c25afa011f18113e159c793d679c901aba704dbceb8fa56cabf32bef552d8",
   "sites": {
    "63": [
     [
@@ -6876,7 +6853,7 @@
    "135": [
     [
      106,
-     360,
+     361,
      "Completion::attempt"
     ],
     [
@@ -6886,7 +6863,7 @@
    "159": [
     [
      106,
-     360,
+     361,
      "Completion::attempt"
     ],
     [
@@ -6896,28 +6873,29 @@
    "244": [
     [
      106,
-     360,
+     361,
      "Completion::attempt"
     ],
     [
-     "self.owner.publish_installed"
+     "publish_installed"
     ]
    ],
    "259": [
     [
      106,
-     360,
+     361,
      "Completion::attempt"
     ],
     [
-     "is_err",
-     "video.publish_release"
+     "filter",
+     "root.video.as_ref",
+     "v.requires_public"
     ]
    ],
    "283": [
     [
      106,
-     360,
+     361,
      "Completion::attempt"
     ],
     [
@@ -6927,29 +6905,23 @@
    "299": [
     [
      106,
-     360,
+     361,
      "Completion::attempt"
     ],
-    [
-     "owner.settle_unpublished_target"
-    ]
+    []
    ],
    "364": [
-    [
-     364,
-     422,
-     "NativeMove::dispatch_cut"
-    ],
+    null,
     []
    ],
    "411": [
     [
-     364,
-     422,
+     365,
+     424,
      "NativeMove::dispatch_cut"
     ],
     [
-     "published.retire_source"
+     "host.receiver_drains.release_finished"
     ]
    ]
   }
@@ -6968,7 +6940,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_move.rs": {
-  "sha256": "7366bdd8c1d6ad356e346b81e7518e513c490e96a924c97fe7431ffe1d289b10",
+  "sha256": "4af9a6b6276045688abdd98101cd86ef6826ab8a70a90d1f2bcc0d218645bf25",
   "sites": {
    "68": [
     [
@@ -7233,13 +7205,13 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_video/release.rs": {
-  "sha256": "40687bec0e5e70ac90554c2055680aa843ea6dab62f6a31a174e85fbdb064dd1",
+  "sha256": "1348490e74758f778ddffd56b7122c7fccbb15108cdbe547acc70646cf4df300",
   "sites": {
    "302": [
     [
+     282,
      302,
-     329,
-     "end_signal"
+     "Overlap::wait"
     ],
     []
    ]
@@ -7330,7 +7302,7 @@
   }
  },
  "crates/connect-service/src/canonical_native.rs": {
-  "sha256": "aad2f8a6e4614fae0c69bc679b58bedb9d3d5d93c81d8b0b83d5061cc3a4baeb",
+  "sha256": "59211d5acc1af4cbea47a6f2a156760deda636e331ef12d2b35726e650faeb7b",
   "sites": {
    "67": [
     [
@@ -7367,33 +7339,35 @@
   }
  },
  "crates/connect-service/src/canonical_native/attempt.rs": {
-  "sha256": "bf499b510c3150de770a26d02a69273fe357309726976cdfbaec8f7b6255184b",
+  "sha256": "29a0423c632f8b7da9fdc9762b1f01dea341a9c9418ad756045d97d7bf36ab6f",
   "sites": {
    "72": [
     [
      72,
-     167,
+     173,
      "Runtime::start_attempt"
     ],
     []
    ],
    "209": [
     [
-     209,
-     281,
-     "Attempt::resume"
+     201,
+     211,
+     "Attempt::origin"
     ],
-    []
+    [
+     "store.native_media_origin_with_peer"
+    ]
    ]
   }
  },
  "crates/connect-service/src/canonical_native/negotiation.rs": {
-  "sha256": "2ef607acb3bdd033c9fbaf6a6ad570e7ac3e00c6e8821f2e9a22ee52e49050a2",
+  "sha256": "0886151ece5793d6970cc2c6bbfe1445ca86dc736085504c3046c44f8fc62725",
   "sites": {
    "6": [
     [
      6,
-     484,
+     491,
      "Runtime::native_start"
     ],
     []
@@ -7401,11 +7375,12 @@
    "264": [
     [
      6,
-     484,
+     491,
      "Runtime::native_start"
     ],
     [
-     "current.target"
+     "Err",
+     "Error::new"
     ]
    ]
   }
@@ -7501,12 +7476,12 @@
   }
  },
  "crates/connect-service/src/canonical_native/worker.rs": {
-  "sha256": "5b4a17bb00c9b167db0ce7ca2c5b4781913dc1572bf863b2b7c52a0086ff7a6f",
+  "sha256": "fe495609a6b99d703bfb80b9501c2a1ae9be23eb228833aab5d3d7d48f29a28c",
   "sites": {
    "6": [
     [
      6,
-     370,
+     380,
      "Runtime::native_worker"
     ],
     []
@@ -7514,7 +7489,7 @@
    "64": [
     [
      6,
-     370,
+     380,
      "Runtime::native_worker"
     ],
     [
@@ -7525,25 +7500,20 @@
    "156": [
     [
      6,
-     370,
+     380,
      "Runtime::native_worker"
     ],
-    [
-     "and_then",
-     "end_custody.as_ref",
-     "c.0.end.take"
-    ]
+    []
    ],
    "167": [
     [
      6,
-     370,
+     380,
      "Runtime::native_worker"
     ],
     [
-     "is_ok",
-     "end_connection",
-     "id.clone"
+     "cancel.is_some_and",
+     "stop.is_cancelled"
     ]
    ]
   }
@@ -8417,82 +8387,87 @@
   }
  },
  "crates/connect-service/src/canonical_runtime.rs": {
-  "sha256": "81d5628a4c6110000643eead3b9bb9709e4effb1f66f8b16f942a3e42b066d99",
+  "sha256": "09e07f44cbe7325a68ad9d511905b137f5f6482b720750035475db4620b38e7d",
   "sites": {
    "370": [
     [
-     370,
-     383,
-     "Runtime::with_control_owners"
+     366,
+     373,
+     "Runtime::new"
     ],
-    []
+    [
+     "crate::RuntimeModel::compiled"
+    ]
    ],
    "443": [
     [
-     388,
-     586,
+     392,
+     592,
      "Runtime::with_transport"
     ],
-    [
-     "Arc::new"
-    ]
+    []
    ],
    "850": [
     [
-     808,
-     854,
+     814,
+     860,
      "Runtime::snapshot"
     ],
     [
-     "sum",
-     "map",
-     "peers.iter"
+     "fold",
+     "iter"
     ]
    ],
    "858": [
     [
-     858,
-     884,
-     "Runtime::project_session_container_base"
+     814,
+     860,
+     "Runtime::snapshot"
     ],
-    []
+    [
+     "len",
+     "self.core.externally_projected_session_ids"
+    ]
    ],
    "896": [
     [
-     885,
-     903,
+     891,
+     909,
      "Runtime::enable_missing_participant_control"
     ],
     [
-     "map_err"
+     "map_err",
+     "self.media.clone"
     ]
    ],
    "904": [
     [
-     904,
-     921,
-     "Runtime::project_session_container"
+     891,
+     909,
+     "Runtime::enable_missing_participant_control"
     ],
-    []
+    [
+     "map_err",
+     "Default::default"
+    ]
    ],
    "995": [
     [
-     950,
-     1002,
+     956,
+     1008,
      "Runtime::attach_until"
     ],
-    [
-     "Err",
-     "participant_observation_error"
-    ]
+    []
    ],
    "1003": [
     [
-     1003,
-     1032,
-     "Runtime::attach"
+     956,
+     1008,
+     "Runtime::attach_until"
     ],
-    []
+    [
+     "busy_metadata_wait"
+    ]
    ]
   }
  },
@@ -9049,7 +9024,7 @@
   }
  },
  "crates/connect-service/src/canonical_transitions.rs": {
-  "sha256": "e7fe1b8fe8da0a55d25146f5a06aa870aefde0e41470abb663786437eac47d68",
+  "sha256": "b73c2cc68810d39879dbf18d9d2b5e152049ce5940e0517baff5baf1a1fc5cc7",
   "sites": {
    "10": [
     [
@@ -9062,7 +9037,7 @@
    "100": [
     [
      100,
-     217,
+     222,
      "Service::canonical_transition_held"
     ],
     []
@@ -9070,7 +9045,7 @@
    "112": [
     [
      100,
-     217,
+     222,
      "Service::canonical_transition_held"
     ],
     [
@@ -9078,11 +9053,7 @@
     ]
    ],
    "223": [
-    [
-     223,
-     240,
-     "Service::submit_replace"
-    ],
+    null,
     []
    ]
   }
@@ -9122,19 +9093,15 @@
   }
  },
  "crates/connect-service/src/canonical_webrtc/ice.rs": {
-  "sha256": "ab404ab518247cf5de68a631f250699f4a99e519d64f4a1719c289a2071d6da5",
+  "sha256": "84ebde86876c92c58e7a567c3c254924398b05eec0ee358af38c0ed5aff5ff7e",
   "sites": {
    "460": [
     [
-     447,
-     644,
-     "Runtime::ice_worker"
+     456,
+     460,
+     "original_proof"
     ],
-    [
-     "tx.send",
-     "Ok",
-     "reply"
-    ]
+    []
    ]
   }
  },
@@ -9242,7 +9209,7 @@
   }
  },
  "crates/connect-service/src/lib.rs": {
-  "sha256": "1af033ade1ced7baafae871e168a8412e8b69d875f76a1f4e4e6078a4eb7f33c",
+  "sha256": "956d0a1ea94b50c4f2d6cc38c04c8c31e66ab89ce4287df5606c040d7bf99fad",
   "sites": {
    "266": [
     [
@@ -9254,21 +9221,25 @@
    ],
    "1442": [
     [
-     1206,
-     1447,
+     1214,
+     1455,
      "Service::drain_canonical_runtime"
     ],
     []
    ],
    "1449": [
-    null,
+    [
+     1214,
+     1455,
+     "Service::drain_canonical_runtime"
+    ],
     []
    ],
    "1450": [
     [
-     1450,
-     1453,
-     "Service::execute"
+     1214,
+     1455,
+     "Service::drain_canonical_runtime"
     ],
     []
    ]
@@ -13742,7 +13713,7 @@
   }
  },
  "crates/connect-store/src/connection_control/private_consultation.rs": {
-  "sha256": "c24a9361eb0683d4f5737eebf6f67e88db67ac0c415f998d2ee1c72729d6c327",
+  "sha256": "6411998a164847b875a929ebb1745e5b3391bd0470a9d599f7c8d399cfd54c88",
   "sites": {
    "39": [
     [
@@ -16505,12 +16476,12 @@
   }
  },
  "crates/connect-store/src/peer_authority/connection_media/session_offer/successor/publication.rs": {
-  "sha256": "0294fd076b5af7b67ad5bd1ac2df791086fa7bca41c6624387958ea6f871b6e4",
+  "sha256": "b41d6e01e90123b2c300121c605d7e4bcb058ac15c5573a23f656916a2ff663f",
   "sites": {
    "129": [
     [
      129,
-     218,
+     224,
      "NativeMediaOrigin::confirm_runtime_successor"
     ],
     []
@@ -16670,13 +16641,13 @@
   }
  },
  "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs": {
-  "sha256": "f35a0ecb057e46d0816909023639a4179bb7ead63223f029fd870de296955485",
+  "sha256": "d83a94a6e2b6b3c49248cd94d0435106b61c6c8cafb22276b8741bb20dd2ea56",
   "sites": {
    "166": [
     [
-     166,
-     204,
-     "Subject<'a>::resident_grant"
+     129,
+     167,
+     "Subject<'a>::receipt_scopes"
     ],
     []
    ]
@@ -17458,37 +17429,31 @@
   }
  },
  "crates/connect-store/src/runtime_membership/controller.rs": {
-  "sha256": "378e66881e6908b211b977e28157f783b63b2dd740e87adb3c7d2fcafdba3f7b",
+  "sha256": "e3b22f46b311d9c0f9a8f5517a02178d725dd831a542e4cd2ac1609887d4bdc9",
   "sites": {
    "40": [
-    [
-     40,
-     44,
-     "Session::movement_active"
-    ],
+    null,
     []
    ],
    "50": [
-    [
-     50,
-     106,
-     "Index::controller"
-    ],
+    null,
     []
    ],
    "111": [
     [
-     111,
-     120,
-     "RuntimeControllerMembership::current"
+     53,
+     113,
+     "Index::controller"
     ],
-    []
+    [
+     "ok_or_else"
+    ]
    ],
    "129": [
     [
      129,
-     141,
-     "RuntimeControllerMembership::private_retained_current"
+     131,
+     "RuntimeControllerMembership::invalidated"
     ],
     []
    ]
@@ -19357,7 +19322,7 @@
   }
  },
  "crates/connect-store/src/transitions/native_consultations.rs": {
-  "sha256": "1394d56d317aac3a186148fcbf495b350cc04858832b3fded30166ccb68258ff",
+  "sha256": "64a5c51630229b2bb9cbd11b783f6fd08894aa270f6e83e98fdcc0345f0fdd5b",
   "sites": {
    "482": [
     [
@@ -20769,54 +20734,42 @@
   }
  },
  "sdk/python/connect_sdk/sdk_connections.py": {
-  "sha256": "51062e4faacb5264964a668a40b034d9dbb8dadb9def9135b6407a0e78b7fe29",
+  "sha256": "743b45d36af5fe60a521f9649b8c52974ba883bd363ce348890e6be198d1ab68",
   "sites": {
    "116": [
-    [
-     116,
-     122,
-     "Connections.offer"
-    ],
+    null,
     []
    ],
    "146": [
-    [
-     146,
-     148,
-     "Connection.replace_device"
-    ],
+    null,
     []
    ],
    "168": [
-    [
-     168,
-     189,
-     "Connection.update"
-    ],
+    null,
     []
    ],
    "191": [
     [
-     191,
-     194,
-     "Connection.end"
+     184,
+     205,
+     "Connection.update"
     ],
-    []
+    [
+     "type"
+    ]
    ],
    "204": [
     [
-     204,
-     213,
-     "Streams.subscribe"
+     184,
+     205,
+     "Connection.update"
     ],
-    []
+    [
+     "_invalid"
+    ]
    ],
    "215": [
-    [
-     215,
-     216,
-     "Streams.unsubscribe"
-    ],
+    null,
     []
    ]
   }
@@ -20979,22 +20932,18 @@
   }
  },
  "sdk/python/connect_sdk/sdk_types.py": {
-  "sha256": "b571a408f6bd390e37065f095ae1394008e0c31fb693d3d3b1743af9add5780a",
+  "sha256": "5424a8064a950e67198ca5a645225bee853ec210d4c5949f5b381816b4cade25",
   "sites": {
    "84": [
     [
      84,
      84,
-     "CancellationSignal.wait_cancelled"
+     "CancellationSignal.cancel"
     ],
     []
    ],
    "112": [
-    [
-     112,
-     122,
-     "Cancellation.wait_cancelled"
-    ],
+    null,
     []
    ],
    "299": [
@@ -21115,22 +21064,21 @@
   }
  },
  "sdk/typescript/src/browser_handoff_receipts.ts": {
-  "sha256": "f3139cb0e2abfac5b3771d907d0f7367f1f24bcc59e3eda6075976d46f786c92",
+  "sha256": "ed0aa2cae25f9a5b31db40ac7d51d3482e44886e5ef824b48e47357a174372e5",
   "sites": {
    "58": [
     [
      58,
-     84,
-     "BrowserHandoffReceipt.accept"
+     58,
+     "BrowserHandoffReceipt.active"
     ],
-    []
+    [
+     "this.expired",
+     "this.current"
+    ]
    ],
    "87": [
-    [
-     87,
-     95,
-     "BrowserHandoffReceipt.present"
-    ],
+    null,
     []
    ]
   }
@@ -21165,13 +21113,13 @@
   }
  },
  "sdk/typescript/src/browser_media.ts": {
-  "sha256": "1674db25c1ebdb0149f3e7002ad91ce742df5dcc1988be7e2bb8e5119f4808bb",
+  "sha256": "85fcc937f0d95c8e1aadc67fc0abc8428fd085ae8eddd44bf8571ce560c36c78",
   "sites": {
    "1795": [
     [
-     1795,
-     1802,
-     "BrowserMediaPeer.offerConnection"
+     1721,
+     1796,
+     "BrowserMediaPeer.beginReplacementConnection"
     ],
     []
    ]
@@ -21191,7 +21139,7 @@
   }
  },
  "sdk/typescript/src/browser_sdk.ts": {
-  "sha256": "a09f2fa8eda78c000a84b00060a2eb2b0f34e4e1b079cf6d9fb4e38cb85120e5",
+  "sha256": "c9641f934b9e29928d95f02949be9ca4308542dbc04633ad7dda14dc46fc437d",
   "sites": {
    "322": [
     null,
@@ -21251,9 +21199,9 @@
    ],
    "409": [
     [
+     407,
      409,
-     455,
-     "sessionView"
+     "numeric"
     ],
     []
    ],
@@ -21277,431 +21225,414 @@
    ],
    "879": [
     [
-     868,
-     940,
+     869,
+     941,
      "reference"
     ],
     []
    ],
    "1077": [
     [
-     1021,
-     1100,
+     1022,
+     1101,
      "translated"
     ],
-    [
-     "problemKind"
-    ]
+    []
    ],
    "1249": [
     [
+     1215,
      1249,
-     1265,
-     "State.request"
+     "State.watch"
     ],
     []
    ],
    "1259": [
     [
-     1249,
-     1265,
+     1250,
+     1266,
      "State.request"
     ],
-    [
-     "peer.request"
-    ]
+    []
    ],
    "1444": [
-    [
-     1444,
-     1459,
-     "BrowserOperation.constructor"
-    ],
+    null,
     []
    ],
    "1472": [
     [
+     1461,
      1472,
-     1586,
-     "BrowserOperation.observation"
+     "BrowserOperation.referenceJson"
     ],
     []
    ],
    "1587": [
     [
+     1473,
      1587,
-     1591,
-     "BrowserOperation.status"
+     "BrowserOperation.observation"
     ],
     []
    ],
    "1608": [
     [
-     1592,
-     1619,
+     1593,
+     1620,
      "BrowserOperation.#waitObservation"
     ],
     []
    ],
    "1620": [
     [
+     1593,
      1620,
-     1650,
-     "BrowserOperation.wait"
+     "BrowserOperation.#waitObservation"
     ],
     []
    ],
    "1637": [
     [
-     1620,
-     1650,
+     1621,
+     1651,
      "BrowserOperation.wait"
     ],
     []
    ],
    "1651": [
     [
+     1621,
      1651,
-     1669,
-     "BrowserOperation.waitUntilReady"
+     "BrowserOperation.wait"
     ],
     []
    ],
    "1670": [
     [
+     1652,
      1670,
-     1746,
-     "BrowserOperation.returnToRetained"
+     "BrowserOperation.waitUntilReady"
     ],
     []
    ],
    "1747": [
     [
+     1671,
      1747,
-     1755,
-     "BrowserOperation.cancel"
+     "BrowserOperation.returnToRetained"
     ],
     []
    ],
    "1756": [
     [
+     1748,
      1756,
-     1776,
-     "BrowserOperation.reconcile"
+     "BrowserOperation.cancel"
     ],
     []
    ],
    "2031": [
     [
+     2028,
      2031,
-     2076,
-     "BrowserSdkClient.create"
+     "BrowserSdkClient.byId"
     ],
     []
    ],
    "2091": [
     [
+     2080,
      2091,
-     2108,
-     "BrowserSdkClient.recover"
+     "BrowserSdkClient.restore"
     ],
     []
    ],
    "2222": [
     [
+     2201,
      2222,
-     2528,
-     "BrowserSdkClient.[submit]"
+     "BrowserSdkClient.close"
     ],
     []
    ],
    "2296": [
     [
-     2222,
-     2528,
+     2223,
+     2529,
      "BrowserSdkClient.[submit]"
     ],
     [
-     "beginControl"
+     "beginControl",
+     "nativePeer"
     ]
    ],
    "2321": [
     [
-     2222,
-     2528,
+     2223,
+     2529,
      "BrowserSdkClient.[submit]"
     ],
-    [
-     "s.request"
-    ]
+    []
    ],
    "2336": [
     [
-     2222,
-     2528,
+     2223,
+     2529,
      "BrowserSdkClient.[submit]"
     ],
-    [
-     "verifyMutation"
-    ]
+    []
    ],
    "2387": [
     [
-     2222,
-     2528,
+     2223,
+     2529,
      "BrowserSdkClient.[submit]"
     ],
     []
    ],
    "2545": [
     [
+     2537,
      2545,
-     2568,
-     "BrowserParticipant.update"
+     "BrowserParticipant.constructor"
     ],
     []
    ],
    "2569": [
     [
+     2546,
      2569,
-     2588,
-     "BrowserParticipant.remove"
+     "BrowserParticipant.update"
     ],
     []
    ],
    "2605": [
-    [
-     2605,
-     2637,
-     "BrowserConversation.add"
-    ],
+    null,
     []
    ],
    "2659": [
     [
+     2656,
      2659,
-     2682,
-     "BrowserConversation.invite"
+     "BrowserConversation.byId"
     ],
     []
    ],
    "2690": [
     [
+     2685,
      2690,
-     2706,
-     "BrowserConversation.close"
+     "BrowserConversation.constructor"
     ],
     []
    ],
    "2707": [
     [
+     2691,
      2707,
-     2733,
-     "BrowserConversation.history"
+     "BrowserConversation.close"
     ],
     []
    ],
    "2727": [
     [
-     2707,
-     2733,
+     2708,
+     2734,
      "BrowserConversation.history"
     ],
     [
-     "historyPage"
+     "freeze"
     ]
    ],
    "2734": [
     [
+     2708,
      2734,
-     2745,
-     "BrowserConversation.reportRead"
+     "BrowserConversation.history"
     ],
     []
    ],
    "2746": [
     [
+     2735,
      2746,
-     2760,
-     "BrowserConversation.send"
+     "BrowserConversation.reportRead"
     ],
     []
    ],
    "2781": [
     [
+     2762,
      2781,
-     2812,
-     "BrowserConversation.events"
+     "BrowserConversation.receipts"
     ],
     []
    ],
    "2813": [
     [
+     2782,
      2813,
-     2818,
-     "BrowserConversation.refresh"
+     "BrowserConversation.events"
     ],
     []
    ],
    "3096": [
     [
+     3088,
      3096,
-     3301,
-     "BrowserSession.offer"
+     "BrowserSession.byId"
     ],
     []
    ],
    "3314": [
     [
-     3314,
-     3316,
-     "BrowserSession.codecReconciliation"
+     3154,
+     3342,
+     "BrowserSession.beginOffer"
     ],
     []
    ],
    "3328": [
     [
-     3328,
-     3406,
-     "BrowserSession.handoff"
+     3154,
+     3342,
+     "BrowserSession.beginOffer"
     ],
     []
    ],
    "3407": [
     [
-     3407,
-     3427,
-     "BrowserSession.consult"
+     3368,
+     3446,
+     "BrowserSession.handoff"
     ],
     []
    ],
    "3428": [
     [
-     3428,
-     3463,
-     "BrowserSession.inviteParticipants"
+     3368,
+     3446,
+     "BrowserSession.handoff"
     ],
     []
    ],
    "3464": [
     [
-     3464,
-     3479,
-     "BrowserSession.update"
+     3447,
+     3467,
+     "BrowserSession.consult"
     ],
     []
    ],
    "3480": [
     [
-     3480,
-     3499,
-     "BrowserSession.accept"
+     3468,
+     3503,
+     "BrowserSession.inviteParticipants"
     ],
     []
    ],
    "3528": [
     [
-     3528,
-     3537,
-     "BrowserSession.reject"
+     3520,
+     3539,
+     "BrowserSession.accept"
     ],
-    []
+    [
+     "sessionCapabilities"
+    ]
    ],
    "3538": [
     [
-     3538,
-     3551,
-     "BrowserSession.cancelInvitation"
+     3520,
+     3539,
+     "BrowserSession.accept"
     ],
     []
    ],
    "3552": [
     [
-     3552,
-     3561,
-     "BrowserSession.end"
+     3540,
+     3567,
+     "BrowserSession.decide"
     ],
     []
    ],
    "3882": [
-    [
-     3882,
-     3908,
-     "streamView"
-    ],
+    null,
     []
    ],
    "3885": [
     [
-     3882,
-     3908,
-     "streamView"
+     3885,
+     3921,
+     "connectionView"
     ],
     []
    ],
    "3918": [
     [
-     3918,
-     3924,
-     "boundedLocal.finish"
+     3885,
+     3921,
+     "connectionView"
     ],
     []
    ],
    "3931": [
     [
-     3909,
-     3938,
-     "boundedLocal"
+     3922,
+     3948,
+     "streamView"
     ],
     [
-     "addEventListener"
+     "identifier"
     ]
    ],
    "3943": [
     [
-     3943,
-     3999,
-     "BrowserConnection.restartIce"
+     3922,
+     3948,
+     "streamView"
     ],
     []
    ],
    "4001": [
     [
-     4001,
-     4022,
-     "BrowserConnection.subscribe"
+     3983,
+     4039,
+     "BrowserConnection.restartIce"
     ],
     []
    ],
    "4023": [
     [
-     4023,
-     4044,
-     "BrowserConnection.unsubscribe"
+     3983,
+     4039,
+     "BrowserConnection.restartIce"
     ],
     []
    ],
    "4120": [
     [
-     4120,
-     4136,
-     "BrowserConnection.update"
+     4116,
+     4124,
+     "BrowserConnection.constructor"
     ],
     []
    ],
    "4137": [
     [
-     4137,
-     4157,
-     "BrowserConnection.replaceDevice"
+     4125,
+     4159,
+     "BrowserConnection.refresh"
     ],
     []
    ],
    "4158": [
     [
-     4158,
-     4191,
-     "BrowserConnection.end"
+     4125,
+     4159,
+     "BrowserConnection.refresh"
     ],
     []
    ]
@@ -22062,53 +21993,53 @@
   }
  },
  "sdk/typescript/src/node_connections.ts": {
-  "sha256": "2b955bdd6620b0008690bd46cbb0f27f3c1055bfcc473b9e02c7a2bda4ef9536",
+  "sha256": "956d892979e9256c3fef9e48bd2bc5302bccad43fba223c6f69fdaacb6a0c9a0",
   "sites": {
    "217": [
     [
+     205,
      217,
-     251,
-     "createConnections.offer"
+     "nonempty"
     ],
     []
    ],
    "274": [
     [
-     274,
-     312,
-     "SdkConnection.constructor.subscribe"
+     261,
+     290,
+     "createConnections.answerConsultation"
     ],
     []
    ],
    "313": [
     [
-     313,
-     333,
-     "SdkConnection.constructor.unsubscribe"
+     311,
+     314,
+     "SdkConnection.constructor.byId"
     ],
     []
    ],
    "371": [
     [
-     371,
-     376,
-     "SdkConnection.replaceDevice"
+     354,
+     374,
+     "SdkConnection.constructor.unsubscribe"
     ],
     []
    ],
    "377": [
     [
+     301,
      377,
-     443,
-     "SdkConnection.update"
+     "SdkConnection.constructor"
     ],
     []
    ],
    "444": [
     [
-     444,
-     476,
-     "SdkConnection.end"
+     418,
+     484,
+     "SdkConnection.update"
     ],
     []
    ]

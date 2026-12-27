@@ -1,6 +1,7 @@
 //! Real signed native frames exercise the SDK's two-leg owned negotiation.
 use super::*;
 mod codecs;
+mod consultation;
 mod data;
 mod end;
 pub(in crate::canonical) mod isolation;
@@ -40,6 +41,7 @@ pub(in crate::canonical) enum Case {
     UnofferedCodec,
     Refused,
     Replay,
+    Consultation(consultation::Receipt),
 }
 async fn read(reader: &mut quinn::RecvStream) -> Envelope {
     let mut prefix = [0; 4];
@@ -126,6 +128,10 @@ pub(super) async fn emit(
             true,
         )
         .await;
+        return;
+    }
+    if let Case::Consultation(receipt) = case {
+        consultation::emit(receipt, writer, reader, signer, &first).await;
         return;
     }
     if matches!(case, Case::Replay) {

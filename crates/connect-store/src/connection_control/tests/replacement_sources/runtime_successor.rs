@@ -485,6 +485,7 @@ fn an_installed_origin_tracks_session_endpoint_key_and_installation_retirement()
 }
 
 mod controller;
+mod route_owner;
 
 #[test]
 fn a_generated_public_name_never_implies_an_explicit_candidate_claim() {

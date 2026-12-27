@@ -17,7 +17,7 @@
     },
     "footprints_sha256": "093d02c542052738eafefdcfeb258355f1e62f8495a33f61944f2ab41d07a80b"
   },
-  "modules": 1265,
+  "modules": 1267,
   "transactions": {
     "TX-001": "Invite or reinvite",
     "TX-002": "Accept, reject or cancel an invitation",
@@ -4906,7 +4906,7 @@
       "name": "connect_private_links_v1",
       "group": "WR-055",
       "responsibility": "Resolve private linkage.",
-      "source": "crates/connect-store/src/transitions/private_execution/links.rs:926",
+      "source": "crates/connect-store/src/transitions/private_execution/links.rs:933",
       "symbol": "register"
     },
     {
@@ -5996,7 +5996,7 @@
     {
       "group": "WR-055",
       "method": "append_application",
-      "source": "crates/connect-store/src/transitions/private_execution/links.rs:905",
+      "source": "crates/connect-store/src/transitions/private_execution/links.rs:912",
       "symbol": "commit"
     },
     {

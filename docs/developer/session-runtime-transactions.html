@@ -2318,7 +2318,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Session::offer_connection",
      "path": "crates/connect-client/src/sdk/connections.rs",
-     "line": 205
+     "line": 214
     },
     {
      "symbol": "CanonicalClient::allocate_native_replacement_target",
@@ -4320,7 +4320,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Connection::refresh",
      "path": "crates/connect-client/src/sdk/connections.rs",
-     "line": 177
+     "line": 185
     }
    ],
    "service": [
@@ -5176,7 +5176,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::submit_replace",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 223
+     "line": 228
     },
     {
      "symbol": "admission",
@@ -5632,12 +5632,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_with_expiry",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1457
+     "line": 1465
     },
     {
      "symbol": "Service::publish_session_observation",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1601
+     "line": 1609
     }
    ],
    "chart": [],
@@ -5870,7 +5870,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "BrowserHandoffReceipt.accept",
      "path": "sdk/typescript/src/browser_handoff_receipts.ts",
-     "line": 58
+     "line": 59
     }
    ],
    "chart": [],
@@ -5943,7 +5943,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "BrowserHandoffReceipt.accept",
      "path": "sdk/typescript/src/browser_handoff_receipts.ts",
-     "line": 58
+     "line": 59
     }
    ],
    "chart": [],
@@ -6016,7 +6016,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "BrowserHandoffReceipt.present",
      "path": "sdk/typescript/src/browser_handoff_receipts.ts",
-     "line": 87
+     "line": 90
     }
    ],
    "chart": [],
@@ -6035,7 +6035,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "read + byte delivery",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1442)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1450)",
    "client": "HttpClient.download_artifact_chunk (sdk/python/connect_sdk/http.py:78) | HttpClient.downloadArtifactChunk (sdk/typescript/src/http.ts:124) | BrowserHttpClient.downloadArtifactChunk (sdk/typescript/src/browser_http.ts:94)",
    "operations": [
     {
@@ -6060,7 +6060,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "staged write",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1442)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1450)",
    "client": "HttpClient.upload_artifact_chunk (sdk/python/connect_sdk/http.py:69) | HttpClient.uploadArtifactChunk (sdk/typescript/src/http.ts:95) | BrowserHttpClient.uploadArtifactChunk (sdk/typescript/src/browser_http.ts:66)",
    "operations": [
     {
@@ -6085,7 +6085,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "read + byte delivery",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1442)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1450)",
    "client": null,
    "operations": [
     {
@@ -6111,7 +6111,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "staged write",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1442)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1450)",
    "client": null,
    "operations": [
     {
@@ -6147,7 +6147,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "dispatch",
    "mode": "dispatch",
-   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98) → Service::execute_with_expiry (crates/connect-service/src/lib.rs:1449)",
+   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98) → Service::execute_with_expiry (crates/connect-service/src/lib.rs:1457)",
    "client": "ApplicationClient::execute (crates/connect-client/src/application.rs:122) | HttpClient.request (sdk/python/connect_sdk/http.py:26) | HttpClient.request (sdk/typescript/src/http.ts:33) | BrowserHttpClient.request (sdk/typescript/src/browser_http.ts:39)",
    "operations": [
     {
@@ -7533,7 +7533,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "transport": "Canonical WebSocket",
    "path": "configured mount_path",
    "registration": "Listener::start (crates/connect-server/src/canonical_websocket_listener.rs:18)",
-   "client": "BrowserClient.request (sdk/typescript/src/browser_client.ts:762)",
+   "client": "BrowserClient.request (sdk/typescript/src/browser_client.ts:764)",
    "handler": "CanonicalHandler::handle_replies_body (crates/connect-service/src/canonical.rs:455)",
    "family": "dispatch",
    "operations_ref": "peer_operations",
@@ -7543,7 +7543,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "transport": "Canonical WebTransport",
    "path": "configured mount_path",
    "registration": "crates/connect-server/src/canonical.rs:624",
-   "client": "BrowserClient.request (sdk/typescript/src/browser_client.ts:762)",
+   "client": "BrowserClient.request (sdk/typescript/src/browser_client.ts:764)",
    "handler": "CanonicalHandler::handle_replies_body (crates/connect-service/src/canonical.rs:455)",
    "family": "dispatch",
    "operations_ref": "peer_operations",
@@ -7554,7 +7554,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "path": null,
    "registration": "start_interfaces_inner (crates/connect-server/src/runtime.rs:100) | websocket::peer (crates/connect-server/src/transports/websocket.rs:94)",
    "client": "ConnectClient::request (crates/connect-client/src/client.rs:189)",
-   "handler": "Service::handle_body (crates/connect-service/src/lib.rs:1626)",
+   "handler": "Service::handle_body (crates/connect-service/src/lib.rs:1634)",
    "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98)",
    "family": "dispatch",
    "operations_ref": "POST /v1/operations",

@@ -251,3 +251,244 @@ async fn a_failed_read_that_nothing_repeats_ends_at_its_limit() {
         assert_eq!(calls.get(), 2);
     }
 }
+
+mod switch {
+    use super::super::{switch_when_free, MovementWait, NotSwitched};
+    use super::fixture;
+    use rvoip_core::{
+        orchestrator::participant_control::ParticipantControlError as Refusal,
+        staged_streams::{metadata_release::ReleaseMutex, StreamControlError as Media},
+        stream_lifecycle::MediaTransitionError,
+    };
+    use std::{cell::Cell, future::ready, sync::Arc, time::Duration};
+    use tokio_util::sync::CancellationToken;
+
+    fn busy(refusal: &Refusal) -> bool {
+        crate::canonical_runtime::audience_switch_busy(refusal)
+    }
+    fn soon() -> tokio::time::Instant {
+        tokio::time::Instant::now() + Duration::from_secs(5)
+    }
+
+    /// A private consultation that met a lock in use at Core's switch was
+    /// refused for good ("forbidden"), about once in 15 runs. The switch
+    /// has changed nothing then. It waits until that lock is released, not
+    /// longer and not shorter, and is asked again.
+    #[tokio::test]
+    async fn a_switch_that_found_a_lock_in_use_waits_for_its_release() {
+        let (_directory, store, _runtime) = fixture();
+        let lock = Arc::new(ReleaseMutex::new(()));
+        let held = lock.lock().unwrap();
+        let asked = Cell::new(0);
+        let stop = CancellationToken::new();
+        let switch = switch_when_free(
+            MovementWait::new(&store),
+            &stop,
+            soon(),
+            || true,
+            busy,
+            || {
+                asked.set(asked.get() + 1);
+                // As Core does inside its call: only try the lock, and say
+                // busy.
+                async {
+                    match lock.try_lock() {
+                        Ok(_) => Ok("switched"),
+                        Err(_) => Err(Refusal::Media(Media::MetadataBusy)),
+                    }
+                }
+            },
+        );
+        tokio::pin!(switch);
+        // While the lock is held nothing wakes it: no timer, no retry.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut switch)
+                .await
+                .is_err(),
+            "the switch was answered while its lock was in use"
+        );
+        assert_eq!(asked.get(), 1, "asked again without a release");
+        drop(held);
+        let answer = tokio::time::timeout(Duration::from_secs(2), switch)
+            .await
+            .expect("the release did not wake the switch");
+        assert_eq!(answer.unwrap(), "switched");
+        assert_eq!(asked.get(), 2);
+    }
+
+    /// A right is withdrawn while the switch waits for its lock. Core checks
+    /// rights afresh on every switch, so the next one is refused, and that
+    /// refusal ends the consultation at once.
+    #[tokio::test]
+    async fn a_right_withdrawn_during_the_wait_refuses_the_switch() {
+        let (_directory, store, _runtime) = fixture();
+        let lock = Arc::new(ReleaseMutex::new(()));
+        let held = lock.lock().unwrap();
+        let revoked = Cell::new(false);
+        let asked = Cell::new(0);
+        let stop = CancellationToken::new();
+        let switch = switch_when_free(
+            MovementWait::new(&store),
+            &stop,
+            soon(),
+            || true,
+            busy,
+            || {
+                asked.set(asked.get() + 1);
+                async {
+                    match lock.try_lock() {
+                        Err(_) => Err(Refusal::Media(Media::MetadataBusy)),
+                        Ok(_) if revoked.get() => Err(Refusal::Media(Media::Authority)),
+                        Ok(_) => Ok("switched"),
+                    }
+                }
+            },
+        );
+        tokio::pin!(switch);
+        assert!(tokio::time::timeout(Duration::from_millis(80), &mut switch)
+            .await
+            .is_err());
+        revoked.set(true);
+        drop(held);
+        let answer = tokio::time::timeout(Duration::from_secs(2), switch)
+            .await
+            .expect("the release did not wake the switch");
+        let refusal = answer.unwrap_err();
+        assert!(matches!(refusal, Refusal::Media(Media::Authority)));
+        assert_eq!(asked.get(), 2);
+        // The caller hears a refusal, not "busy".
+        assert_eq!(NotSwitched::Core(refusal).told(soon()).code, "forbidden");
+        // A lock that stayed in use to the end is told as it is, whether
+        // Core or the fresh read met it.
+        let now = tokio::time::Instant::now;
+        let core = || NotSwitched::Core(Refusal::Media(Media::MetadataBusy));
+        let store = |code| NotSwitched::Store(connect_protocol::Error::new(code, "test"));
+        assert_eq!(core().told(soon()).code, "authority-busy");
+        assert_eq!(
+            core().told(now()).code,
+            super::super::preflight_timeout().code
+        );
+        assert_eq!(
+            store("authority-busy").told(now()).code,
+            super::super::preflight_timeout().code
+        );
+        // What the Store refuses for the fresh read stays what it is.
+        assert!(!store("forbidden").in_use());
+        assert_eq!(store("forbidden").told(soon()).code, "forbidden");
+        assert_eq!(store("conflict").told(soon()).code, "conflict");
+    }
+
+    /// Both ways in which Core says "in use" are asked again. What Core
+    /// denies, and a scene that changed, stay final at the first answer.
+    #[tokio::test]
+    async fn only_a_lock_in_use_asks_the_switch_again() {
+        let stop = CancellationToken::new();
+        let mut answers = [Media::MetadataBusy, Media::Backpressure].into_iter();
+        let asked = Cell::new(0);
+        let answer = switch_when_free(
+            MovementWait::Inject(true),
+            &stop,
+            soon(),
+            || true,
+            busy,
+            || {
+                asked.set(asked.get() + 1);
+                ready(match answers.next() {
+                    Some(busy) => Err(Refusal::Media(busy)),
+                    None => Ok("switched"),
+                })
+            },
+        )
+        .await;
+        assert_eq!(answer.unwrap(), "switched");
+        assert_eq!(asked.get(), 3);
+        for refusal in [
+            Media::Authority,
+            Media::NotReady,
+            Media::Model(MediaTransitionError::Conflict),
+        ] {
+            let asked = Cell::new(0);
+            let mut refusal = Some(refusal);
+            let answer: Result<(), _> = switch_when_free(
+                MovementWait::Inject(true),
+                &stop,
+                soon(),
+                || true,
+                busy,
+                || {
+                    asked.set(asked.get() + 1);
+                    ready(Err(Refusal::Media(refusal.take().expect("asked twice"))))
+                },
+            )
+            .await;
+            assert!(answer.is_err());
+            assert_eq!(asked.get(), 1);
+        }
+    }
+
+    /// The wait ends with the busy answer when the people changed while it
+    /// waited, when the service stops, and at the limit. Core is not asked
+    /// again in any of these.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_switch_ends_when_it_may_no_longer_go() {
+        let refuse = || ready(Err::<(), _>(Refusal::Media(Media::MetadataBusy)));
+        let in_use = |answer: Result<(), Refusal>| {
+            assert!(matches!(answer, Err(Refusal::Media(Media::MetadataBusy))))
+        };
+        // The people changed.
+        let asked = Cell::new(0);
+        let stop = CancellationToken::new();
+        in_use(
+            switch_when_free(
+                MovementWait::Inject(true),
+                &stop,
+                soon(),
+                || false,
+                busy,
+                || {
+                    asked.set(asked.get() + 1);
+                    refuse()
+                },
+            )
+            .await,
+        );
+        assert_eq!(asked.get(), 1);
+        // The limit, with nothing released.
+        let asked = Cell::new(0);
+        let until = soon();
+        in_use(
+            switch_when_free(
+                MovementWait::Inject(false),
+                &stop,
+                until,
+                || true,
+                busy,
+                || {
+                    asked.set(asked.get() + 1);
+                    refuse()
+                },
+            )
+            .await,
+        );
+        assert_eq!(asked.get(), 1);
+        assert!(tokio::time::Instant::now() >= until);
+        // The service stops.
+        let asked = Cell::new(0);
+        stop.cancel();
+        in_use(
+            switch_when_free(
+                MovementWait::Inject(false),
+                &stop,
+                soon(),
+                || true,
+                busy,
+                || {
+                    asked.set(asked.get() + 1);
+                    refuse()
+                },
+            )
+            .await,
+        );
+        assert_eq!(asked.get(), 1);
+    }
+}

@@ -2,6 +2,8 @@
 //! entries before commit and refresh only those keys under the existing
 //! writer. Runtime lookup never takes the Store connection.
 mod native;
+#[cfg(test)]
+mod tests;
 use crate::media_authorization::{established::Key, Registry};
 use crate::runtime_membership::{Generation, Withdrawals};
 use crate::Store;
@@ -26,7 +28,46 @@ pub struct VerifiedEndpoint {
     pub secret_ref: Option<String>,
     pub route_owner: String,
 }
+/// A person's own device. Its route owner only records who provisioned it.
+/// Any other transport reaches the person through the route owner's account.
+fn personal(transport: &EndpointTransport) -> bool {
+    matches!(
+        transport,
+        EndpointTransport::Quic | EndpointTransport::Webtransport | EndpointTransport::Webrtc
+    )
+}
+
+/// The account whose own authority a route over `transport` needs, if any.
+pub(crate) fn route_account<'a>(
+    transport: &EndpointTransport,
+    route_owner: &'a str,
+) -> Option<&'a str> {
+    (!personal(transport)).then_some(route_owner)
+}
+
 impl VerifiedEndpoint {
+    /// The account that carries this route and needs its own authority, such
+    /// as the SIP account of a telephone. A person's own device has none.
+    pub fn route_account(&self) -> Option<&str> {
+        route_account(&self.transport, &self.route_owner)
+    }
+
+    /// Whether `actor` may use the account behind this route, if it has one.
+    pub fn permits_route(&self, actor: &crate::Actor) -> bool {
+        self.route_account()
+            .is_none_or(|account| actor.permits_recipient(account))
+    }
+
+    /// Whether `actor` may move a call to this endpoint. Moving it to a
+    /// telephone places a call, so the mover needs that permission as well.
+    pub fn permits_move(&self, actor: &crate::Actor) -> bool {
+        let dials = matches!(
+            self.transport,
+            EndpointTransport::Telephone | EndpointTransport::Sip
+        );
+        self.permits_route(actor) && (!dials || actor.permits("sip_dial"))
+    }
+
     /// A negative fence for a previously admitted physical stream. Never
     /// grants permission. Does not acquire the provisioning registry lock.
     pub fn withdrawn(&self) -> bool {
@@ -39,12 +80,15 @@ impl VerifiedEndpoint {
         self.generation.invalidated().await;
     }
 
-    fn dependencies(&self) -> [Key; 3] {
+    fn dependencies(&self) -> impl Iterator<Item = Key> {
         [
-            Key::new("identity", &self.identity, None),
-            Key::new("identity", &self.route_owner, None),
-            Key::new("device", &self.device, None),
+            Some(Key::new("identity", &self.identity, None)),
+            self.route_account()
+                .map(|account| Key::new("identity", account, None)),
+            Some(Key::new("device", &self.device, None)),
         ]
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -204,7 +248,8 @@ const VERIFIED:&str=
             e.transport,e.address,e.capabilities_json,e.secret_ref,r.id
      FROM endpoints e
      JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id AND i.revoked=0
-     JOIN identities r ON r.id=COALESCE(e.route_owner_id,e.identity_id) AND r.tenant_id=e.tenant_id AND r.revoked=0
+     JOIN identities r ON r.id=COALESCE(e.route_owner_id,e.identity_id) AND r.tenant_id=e.tenant_id
+       AND (r.revoked=0 OR e.transport IN ('quic','webtransport','webrtc'))
      JOIN devices d ON d.id=e.device_id AND d.tenant_id=e.tenant_id AND d.identity_id=e.identity_id AND d.revoked=0
      WHERE e.verification_state='verified' AND e.verified_at IS NOT NULL AND e.verification_evidence IS NOT NULL";
 
@@ -243,8 +288,13 @@ fn installed(
     let active: bool = c
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM identities i JOIN identities r ON i.tenant_id=r.tenant_id
-        WHERE i.id=?1 AND i.tenant_id=?2 AND r.id=?3 AND i.revoked=0 AND r.revoked=0)",
-            rusqlite::params![e.device.identity, e.device.tenant, e.route_owner],
+        WHERE i.id=?1 AND i.tenant_id=?2 AND r.id=?3 AND i.revoked=0 AND (r.revoked=0 OR ?4))",
+            rusqlite::params![
+                e.device.identity,
+                e.device.tenant,
+                e.route_owner,
+                personal(&e.transport)
+            ],
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;

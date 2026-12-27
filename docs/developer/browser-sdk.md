@@ -207,6 +207,12 @@ when the explicit AV host is configured. Camera and screen cannot share that
 single physical video slot; WSS data and audio-free profiles refuse locally. The same typed
 Session/Connection workflow selects the current transport's media owner.
 
+`session.connections.answerConsultation` joins the private consultation that names
+the signed-in person, with one duplex Opus stream over WebTransport. WSS refuses it
+locally as `unsupported`. The completed device stays muted until the server
+switches the call; a failed answer ends the consultation. See
+[A person answers](native-consultation.md#a-person-answers).
+
 An optional `media: { iceServers, iceTransportPolicy }` client configuration
 supplies explicit WebRTC ICE services; the SDK adds no implicit STUN/TURN
 service. Configuration is captured and validated before connecting. The RTC

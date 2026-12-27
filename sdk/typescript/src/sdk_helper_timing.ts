@@ -62,6 +62,7 @@ const nestedActions = new Set([
     "end",
     "update",
     "offer",
+    "answer_consultation",
     "consult",
 ]);
 const reasons = new Set([
