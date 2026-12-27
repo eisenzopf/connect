@@ -138,6 +138,11 @@ def table(results):
     return rows
 
 
+def verdict(states, unchanged):
+    """A run proves the parity of one commit: every cell, on that source alone."""
+    return unchanged and not states['unresolved']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='only compare the table with the contract and the sources')
@@ -180,18 +185,21 @@ def main():
     rows = table(results)
     states = Counter(state['state'] for line in rows.values() for state in line.values())
     native = platform.system() == 'Linux' and platform.machine() == 'aarch64'
+    unchanged = clean and git('rev-parse', 'HEAD') == commit and not git('status', '--porcelain')
     report = {'schema': 'connect-gate6-sdk-parity/1', 'task': 'G6-070', 'commit': commit,
-              'source_unchanged': clean and git('rev-parse', 'HEAD') == commit and not git('status', '--porcelain'),
+              'source_unchanged': unchanged,
               'platform': f'{platform.system()} {platform.machine()}', 'preparation_only': not native,
               'acceptance_recorded': False, 'packages': hashes,
               'programs': {name: digest(programs[name]) for name in (*BINARIES, 'connect') if name in programs},
-              'cells': dict(states), 'passed': not states['unresolved'], 'table': rows,
+              'cells': dict(states), 'passed': verdict(states, unchanged), 'table': rows,
               'tests': sorted(results, key=lambda result: (result['lane'], result['function']))}
     (output / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
     for name, line in rows.items():
         for surface, state in line.items():
             if state['state'] == 'unresolved':
                 print(f'unresolved: {name} / {surface}: {state["reason"]}')
+    if not unchanged:
+        print('source changed: the checkout had local changes or moved during the run, so it proves no commit')
     print(f'{dict(states)}; {output / "result.json"}')
     return 0 if report['passed'] else 1
 

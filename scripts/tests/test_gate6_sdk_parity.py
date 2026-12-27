@@ -1,3 +1,4 @@
+from collections import Counter
 import importlib.util
 from pathlib import Path
 import sys
@@ -51,6 +52,12 @@ class Verdict(unittest.TestCase):
             line = runner.table(observed)['session.consult']
             self.assertEqual(line['node'], {'state': 'unresolved', 'reason': 'not passed: node-consult'})
             self.assertEqual(line['python']['state'], 'shown')
+
+    def test_a_run_on_changed_source_never_passes(self):
+        whole = Counter({'shown': 1})
+        self.assertTrue(runner.verdict(whole, True))
+        self.assertFalse(runner.verdict(whole, False))
+        self.assertFalse(runner.verdict(Counter({'shown': 1, 'unresolved': 1}), True))
 
     def test_a_test_that_did_not_run_or_was_not_built_is_not_passed(self):
         test = parity.TESTS['views']

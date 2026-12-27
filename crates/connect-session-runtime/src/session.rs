@@ -696,6 +696,39 @@ impl Session {
             .flatten()
     }
 
+    /// `source` takes over for a device of someone who only listens, and
+    /// `receiver` stays. The mover has no stream, so neither an edge nor a
+    /// right to send can be asked for, as `permits_replacement_receive` does.
+    /// What remains is the receiver's own right to hear the public call.
+    /// This admits no route.
+    pub fn permits_replacement_silence(
+        &self,
+        original: &OriginalId,
+        source: &ConnectionId,
+        receiver: &ConnectionId,
+    ) -> bool {
+        let Some(MoveVariant::ReplaceAttachment { old, new, .. }) =
+            self.moves.get(original).map(|m| &m.request.variant)
+        else {
+            return false;
+        };
+        source == new
+            && ![old, new].contains(&receiver)
+            && matches!(
+                self.phase(original),
+                Some(MovePhase::Preparing | MovePhase::CutInFlight { .. })
+            )
+            && self.attachments.get(new).is_some_and(|a| {
+                matches!(&a.state, AttachmentState::Candidate(id) if id == original)
+                    && self
+                        .listens_only(new, &a.participant, a.membership_epoch)
+                        .is_some()
+            })
+            && self.may_receive(receiver)
+            && self.floor_admits(old, receiver)
+            && self.floor_admits(new, receiver)
+    }
+
     pub fn permit_of(&self, participant: &ParticipantId) -> Option<Permit> {
         self.permits.get(participant).copied()
     }

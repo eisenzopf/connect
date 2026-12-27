@@ -222,15 +222,12 @@ impl NativeMove {
                     }
                     // Someone who only listens has no stream to hear. The
                     // retained person's saved choice of them goes along with
-                    // the move and admits nothing until their role speaks.
+                    // the move, if they may still receive, and admits nothing
+                    // until the listener's role speaks.
                     let silent = || {
                         self.private.is_none()
                             && medium == Medium::Audio
-                            && from == new
-                            && s.attachment(&from).is_some_and(|a| {
-                                s.listens_only(&from, &a.participant, a.membership_epoch)
-                                    .is_some()
-                            })
+                            && s.permits_replacement_silence(&self.original, &from, &to)
                     };
                     (selected && permitted) || silent()
                 } else if from == new || to == new {
