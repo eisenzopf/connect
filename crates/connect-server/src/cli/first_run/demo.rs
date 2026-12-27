@@ -43,7 +43,7 @@ pub async fn verify(directory: &Path) -> Result<()> {
     result?;
     println!(
         "{}",
-        serde_json::json!({"profile":"connect-first-run-proof/1","transport":"native-uctp-quic","messages_each_direction":true,"files_each_direction":true,"restart_history":true,"native_pairing":true,"provider_requests":0,"model_used":false,"tasks_required":false,"conversation_id":conversation})
+        serde_json::json!({"profile":"connect-first-run-proof/1","transports":["native-uctp-quic","http-application-api"],"messages_each_direction":true,"files_each_direction":true,"restart_history":true,"native_pairing":true,"provider_requests":0,"model_used":false,"tasks_required":false,"conversation_id":conversation})
     );
     Ok(())
 }

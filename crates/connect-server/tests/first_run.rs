@@ -362,10 +362,12 @@ fn a_backup_stops_at_a_setup_file_that_is_missing_or_not_its_own() {
         std::fs::rename(&aside, &path).unwrap();
     }
     // A complete set of files, but one of them is another person's.
-    let agent = source.join("agent.application.toml");
-    let own = std::fs::read(&agent).unwrap();
-    std::fs::copy(source.join("human.application.toml"), &agent).unwrap();
-    refused("agent.application.toml");
-    std::fs::write(&agent, own).unwrap();
+    for name in ["agent.application.toml", "operator.application.toml"] {
+        let path = source.join(name);
+        let own = std::fs::read(&path).unwrap();
+        std::fs::copy(source.join("human.application.toml"), &path).unwrap();
+        refused(name);
+        std::fs::write(&path, own).unwrap();
+    }
     backup(&source, &output).unwrap();
 }

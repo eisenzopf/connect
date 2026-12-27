@@ -9,6 +9,14 @@ use std::path::Path;
 /// decides who may sign in, so a credential that it no longer accepts is not an
 /// error: its file is returned by name. A file of somebody else is an error.
 pub(in crate::cli) fn verify(directory: &Path, database: &Path) -> Result<Vec<&'static str>> {
+    let people = PEOPLE
+        .into_iter()
+        .map(|person| {
+            CanonicalClientConfig::load(&directory.join(format!("{person}.toml")))
+                .with_context(|| format!("Read {person}.toml"))
+                .map(|signed| (person, signed))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut retired = Vec::new();
     for name in APPLICATION_CLIENTS {
         let client = application(&directory.join(name)).with_context(|| format!("Read {name}"))?;
@@ -20,19 +28,25 @@ pub(in crate::cli) fn verify(directory: &Path, database: &Path) -> Result<Vec<&'
             }
             Err(error) => return Err(error.into()),
         };
-        let Some(person) = PEOPLE
-            .into_iter()
-            .find(|person| name.strip_suffix(".application.toml") == Some(*person))
-        else {
+        let owner = name.strip_suffix(".application.toml");
+        if let Some((person, signed)) = people.iter().find(|(person, _)| owner == Some(*person)) {
+            ensure!(
+                signed.credential == client.credential
+                    && accepted.is_none_or(|identity| identity == signed.identity_id),
+                "{person}.toml and {name} do not belong to the same person of this installation"
+            );
             continue;
-        };
-        let signed = CanonicalClientConfig::load(&directory.join(format!("{person}.toml")))
-            .with_context(|| format!("Read {person}.toml"))?;
-        ensure!(
-            signed.credential == client.credential
-                && accepted.is_none_or(|identity| identity == signed.identity_id),
-            "{person}.toml and {name} do not belong to the same person of this installation"
-        );
+        }
+        // A backup may be taken with another operator's file than the setup's
+        // own, so this file need not match the operator.toml beside it. It
+        // must not be the file of one of the two people.
+        for (person, signed) in &people {
+            ensure!(
+                signed.credential != client.credential
+                    && accepted.as_ref() != Some(&signed.identity_id),
+                "{name} belongs to {person}, not to the operator"
+            );
+        }
     }
     Ok(retired)
 }
