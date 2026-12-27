@@ -1,6 +1,6 @@
 import { BrowserOpusCodec, BrowserVp8Codec, RtpSender, Vp8Assembler,
     decodeRtpDatagram, browserCodecSupport } from "/sdk/browser.js";
-import { MediaTimeline, CaptureClock, playoutTime } from "./media-clock.mjs";
+import { MediaTimeline, CaptureClock, PlayoutLine, playoutTime } from "./media-clock.mjs";
 import { VideoPlayout } from "./media-playout.mjs";
 import { takeMediaSendBatch } from "./media-send.mjs";
 const fail = code => { throw Object.assign(Error(code), { code }); };
@@ -197,7 +197,7 @@ export class BrowserAppMedia {
                 sessionId: this.#binding.sessionId, generation: lease.generation, kind: stream.medium, codec,
                 payloadType: stream.codec.params?.payload_type, direction: stream.direction };
             const route = { binding, rate, queue: [], queuedBytes: 0, pendingFrames: 0, sending: false, lastReport: -Infinity, captureClock: new CaptureClock(),
-                lastAudio: -Infinity, sources: new Set(), assembler: new Vp8Assembler() };
+                lastAudio: -Infinity, line: new PlayoutLine(), sources: new Set(), assembler: new Vp8Assembler() };
             this.#routes.set(binding.streamId, route);
             if (["sendonly", "sendrecv"].includes(binding.direction)) {
                 route.sender = new RtpSender(binding);
@@ -329,7 +329,7 @@ export class BrowserAppMedia {
             // Pending decoder output belongs to the old clock epoch too.
             this.#decoder(route); route.assembler.clear();
             if (timing.clockChanged) this.#counts.receiveClockCorrections++;
-            route.lastAudio = -Infinity;
+            route.lastAudio = -Infinity; route.line.clear();
             for (const source of route.sources) { try { source.stop(); } catch {} source.disconnect(); this.#sources.delete(source); }
             route.sources.clear(); route.videoPlayout?.clear();
         }
@@ -362,7 +362,7 @@ export class BrowserAppMedia {
         const source = this.#context.createBufferSource(); source.buffer = buffer; source.connect(this.#context.destination);
         this.#sources.add(source); route.sources.add(source);
         source.onended = () => { source.onended = null; source.disconnect(); this.#sources.delete(source); route.sources.delete(source); };
-        try { source.start(Math.max(now, desired)); this.#counts.playedAudioFrames++; }
+        try { source.start(Math.max(now, route.line.at(frame.timestamp, 20000, desired))); this.#counts.playedAudioFrames++; }
         catch (error) { source.onended = null; source.disconnect(); this.#sources.delete(source); route.sources.delete(source); throw error; }
     }
     #paintVideo(route, frame) {

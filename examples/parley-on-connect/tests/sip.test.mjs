@@ -56,6 +56,12 @@ test("duplicate UDP invitations allocate one SIP/RTP leg; decoded marker, pause 
     await send(s.client, s.invite, s.fixture.port); await until(() => s.responses.some((b) => b.startsWith("SIP/2.0 481")));
     assert.equal(s.fixture.effects, 1); await s.fixture.close(); await s.fixture.close(); assert.equal(s.fixture.pendingSends, 0);
 });
+test("a phone samples without a break although its timer is late", async (t) => {
+    const s = await scene(t); await connect(s); await until(() => s.packets.length > 3);
+    for (let late = 0; late < 5; late++) { const from = performance.now(); while (performance.now() - from < 33); await sleep(15); }
+    await until(() => s.packets.length > 15);
+    assert.deepEqual([...new Set(s.packets.slice(1).map((packet, index) => packet.timestamp - s.packets[index].timestamp))], [160]);
+});
 test("phone emits configured DTMF only after real prompt frames from the offered peer", async (t) => {
     const s = await scene(t, { waitForPrompt: true, confirmationDigit: "1", markerHz: 300 }); await connect(s);
     const impostor = await socket(t); await send(impostor, rtp(marker(500)), s.mediaPort); await sleep(40);

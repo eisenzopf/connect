@@ -9,6 +9,19 @@ export function playoutTime(timestampUs, nowUs, audioNow) {
         !Number.isFinite(audioNow) || audioNow < 0) fail();
     return audioNow + (timestampUs - nowUs) / 1000000 + 0.08;
 }
+/** Sound that belongs together is played without a break. The audio clock moves
+ * in steps, so a time read for each frame would shift them against each other.
+ * A real gap, or a shift of a whole frame, starts at the measured time again. */
+export class PlayoutLine {
+    #next;
+    at(timestampUs, durationUs, desired) {
+        const next = this.#next, joined = next && Math.abs(timestampUs - next.timestampUs) <= 1000 && Math.abs(desired - next.time) < durationUs / 1000000;
+        const time = joined ? next.time : desired;
+        this.#next = { timestampUs: timestampUs + durationUs, time: time + durationUs / 1000000 };
+        return time;
+    }
+    clear() { this.#next = undefined; }
+}
 export function rtpTimestamp(timestampUs, rate) {
     if (!Number.isSafeInteger(timestampUs) || timestampUs < 0 || ![48000, 90000].includes(rate)) fail();
     return Number(BigInt.asUintN(32, (BigInt(timestampUs) * BigInt(rate) + 500000n) / 1000000n));

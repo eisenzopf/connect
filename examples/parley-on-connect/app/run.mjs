@@ -39,13 +39,13 @@ async function executablePath(name) {
     }
     fail("installed-connect-required");
 }
-async function unusedPort(udp = false) {
+/** Take a local port, any free one for 0, until it is released. */
+async function holdPort(port = 0, udp = false) {
     const socket = udp ? createSocket("udp4") : createServer();
-    try {
-        await new Promise((done, reject) => { socket.once("error", reject); udp ? socket.bind(0, "127.0.0.1", done) : socket.listen(0, "127.0.0.1", done); });
-        return socket.address().port;
-    } finally { await new Promise(done => socket.close(done)); }
+    await new Promise((done, reject) => { socket.once("error", reject); udp ? socket.bind(port, "127.0.0.1", done) : socket.listen(port, "127.0.0.1", done); });
+    return { port: socket.address().port, release: () => new Promise(done => socket.close(done)) };
 }
+async function unusedPort(udp = false) { const held = await holdPort(0, udp); await held.release(); return held.port; }
 async function main() {
     process.umask(0o077);
     let state = resolve(".local/parley"), selected = "connect", cpuProfile = false, assistant = false, simulatedContacts = false, nativeAudioTrace = false;
@@ -187,9 +187,13 @@ async function main() {
             const contacts = await configureContacts({ directory: state, plan, actors, numbers, execute, createAdministrativeClient, createParticipantClient, signal: controller.signal });
             server.process.kill("SIGTERM"); await bounded(server, 15000);
             const scenario = await loadScenario(), tones = Object.fromEntries(["owner", "assistant", "booker", "organizer"].map(role => [role, scenario.actors[role].marker_hz]));
+            // The app does not listen yet and the server has stopped. Their ports
+            // stay taken while the phones and the new listeners get theirs.
+            const kept = [await holdPort(plan.ports.ui), await holdPort(plan.ports.http), await holdPort(plan.ports.native, true)];
             desk = await ContactDesk.start({ stateDirectory: join(state, "simulated-contacts"), tones, people: Object.fromEntries(actorDefinitions
                 .filter(actor => actor.kind === "human").map(actor => [actor.role, { label: actor.label, markerHz: scenario.actors[actor.role].marker_hz }])) });
             const own = { sip: await unusedPort(true), callbacks: await unusedPort(), media: Math.min(await unusedPort(true), 65000) & ~1 };
+            await Promise.all(kept.map(held => held.release()));
             desk.consent(consents(contacts), "http://127.0.0.1:" + own.callbacks);
             const settings = await writeContactServer({ directory: state, contacts, numbers, ports: own, verificationKey: desk.verificationKey,
                 authorities: { owner: desk.sipAuthority("owner"), organizer: desk.sipAuthority("organizer") }, confirmationDigit: String(scenario.business_policy.phone_confirmation.digit) });

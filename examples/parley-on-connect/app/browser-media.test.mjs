@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
-import { MediaTimeline, CaptureClock, senderReport, rtpTimestamp, playoutTime } from "./ui/media-clock.mjs";
+import { MediaTimeline, CaptureClock, senderReport, rtpTimestamp, PlayoutLine, playoutTime } from "./ui/media-clock.mjs";
 const report = (ssrc, rtp, ntp) => ({ ssrc, rtp, ntp: ntp.toString(), packets: 1, octets: 3, cname: "synthetic" });
 test("capture reports pair distinct original device clocks with the same current wall clock without refreshing old frames", () => {
     let now = 1000000;
@@ -124,4 +124,15 @@ test("without sender reports a late first packet does not push later sound into 
     // From here every packet keeps its place, also when it is late itself.
     now = 1035000;
     assert.deepEqual(timeline.timestamp("audio", 7, 10560), { timestampUs: 1030000, synchronized: false, changed: false, clockChanged: false });
+});
+test("frames that belong together are played without a break; a gap or a shifted clock starts again", () => {
+    const line = new PlayoutLine(), near = (value, wanted) => assert.ok(Math.abs(value - wanted) < 1e-9, `${value} instead of ${wanted}`);
+    near(line.at(1000000, 20000, 0.5), 0.5);
+    // The audio clock was read early, then late.
+    near(line.at(1020000, 20000, 0.5134), 0.52); near(line.at(1040001, 20000, 0.5492), 0.54);
+    // Two frames are missing: their time stays silent.
+    near(line.at(1100000, 20000, 0.6005), 0.6005);
+    // The next one follows, but the clock moved by more than a frame.
+    near(line.at(1120000, 20000, 0.65), 0.65); near(line.at(1140000, 20000, 0.668), 0.67);
+    line.clear(); near(line.at(1160000, 20000, 0.7001), 0.7001);
 });

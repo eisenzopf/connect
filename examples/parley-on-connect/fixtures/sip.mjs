@@ -55,7 +55,7 @@ export class SipFixture {
             if (this.stopping || this.dialogs.size >= 8) { this.reply(answer(request, 503, "Fixture Capacity"), remote); return; }
             let target; try { target = mediaTarget(request.body); } catch { this.reply(answer(request, 488, "Unsupported Media"), remote); return; }
             const socket = dgram.createSocket("udp4");
-            entry = { request, peerPort: remote.port, original: bytes.toString("base64"), tag: `fixture-${++this.effects}`, socket, target, received: 0, generated: 0, lastSample: 0, acknowledged: false, stopped: false, paused: false, sequence: 0, sentDtmf: false, answered: false, timer: null, confirmation: null, response: answer(request, 180, "Ringing", `fixture-${this.effects}`) };
+            entry = { request, peerPort: remote.port, original: bytes.toString("base64"), tag: `fixture-${++this.effects}`, socket, target, received: 0, generated: 0, frame: 0, lastSample: 0, acknowledged: false, stopped: false, paused: false, sequence: 0, sentDtmf: false, answered: false, timer: null, confirmation: null, response: answer(request, 180, "Ringing", `fixture-${this.effects}`) };
             // Reserve before asynchronous socket bind: duplicate INVITEs cannot allocate a second leg.
             this.dialogs.set(id, entry);
             socket.on("message", (packet, source) => this.receiveMedia(entry, packet, source));
@@ -70,8 +70,13 @@ export class SipFixture {
             entry.timer = setInterval(() => {
                 if (entry.stopped || entry.paused || (this.waitForPrompt && entry.received < 3)) return;
                 if (this.pendingSends >= 4) { void this.stop(entry); return; }
-                const timestamp = Math.floor((performance.now() - entry.epoch) * 8);
-                this.send(entry, marker(this.frequency, timestamp), 0, timestamp); entry.generated++;
+                // A phone samples without a break, however late this timer is: whole
+                // frames follow each other. After a long stop the lost ones are skipped.
+                const due = Math.floor((performance.now() - entry.epoch) / 20);
+                for (entry.frame = Math.max(entry.frame, due - 2); entry.frame <= due; entry.frame++) {
+                    const timestamp = entry.frame * 160;
+                    this.send(entry, marker(this.frequency, timestamp), 0, timestamp); entry.generated++;
+                }
             }, 20);
         } else if (method === "BYE" && entry) {
             this.reply(answer(request, 200, "OK", entry.tag), remote); await this.stop(entry);
@@ -107,7 +112,7 @@ export class SipFixture {
         if (!entry || entry.stopped || !entry.acknowledged || !entry.target.dtmf || !/^[0-9]$/.test(String(digit))) throw Error("active fixture dialog required");
         // A key is held for a tenth of a second, as a person holds it: Connect
         // takes a tone of less than 40 ms for a disturbance.
-        const timestamp = Math.floor((performance.now() - entry.epoch) * 8);
+        const timestamp = Math.floor((performance.now() - entry.epoch) / 20) * 160;
         const event = (length, end) => this.send(entry, Buffer.from([Number(digit), end ? 138 : 10, length >> 8, length & 255]), 101, timestamp);
         let length = 160; event(length); clearInterval(entry.key);
         entry.key = setInterval(() => {
