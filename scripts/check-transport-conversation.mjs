@@ -90,7 +90,7 @@ const originalSessions = originalSessionRetirement({globalDeadlineMs:(programmeW
 const observedHelpers = new Set();
 const dataFailures = new WeakMap();
 const ownerNativeMessageIds = [];
-const report = { format: programmeWorker ? "connect/transport-conversation-control/3" : mediaWorkload ? "connect/transport-conversation-control/2" : "connect/transport-conversation-control/1", passed: false, checks: [],
+const report = { format: programmeWorker ? "connect/transport-conversation-control/3" : mediaWorkload ? "connect/transport-conversation-control/4" : "connect/transport-conversation-control/1", passed: false, checks: [],
     ...(programmeWorker ? {programme_profile: NATIVE_PROGRAMME_PROFILE, programme_owner: programmeWorker.owner} : {}),
     source_revision: input.source_revision, binary_sha256: input.binary_sha256, server_binary_sha256: input.server_binary_sha256 ?? input.binary_sha256, signing_algorithm: input.signing_algorithm, history_page_counts: [],
     physical_peer_sha256: mediaWorkload ? input.physical_peer_sha256 : null,
