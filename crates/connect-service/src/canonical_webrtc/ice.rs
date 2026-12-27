@@ -264,19 +264,21 @@ impl Restart {
         // busy answer that names no release stays the answer. The command's
         // own Store interval is kept meanwhile, as through the whole
         // negotiation, so the wait also ends when that interval does.
-        let Some(interval) = authority.peer_guard().map(|guard| guard.expires_at()) else {
-            return Err(Error::forbidden());
-        };
-        let left = (interval - chrono::Utc::now().timestamp()).max(0) as u64;
-        let until = self
-            .deadline
-            .min(Instant::now() + Duration::from_secs(left));
         let (invocation, rtc, proposed, current) = loop {
             let scope = self.policy.store.release_scope();
             let busy = match scope.scoped(self.prepare(authority)).await {
                 Err(error) if error.code == "authority-busy" && scope.refused() => error,
                 prepared => break prepared?,
             };
+            // A command without such an interval prepares once, as before,
+            // and its busy answer stands.
+            let Some(interval) = authority.peer_guard().map(|guard| guard.expires_at()) else {
+                return Err(busy);
+            };
+            let left = (interval - chrono::Utc::now().timestamp()).max(0) as u64;
+            let until = self
+                .deadline
+                .min(Instant::now() + Duration::from_secs(left));
             tokio::select! { biased;
                 _ = self.stop.cancelled() => return Err(busy),
                 _ = self.physical.cancelled() => return Err(busy),
