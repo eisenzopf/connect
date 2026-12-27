@@ -37,6 +37,8 @@ pub(in super::super) enum Case {
     Writer,
     Lock,
     LockRevoke,
+    LockRevokeStayed,
+    SavedLate,
     Revoke,
     Retire,
     Expire,
@@ -152,6 +154,19 @@ async fn production_replacement_audio_with_video_runs_while_the_conversation_is_
 #[tokio::test]
 async fn production_replacement_audio_stops_at_a_revocation_while_the_conversation_is_locked() {
     exercise(Case::LockRevoke).await;
+}
+/// The sign-in of the person who stayed is revoked while somebody still
+/// holds the conversation. That person's device says so itself at once,
+/// which is what the sound towards it asks.
+#[tokio::test]
+async fn production_replacement_audio_stops_when_the_one_who_stayed_is_revoked_under_the_lock() {
+    exercise(Case::LockRevokeStayed).await;
+}
+/// The server's own save of the move finds the database in use and is let
+/// in before its last deadline. The move completes by itself.
+#[tokio::test]
+async fn production_replacement_completes_by_itself_once_its_late_save_is_let_in() {
+    exercise(Case::SavedLate).await;
 }
 #[tokio::test]
 async fn production_paused_replacement_projection_target_revocation_refuses_without_old_revival() {
@@ -333,6 +348,50 @@ pub(in super::super) async fn paused(
         unpublished(f, candidate, &current.record_id);
         sql.execute_batch("ROLLBACK").unwrap();
         drop(held);
+        // Another process's hold of the database gives the server no release
+        // to wait for, and every deadline of the save has passed. Such a
+        // save waits for the journal's next write; its owner's repeat of
+        // the same command is one.
+        controller.transition(command.clone()).await.unwrap();
+    }
+    if matches!(case, Case::SavedLate) {
+        const HELD: Duration = Duration::from_millis(2500);
+        let store = f.server.store.clone();
+        let (taken, holds) = tokio::sync::oneshot::channel();
+        let writer = tokio::task::spawn_blocking(move || {
+            store.with_exclusive_sql_held_for_test(|| {
+                taken.send(()).unwrap();
+                std::thread::sleep(HELD);
+            })
+        });
+        holds.await.unwrap();
+        pause.release();
+        tokio::time::timeout(Duration::from_secs(2), pause.left())
+            .await
+            .unwrap();
+        writer.await.unwrap().unwrap();
+        // No command is repeated: the release of the server's own
+        // connection is what the save waited for.
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let record = status(f, credential, &command.operation_id).await;
+            if record.state == OperationState::Completed {
+                assert_eq!(record.record_id, current.record_id);
+                assert!(record
+                    .effects
+                    .iter()
+                    .all(|e| e.attempt == 1 && e.submission_generation == 1));
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < until,
+                "the move did not complete after its late save was let in: {record:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        probe(peers, 0, &[2], "saved-late-retained-to-moved").await;
+        probe(peers, 2, &[0], "saved-late-moved-to-retained").await;
+        return (false, owners);
     }
     if matches!(case, Case::Revoke) {
         let sql = rusqlite::Connection::open(&f.config.database).unwrap();
@@ -480,6 +539,52 @@ pub(in super::super) async fn paused(
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
+        if matches!(case, Case::LockRevokeStayed) {
+            // The sign-in that the device of the person who stayed uses.
+            let (key, _) = f
+                .server
+                .store
+                .held_signer_for_test(&original.retained)
+                .unwrap();
+            let held = lock_conversation(f, cid).await;
+            let to_moved = heard(peers, 0, 2, "locked-retained-to-moved").await;
+            let from_moved = heard(peers, 2, 0, "locked-moved-to-retained").await;
+            assert!(
+                to_moved.len() > 50 && from_moved.len() > 50,
+                "audio waited for the conversation's lock: {} and {}",
+                to_moved.len(),
+                from_moved.len()
+            );
+            assert_eq!(original.retained.session_offer_live(), Some(true));
+            let store = f.server.store.clone();
+            let admin = store.authenticate(&f.admin).unwrap();
+            let from = tokio::time::Instant::now();
+            let revoked = tokio::task::spawn_blocking(move || store.revoke(&admin, &key));
+            tokio::time::timeout(Duration::from_secs(1), revoked)
+                .await
+                .expect("the revocation waited for the conversation's lock")
+                .unwrap()
+                .unwrap();
+            // The device's own answer is what the sound towards the person
+            // who stayed asks for each packet. It is read with the lock
+            // still held. The server also ends that person's connection, so
+            // nothing can be counted at their device afterwards.
+            assert_eq!(
+                original.retained.session_offer_live(),
+                Some(false),
+                "the revoked person's device still says it is live under the lock"
+            );
+            eprintln!("revoked under the lock after {:?}", from.elapsed());
+            let stayed = &mut peers[0].client;
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while stayed.receive_native_media_datagram().await.is_ok() {}
+            })
+            .await
+            .expect("the revoked person stayed connected while the lock was held");
+            eprintln!("connection ended under the lock after {:?}", from.elapsed());
+            drop(held);
+            return (true, owners);
+        }
         if matches!(case, Case::LockRevoke) {
             let held = lock_conversation(f, cid).await;
             let to_moved = heard(peers, 0, 2, "locked-retained-to-moved").await;
@@ -493,8 +598,9 @@ pub(in super::super) async fn paused(
             let store = f.server.store.clone();
             let admin = store.authenticate(&f.admin).unwrap();
             let key = store.authenticate(target_credential).unwrap().credential_id;
+            let from = tokio::time::Instant::now();
             let revoked = tokio::task::spawn_blocking(move || store.revoke(&admin, &key));
-            tokio::time::timeout(Duration::from_secs(3), revoked)
+            tokio::time::timeout(Duration::from_secs(1), revoked)
                 .await
                 .expect("the revocation waited for the conversation's lock")
                 .unwrap()
@@ -503,11 +609,12 @@ pub(in super::super) async fn paused(
             // does so under the lock: nothing more arrives there and nothing
             // more can be sent from there.
             let moved = &mut peers[2].client;
-            tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::time::timeout(Duration::from_secs(1), async {
                 while moved.receive_native_media_datagram().await.is_ok() {}
             })
             .await
             .expect("the revoked device stayed connected while the lock was held");
+            eprintln!("connection ended under the lock after {:?}", from.elapsed());
             assert!(
                 moved.send_native_media_datagram(&[0; 12]).is_err(),
                 "the revoked device could still send while the lock was held"
