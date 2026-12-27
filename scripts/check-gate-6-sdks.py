@@ -62,7 +62,8 @@ def packages(output, build_python, ffmpeg):
     from prepare_python_native_consumer import prepare as python
     media = codecs(output / 'codec', ffmpeg)
     kit = node(output / 'node', ROOT / 'dist/gate-6' / output.name)
-    wheel = python(output / 'python', build_python)
+    # The wheel is kept under dist by the name of this folder.
+    wheel = python(output / f'python-{output.name}', build_python)
     files = {'NODE_CONSUMER': kit['consumer'], 'NODE_HTTPS_CONSUMER': kit['https_consumer'],
              'NODE_ADMIN_CONSUMER': kit['administrative_consumer'], 'NODE_CONSULT_CONSUMER': kit['consultation_consumer'],
              'NODE_MOVEMENT_CONSUMER': kit['movement_consumer'], 'NODE_CUSTODY_CONSUMER': kit['custody_consumer'],
