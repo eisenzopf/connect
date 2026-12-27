@@ -1,0 +1,323 @@
+diff --git a/crates/foundation/rvoip-core/src/stream_lifecycle.rs b/crates/foundation/rvoip-core/src/stream_lifecycle.rs
+--- a/crates/foundation/rvoip-core/src/stream_lifecycle.rs
++++ b/crates/foundation/rvoip-core/src/stream_lifecycle.rs
+@@ -385,6 +385,21 @@ pub struct ReadyMediaBinding {
+     pub source_ready: bool,
+     pub sink_ready: bool,
+ }
++/// The streams whose observed flow decides whether a connection is ready, one
++/// rule for every transport. Audio decides: a camera may be off, and what a
++/// person receives of somebody else's picture or data comes on that person's
++/// stream, so their own need never carry anything back. Without audio every
++/// stream decides. Each of them still owes all the directions it negotiated.
++pub fn deciding_readiness(
++    bindings: &[ReadyMediaBinding],
++) -> impl Iterator<Item = &ReadyMediaBinding> {
++    let audio = bindings
++        .iter()
++        .any(|b| b.negotiated.requested.medium == Medium::Audio);
++    bindings
++        .iter()
++        .filter(move |b| !audio || b.negotiated.requested.medium == Medium::Audio)
++}
+ pub struct PreparedMediaChange {
+     controller: uuid::Uuid,
+     nonce: uuid::Uuid,
+diff --git a/crates/uctp/rvoip-uctp/src/native_flow.rs b/crates/uctp/rvoip-uctp/src/native_flow.rs
+--- a/crates/uctp/rvoip-uctp/src/native_flow.rs
++++ b/crates/uctp/rvoip-uctp/src/native_flow.rs
+@@ -79,7 +79,7 @@ impl NativeFlow {
+                     .map_err(|_| StreamControlError::NotReady)?;
+                 if !self.current()
+                     || state.confirmed_revision != Some(revision)
+-                    || bindings.iter().any(|b| {
++                    || deciding_readiness(bindings).any(|b| {
+                         !state.ports.get(&b.transport_id).is_some_and(|p| {
+                             crate::staged_media::same_binding(&p.binding, b)
+                                 && (b.negotiated.requested.direction == StreamDirection::Send
+diff --git a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle/waits.rs b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle/waits.rs
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle/waits.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle/waits.rs
+@@ -253,3 +253,83 @@ async fn a_new_waiter_during_the_last_guard_destructor_still_waits_for_the_reade
+     assert_ne!(wake.take(), 0);
+     assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
+ }
++
++fn stream(medium: Medium, direction: StreamDirection) -> DesiredStream {
++    DesiredStream {
++        logical_id: StreamId::from_string(format!("{medium:?}")),
++        medium,
++        direction,
++    }
++}
++
++/// Audio and data both ways and a camera that only sends: what a person offers
++/// in a call. What they receive of others comes on the others' streams.
++fn person() -> [DesiredStream; 3] {
++    [
++        desired(),
++        stream(Medium::Data, StreamDirection::Both),
++        stream(Medium::Video, StreamDirection::Receive),
++    ]
++}
++
++#[tokio::test(start_paused = true)]
++async fn audio_decides_readiness_and_other_streams_open_by_themselves() {
++    let f = Fixture::start_with(&AuthorityLease::holding(()), false, &person()).await;
++    // Their own data goes out and nothing comes back on the same stream.
++    f.flow.received(f.port(Medium::Data));
++    f.flow.received(f.port(Medium::Audio));
++    f.flow.sent(f.port(Medium::Audio));
++    let ready = f.registration.next_delivery().await.unwrap();
++    assert_eq!(f.observer.ready.load(Ordering::Relaxed), 1);
++    ready.confirm_ready_for_test();
++    let opened = f.registration.next_delivery().await.unwrap();
++    assert_eq!(f.observer.opened.load(Ordering::Relaxed), 1, "audio");
++    opened.confirm_for_test("stream.opened");
++    // Neither the camera nor the data stream is announced without its flow.
++    let wake = Arc::new(ObservedWake::default());
++    let mut next = Box::pin(f.registration.next_delivery());
++    assert!(wake.poll(next.as_mut()).is_pending());
++    tokio::task::yield_now().await;
++    assert!(wake.poll(next.as_mut()).is_pending());
++    assert_eq!(f.observer.opened.load(Ordering::Relaxed), 1);
++    f.flow.sent(f.port(Medium::Data));
++    assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
++    assert_eq!(f.observer.opened.load(Ordering::Relaxed), 2, "data");
++}
++
++#[tokio::test(start_paused = true)]
++async fn one_way_audio_is_not_ready_whatever_else_flows() {
++    for heard in [false, true] {
++        let f = Fixture::start_with(&AuthorityLease::holding(()), false, &person()).await;
++        let audio = f.port(Medium::Audio);
++        f.flow.received(f.port(Medium::Data));
++        f.flow.sent(f.port(Medium::Data));
++        f.flow.received(f.port(Medium::Video));
++        let wake = Arc::new(ObservedWake::default());
++        let mut next = Box::pin(f.registration.next_delivery());
++        assert!(wake.poll(next.as_mut()).is_pending(), "no audio at all");
++        if heard {
++            f.flow.sent(audio);
++        } else {
++            f.flow.received(audio);
++        }
++        assert!(wake.poll(next.as_mut()).is_pending(), "heard={heard}");
++        assert_eq!(f.observer.ready.load(Ordering::Relaxed), 0);
++    }
++}
++
++#[tokio::test(start_paused = true)]
++async fn without_audio_every_stream_still_decides_readiness() {
++    let data = stream(Medium::Data, StreamDirection::Both);
++    let camera = stream(Medium::Video, StreamDirection::Receive);
++    let f = Fixture::start_with(&AuthorityLease::holding(()), false, &[data, camera]).await;
++    let wake = Arc::new(ObservedWake::default());
++    let mut next = Box::pin(f.registration.next_delivery());
++    f.flow.received(f.port(Medium::Data));
++    f.flow.received(f.port(Medium::Video));
++    assert!(wake.poll(next.as_mut()).is_pending());
++    assert_eq!(f.observer.ready.load(Ordering::Relaxed), 0);
++    f.flow.sent(f.port(Medium::Data));
++    assert!(matches!(wake.poll(next.as_mut()), Poll::Ready(Ok(_))));
++    assert_eq!(f.observer.ready.load(Ordering::Relaxed), 1);
++}
+diff --git a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle.rs b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle.rs
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/lifecycle.rs
+@@ -68,6 +68,7 @@ impl NativeLifecyclePolicy for Observer {
+ struct Ports {
+     adapter: Adapter,
+     flow: Arc<NativeFlow>,
++    all: Mutex<Vec<AdapterMediaPort>>,
+ }
+ #[async_trait]
+ impl StagedMediaAdapter for Ports {
+@@ -78,6 +79,8 @@ impl StagedMediaAdapter for Ports {
+         cancel: CancellationToken,
+     ) -> ControlResult<()> {
+         self.flow.preparing(&ports)?;
++        let given = ports.iter().map(|p| p.port.clone());
++        self.all.lock().unwrap().extend(given);
+         self.adapter.prepare(ports, deadline, cancel).await
+     }
+ }
+@@ -88,16 +91,45 @@ struct Fixture {
+     controller: Arc<StreamController>,
+     flow: Arc<NativeFlow>,
+     port: AdapterMediaPort,
++    all: Vec<AdapterMediaPort>,
+     lifetime: CancellationToken,
+     route: CancellationToken,
+ }
+ impl Fixture {
+     async fn start(initial: &AuthorityLease, epochs_only: bool) -> Self {
++        Self::start_with(initial, epochs_only, &[desired()]).await
++    }
++    async fn start_with(
++        initial: &AuthorityLease,
++        epochs_only: bool,
++        streams: &[DesiredStream],
++    ) -> Self {
++        let mut actor = owner("alice");
++        let camera = MediaFormat::Encoded {
++            name: "vp8".into(),
++            clock_rate_hz: 90000,
++            channels: 0,
++            fmtp: None,
++        };
++        let data = MediaFormat::ReliableOrdered(rvoip_core::capability::DataProtocol::Binary);
++        for (medium, format) in [(Medium::Video, camera), (Medium::Data, data)] {
++            actor.send_media.insert(medium);
++            actor.receive_media.insert(medium);
++            let can = || MediaCapability {
++                medium,
++                formats: vec![format.clone()],
++            };
++            for caps in [&mut actor.local, &mut actor.remote] {
++                caps.send.push(can());
++                caps.receive.push(can());
++            }
++        }
+         let lifetime = CancellationToken::new();
+         let flow = NativeFlow::new(lifetime.clone());
+         let adapter = Arc::new(Ports {
+             adapter: Adapter::default(),
+             flow: flow.clone(),
++            all: Default::default(),
+         });
+         let alice = principal("alice");
+         let media = StagedRtpScope {
+@@ -123,10 +155,7 @@ impl Fixture {
+             media.connection.clone(),
+             alice,
+             Arc::new(Policy {
+-                owners: Arc::new(RwLock::new(BTreeMap::from([(
+-                    "alice".to_owned(),
+-                    owner("alice"),
+-                )]))),
++                owners: Arc::new(RwLock::new(BTreeMap::from([("alice".to_owned(), actor)]))),
+                 busy: AtomicUsize::new(0),
+                 refused: AtomicUsize::new(0),
+                 revoked: AtomicBool::new(false),
+@@ -139,7 +168,7 @@ impl Fixture {
+         controller
+             .change(
+                 0,
+-                &[desired()],
++                streams,
+                 &BTreeSet::new(),
+                 Instant::now() + Duration::from_secs(2),
+                 CancellationToken::new(),
+@@ -147,6 +176,7 @@ impl Fixture {
+             .await
+             .unwrap();
+         let port = adapter.adapter.0.lock().unwrap().as_ref().unwrap().clone();
++        let all = adapter.all.lock().unwrap().clone();
+         flow.confirmed(controller.revision(), "original");
+         let observer = Arc::new(Observer {
+             ready: AtomicUsize::new(0),
+@@ -181,10 +211,17 @@ impl Fixture {
+             controller,
+             flow,
+             port,
++            all,
+             lifetime,
+             route,
+         }
+     }
++    fn port(&self, medium: Medium) -> &AdapterMediaPort {
++        self.all
++            .iter()
++            .find(|p| p.binding().negotiated.requested.medium == medium)
++            .unwrap()
++    }
+     fn flowing(&self) {
+         self.flow.received(&self.port);
+         self.flow.sent(&self.port);
+diff --git a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs
+@@ -182,8 +182,11 @@ impl StagedMediaAdapter for Adapter {
+             if p.is_new {
+                 p.port.install_cleanup(Arc::new(Cleanup))?;
+             }
++            // Reliable data has no RTP payload type.
++            let negotiated = &p.port.binding().negotiated;
++            let payload_type = (negotiated.requested.medium != Medium::Data).then_some(0);
+             p.port
+-                .observe_ready(&p.port.binding().negotiated.format, true, true, Some(0))?;
++                .observe_ready(&negotiated.format, true, true, payload_type)?;
+             *self.0.lock().unwrap() = Some(p.port);
+         }
+         Ok(())
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/lifecycle.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/lifecycle.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/lifecycle.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/lifecycle.rs
+@@ -186,9 +186,12 @@ impl NativeLifecycleFence for NativeLifecycleOrigin {
+ #[cfg(test)]
+ impl HandlerDelivery {
+     // Local writer boundary. Use the actual one-shot permit and frame ID.
+-    pub(crate) fn confirm_ready_for_test(mut self) {
++    pub(crate) fn confirm_ready_for_test(self) {
++        self.confirm_for_test("connection.ready");
++    }
++    pub(crate) fn confirm_for_test(mut self, kind: &str) {
+         let frame = &self.frames.as_ref().unwrap().0[0];
+-        assert_eq!(frame.kind(), "connection.ready");
++        assert_eq!(frame.kind(), kind);
+         let native = self.native.take().unwrap();
+         assert!(native.origin.current());
+         let NativeWrite::Lifecycle(mut answer) = native.write else {
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs b/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs
+@@ -178,8 +178,8 @@ impl NativeLifecycleFence for FrameFence {
+                         active
+                             .iter()
+                             .any(|a| crate::staged_media::same_binding(a, b))
+-                            && self.flow.flowing(b)
+                     })
++                    && deciding_readiness(streams).all(|b| self.flow.flowing(b))
+             }
+             NativeLifecycleEvent::ConnectionQuality {
+                 streams,
+@@ -514,7 +514,7 @@ fn choose(
+     if !state.ready {
+         if !active.is_empty()
+             && flow.confirmed_at(revision)
+-            && active.iter().all(|b| flow.flowing(b))
++            && deciding_readiness(active).all(|b| flow.flowing(b))
+         {
+             let (ready, blocked) = metadata_release::recording(|| {
+                 flow.observe_ready(controller, &scope.principal, &scope.media.connection, revision)
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/flow.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/flow.rs
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/flow.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/flow.rs
+@@ -44,17 +44,6 @@ impl PortFlow {
+     }
+ }
+ 
+-/// Audio decides whether a call flows. A camera may be off, and its outgoing
+-/// half needs another participant's camera, so video decides only without audio.
+-pub(super) fn deciding(bindings: &[ReadyMediaBinding]) -> impl Iterator<Item = &ReadyMediaBinding> {
+-    let audio = bindings
+-        .iter()
+-        .any(|b| b.negotiated.requested.medium == Medium::Audio);
+-    bindings
+-        .iter()
+-        .filter(move |b| !audio || b.negotiated.requested.medium == Medium::Audio)
+-}
+-
+ /// Minted only by the original backend after real packets crossed its ports.
+ /// It has no public constructor and supplies no current media authority.
+ #[derive(Clone)]
+@@ -103,7 +92,7 @@ impl Backend {
+                     return Err(StreamControlError::NotReady);
+                 }
+                 let ports = self.ports.published.load();
+-                let flowing = deciding(bindings).all(|binding| {
++                let flowing = deciding_readiness(bindings).all(|binding| {
+                     ports.get(&binding.transport_id).is_some_and(|io| {
+                         io.health.confirmed()
+                             && same_binding(&io.binding, binding)

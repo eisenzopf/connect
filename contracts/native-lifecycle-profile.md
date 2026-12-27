@@ -22,8 +22,13 @@ for `connection.ready` before starting that media. The server discards precommit
 traffic; committed publication still requires current relationship, credential,
 direction, codec and routing authority. No preparation response grants access.
 
-For the first `connection.ready`, every current selected binding must have
-observed the directions it negotiated. Endpoint-to-server RTP counts only after
+For the first `connection.ready`, every current selected audio binding must have
+observed the directions it negotiated. Only a Connection without audio waits for
+all its selected bindings. A camera may be off, and what a person receives of
+somebody else's picture or data comes on that person's stream, so their own
+stream may never carry anything back. This is the rule of the Session start in
+[connect-events.md](connect-events.md), and the first verified flow that ends a
+reconnect grace follows it too. Endpoint-to-server RTP counts only after
 the checked native ingress has successfully published to the exact active Core
 port. Server-to-endpoint RTP counts only after guarded delivery successfully
 submits actual native datagrams. A one-way stream needs its negotiated direction;
@@ -46,8 +51,10 @@ RTP results do not prove it.
 
 `connection.ready` is emitted once for the Connection, after the native graph's
 signed parameter confirmation and required observed IO. Its stream bindings name
-the exact current codecs and physical-peer handles. `stream.opened` follows only
-after that Ready frame has actually completed on the existing signed writer.
+the exact current codecs and physical-peer handles of all selected streams, also
+of those that do not flow yet: being named there does not say that a stream is
+open. `stream.opened` follows only after that Ready frame has actually completed
+on the existing signed writer, for each stream after its own required flow.
 Neither queuing an event nor a peer assertion advances the announcement state.
 
 For codec replacement, an announced transport produces one adjacent
