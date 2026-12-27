@@ -2489,6 +2489,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "dashmap",
  "serde",
  "serde_json",
  "sha2",
