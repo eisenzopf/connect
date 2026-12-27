@@ -258,6 +258,50 @@ async fn the_person_who_stays_still_hears_the_third_after_a_move() {
     room.close(moved).await;
 }
 
+/// The new device leaves the call and its owner joins again on a third one.
+/// The people who stayed hear each other all the time, and the owner again
+/// once they are back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn someone_whose_new_device_left_joins_again_and_everyone_hears_everyone() {
+    let mut room = room_where(600, true).await;
+    let cid = room.call.cid.clone();
+    let moved = move_call(&mut room).await;
+    talking(&mut room.call.remote, &mut room.third, "after the move").await;
+    let left = moved.connection.clone();
+    let _ = moved.client.shutdown().await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while connection_state(&room.reader, &cid, &left)
+        .await
+        .is_some_and(|(state, _)| state != "retired")
+    {
+        assert!(Instant::now() < until, "the new device never left");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    talking(&mut room.call.remote, &mut room.third, "without the owner").await;
+
+    let mut back = come_back(&room.host, &cid).await;
+    hear_each_other(
+        &room.reader,
+        &cid,
+        (&mut back, "back-voice"),
+        (&mut room.call.remote, "remote-voice"),
+    )
+    .await;
+    hear_each_other(
+        &room.reader,
+        &cid,
+        (&mut back, "back-voice"),
+        (&mut room.third, "third-voice"),
+    )
+    .await;
+    talking(&mut room.call.remote, &mut back, "back again").await;
+    talking(&mut room.third, &mut back, "back again").await;
+    talking(&mut room.call.remote, &mut room.third, "all three").await;
+    silent(&mut room.call.remote, &mut room.call.old, "remote→old").await;
+    silent(&mut room.call.old, &mut room.call.remote, "old→remote").await;
+    room.close(back).await;
+}
+
 /// Take the right to listen away from the device with this credential.
 async fn lost_after_the_move(loss: Loss) {
     let mut room = room(if loss == Loss::Expired { SHORT } else { 600 }).await;

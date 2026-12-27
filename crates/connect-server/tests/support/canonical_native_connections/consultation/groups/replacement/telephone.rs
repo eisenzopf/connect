@@ -894,6 +894,7 @@ enum Stop {
     DtmfPrimary,
     ReturnNative,
     ReturnObserver,
+    Rejoin,
     Refresh,
 }
 async fn ringing_case(stop: Stop) {
@@ -911,6 +912,11 @@ async fn production_telephone_configured_cancel_preserves_original_duplex_and_dr
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_telephone_configured_shutdown_cancels_the_actual_ringing_callback() {
     telephone_case(Stop::Shutdown, true).await;
+}
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_telephone_hung_up_after_a_move_lets_the_person_join_again_and_be_heard() {
+    ringing_case(Stop::Rejoin).await;
 }
 async fn telephone_case(stop: Stop, configured: bool) {
     telephone_case_profile(stop, configured, "EdDSA").await;
@@ -943,6 +949,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         | Stop::DtmfPrimary
         | Stop::ReturnNative
         | Stop::ReturnObserver
+        | Stop::Rejoin
         | Stop::Refresh => Some(0),
         Stop::AnsweredPcma
         | Stop::ProgrammePcma
@@ -1068,6 +1075,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                         | Stop::DtmfPrimary
                         | Stop::ReturnNative
                         | Stop::ReturnObserver
+                        | Stop::Rejoin
                         | Stop::Refresh
                 ) {
                     10
@@ -1133,7 +1141,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         }
     } else {
         #[cfg(feature = "test-support")]
-        let setup = if matches!(stop, Stop::CredentialProgramme) {
+        let setup = if matches!(stop, Stop::CredentialProgramme | Stop::Rejoin) {
             let (running, host, source) =
                 codecs::setup_with_host_and_source(|f| configure(f).0).await;
             retained_config = Some(source);
@@ -1251,9 +1259,11 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             | Stop::RevokedProgrammePcma
             | Stop::RevokedRosterPcma
             | Stop::CredentialProgramme
+            | Stop::Rejoin
     ) {
         let credential = retained_config
             .as_ref()
+            .filter(|_| matches!(stop, Stop::CredentialProgramme))
             .map(|cfg| credential_programme::Prepared::new(&f, cfg));
         let restart = programme_playout::run(
             &f,
@@ -1268,6 +1278,24 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             credential,
         )
         .await;
+        if matches!(stop, Stop::Rejoin) {
+            // The person hangs up the phone and joins again in the browser.
+            let stayed = retained_config.as_ref().unwrap();
+            let key = &controller_key.id;
+            received::send_bye(&peer).await;
+            let left = peers.remove(1);
+            let person = rejoin::person(&left);
+            rejoin::gone(&f, key, &cid, &person.1).await;
+            let returned = rejoin::joins(&f, &cid, &mut peers, person, 0, 393).await;
+            rejoin::both_ways(&mut peers, returned, 0, "telephone-rejoin").await;
+            rejoin::keeps_its_role(&f, &cid, &mut peers, returned, "speaker").await;
+            rejoin::renews_sign_in(&f, &mut peers[0], stayed).await;
+            rejoin::both_ways(&mut peers, returned, 0, "telephone-rejoin-renewed").await;
+            let moved =
+                rejoin::moves_on(&f, &cid, &mut peers, returned, 394, &mut controller, key).await;
+            rejoin::both_ways(&mut peers, moved, 0, "telephone-rejoin-moved").await;
+            assert_eq!(peer.unique(), 1, "somebody was called again");
+        }
         drop(peers);
         drop(controller);
         f.server.shutdown().await.unwrap();
@@ -2229,6 +2257,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         | Stop::DtmfPrimary
         | Stop::ReturnNative
         | Stop::ReturnObserver
+        | Stop::Rejoin
         | Stop::Refresh => {
             unreachable!("answered refusal cases end before ordinary cancellation")
         }
