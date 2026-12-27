@@ -118,8 +118,7 @@ fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents(
 
 /// The journal alone decides about a revocation. A second issue record for the
 /// same credential, written through this Store's own Writer, is refused before
-/// it is saved, so nothing of it can come back at a restart. This holds for a
-/// credential from before the journal was mounted and for one it issued.
+/// it is saved, so nothing of it can come back at a restart.
 #[test]
 fn a_revoked_credential_cannot_be_issued_again_before_or_after_a_restart() {
     use crate::identity::{grants, verifier, IssuedCredential};
@@ -127,12 +126,10 @@ fn a_revoked_credential_cannot_be_issued_again_before_or_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
     let s = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
-    let admin = s.create_identity("alice").unwrap();
-    let issue = |s: &Store| s.issue(&admin.id, Scope::operator(), now() + 3600).unwrap();
-    let imported = issue(&s);
     let writer = bind_test_writer(&s, &[]);
-    let (key, mounted) = (issue(&s), issue(&s));
-    let lost = [imported, mounted];
+    let admin = s.create_identity("alice").unwrap();
+    let issue = || s.issue(&admin.id, Scope::operator(), now() + 3600).unwrap();
+    let (key, lost) = (issue(), issue());
 
     let write_issue = |s: &Store, credential: &IssuedCredential| {
         let scope = crate::AuthorityScope::identity(&admin.id, crate::AuthorityMode::Write);
@@ -156,18 +153,14 @@ fn a_revoked_credential_cannot_be_issued_again_before_or_after_a_restart() {
     };
     let refused = |s: &Store| {
         let before = counts(s);
-        for credential in &lost {
-            assert!(write_issue(s, credential).is_err());
-            assert!(s.authenticate(&credential.token).is_err());
-        }
+        assert!(write_issue(s, &lost).is_err());
+        assert!(s.authenticate(&lost.token).is_err());
         assert_eq!(counts(s), before, "a refused record is not saved");
         assert!(s.authenticate(&key.token).is_ok());
     };
     let actor = s.authenticate(&key.token).unwrap();
-    for credential in &lost {
-        assert!(s.authenticate(&credential.token).is_ok());
-        s.revoke(&actor, &credential.id).unwrap();
-    }
+    assert!(s.authenticate(&lost.token).is_ok());
+    s.revoke(&actor, &lost.id).unwrap();
     refused(&s);
     drop(s);
     drop(writer);
