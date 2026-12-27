@@ -1,6 +1,7 @@
 //! Small command surface around versioned setup and native public pairing.
+use crate::canonical::CanonicalServerConfig;
 use clap::Subcommand;
-use connect_client::{ClientConfig, ConnectClient};
+use connect_client::application::{ApplicationClient, ApplicationClientConfig};
 use connect_protocol::Operation;
 use std::{net::SocketAddr, path::PathBuf};
 #[derive(Subcommand)]
@@ -11,21 +12,27 @@ pub enum Command {
         directory: PathBuf,
         #[arg(long, default_value = "127.0.0.1:4433")]
         bind: SocketAddr,
+        /// Local HTTP application API; port zero selects a free port.
+        #[arg(long, default_value = "127.0.0.1:0")]
+        http_bind: SocketAddr,
     },
     /// Inspect state/paths/ports without provider requests.
     Inspect {
         #[arg(long)]
         directory: PathBuf,
     },
-    /// Run messages, files, pairing and restart through the native public client.
+    /// Run messages, files, pairing and restart through the public clients.
     Demo {
         #[arg(long)]
         directory: PathBuf,
         #[arg(long, default_value = "127.0.0.1:0")]
         bind: SocketAddr,
+        #[arg(long, default_value = "127.0.0.1:0")]
+        http_bind: SocketAddr,
     },
     /// Create a ten-minute one-use native pairing challenge; protect this output.
     PairStart {
+        /// The person's `.application.toml` file.
         #[arg(long)]
         config: PathBuf,
         #[arg(long)]
@@ -38,6 +45,7 @@ pub enum Command {
     },
     /// Present a challenge using the independently authenticated peer identity.
     PairComplete {
+        /// The person's `.application.toml` file.
         #[arg(long)]
         config: PathBuf,
         #[arg(long)]
@@ -46,6 +54,7 @@ pub enum Command {
         request_id: String,
     },
     PairRevoke {
+        /// The person's `.application.toml` file.
         #[arg(long)]
         config: PathBuf,
         #[arg(long)]
@@ -54,6 +63,7 @@ pub enum Command {
         request_id: String,
     },
     Contact {
+        /// The person's `.application.toml` file.
         #[arg(long)]
         config: PathBuf,
         #[arg(long)]
@@ -176,28 +186,29 @@ impl Command {
                     "Select a concrete loopback MCP port"
                 );
                 let path = directory.join("server.toml");
-                let mut config = crate::config::ServerConfig::load(&path)?;
+                let server = CanonicalServerConfig::load(&path)?;
                 anyhow::ensure!(
-                    config
+                    server
                         .mcp
                         .as_ref()
                         .is_none_or(|m| m.bind == mcp_bind && m.binding.is_none()),
                     "Existing MCP configuration differs; preserved without edits"
                 );
-                let _lock = crate::installation::InstallationLock::acquire(&config.database)?;
-                if config.mcp.is_none() {
-                    config.mcp = Some(crate::config::McpConfig {
+                let _lock = crate::installation::InstallationLock::acquire(&server.database)?;
+                if server.mcp.is_none() {
+                    // Edit the saved form, so that its paths stay relative to the installation.
+                    let mut saved: CanonicalServerConfig =
+                        toml::from_str(&std::fs::read_to_string(&path)?).map_err(|_| {
+                            anyhow::anyhow!("Invalid canonical server configuration")
+                        })?;
+                    saved.mcp = Some(crate::config::McpConfig {
                         bind: mcp_bind,
                         binding: None,
                     });
-                    // Preserve the relocatable setup paths rather than publishing local absolute paths.
-                    config.database = "state.sqlite3".into();
-                    config.certificate = "certificate.der".into();
-                    config.private_key = "private-key.der".into();
-                    config.validate()?;
+                    saved.validate()?;
                     crate::cli::init::private_replace(
                         &path,
-                        toml::to_string_pretty(&config)?.as_bytes(),
+                        toml::to_string_pretty(&saved)?.as_bytes(),
                     )?;
                 }
                 return crate::cli::agent_access::export(
@@ -207,10 +218,14 @@ impl Command {
                     &output,
                 );
             }
-            Self::Init { directory, bind } => {
+            Self::Init {
+                directory,
+                bind,
+                http_bind,
+            } => {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&super::initialize(&directory, bind)?)?
+                    serde_json::to_string_pretty(&super::initialize(&directory, bind, http_bind)?)?
                 );
                 return Ok(());
             }
@@ -221,8 +236,12 @@ impl Command {
                 );
                 return Ok(());
             }
-            Self::Demo { directory, bind } => {
-                super::initialize(&directory, bind)?;
+            Self::Demo {
+                directory,
+                bind,
+                http_bind,
+            } => {
+                super::initialize(&directory, bind, http_bind)?;
                 return super::verify(&directory).await;
             }
             Self::PairStart {
@@ -272,10 +291,9 @@ impl Command {
                 peer_identity_id,
             } => (config, Operation::ContactState { peer_identity_id }),
         };
-        let mut client = ConnectClient::open(ClientConfig::load(&config)?).await?;
-        let outcome = client.request(operation).await;
-        client.close().await;
-        println!("{}", serde_json::to_string_pretty(&outcome?)?);
+        let mut client = ApplicationClient::open(ApplicationClientConfig::load(&config)?).await?;
+        let outcome = client.execute(operation.try_into()?).await?;
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
         Ok(())
     }
 }

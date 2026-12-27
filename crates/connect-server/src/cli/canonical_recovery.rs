@@ -1,5 +1,6 @@
 //! Stopped-state recovery for the signed canonical installation. A backup is
 //! private credential material; only a completely verified directory is published.
+use super::first_run;
 use super::init::{private_directory, private_write};
 use super::recovery::{verify_installation, INSTALLATION};
 use crate::{canonical::CanonicalServerConfig, installation::InstallationLock};
@@ -128,6 +129,7 @@ fn allowed(name: &str) -> bool {
     matches!(name, "server.toml" | "operator.toml" | "state.sqlite3")
         || numbered(name, "asset-", ".bin")
         || numbered(name, "peer-", ".toml")
+        || first_run::FILES.contains(&name)
 }
 fn blob_name(name: &str) -> bool {
     name.len() == 41
@@ -155,6 +157,13 @@ fn check_client(raw: &[u8], files: &BTreeMap<String, String>) -> Result<()> {
     }
     Ok(())
 }
+fn current_schema(snapshot: &Snapshot) -> Result<()> {
+    ensure!(
+        snapshot.schema == connect_store::SCHEMA_VERSION,
+        "Unsupported backup schema; preserve it with its matching binary and explicitly initialize new state"
+    );
+    Ok(())
+}
 /// Validate every path and byte before any restored installation is published.
 pub fn verified_manifest(directory: &Path) -> Result<Manifest> {
     ensure!(
@@ -167,7 +176,7 @@ pub fn verified_manifest(directory: &Path) -> Result<Manifest> {
         manifest.format == FORMAT,
         "Unsupported canonical backup format"
     );
-    ensure!(manifest.snapshot.schema == connect_store::SCHEMA_VERSION, "Unsupported backup schema; preserve it with its matching binary and explicitly initialize new state");
+    current_schema(&manifest.snapshot)?;
     ensure!(
         manifest.files.len() <= MAX_FILES,
         "Recovery file capacity exceeded"
@@ -215,6 +224,24 @@ pub fn verified_manifest(directory: &Path) -> Result<Manifest> {
                 &manifest.files,
             )?;
         }
+    }
+    if first_run::FILES
+        .iter()
+        .any(|name| manifest.files.contains_key(*name))
+    {
+        for name in first_run::FILES {
+            ensure!(
+                manifest.files.contains_key(name),
+                "Incomplete setup in canonical backup: {name} is missing"
+            );
+        }
+        first_run::SetupState::parse(&read(&directory.join(first_run::METADATA))?)?;
+        for name in first_run::PEOPLE {
+            let client = read(&directory.join(format!("{name}.toml")))?;
+            check_client(&client, &manifest.files)?;
+        }
+        crate::secrets::SecretReferences::load(&directory.join(first_run::SECRET_REFERENCES))?;
+        first_run::verify_people(directory, &directory.join("state.sqlite3"))?;
     }
     let database = directory.join("state.sqlite3");
     ensure!(
@@ -297,6 +324,7 @@ pub fn backup(server_path: &Path, operator_path: &Path, output: &Path) -> Result
     Store::authorize_recovery(&server.database, &operator.credential)?;
     let stage = Stage::new(output)?;
     let snapshot = Store::backup_database(&server.database, &stage.0.join("state.sqlite3"))?;
+    current_schema(&snapshot)?;
     connect_service::protected_sdp_for_backup(
         &server.database,
         Some(&stage.0.join("state.sqlite3")),
@@ -324,6 +352,30 @@ pub fn backup(server_path: &Path, operator_path: &Path, output: &Path) -> Result
     server.private_key = assets.import(&server.private_key)?;
     server.signing_private_key = assets.import(&server.signing_private_key)?;
     assets.client(operator_path, "operator.toml")?;
+    let installation = server_path.parent().unwrap_or(Path::new("."));
+    if std::fs::symlink_metadata(installation.join(first_run::METADATA)).is_ok() {
+        // The setup's people live only in its own directory. Without them a
+        // restored setup would have the operator and nobody to talk to.
+        let named = |name: &str| format!("Setup file {name} cannot be backed up");
+        first_run::SetupState::parse(
+            &read(&installation.join(first_run::METADATA))
+                .with_context(|| named(first_run::METADATA))?,
+        )?;
+        for name in first_run::PEOPLE.map(|name| format!("{name}.toml")) {
+            assets
+                .client(&installation.join(&name), &name)
+                .with_context(|| named(&name))?;
+        }
+        for name in first_run::FILES {
+            if !assets.files.contains_key(name) {
+                let bytes = read(&installation.join(name)).with_context(|| named(name))?;
+                assets.write(name, &bytes)?;
+            }
+        }
+        for name in first_run::verify_people(&stage.0, &stage.0.join("state.sqlite3"))? {
+            println!("{name}: this credential is revoked or expired and stays so in the backup");
+        }
+    }
     if let Some(config) = &mut server.public_vapi {
         crate::secrets::SecretReferences::load(&config.secret_references)?;
         config.secret_references = assets.import(&config.secret_references)?;
