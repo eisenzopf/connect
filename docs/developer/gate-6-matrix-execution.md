@@ -4,8 +4,28 @@ The 32-cell matrix is the acceptance framework for G6-058. A failure in one
 cell must not postpone attempts in other executable cells. Workloads run on the
 owner's Mac Studio and local Ubuntu24.04 ARM64 guest. G6-054 remains deferred.
 
-The [current 32-cell table](g6-058-matrix-status.html) links actual attempts and
-prerequisites. The latest complete attempt, v192, attempted all 32 configurations
+## Status after the Session runtime migration
+
+No matrix run has exercised the migrated runtime, which merged to main on
+December 26, 2026. Every earlier result keeps its original source scope and
+qualifies nothing on the new code. The last run that finished (`98753311`)
+recorded 6 configurations passed, 5 failed and 21 blocked.
+
+The resource check binds the server's thread capacity to exact copies of
+`crates/connect-server/src/main.rs` and `Cargo.lock`. Its reviewed digests are in
+`scripts/lib/matrix_plateau.py`. If either file changes, review the thread
+configuration and renew them before a run. A stale digest fails the resource
+check in every configuration. `scripts/tests/test_matrix_plateau.py` detects it.
+
+Before a full run, repeat single configurations on the Mac and the ARM guest for
+native QUIC, both Chrome transports and Firefox. The full matrix requires
+separate owner approval.
+
+## Status before the migration
+
+The entries in this section describe the old runtime.
+The [32-cell table](g6-058-matrix-status.html) links actual attempts and
+prerequisites. The v192 run attempted all 32 configurations
 and recorded all 432 verdicts: 312 passed, 72 failed and 48 blocked, with zero qualified
 configurations. Both original workers and all original workload guardians exited;
 all 32 report hashes and frozen source guards were checked. No storage interruption
@@ -31,10 +51,12 @@ See [terminal custody evidence](../evidence/gate-6/owned-terminal-cleanup-candid
 and [signed server evidence](../evidence/gate-6/signed-server-batch-progress.json).
 These focused results did not replace the full v192 observations.
 
-No matrix run is active. Review and seal exact before/after verification of the
-complete correction batch, then execute another full32/all432 candidate from one
-clean identical host/VM revision. Keep all tracked files, prepared dependencies
-and runner inputs unchanged until both original workers join.
+At that point no matrix run was active. The plan was to review and seal exact before/after verification of the
+complete correction batch, then to execute another full32/all432 candidate from one
+clean identical host/VM revision, keeping all tracked files, prepared dependencies
+and runner inputs unchanged until both original workers joined.
+
+## Runner
 
 `scripts/run-gate6-transport-matrix.py --phase run` starts the complete two-host
 coordinator from the Mac Studio. Every run schedules all 32 configurations and
