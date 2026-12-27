@@ -37,6 +37,14 @@ explicit development environment reference. Missing references do not substitute
 another account's key. The Vapi adapter reports its actual private-key reference;
 the Telnyx adapter likewise reports its actual API-key reference.
 
+Texts go to `https://api.telnyx.com/v2`. `CONNECT_TELNYX_API_BASE_URL` can
+explicitly select an HTTPS origin or a local simulator at
+`http://127.0.0.1:PORT/` or `http://localhost:PORT/`; Connect appends `/v2`
+itself. The same origin serves number lookup and account setup. The rules match
+`CONNECT_VAPI_API_BASE_URL`: plain public HTTP, embedded credentials, path
+prefixes and selectors are refused at startup. The selected origin receives the
+account key, so only an operator sets it in the server's own environment.
+
 ## Set up a route
 
 Each route goes under `[[provider_messages.routes]]`. Its `id` must be the

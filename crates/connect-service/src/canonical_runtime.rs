@@ -209,6 +209,9 @@ pub(crate) struct Runtime {
         std::collections::BTreeMap<String, Arc<crate::canonical_replacement::PreparedReplacement>>,
     >,
     pub(crate) consultation_jobs: Mutex<crate::canonical_media::final_post::OperationJobs>,
+    /// Consultations that wait for a person to answer with their own device.
+    pub(crate) private_invitations:
+        Mutex<std::collections::BTreeMap<String, crate::canonical_consultation::Invitation>>,
     pub(crate) consultation_initializer:
         std::sync::OnceLock<Arc<dyn crate::ConsultationInitializer>>,
     pub(crate) session_initializers: Mutex<crate::session_init::Registry>,
@@ -572,6 +575,7 @@ impl Runtime {
             handoffs: Mutex::new(Default::default()),
             replacements: Mutex::new(Default::default()),
             consultation_jobs: Mutex::new(Default::default()),
+            private_invitations: Mutex::new(Default::default()),
             consultation_initializer: std::sync::OnceLock::new(),
             session_initializers: Mutex::new(Default::default()),
             consultation_audiences: Mutex::new(Default::default()),

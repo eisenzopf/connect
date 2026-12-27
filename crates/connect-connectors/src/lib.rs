@@ -3,13 +3,16 @@ use async_trait::async_trait;
 pub use connect_connector_api::{Completion, Connector, DeliveryRequest, DispatchPermit, Failure};
 use std::time::Duration;
 
+mod api_origin;
 mod chat_context;
 pub mod numbers;
 pub mod provider_mapping;
 pub mod provisioning;
 pub mod setup;
+mod telnyx_endpoint;
 mod vapi_endpoint;
 pub mod vapi_origin;
+pub use telnyx_endpoint::configured_api_base as telnyx_api_base;
 pub use vapi_endpoint::configured_api_base as vapi_api_base;
 
 pub struct Telnyx {
@@ -19,7 +22,7 @@ pub struct Telnyx {
 }
 impl Telnyx {
     pub fn from_env() -> anyhow::Result<Self> {
-        Self::new(&secret("TELNYX_API_KEY")?, "https://api.telnyx.com/v2")
+        Self::new(&secret("TELNYX_API_KEY")?, telnyx_api_base()?.as_str())
     }
     pub fn new(key: &str, base: &str) -> anyhow::Result<Self> {
         Self::with_reference(key, base, "TELNYX_API_KEY")

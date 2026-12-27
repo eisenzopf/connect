@@ -347,7 +347,7 @@ impl RunningServer {
                             .as_ref()
                             .context("Missing Telnyx secret")?
                             .expose(),
-                        "https://api.telnyx.com/v2",
+                        connect_connectors::telnyx_api_base()?.as_str(),
                     )?,
                 )
                 .await?,

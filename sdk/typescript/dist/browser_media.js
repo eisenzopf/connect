@@ -1261,6 +1261,14 @@ export class BrowserMediaPeer {
                     input.receiveVideo ||
                     input.screen ||
                     input.data?.length)) ||
+            (input.consultation !== undefined &&
+                (!identifier(input.consultation) ||
+                    input.purpose !== undefined ||
+                    !input.audio ||
+                    input.video ||
+                    input.receiveVideo ||
+                    input.screen ||
+                    input.data?.length)) ||
             (input.data !== undefined &&
                 (!Array.isArray(input.data) ||
                     input.data.length > 8 ||
@@ -1273,6 +1281,7 @@ export class BrowserMediaPeer {
             connectionId: input.connectionId,
             operationId: input.operationId,
             purpose: input.purpose,
+            consultation: input.consultation,
             nativeVideoFeedback: input.nativeVideoFeedback,
             audio: input.audio,
             video: input.video,
@@ -1422,6 +1431,14 @@ export class BrowserMediaPeer {
                     ? {
                         handoff_preparation: {
                             profile: "connect-handoff-preparation-v1",
+                        },
+                    }
+                    : {}),
+                ...(input.consultation
+                    ? {
+                        private_consultation: {
+                            profile: "connect-private-audio-v1",
+                            operation_record_id: input.consultation,
                         },
                     }
                     : {}),
@@ -1696,17 +1713,28 @@ export class BrowserMediaPeer {
             }
             else
                 completed = await this.completed(state.scope.cid, operationId, until, options.signal);
-            if (type === "connection.offer" &&
-                jsonObject(payload.handoff_preparation)) {
+            const isolated = type !== "connection.offer"
+                ? undefined
+                : jsonObject(payload.handoff_preparation)
+                    ? "handoff_preparation"
+                    : jsonObject(payload.private_consultation)
+                        ? "private_consultation"
+                        : undefined;
+            if (isolated) {
+                const asked = payload[isolated];
                 const result = completed.result;
+                const prepared = jsonObject(result)
+                    ? result[isolated]
+                    : undefined;
                 if (!jsonObject(result) ||
                     state.revision !== 1 ||
                     result.stream_revision !== 2 ||
-                    !jsonObject(result.handoff_preparation) ||
-                    result.handoff_preparation.profile !==
-                        "connect-handoff-preparation-v1" ||
-                    result.handoff_preparation.prepared_muted !== true)
-                    return fail("Original handoff preparation did not confirm its muted revision");
+                    !jsonObject(prepared) ||
+                    prepared.profile !== asked.profile ||
+                    prepared.operation_record_id !==
+                        asked.operation_record_id ||
+                    prepared.prepared_muted !== true)
+                    return fail("Original isolated preparation did not confirm its muted revision");
                 this.requireState(state);
                 state.revision = 2;
             }

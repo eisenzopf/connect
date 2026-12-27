@@ -146,6 +146,16 @@ impl Runtime {
             .map_err(refusal)
     }
 
+    /// Where the live Session has this consultation. `None` once it is over.
+    pub(super) fn live_consultation(&self, session: &str, consultation: &str) -> Option<At> {
+        let owner = self.live_session().ok()?;
+        let slot = owner
+            .resolve(&self.consultation_session(session).ok()?)
+            .ok()?;
+        let id = original(consultation).ok()?;
+        owner.read(slot, |s| s.consultation(&id)).ok()?
+    }
+
     /// Asked right before Core: the record may have come too late, or for
     /// people who changed since.
     pub(super) fn consultation_may_switch(&self, session: &str, consultation: &str) -> bool {
@@ -237,6 +247,9 @@ impl Runtime {
             original = %decided.original.as_str(), row = decided.row,
             asked = decided.request.is_some(), "The Session decided");
         let record = decided.original.as_str().to_owned();
+        if !answering::keeps_open(decided.effects) {
+            self.close_invitation(&record);
+        }
         if decided.effects.contains(&Command::JournalSettleOriginal) {
             self.settle_expired_consultation(record);
         }
@@ -475,6 +488,13 @@ impl connect_store::ConsultationOwner for Owner {
             },
         };
         self.note(turn, report);
+    }
+
+    fn invitation(&self, session: &str, consultation: &str, person: &str) -> Option<String> {
+        self.runtime
+            .upgrade()
+            .filter(|r| !r.stop.is_cancelled())?
+            .invitation_for(session, consultation, person)
     }
 }
 

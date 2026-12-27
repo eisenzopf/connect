@@ -28,6 +28,8 @@ export interface BrowserConnectionOptions {
     operationId: string;
     /** Target-owned audio stays isolated until an attributed handoff commits. */
     purpose?: "handoff-preparation";
+    /** Record of the private consultation this device answers. */
+    consultation?: string;
     /** Opt into authenticated native Video epochs and bounded keyframe feedback. */
     nativeVideoFeedback?: boolean;
     audio?: string;

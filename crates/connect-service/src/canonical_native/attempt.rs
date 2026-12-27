@@ -75,6 +75,7 @@ impl Runtime {
         physical: &Physical,
         credential: &str,
         base: &NativeMediaProfile,
+        registration: Option<&workers::Registration>,
         stop: CancellationToken,
     ) -> Result<Decision> {
         let store = &self.media.store;
@@ -121,6 +122,11 @@ impl Runtime {
                     )
                 },
             )?;
+            // Everything that can refuse this offer has been asked. Only now
+            // may it take the one place of a private consultation.
+            if prepared.view().private_consultation.is_some() {
+                self.answer_consultation(a, registration).await?;
+            }
             return Ok(match Running::start(self, proof, &prepared, stop).await? {
                 running::Start::New(lease) => {
                     Decision::Issue(Attempt::Session(lease), Box::new(prepared))

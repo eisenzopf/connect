@@ -37,6 +37,8 @@ pub(crate) struct Registration {
     invocation: u64,
     cancellation: CancellationToken,
     completed: bool,
+    /// The private consultation that this very offer answered.
+    answered: std::sync::OnceLock<crate::canonical_consultation::Invitation>,
 }
 /// Kept closed on drop or expiry. Only attributed metadata settlement may release it.
 pub(crate) struct Retirement {
@@ -137,6 +139,7 @@ impl Workers {
             invocation,
             cancellation: lane.cancellation.clone(),
             completed: false,
+            answered: Default::default(),
         }))
     }
     /// Cancel and join all already registered invocations, including one that
@@ -215,6 +218,12 @@ impl Workers {
 impl Registration {
     pub(crate) fn cancellation(&self) -> CancellationToken {
         self.cancellation.clone()
+    }
+    pub(crate) fn answer(&self, invitation: crate::canonical_consultation::Invitation) {
+        let _ = self.answered.set(invitation);
+    }
+    pub(crate) fn answered(&self) -> Option<&crate::canonical_consultation::Invitation> {
+        self.answered.get()
     }
     /// Call only after the entire original worker, including cleanup, returns.
     pub(crate) fn complete(mut self) {

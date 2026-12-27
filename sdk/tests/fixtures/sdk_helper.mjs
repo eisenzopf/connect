@@ -202,7 +202,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   const act=a.action;
   if(act.type==='refresh')result={Ok:{id:a.connection_id,conversationId:a.conversation_id,sessionId:a.session_id,generation:1,streamRevision:null,state:'active'}};
   else if(act.type==='stream_refresh')result={Ok:{id:act.stream_id,conversationId:a.conversation_id,sessionId:a.session_id,connectionId:a.connection_id,medium:'audio',state:'active',resourceRevision:7,direction:null,format:null,clock:config.clock?{sourceId:'source:cname',generation:1,unitsPerSecond:'18446744073709551615',synchronized:false}:null,ownership:'observation'}};
-  else {intents.set(act.mutation.operation_id,act);const command=(act.type==='subscribe'||act.type==='unsubscribe'?'stream.':'connection.')+act.type;result={Ok:reference(act.mutation.operation_id,command,{conversation_id:a.conversation_id,session_id:a.session_id,connection_id:a.connection_id})};}
+  else {intents.set(act.mutation.operation_id,act);const command=(act.type==='subscribe'||act.type==='unsubscribe'?'stream.':'connection.')+(act.type==='answer_consultation'?'offer':act.type);result={Ok:reference(act.mutation.operation_id,command,{conversation_id:a.conversation_id,session_id:a.session_id,connection_id:a.connection_id})};}
  }
  else if(a.type==='session') {
   const act=a.action;
@@ -254,7 +254,7 @@ createInterface({input:process.stdin}).on('line',line=>{
       actual={retained:[handle(c.retained_connection_id)],admitted:[handle(id)],retired:handoff?(c.outgoing==='leave'?[a.reference.scope.connection_id]:[]):[a.reference.scope.connection_id],topologyRevision:3,conversationRevision:handoff&&c.role.scope==='conversation'?c.role.expected_conversation_revision+1:null};
       if(handoff)actual.roleChange=config.mode==='handoff-no-native'?null:{participantRevision:4,roleScope:c.role.scope,outgoing:c.outgoing,sourceParticipant:c.source_participant,targetParticipant:c.target_participant,cleanup:c.outgoing==='leave'?'pending':'not_requested'};
       else {actual.activationState=config.activationState??null;if(config.activationState==='stopped')actual.retired.push(id);actual.connection=handle(id);actual.binding={generation:3,participantId:'from',membershipEpoch:2,endpointId:c.target.kind==='endpoint'?c.target.id:'endpoint',deviceId:'device'};}
-     } else if(a.kind==='connection_offer'||a.kind==='connection_end')actual=conn(a,a.kind==='connection_offer'?1:null);
+     } else if(a.kind==='connection_offer'||a.kind==='connection_end'){actual=conn(a,a.kind==='connection_offer'?1:null);if(config.preparedConsultation!==undefined)actual.preparedConsultation=config.preparedConsultation;}
      else if(a.kind==='connection_update'){
       const u=intents.get(a.reference.operation_id)?.update??{action:'quality',interval_ms:250};let outcome;
       if(config.iceReceipt!==undefined)outcome={kind:'ice-restart',iceGeneration:config.iceReceipt};

@@ -1,5 +1,6 @@
 //! One current native audience application and observed native human completion.
 //! AI provider context readiness remains a separate initialization boundary.
+mod answering;
 mod ending;
 pub(crate) mod live;
 #[cfg(test)]
@@ -25,6 +26,8 @@ use rvoip_core::{
     },
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+pub(crate) use answering::Invitation;
 
 pub(crate) struct AppliedAudience {
     pub session: String,
