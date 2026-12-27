@@ -5,7 +5,7 @@ import { watchCallStarts } from "../lib/calls_started.mjs";
 /** One person's SDK Conversation over a journal that the test writes. */
 function person(role, sessions, { states = {}, journal = [], refusal } = {}) {
     let wake = () => {};
-    const open = new Set();
+    const open = new Set(), reads = [];
     const conversation = {
         events({ after }) {
             const reader = {};
@@ -21,9 +21,12 @@ function person(role, sessions, { states = {}, journal = [], refusal } = {}) {
                 async close() { open.delete(reader); },
             };
         },
-        sessions: { byId: id => ({ refresh: async () => ({ id, state: states[id] ?? "accepted" }) }) },
+        sessions: { byId: id => ({ refresh: async () => {
+            reads.push(id);
+            return { id, state: states[id] ?? "accepted" };
+        } }) },
     };
-    return { person: { role, conversation, sessions }, states, open,
+    return { person: { role, conversation, sessions }, states, open, reads,
         write(kind, sessionId) { journal.push({ kind, sessionId }); wake(); },
         start(id) { states[id] = "active"; this.write("session_started", id); } };
 }
@@ -38,6 +41,7 @@ test("every person must be told of each of their calls and read it as active", a
     assert.deepEqual(calls.map(call => [call.role, call.session_id, call.state]),
         [["one", "main", "active"], ["one", "side", "active"], ["two", "main", "active"]]);
     assert.ok(calls.every(call => call.told_after_ms !== null));
+    assert.deepEqual([one.reads, two.reads], [["main", "side"], ["main"]], "one read for each call");
     assert.equal(one.open.size + two.open.size, 0, "no reader stays open under the media load");
 });
 
@@ -50,6 +54,7 @@ test("a call that only stays accepted is refused with its name, state and person
         assert.match(error.message, /side is accepted for one, who was not told of a start$/);
         assert.doesNotMatch(error.message, /main is/);
         assert.equal(error.observation.calls.length, 2);
+        assert.deepEqual(one.reads, ["main", "side"], "waiting asks nothing");
         return true;
     });
     assert.equal(one.open.size, 0);
@@ -80,9 +85,28 @@ test("a refused reader is reported beside the call it hides", async () => {
     const refusal = Object.assign(Error("gone"), { name: "SdkError", kind: "authorization" });
     const one = person("one", ["main"], { refusal }), started = await watchCallStarts([one.person]);
     await assert.rejects(started({ withinMs: 50 }), error => {
-        assert.deepEqual(error.observation.calls[0].failure, { name: "SdkError", kind: "authorization" });
+        assert.equal(error.code, "call-start-unread", "nothing is known about the call itself");
+        assert.deepEqual(error.observation.calls[0].failure, { name: "SdkError", kind: "authorization", reason: null });
+        assert.deepEqual(error.observation.refused_reads, []);
         return true;
     });
+});
+
+test("a reader refused for a moment opens again from its own cursor and stays in the record", async () => {
+    const busy = Object.assign(Error("busy"), { certainty: "read-only",
+        problem: { code: 503, category: "authorization", reason: "authority_unavailable" } });
+    const one = person("one", ["main"]), started = await watchCallStarts([one.person]);
+    const events = one.person.conversation.events, cursors = [];
+    one.person.conversation.events = (query, options) => {
+        cursors.push(query.after);
+        const reader = events(query, options);
+        return cursors.length > 1 ? reader : { ...reader, async next() { one.start("main"); throw busy; } };
+    };
+    const { calls, refused_reads } = await started({ withinMs: 1000 });
+    assert.equal(calls[0].state, "active");
+    assert.deepEqual(cursors, [0, 0]);
+    assert.deepEqual(refused_reads.map(entry => [entry.read, entry.times, entry.settled]), [["one reads events", 1, true]]);
+    assert.equal(one.open.size, 0);
 });
 
 test("nobody is watched without a call", async () => {

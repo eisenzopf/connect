@@ -1512,6 +1512,54 @@ pub async fn connection_state(
     snapshot.ok().map(|s| (s.state, s.generation))
 }
 
+/// The revision a device's next choice of voices must name.
+pub async fn listening_revision(reader: &CanonicalClientConfig, cid: &str, id: &str) -> u64 {
+    let client = connect_client::sdk::Client::connect(reader.clone(), TENANT.parse().unwrap())
+        .await
+        .unwrap();
+    let state = client
+        .conversation_by_id(cid.parse().unwrap())
+        .session_by_id(SESSION.parse().unwrap())
+        .connection_by_id(id.parse().unwrap())
+        .refresh(request_options())
+        .await
+        .unwrap();
+    client.close(request_options()).await.unwrap();
+    state.stream_revision.unwrap().get()
+}
+
+/// Two people in the call choose to hear each other's named voice.
+pub async fn hear_each_other(
+    reader: &CanonicalClientConfig,
+    cid: &str,
+    (one, voice): (&mut Party, &str),
+    (other, other_voice): (&mut Party, &str),
+) {
+    for (listener, wanted) in [(one, other_voice), (other, voice)] {
+        let revision = listening_revision(reader, cid, &listener.connection).await;
+        let operation = format!("{}-hears-{wanted}", listener.connection);
+        subscribe(
+            &mut listener.client,
+            cid,
+            &listener.connection,
+            &operation,
+            revision,
+            wanted,
+        )
+        .await;
+    }
+}
+
+/// The owner joins the running call again on a device it has not seen before.
+/// Their voice there is called `back-voice`.
+pub async fn come_back(host: &Host, cid: &str) -> Party {
+    let (config, _) = host.device(&host.owner.identity_id, "came-back", &["stream.subscribe"]);
+    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+    let handle = join_audio(&mut client, cid, "back-offer", "came-back", "back-voice").await;
+    wait_completed(host, &config.credential, cid, "back-offer").await;
+    Party::new(client, "came-back", handle, 0x6261_636b)
+}
+
 pub fn request_options() -> connect_client::sdk::RequestOptions {
     connect_client::sdk::RequestOptions::new(Duration::from_secs(20)).unwrap()
 }

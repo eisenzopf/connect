@@ -174,3 +174,41 @@ async fn revocation_after_classification_never_grants_a_new_command() {
         assert!(grant(&f, &request).is_err());
     }
 }
+
+/// Somebody holds the conversation's write share, and a device of the call
+/// is withdrawn. The sign-in stays valid. The withdrawal does not wait for
+/// the holder, and the device's own answer is "not live" before the holder
+/// lets go.
+#[tokio::test]
+async fn a_device_withdrawn_while_the_conversation_is_held_is_not_live_at_once() {
+    let mut f = Fixture::new();
+    let writer = open(&f);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let (lease, request) = activate(&mut f, &writer, true).await;
+    let origin = lease.origin();
+    assert_eq!(origin.session_offer_live(), Some(true));
+    let scope =
+        crate::AuthorityScope::conversation(origin.conversation_id(), crate::AuthorityMode::Write);
+    let held = f
+        .store
+        .acquire_authority(&[scope.unwrap()], &wait())
+        .unwrap();
+    let withdraw = ProvisioningCommand::RevokeDevice {
+        operation_id: "withdraw-under-the-share".into(),
+        device_id: request.device.id.clone(),
+        expected_revision: 0,
+    };
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::scope(|threads| {
+        threads.spawn(|| done.send(f.store.execute_provisioning(&f.admin, withdraw).map(drop)));
+        answer
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the withdrawal waited for the conversation's holder")
+            .unwrap();
+    });
+    assert_eq!(origin.session_offer_live(), Some(false));
+    assert!(!lease.current());
+    assert!(f.store.revalidate(&f.keys[1]).is_ok(), "the sign-in stays");
+    drop(held);
+    assert_eq!(origin.session_offer_live(), Some(false));
+}

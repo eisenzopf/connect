@@ -245,6 +245,10 @@ pub(super) async fn run(
         assert!(status.result.is_none());
         proof.while_unenrolled(f, &cut, phone, &mut peers[0]).await;
         assert_eq!(movement(&db, operation), pending);
+    } else if matches!(stop, Stop::Rejoin) {
+        // Only the way to a finished move; what follows it is the subject.
+        tokio::join!(phone.rtp(payload), private_input_isolation(peers));
+        confirm(phone, &cut).await;
     } else {
         exercise(
             f,

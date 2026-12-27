@@ -232,6 +232,8 @@ struct Live {
     finish_hint: Option<tokio::sync::oneshot::Sender<()>>,
     /// A native settlement can outlive the durable lane's current turn.
     settlement_ticket: Option<super::terminal::Ticket>,
+    /// The finish of this move is saved as completed. Media programmes read it.
+    saved: Arc<std::sync::atomic::AtomicBool>,
     /// Owner revision of this replace: advanced by every media effect the
     /// owner takes, so a snapshot planned at an older revision is stale.
     revision: u64,

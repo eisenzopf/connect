@@ -13,7 +13,7 @@ import runpy
 import stat
 import subprocess
 import zipfile
-from .calls_started import calls_started
+from .calls_started import calls_started, reads_refused
 from .transport_av import marker_profile
 from video.marker_calibration import ordinal_sync
 
@@ -92,6 +92,7 @@ def verify_media_calls(child):
         verify_live_upgrade(child.get("live_data_session_upgrade"))
     if child["format"] == "connect/transport-conversation-control/4":
         require(calls_started(child.get("calls_started")), "calls-not-started-before-first-move")
+        require(not reads_refused(child), "read-refused-for-a-moment")
 
 
 def decode(raw):

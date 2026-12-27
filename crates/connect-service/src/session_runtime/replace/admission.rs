@@ -234,6 +234,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         owed: None,
                         finish_hint: None,
                         settlement_ticket: None,
+                        saved: Arc::default(),
                         slot,
                         participant: submit.participant.clone(),
                         old: submit.old.clone(),

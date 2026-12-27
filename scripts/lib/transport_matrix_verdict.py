@@ -104,7 +104,7 @@ def evaluate_cell(cell, report, report_sha256, *, environment, revision):
     from .matrix_plateau import plateau_verdict
     from .native_programme_profile import PROFILE
     from .native_matrix_authority import authority_verdict
-    from .calls_started import calls_started
+    from .calls_started import calls_started, reads_refused
 
     if not re.fullmatch(r"[0-9a-f]{64}", report_sha256):
         raise ValueError("An original report digest is required")
@@ -199,7 +199,8 @@ def evaluate_cell(cell, report, report_sha256, *, environment, revision):
     # everybody in it, in every cycle, before a device was asked to move.
     starts = ([c.get("programme", {}).get("calls_started") for c in cycles] if browser
               else report.get("calls_started") or [])
-    workload = (workload and len(starts) == (3 if plateau else 1) and all(map(calls_started, starts)))
+    workload = (workload and len(starts) == (3 if plateau else 1) and all(map(calls_started, starts))
+                and not reads_refused(report))
     record("declared-concurrent-workload", bool(observation), workload, "browser_observation" if browser else "conversation_control")
     capture = report.get("packet_capture", {})
     record("actual-private-packet-capture", bool(capture), capture.get("observed") is True
