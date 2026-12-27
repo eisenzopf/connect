@@ -182,7 +182,11 @@
       "RTEST-260",
       "RTEST-261",
       "RTEST-511"
-    ]
+    ],
+    "acceptance": {
+      "independent_validator_dec27": "connect-runtime-workstreams-review-independent.md",
+      "adversarial_validator_dec27": "connect-runtime-workstreams-review-adversarial.md"
+    }
   },
   "RT-9": {
     "title": "Old-receiver retirement",
@@ -211,7 +215,11 @@
       "RTEST-839",
       "RTEST-1240",
       "RTEST-1246"
-    ]
+    ],
+    "acceptance": {
+      "independent_validator_dec27": "connect-runtime-workstreams-review-independent.md",
+      "adversarial_validator_dec27": "connect-runtime-workstreams-review-adversarial.md"
+    }
   },
   "RT-11": {
     "title": "Adapter parity",
