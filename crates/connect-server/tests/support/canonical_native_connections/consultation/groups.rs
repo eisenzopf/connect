@@ -1063,6 +1063,9 @@ enum Renewal {
     /// The same holder, met before the credential is published: when the first
     /// member's routes are staged and the second member's are read.
     MediaHeldEarly,
+    /// The first member first renews with the credential it already has, while
+    /// another holder has that member's live metadata.
+    UnchangedMediaHeld,
 }
 async fn disjoint_private_consultations(revoke_second_candidate: bool, renewal: Renewal) {
     let (mut f, mut peers, cid) = public_call().await;
@@ -1174,6 +1177,9 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, renewal: 
     #[cfg(feature = "test-support")]
     if renewal == Renewal::StoreStaysHeld {
         credential_refresh::renewal_ends_busy_while_the_store_stays_held(&f, &mut peers, PA).await;
+    }
+    if renewal == Renewal::UnchangedMediaHeld {
+        credential_refresh::renew_unchanged_while_the_media_is_held(&f, &mut peers, PA).await;
     }
     if renewal != Renewal::None {
         match renewal {

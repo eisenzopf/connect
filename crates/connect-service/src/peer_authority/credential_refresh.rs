@@ -119,6 +119,12 @@ pub(super) async fn refresh(
             refresh: refresh.clone(),
             armed: true,
         };
+        let installation = Installation {
+            runtime: &runtime,
+            refresh: &refresh,
+            lease: &held,
+            cutoff: refresh.deadline(),
+        };
         for entry in entries {
             let id = ConnectionId::from_string(entry.origin.runtime_connection_id());
             let result = runtime
@@ -126,11 +132,7 @@ pub(super) async fn refresh(
                 .map_err(|_| DispatchError::Authority)?
                 .refresh_unchanged_credential(&id, refresh.clone(), &held)
                 .map_err(|_| DispatchError::Authority)?;
-            result.install_data_origin()?;
-            runtime.refresh_native_lifecycle(&id, &result, &physical)?;
-            runtime.refresh_native_dtmf(&id, &result, &physical)?;
-            runtime.refresh_capability_delivery(&id, &result, &physical)?;
-            runtime.refresh_native_reconciliation(&id, &result, &physical)?;
+            installation.install(&entry, &result, &physical).await?;
         }
         if !held.current() || !refresh.current() {
             return Err(DispatchError::Authority);
@@ -330,17 +332,43 @@ async fn stage_when_free<T>(
     }
 }
 
-/// The registrations that follow the published credential. Core answers a lock
-/// in use by the live media in the same way as missing rights, and an error
-/// here ends the person's connection. The recorded refusal tells them apart.
+/// The registrations that follow a published credential, or one that was
+/// renewed unchanged. Core answers a lock in use by the live media in the same
+/// way as missing rights, and an error here ends the person's connection. The
+/// recorded refusal tells them apart.
 struct Installation<'a> {
-    runtime: &'a crate::canonical_runtime::Runtime,
+    runtime: &'a Arc<crate::canonical_runtime::Runtime>,
     refresh: &'a VerifiedCredentialRefresh,
     lease: &'a AuthorityLease,
     cutoff: tokio::time::Instant,
 }
 
 impl Installation<'_> {
+    /// Register everything that one connection receives with this refresh.
+    async fn install(
+        &self,
+        entry: &crate::canonical_media::Connection,
+        result: &rvoip_uctp::v2::native::RefreshedNativeMedia,
+        physical: &crate::canonical_runtime::Physical,
+    ) -> Result<(), DispatchError> {
+        let runtime = self.runtime;
+        let connection = entry.origin.connection_id();
+        let id = ConnectionId::from_string(entry.origin.runtime_connection_id());
+        result.install_data_origin()?;
+        runtime.refresh_native_lifecycle(&id, result, physical)?;
+        runtime.refresh_native_dtmf(&id, result, physical)?;
+        #[cfg(feature = "test-support")]
+        self.pause("credential-refresh-install", connection).await?;
+        self.when_free(connection, || {
+            runtime.refresh_capability_delivery(&id, result, physical)
+        })
+        .await?;
+        self.when_free(connection, || {
+            runtime.refresh_native_reconciliation(&id, result, physical)
+        })
+        .await
+    }
+
     /// Register, and after a refusal by a held lock wait for its release.
     async fn when_free(
         &self,
@@ -855,24 +883,7 @@ async fn worker(
         cutoff,
     };
     for ((_, next), result) in pairs.iter().zip(results) {
-        let id = ConnectionId::from_string(next.origin.runtime_connection_id());
-        result.install_data_origin()?;
-        runtime.refresh_native_lifecycle(&id, &result, &physical)?;
-        runtime.refresh_native_dtmf(&id, &result, &physical)?;
-        #[cfg(feature = "test-support")]
-        installation
-            .pause("credential-refresh-install", next.origin.connection_id())
-            .await?;
-        installation
-            .when_free(next.origin.connection_id(), || {
-                runtime.refresh_capability_delivery(&id, &result, &physical)
-            })
-            .await?;
-        installation
-            .when_free(next.origin.connection_id(), || {
-                runtime.refresh_native_reconciliation(&id, &result, &physical)
-            })
-            .await?;
+        installation.install(next, &result, &physical).await?;
     }
     if !lease.current() {
         return Err(DispatchError::Authority);

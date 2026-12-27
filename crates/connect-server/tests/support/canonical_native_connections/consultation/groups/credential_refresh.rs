@@ -40,6 +40,14 @@ async fn a_private_members_renewal_waits_for_media_in_use_before_it_begins() {
     disjoint_private_consultations(true, Renewal::MediaHeldEarly).await;
 }
 
+/// A member may renew with the credential it already has. That registers the
+/// same things again, so media in use must not end the connection there either.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_private_members_unchanged_renewal_waits_for_media_in_use() {
+    disjoint_private_consultations(true, Renewal::UnchangedMediaHeld).await;
+}
+
 pub(super) async fn renewal_ends_busy_while_the_store_stays_held(
     f: &Fixture,
     peers: &mut [Peer],
@@ -181,22 +189,53 @@ pub(super) async fn rotate_while_the_media_is_held(
     member: usize,
     step: &str,
 ) {
+    let hold = hold_media_until_refused(f, &peers[member].id, step);
+    let ((), refused) = tokio::join!(rotate(f, peers, member), hold);
+    refused.expect("the media in use refused the step");
+}
+
+/// Renew with the same credential, its registrations refused once by the live
+/// metadata in use. The member keeps its connection, signer and epoch.
+pub(super) async fn renew_unchanged_while_the_media_is_held(
+    f: &Fixture,
+    peers: &mut [Peer],
+    member: usize,
+) {
     let id = peers[member].id.clone();
+    let config = peers[member].config.as_ref().unwrap_or(&f.client);
+    let credential = config.credential.clone();
+    let before = binding(f, &id).await;
+    let hold = hold_media_until_refused(f, &id, "install");
+    let (renewed, refused) =
+        tokio::join!(peers[member].client.refresh_credential(credential), hold);
+    renewed.expect("the unchanged renewal completed after the release");
+    refused.expect("the media in use refused the step");
+    assert_eq!(binding(f, &id).await, before);
+}
+
+/// Own a member's live metadata from just before a renewal's step until the
+/// step was refused by it, or for a second. Tells which. The renewal's own
+/// answer is checked first, since it says more.
+fn hold_media_until_refused(
+    f: &Fixture,
+    id: &str,
+    step: &str,
+) -> impl std::future::Future<Output = Result<(), tokio::time::error::Elapsed>> + use<> {
     let service = f.server.service.clone();
     let runtime_id = f
         .server
         .store
-        .held_origin_for_test("native-session", &id)
+        .held_origin_for_test("native-session", id)
         .unwrap()
         .runtime_connection_id()
         .to_owned();
     let pause = |step: &str| {
         service
-            .pause_canonical_native_credential_refresh_step_for_test(&id, step)
+            .pause_canonical_native_credential_refresh_step_for_test(id, step)
             .unwrap()
     };
     let (reached, busy) = (pause(step), pause(&format!("{step}-busy")));
-    let hold = async {
+    async move {
         tokio::time::timeout(Duration::from_secs(3), reached.entered())
             .await
             .expect("the renewal reached the step under test");
@@ -209,9 +248,8 @@ pub(super) async fn rotate_while_the_media_is_held(
         busy.release();
         tokio::task::yield_now().await;
         drop(held);
-        refused.expect("the media in use refused the step");
-    };
-    tokio::join!(rotate(f, peers, member), hold);
+        refused
+    }
 }
 
 // The Session holds every member's connection, public or private. Its live
