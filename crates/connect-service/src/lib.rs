@@ -519,6 +519,20 @@ impl Service {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         Ok(runtime.held_start.armed())
     }
+    /// Something else uses the Store, for `hold`, from the moment at which the
+    /// next person answers a private consultation.
+    #[cfg(feature = "test-support")]
+    pub fn hold_store_at_next_answer_for_test(&self, hold: std::time::Duration) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        runtime.busy_answer.arm(hold);
+        Ok(())
+    }
+    /// Whether that hold still waits for an answer.
+    #[cfg(feature = "test-support")]
+    pub fn store_hold_at_next_answer_pending_for_test(&self) -> Result<bool> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.busy_answer.armed())
+    }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
     pub fn canonical_session_metadata_for_test(

@@ -27,6 +27,8 @@ use rvoip_core::{
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+#[cfg(feature = "test-support")]
+pub(crate) use answering::BusyAnswer;
 pub(crate) use answering::Invitation;
 
 pub(crate) struct AppliedAudience {
