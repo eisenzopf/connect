@@ -214,6 +214,12 @@ impl NativeMediaOrigin {
             );
         }
         active.phase_changed.notify(usize::MAX);
+        // Its routes can be registered as soon as Core has switched, before
+        // this commit. They were refused then and would otherwise stay silent
+        // until somebody else writes.
+        if let Some(media) = runtime.activated.media.upgrade() {
+            media.reconsider_refusals();
+        }
         Ok(())
     }
 }
