@@ -317,7 +317,7 @@ def verify(path, expected_sha256, revision, component, target, signing, network,
             require(matrix["source_revision"] == revision and matrix["service_contract_sha256"] == contract_sha,
                 "matrix-source-or-service-contract-mismatch")
             require(all(matrix[field] is False for field in ("task_complete", "matrix_qualified", "whole_gate_qualified")) and
-                matrix["required_cells"] == len(matrix["cells"]) == 32 and
+                matrix["required_cells"] == len(matrix["cells"]) == contract["required_cell_count"] and
                 all(cell["status"] == "not-run" for cell in matrix["cells"]), "component-matrix-cannot-claim-cell-passes")
     host = report.get("host", {})
     if component == "control":

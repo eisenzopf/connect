@@ -1,5 +1,6 @@
 """A component, omitted browser, stale candidate or private field cannot qualify a matrix."""
 import copy
+import itertools
 import json
 from pathlib import Path
 import sys
@@ -34,11 +35,11 @@ class MatrixBoundary(unittest.TestCase):
             source_inputs_sha256="b" * 64, executable_sha256="c" * 64,
             selected_cases=list(matrix.CONTROL_CASES), passed=True, all_cases_executed=True)
 
-    def test_successful_component_never_qualifies_any_of_32_required_cells(self):
+    def test_successful_component_never_qualifies_any_of_16_required_cells(self):
         report = matrix.inventory(self.root, "d" * 40)
         result = matrix.attach_control(report, self.reference(report))
-        self.assertEqual(len(result["cells"]), 32)
-        self.assertEqual(len({c["id"] for c in result["cells"]}), 32)
+        self.assertEqual(len(result["cells"]), 16)
+        self.assertEqual(len({c["id"] for c in result["cells"]}), 16)
         self.assertTrue(result["supporting_control"]["passed"])
         self.assertFalse(result["matrix_qualified"])
         self.assertFalse(result["task_complete"])
@@ -51,6 +52,34 @@ class MatrixBoundary(unittest.TestCase):
             with self.subTest(dimension=key):
                 self.contract = copy.deepcopy(original)
                 self.contract["dimensions"][key] = value
+                self.save()
+                with self.assertRaisesRegex(ValueError, "omitted or duplicated"):
+                    matrix.inventory(self.root, "d" * 40)
+
+    def test_removed_mac_server_needs_the_owner_record_and_cannot_return_or_take_linux_along(self):
+        report = matrix.inventory(self.root, "d" * 40)
+        self.assertEqual({(cell["server"], cell["expected_client_platform"]) for cell in report["cells"]},
+                         {("ubuntu24-arm64", "ubuntu24-arm64")})
+        self.assertEqual({(cell["network"], cell["transport"], cell["signing"]) for cell in report["cells"]},
+                         set(itertools.product(("local", "remote-profile-fixture"),
+                             ("native-quic", "chrome-webtransport", "chrome-wss-webrtc", "firefox-wss-webrtc"),
+                             ("EdDSA", "ES256"))))
+        self.assertEqual(sum(len(cell["required_checks"]) for cell in report["cells"]), matrix.REQUIRED_VERDICTS)
+        original = copy.deepcopy(self.contract)
+        record = original["removed_server_platforms"]["macos-arm64"]
+        for removed in (None, {}, {"ubuntu24-arm64": record}, {"macos-arm64": record, "ubuntu24-arm64": record},
+                        {"macos-arm64": dict(record, owner_instructions=[])},
+                        {"macos-arm64": dict(record, date="")}):
+            with self.subTest(removed=removed):
+                self.contract = dict(copy.deepcopy(original), removed_server_platforms=removed)
+                self.save()
+                with self.assertRaisesRegex(ValueError, "emoved server platform"):
+                    matrix.inventory(self.root, "d" * 40)
+        for servers, count in ((["macos-arm64", "ubuntu24-arm64"], 32), (["macos-arm64"], 16), ([], 16)):
+            with self.subTest(servers=servers):
+                self.contract = copy.deepcopy(original)
+                self.contract["dimensions"]["server"] = servers
+                self.contract["required_cell_count"] = count
                 self.save()
                 with self.assertRaisesRegex(ValueError, "omitted or duplicated"):
                     matrix.inventory(self.root, "d" * 40)

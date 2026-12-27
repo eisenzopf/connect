@@ -35,7 +35,7 @@ class BrowserMatrixExecution(unittest.TestCase):
             for signing in ("EdDSA", "ES256")})
         self.assertTrue(all(c["server"] == "ubuntu24-arm64" and c["network"] == "local" for c in ready))
         self.assertTrue(all(c["execution"]["completion_blockers"] for c in ready))
-        self.assertEqual(len(matrix["cells"]), 32)
+        self.assertEqual(len(matrix["cells"]), 16)
         self.assertFalse(any(c["execution"]["runnable"] for c in self.matrix(None)["cells"]))
 
     def test_browser_admission_success_leaves_every_full_cell_requirement_unverified(self):

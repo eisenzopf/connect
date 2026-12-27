@@ -287,7 +287,7 @@ Historical gate ledgers are not rewritten by this design preparation.
 
 **Carrier deployment is separate.** Declare capacity/latency objectives, load and
 soak, supported-protocol interoperability, node/process failure, ownership fencing,
-durable failover, security and operational tests. A local 32-cell matrix pass
+durable failover, security and operational tests. A local matrix pass
 alone does not qualify a carrier deployment. Keep those gaps visible.
 
 ## Repository and review workflow

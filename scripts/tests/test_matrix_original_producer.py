@@ -153,10 +153,10 @@ class OriginalProducer(unittest.TestCase):
             current["verifier"]["required"] = current["verifier"]["evaluated"] = len(current["required_checks"])
             current["check_results"] = {name:dict(status="passed", evidence=dict(report_sha256=DIGEST))
                 for name in current["required_checks"]}
-        self.assertEqual(summarize(matrix)["required_checks"], 432)
+        self.assertEqual(summarize(matrix)["required_checks"], 216)
         self.assertTrue(matrix["matrix_qualified"])
         matrix["cells"][0]["execution"]["component"]["exit_code"] = 1
-        self.assertEqual(summarize(matrix)["checks"]["passed"], 432)
+        self.assertEqual(summarize(matrix)["checks"]["passed"], 216)
         self.assertFalse(matrix["matrix_qualified"])
         self.assertFalse(matrix["task_complete"])
 

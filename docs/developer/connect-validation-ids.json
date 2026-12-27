@@ -3607,7 +3607,8 @@
     "Item/gate6-transport-matrix/resource_profile/rss_budget_scope",
     "Item/gate6-transport-matrix/resource_profile/rss_warmup",
     "Item/gate6-transport-matrix/resource_profile/measurement_limits",
-    "Item/gate6-transport-matrix/resource_profile/separate_soak"
+    "Item/gate6-transport-matrix/resource_profile/separate_soak",
+    "Item/gate6-transport-matrix/removed_server_platforms/macos-arm64"
   ],
   "C116": [
     "Item/http-endpoints/status",
