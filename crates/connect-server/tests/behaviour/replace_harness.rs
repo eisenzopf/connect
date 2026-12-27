@@ -344,6 +344,18 @@ impl Host {
         operations: &[&str],
         seconds: i64,
     ) -> (CanonicalClientConfig, String) {
+        self.device_that_can(identity, name, operations, seconds, &["audio"])
+    }
+
+    /// The same device, enrolled for the given media.
+    pub fn device_that_can(
+        &self,
+        identity: &str,
+        name: &str,
+        operations: &[&str],
+        seconds: i64,
+        media: &[&str],
+    ) -> (CanonicalClientConfig, String) {
         let actor = self.server().store.authenticate(&self.admin).unwrap();
         let credential = self.issue_for(identity, operations, seconds);
         let mut config = self.owner.clone();
@@ -368,7 +380,7 @@ impl Host {
                     },
                     transport: EndpointTransport::Quic,
                     address: format!("quic://localhost:{}/{name}", self.server().address.port()),
-                    capabilities: vec!["audio".into()],
+                    capabilities: media.iter().map(|m| (*m).into()).collect(),
                     secret_ref: None,
                 },
             )
@@ -628,13 +640,26 @@ pub async fn prepare_audio(
     offer_audio_with(client, (cid, SESSION), operation, connection, offer).await
 }
 
-async fn offer_audio_with(
+/// Make `offer`, whose first stream is audio. Returns the handle of that one.
+pub async fn offer_audio_with(
     client: &mut CanonicalClient,
     (cid, session): (&str, &str),
     operation: &str,
     connection: &str,
     offer: Value,
 ) -> u16 {
+    first_handle(&offer_media(client, (cid, session), operation, connection, offer).await)
+}
+
+/// Offer the streams of `offer` for `connection` and confirm the server's
+/// parameter request. Returns the server's answer, which names each handle.
+pub async fn offer_media(
+    client: &mut CanonicalClient,
+    (cid, session): (&str, &str),
+    operation: &str,
+    connection: &str,
+    offer: Value,
+) -> Envelope {
     let capabilities = &offer["capabilities"].clone();
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
@@ -670,7 +695,7 @@ async fn offer_audio_with(
         )
         .await
         .unwrap();
-    first_handle(&answer)
+    answer
 }
 
 /// Both people's other devices get the refusal that any name in use gets.
@@ -737,6 +762,47 @@ pub async fn subscribe(
     revision: u64,
     stream: &str,
 ) {
+    let one = json!([{"strm_id":stream}]);
+    let can = pcmu_capabilities();
+    subscribe_to(client, cid, connection, operation, revision, &one, &can).await;
+}
+
+/// [`subscribe`] to all of `subscriptions` from a device that can do
+/// `capabilities`. Returns the last parameter offer, which names the handle of
+/// every stream that this device now receives.
+pub async fn subscribe_to(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    revision: u64,
+    subscriptions: &Value,
+    capabilities: &Value,
+) -> Option<Envelope> {
+    let selection = ("stream.subscribe", json!({"subscriptions":subscriptions}));
+    select_streams(
+        client,
+        cid,
+        connection,
+        operation,
+        revision,
+        selection,
+        capabilities,
+    )
+    .await
+}
+
+/// Send one `selection`, a command and its payload, and see it through.
+pub async fn select_streams(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    revision: u64,
+    (command, payload): (&str, Value),
+    capabilities: &Value,
+) -> Option<Envelope> {
+    let mut negotiated = None;
     let until = Instant::now() + Duration::from_secs(8);
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
@@ -749,11 +815,7 @@ pub async fn subscribe(
     tokio::time::timeout_at(until, async {
         let mut reply_to = Some(
             client
-                .send_value(
-                    "stream.subscribe",
-                    json!({"subscriptions":[{"strm_id":stream}]}),
-                    scope.clone(),
-                )
+                .send_value(command, payload, scope.clone())
                 .await
                 .unwrap(),
         );
@@ -785,12 +847,12 @@ pub async fn subscribe(
                     client
                         .answer_connection_offer(
                             &frame,
-                            serde_json::from_value(mirrored_answer(&frame, &pcmu_capabilities()))
-                                .unwrap(),
+                            serde_json::from_value(mirrored_answer(&frame, capabilities)).unwrap(),
                             &scope,
                         )
                         .await
                         .unwrap();
+                    negotiated = Some(frame);
                 }
                 Payload::OperationUpdated(update) if frame.scope(Scope::Reply).is_none() => {
                     assert_eq!(frame.scope(Scope::Operation), Some(operation));
@@ -801,7 +863,7 @@ pub async fn subscribe(
                     let request = reply_to.as_deref().expect("unsolicited subscription reply");
                     assert_eq!(frame.scope(Scope::Reply), Some(request));
                     assert_eq!(update.operation_id.as_str(), operation);
-                    assert_eq!(update.command_type.as_deref(), Some("stream.subscribe"));
+                    assert_eq!(update.command_type.as_deref(), Some(command));
                     assert_eq!(update.expected_revision, Some(revision));
                     let id = update
                         .record_id
@@ -833,7 +895,7 @@ pub async fn subscribe(
                     if state.take().expect("ACK without subscription receipt")
                         == OperationState::Completed
                     {
-                        return;
+                        return negotiated;
                     }
                 }
                 _ => panic!(
@@ -845,7 +907,7 @@ pub async fn subscribe(
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("subscription {operation} exceeded its deadline"));
+    .unwrap_or_else(|_| panic!("subscription {operation} exceeded its deadline"))
 }
 
 /// An established native audio party.
@@ -897,7 +959,7 @@ pub fn audible(payload: &[u8]) -> bool {
     payload.iter().any(|v| *v != 0xff && *v != 0x7f)
 }
 /// Read one RTP datagram's PCMU payload, if it is audio.
-fn pcmu_payload(bytes: &[u8]) -> Option<(u16, Vec<u8>, u32)> {
+pub fn pcmu_payload(bytes: &[u8]) -> Option<(u16, Vec<u8>, u32)> {
     match observe_native_media_datagram(bytes).ok()? {
         ObservedNativeMediaDatagram::Rtp(packet) => {
             let stream = packet.stream_local_id;
@@ -948,6 +1010,16 @@ pub async fn negotiate_call_in(
     remote_may: &[&str],
     audio: &[&str],
 ) -> Call {
+    negotiate_call_with_media(host, extras, remote_may, json!({"audio":audio})).await
+}
+
+/// The same call in a Session that allows `media`.
+pub async fn negotiate_call_with_media(
+    host: &Host,
+    extras: &[&str],
+    remote_may: &[&str],
+    media: Value,
+) -> Call {
     let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
     let (remote_config, _) = host.device(
         &host.peer.identity_id,
@@ -989,7 +1061,6 @@ pub async fn negotiate_call_in(
         .collect::<Vec<_>>();
     invited.sort();
     assert_eq!(invited.len(), people.len());
-    let media = json!({"audio":audio});
     old.session_command(Request {
         operation_id: "replace-invite".into(),
         conversation_id: room.id.clone(),
@@ -998,7 +1069,12 @@ pub async fn negotiate_call_in(
         expected_revision: None,
         action: Action::Invite {
             participants: invited,
-            medium: "voice".into(),
+            medium: if media["data"].is_null() {
+                "voice"
+            } else {
+                "mixed"
+            }
+            .into(),
             intent: "conference".into(),
             capabilities: media.clone(),
         },

@@ -6,6 +6,8 @@
 #[path = "replace_harness.rs"]
 #[allow(dead_code)]
 mod replace_harness;
+#[path = "replace_quiet_streams.rs"]
+mod replace_quiet_streams;
 #[path = "replace_reserved_name.rs"]
 mod replace_reserved_name;
 #[path = "replace_third_person.rs"]
