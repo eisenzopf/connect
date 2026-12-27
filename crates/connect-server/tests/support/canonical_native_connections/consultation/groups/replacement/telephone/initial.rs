@@ -2,15 +2,23 @@
 use super::*;
 #[path = "initial/activation.rs"]
 mod activation;
+#[path = "initial/answer.rs"]
+mod answer;
 #[path = "initial/dtmf.rs"]
 mod dtmf;
 #[path = "initial/gateways.rs"]
 mod gateways;
+#[path = "initial/handoff.rs"]
+mod handoff;
 #[path = "initial/journal.rs"]
 pub(super) mod journal;
+#[path = "initial/membership.rs"]
+mod membership;
 #[cfg(feature = "test-support")]
 #[path = "initial/native_cut.rs"]
 mod native_cut;
+#[path = "initial/original_receiver.rs"]
+mod original_receiver;
 #[path = "initial/private_candidate.rs"]
 mod private_candidate;
 #[path = "initial/received.rs"]
@@ -316,6 +324,7 @@ async fn configured_initial_at(
         route_reference: "config_initial_callback".into(),
         sip_authority: peer_address.to_string(),
         timeout_seconds,
+        release_unanswered: false,
     };
     let Fixture {
         temp,
@@ -329,6 +338,7 @@ async fn configured_initial_at(
     server.shutdown().await.unwrap();
     config.telephone = Some(
         connect_server::canonical_telephone::CanonicalTelephoneConfig {
+            carrier_networks: Default::default(),
             media_bind_ip: None,
             advertised: None,
             media_public_ip: None,
@@ -341,6 +351,7 @@ async fn configured_initial_at(
             outbound: None,
             routes: vec![],
             initial: vec![policy],
+            unanswered_check: Vec::new(),
         },
     );
     let path = temp.path().join("initial-canonical.toml");
@@ -431,6 +442,55 @@ async fn initial_selected_signal_case(
         .unwrap()
         .participant_id
         .clone();
+    let mut participants = vec![match reference_kind {
+        "uri" => target_reference.clone(),
+        "identity" => f.peer.identity_id.clone(),
+        _ => target.clone(),
+    }];
+    // Everyone who may hear the phone is named by the invitation that dials it.
+    let handoff = handoff::case(signal);
+    let named = match handoff {
+        Some((_, handoff::Way::ToALaterGuest)) => vec![],
+        Some((_, handoff::Way::BesideOthers)) => vec![
+            ("phone-handoff-listener", IdentityKind::Human),
+            ("phone-handoff-person", IdentityKind::Human),
+        ],
+        Some((_, handoff::Way::Later(_))) => vec![
+            ("phone-handoff-colleague", IdentityKind::Human),
+            ("phone-handoff-person", IdentityKind::Human),
+        ],
+        Some((handoff::From::Agent, _)) => vec![("phone-handoff-person", IdentityKind::Human)],
+        Some((handoff::From::Ai, _)) => vec![
+            ("phone-handoff-ai", IdentityKind::Ai),
+            ("phone-handoff-person", IdentityKind::Human),
+        ],
+        None if signal == Some("received-private") => {
+            vec![("received-private-candidate", IdentityKind::Human)]
+        }
+        None => vec![],
+    };
+    let mut receivers = Vec::new();
+    for (index, (name, kind)) in named.into_iter().enumerate() {
+        let receiver = original_receiver::add(
+            &f,
+            &mut client,
+            &room.id,
+            room.revision + index as u64,
+            name,
+            kind,
+            |identity| {
+                let scope = if handoff.is_some() {
+                    handoff::scope()
+                } else {
+                    received::privacy::signal_scope()
+                };
+                party_with_scope(&f, identity, 152 + index, vec!["audio".into()], scope)
+            },
+        )
+        .await;
+        participants.push(receiver.participant.clone());
+        receivers.push(receiver);
+    }
     let request = connect_protocol::session_control::Request {
         operation_id: "public-initial-invite".into(),
         conversation_id: room.id.clone(),
@@ -438,11 +498,7 @@ async fn initial_selected_signal_case(
         by_participant: Some(caller),
         expected_revision: None,
         action: connect_protocol::session_control::Action::Invite {
-            participants: vec![match reference_kind {
-                "uri" => target_reference.clone(),
-                "identity" => f.peer.identity_id.clone(),
-                _ => target.clone(),
-            }],
+            participants,
             medium: "voice".into(),
             intent: "call".into(),
             capabilities: json!({"audio":["g.711-mu"]}),
@@ -467,6 +523,9 @@ async fn initial_selected_signal_case(
             .unwrap()
     } else {
         let signed = signed_invite(&mut client, &request).await;
+        for receiver in &mut receivers {
+            original_receiver::invited(receiver, &request, &signed.record).await;
+        }
         caller_requests.push(signed.request);
         signed.receipt
     };
@@ -521,17 +580,28 @@ async fn initial_selected_signal_case(
     assert_eq!(appearance.identity_id, f.peer.identity_id);
     assert_eq!(connected.participant, appearance.participant_id);
     assert_eq!(connected.epoch, appearance.membership_epoch);
+    // The phone answered, and the app that invited hears it unasked. Whoever
+    // asks again hears the recorded answer.
+    let accepted = json!({"audio":["g.711-mu"]});
+    acceptance_relay(&mut client, &request, &target, &accepted, caller_requests).await;
     let replay = signed_invite(&mut client, &request).await;
     assert_eq!(replay.receipt, receipt);
-    caller_requests.push(replay.request);
     acceptance_relay(
         &mut client,
         &request,
         &target,
-        &json!({"audio":["g.711-mu"]}),
-        caller_requests,
+        &accepted,
+        vec![replay.request.clone()],
     )
     .await;
+    // A handoff brings its people in later. The Session starts only when
+    // everyone who accepted is connected.
+    if handoff.is_none() {
+        for receiver in &mut receivers {
+            original_receiver::accept(&f, &mut client, receiver, &request, replay.request.clone())
+                .await;
+        }
+    }
     assert_eq!(peer.unique(), 1);
     assert!(peer.methods.lock().unwrap().contains(&Method::Ack));
     if signal == Some("received-outcome-restart") {
@@ -540,6 +610,14 @@ async fn initial_selected_signal_case(
     // The same canonical Core now admits an actual signed native endpoint and
     // routes marked PCMU through the guarded initial telephone controller.
     ready_endpoint(&f).await;
+    // Each receiver's offer snapshots its eligible audience. The retained
+    // sibling must already be an accepted member of the public Session.
+    #[cfg(feature = "test-support")]
+    let retained = if signal == Some("native-cut-held-ready") {
+        Some(enroll(&f, &mut client, &room.id, "sip-cut-retained", 460, true).await)
+    } else {
+        None
+    };
     let answer = negotiate_named(
         &mut client,
         &room.id,
@@ -603,13 +681,7 @@ async fn initial_selected_signal_case(
     }];
     #[cfg(feature = "test-support")]
     let registration = if signal == Some("registration-held") {
-        let runtime_id: String = db
-            .query_row(
-                "SELECT runtime_connection_id FROM initial_telephone_operations",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let runtime_id = connected.runtime.clone();
         let held = hold_sip_registration(&f, runtime_id.clone()).await;
         let before = f
             .server
@@ -622,19 +694,31 @@ async fn initial_selected_signal_case(
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
     #[cfg(feature = "test-support")]
-    if signal == Some("native-cut-held-ready") {
+    if let Some(retained) = retained {
         use futures_util::FutureExt;
         use std::panic::AssertUnwindSafe;
-        let outcome = AssertUnwindSafe(native_cut::exercise(&f, &peer, &mut native[0], &room.id))
-            .catch_unwind()
-            .await;
-        // This case owns a retired original and a separately joined successor.
-        // It must never continue through the old client's command/media checks.
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(60),
+            AssertUnwindSafe(native_cut::exercise(
+                &f,
+                &peer,
+                &mut native[0],
+                retained,
+                &room.id,
+            ))
+            .catch_unwind(),
+        )
+        .await;
+        // A refused Start cannot deliver another callback. Bound draining as
+        // well as media observation, without masking the original failure.
         native[0].client.close();
-        f.server.shutdown().await.unwrap();
-        if let Err(failure) = outcome {
+        let drain = tokio::time::timeout(Duration::from_secs(30), f.server.shutdown()).await;
+        if let Err(failure) = outcome.expect("native SIP cut exceeded the fixture deadline") {
             std::panic::resume_unwind(failure);
         }
+        drain
+            .expect("native SIP cut shutdown exceeded the drain deadline")
+            .unwrap();
         assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
         return;
     }
@@ -648,19 +732,22 @@ async fn initial_selected_signal_case(
         use futures_util::FutureExt;
         use std::panic::AssertUnwindSafe;
         let result = AssertUnwindSafe(async {
-            if signal == Some("mixed-credential-begin-busy") {
-                subscriptions::credential_refresh::begin_busy(&f, &peer, &mut native[0]).await;
-            } else {
-                subscriptions::credential_refresh::exercise(
-                    &f,
-                    &peer,
-                    &mut native[0],
-                    &room.id,
-                    &phone_credential,
-                    signal == Some("mixed-credential-reduced"),
-                )
-                .await;
-            }
+            subscriptions::credential_refresh::exercise(
+                &f,
+                &peer,
+                &mut native[0],
+                &room.id,
+                &phone_credential,
+                &connected.runtime,
+                signal == Some("mixed-credential-reduced"),
+                signal == Some("mixed-credential-begin-busy"),
+            )
+            .await;
+            assert_eq!(
+                admission.read(&db).as_ref(),
+                Some(&connected),
+                "rotating or revoking the native credential must leave the same SIP child live"
+            );
         })
         .catch_unwind()
         .await;
@@ -687,11 +774,26 @@ async fn initial_selected_signal_case(
     };
     #[cfg(feature = "test-support")]
     if let Some(((release, holder), runtime_id, before, started)) = registration {
-        let after = f
-            .server
-            .service
-            .initial_sip_watcher_turns_for_test(&runtime_id)
-            .unwrap();
+        let turns = || {
+            f.server
+                .service
+                .initial_sip_watcher_turns_for_test(&runtime_id)
+                .unwrap()
+        };
+        // The watcher waits for events, so cause two commits while both
+        // writers are held. Each must be answered by a turn of its own.
+        for name in ["held-registration-first", "held-registration-second"] {
+            let seen = turns();
+            f.server.store.create_identity(name).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while turns() == seen {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("a watcher turn for a commit under both held writers");
+        }
+        let after = turns();
         eprintln!(
             "Initial SIP original watcher and duplex under registration and mapping writers: elapsed_ms={} watcher_turns={}",
             started.elapsed().as_millis(),
@@ -704,6 +806,7 @@ async fn initial_selected_signal_case(
         release.send(()).unwrap();
         holder.await.unwrap();
         subscriptions::assert_receive_projection_settled(
+            &f,
             &db,
             &request.operation_id,
             &native[0].participant,
@@ -711,20 +814,39 @@ async fn initial_selected_signal_case(
         .await;
         assert_eq!(peer.unique(), 1);
     }
+    if let Some(case) = handoff {
+        let [agent] = native;
+        handoff::exercise(f, peer, agent, receivers, &target, &room.id, case).await;
+        return;
+    }
     if signal == Some("received-primary") {
-        received::private_primary::exercise(f, peer, native, &room.id, algorithm).await;
+        received::private_primary::exercise(f, &admission, peer, native, &room.id, algorithm).await;
         return;
     }
     if signal == Some("received-retained") {
-        received::retained::exercise(f, peer, native, &room.id, algorithm).await;
+        received::retained::exercise(f, &admission, peer, native, &room.id, algorithm).await;
         return;
     }
     if signal == Some("received-private") {
-        received::privacy::exercise(f, peer, native, &room.id, algorithm).await;
+        received::privacy::exercise(
+            f,
+            &admission,
+            peer,
+            native,
+            receivers.pop().unwrap(),
+            &room.id,
+            algorithm,
+        )
+        .await;
         return;
     }
     if signal == Some("received-outcome-restart") {
         received::restart::exercise(f, peer, native, &room.id, algorithm).await;
+        return;
+    }
+    if signal == Some("received-waiting") {
+        let native = &mut native[0];
+        received::waiting::audio_beside_a_waiting_key_press(&f, &peer, native, &room.id).await;
         return;
     }
     if signal == Some("received-fanout") {
@@ -941,17 +1063,10 @@ async fn refusal_case(mode: Refusal) {
         // ordinary queued notification execute before closing its intake.
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert_eq!(peer.unique(), 0);
-        assert_eq!(
-            db.query_row(
-                "SELECT count(*) FROM initial_telephone_operations",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
-        );
+        assert_eq!(journal::attempt(&db), None);
         client.session_command(request).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(journal::attempt(&db), None);
         client.close();
         f.server
             .shutdown()
@@ -961,13 +1076,9 @@ async fn refusal_case(mode: Refusal) {
         return;
     }
     until(|| peer.unique() == 1).await;
-    let binding: (String, String) = db
-        .query_row(
-            "SELECT runtime_connection_id,sip_call_id FROM initial_telephone_operations",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
+    // The attempt is recorded before the wire carries it.
+    let ringing = journal::attempt(&db).unwrap();
+    assert!(journal::submitted_once(&db, &ringing.allocated.1));
     if mode == Refusal::RingingEnd {
         let actor = f.server.store.authenticate(&f.client.credential).unwrap();
         let view = f
@@ -992,62 +1103,34 @@ async fn refusal_case(mode: Refusal) {
     } else if mode == Refusal::RingingRevoke {
         f.server.store.revoke(&admin, &phone_credential).unwrap();
     }
-    until(||db.query_row("SELECT count(*) FROM connections c JOIN operations o ON o.connection_id=c.id JOIN initial_telephone_operations i ON i.operation_record_id=o.record_id WHERE c.state='retired'",[],|r|r.get::<_,u64>(0)).unwrap()==1).await;
-    assert_eq!(db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE accepted=1 OR connected_at IS NOT NULL",[],|r|r.get::<_,u64>(0)).unwrap(),0);
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM journal WHERE kind='connection_ready'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
+    until(|| journal::attempt(&db).unwrap().retired.is_some()).await;
+    let settled = journal::attempt(&db).unwrap();
+    assert_eq!(settled.allocated, ringing.allocated);
+    assert_eq!(settled.signals, 1);
+    // Its cleanup is confirmed: this exact call is gone from the server.
+    let proof = settled.retired.as_ref().unwrap();
+    assert_eq!(proof["kind"], "owned-runtime-absent");
+    assert_eq!(proof["runtime_connection_id"], ringing.allocated.0);
+    assert_eq!(proof["call_id"], ringing.allocated.1);
+    assert!(!settled.accepted && !settled.ready, "{settled:?}");
+    // This phone answers a CANCEL with 487, so it has no call. The old test
+    // still demanded "unknown" here; what a silent phone should give is open.
+    assert_eq!(settled.state, "failed", "{settled:?}");
     if mode == Refusal::Codec {
-        assert_eq!(db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE accepted=0 AND retired_at IS NOT NULL AND codec='g.711-a'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM external_operation_effects WHERE compensates_effect_id IS NULL",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "confirmed"
-        );
+        // The phone answered, with a format that nobody had offered.
+        assert_eq!(settled.codec.as_deref(), Some("g.711-a"));
+        assert!(settled.rejected);
         assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
     } else {
-        assert_eq!(
-            db.query_row("SELECT count(*) FROM initial_telephone_answers", [], |r| {
-                r.get::<_, u64>(0)
-            })
-            .unwrap(),
-            0
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM external_operation_effects WHERE compensates_effect_id IS NULL",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "unknown"
-        );
+        assert_eq!(settled.codec, None);
         assert!(peer.methods.lock().unwrap().contains(&Method::Cancel));
         assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));
     }
-    assert_eq!(db.query_row("SELECT count(*) FROM external_operation_effects WHERE compensates_effect_id IS NOT NULL AND state='confirmed'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
     // Replay the original public invitation. Ended Sessions may refuse current
     // access; either response must retain the original once-only attempt.
     let _ = client.session_command(request).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let after: (String, String) = db
-        .query_row(
-            "SELECT runtime_connection_id,sip_call_id FROM initial_telephone_operations",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(binding, after);
+    assert_eq!(journal::attempt(&db), Some(settled));
     assert_eq!(peer.unique(), 1);
     client.close();
     f.server

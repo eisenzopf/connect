@@ -1,6 +1,6 @@
 import type { SnapshotQuery, EventQuery, ObservationQuery } from "./events.js";
 import { TaskOperations } from "./task_operations.js";
-import type { MembershipRequest, ArtifactLink, ConversationCreate, ConversationClose, ConversationListQuery, TransitionRequest, OperationAction, MessageAudience, MessageDraft, Operation, Outcome } from "./types.js";
+import type { CopiedCallRelease, MembershipRequest, ArtifactLink, ConversationCreate, ConversationClose, ConversationListQuery, TransitionRequest, OperationAction, MessageAudience, MessageDraft, Operation, Outcome } from "./types.js";
 /** Shared public operations. Mutation IDs belong to the caller. */
 export declare abstract class Operations extends TaskOperations {
     abstract request(operation: Operation): Promise<Outcome>;
@@ -49,6 +49,8 @@ export declare abstract class Operations extends TaskOperations {
     callStart(request_id: string, conversation_id: string, route_id: string, destination: string): Promise<import("./types.js").Call>;
     callStatus(conversation_id: string, call_id: string): Promise<import("./types.js").Call>;
     callEnd(request_id: string, conversation_id: string, call_id: string): Promise<import("./types.js").Call>;
+    /** End the hold on a call that another copy of the installation accepted. */
+    callRelease(request_id: string, conversation_id: string, call_id: string, release: CopiedCallRelease): Promise<import("./types.js").Call>;
     sessionInvite(request_id: string, conversation_id: string, participant_id: string, media: string[]): Promise<import("./types.js").Session>;
     sessionAccept(request_id: string, conversation_id: string, session_id: string): Promise<import("./types.js").Session>;
     sessionReject(request_id: string, conversation_id: string, session_id: string, reason?: string | null): Promise<import("./types.js").Session>;
@@ -58,6 +60,9 @@ export declare abstract class Operations extends TaskOperations {
     sipDial(request_id: string, conversation_id: string, session_id: string, destination: string): Promise<import("./types.js").SipLeg>;
     sipStatus(conversation_id: string, sip_leg_id: string): Promise<import("./types.js").SipLeg>;
     sipEnd(request_id: string, conversation_id: string, sip_leg_id: string): Promise<import("./types.js").SipLeg>;
+    /** End the hold on a SIP leg that another copy of the installation
+     * accepted, or that a restart of this server left uncertain. */
+    sipRelease(request_id: string, conversation_id: string, sip_leg_id: string, release: CopiedCallRelease): Promise<import("./types.js").SipLeg>;
     contextView(conversation_id: string, limit?: number): Promise<import("./types.js").ContextView>;
     availabilitySet(request_id: string, state: "available" | "unavailable", expires_at: number, preferred_route?: string | null): Promise<import("./types.js").Availability>;
     availabilityGet(identity_id: string): Promise<import("./types.js").Availability>;

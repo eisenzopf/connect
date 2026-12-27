@@ -27,6 +27,7 @@ pub(super) fn source() -> OperationSource {
         connection_id: Some("old".into()),
         expected_revision: Some(7),
         authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+            private_consultation: None,
             transport: Some(ReplacementTransport::Native),
             actor_participant_id: "member".into(),
             actor_epoch: 9,

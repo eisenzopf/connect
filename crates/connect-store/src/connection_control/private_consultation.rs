@@ -1,9 +1,11 @@
 //! A trusted coordinator reserves the private physical context before allocation.
 use super::*;
+use crate::transitions::private_execution::links::{media as private_media, Candidate};
 use crate::{AuthorityMode, AuthorityScope, NativeConsultationOrigin};
 use connect_protocol::transitions::TransitionIntent;
 pub(crate) mod active;
 pub(crate) mod replacement_lineage;
+pub(crate) mod session;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -79,7 +81,10 @@ impl Store {
         {
             return Ok(false);
         }
-        let registered: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1 AND candidate_kind='sip' AND connection_id=?2 AND primary_connection_id=?3 AND credential_id=?4 AND original_digest=?5 AND runtime_epoch=?6)", params![parent.record_id(),phone.connection_id(),parent.request().connection_id,parent.credential,parent.digest,self.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?;
+        let registered = match private_media::candidate_matches(&c, parent, phone.connection_id(), true)? {
+            Some(exact) => exact,
+            None => c.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1 AND candidate_kind='sip' AND connection_id=?2 AND primary_connection_id=?3 AND credential_id=?4 AND original_digest=?5 AND runtime_epoch=?6)", params![parent.record_id(),phone.connection_id(),parent.request().connection_id,parent.credential,parent.digest,self.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?,
+        };
         if !registered {
             return Ok(false);
         }
@@ -109,6 +114,9 @@ impl Store {
             || intent.session_id != origin.request().session_id
         {
             return Err(Error::forbidden());
+        }
+        if self.require_runtime_owner()?.session_writer.get().is_some() {
+            return session::register(self, origin, &intent, endpoint, primary);
         }
         let _held = self.stable_authority(
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
@@ -160,13 +168,8 @@ impl Store {
             tx.query_row("SELECT e.identity_id,e.revision,e.device_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.transport IN ('quic','webtransport') AND e.verification_state='verified'",[endpoint],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?
         };
         let target = crate::audience::member(&tx, &owner, &intent.conversation_id, true)?;
-        let primary_pid: String = tx
-            .query_row(
-                "SELECT participant_id FROM current_native_connections WHERE id=?1",
-                [primary],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
+        let primary_pid =
+            crate::peer_authority::connection_participant(&tx, &intent.session_id, primary)?;
         if target.participant_id == primary_pid
             || !private_participants.contains(&target.participant_id)
             || intent
@@ -214,7 +217,9 @@ impl Store {
                     Some(primary),
                     origin.request().intent.retained(),
                 )?;
-                if !previous.is_some_and(|p| p.parent == floor.record && floor.candidate) {
+                if !previous
+                    .is_some_and(|p| p.parent.as_ref() == Some(&floor.record) && floor.candidate)
+                {
                     return Err(conflict());
                 }
             }
@@ -225,7 +230,14 @@ impl Store {
                     |r| r.get(0),
                 )
                 .map_err(|_| Error::storage())?;
-            if exists {
+            if exists
+                || crate::peer_authority::held_connection(
+                    &tx,
+                    &intent.session_id,
+                    &intent.connection_id,
+                )?
+                .is_some()
+            {
                 return Err(conflict());
             }
             if crate::runtime_membership::topology::attempts::control::admission(
@@ -274,11 +286,56 @@ impl Store {
     }
 }
 
+fn invitation_context(
+    c: &Connection,
+    record: &str,
+    leg: &Candidate,
+    presented: Option<(&OfferIntent, Option<&str>)>,
+) -> Result<Context> {
+    let saved: OfferIntent =
+        serde_json::from_str(leg.offer.as_deref().ok_or_else(Error::forbidden)?)
+            .map_err(|_| Error::storage())?;
+    let audience: Vec<(String, String, u64)> =
+        serde_json::from_str(&leg.audience).map_err(|_| Error::storage())?;
+    let (identity, _, _) = audience
+        .iter()
+        .find(|(_, pid, epoch)| pid == &leg.participant && *epoch == leg.epoch)
+        .ok_or_else(Error::forbidden)?;
+    if saved.connection_id != leg.connection
+        || marker(&saved)? != Some(record)
+        || presented.is_some_and(|(intent, endpoint)| {
+            &saved != intent || endpoint.is_some_and(|v| v != leg.endpoint)
+        })
+        || crate::transitions::authority::verified_endpoint(c, &leg.endpoint, identity)?
+            != (leg.revision, leg.device.clone())
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(Context {
+        record: record.into(),
+        audience,
+        scopes: Vec::new(),
+        expires_at: i64::MAX,
+    })
+}
+
 pub(crate) fn context(
     c: &Connection,
     intent: &OfferIntent,
     endpoint: Option<&str>,
 ) -> Result<Option<Context>> {
+    if crate::transitions::private_execution::floor::mounted(c, &intent.connection_id)? {
+        if let Some((record, leg)) = private_media::invitation(c, &intent.connection_id)? {
+            return invitation_context(c, &record, &leg, Some((intent, endpoint))).map(Some);
+        }
+        if marker(intent)?.is_some() {
+            return Err(Error::new(
+                "not-ready",
+                "Private native invitation is not registered",
+            ));
+        }
+        return Ok(None);
+    }
     let stored: Option<(String,String,String,String,String,String,String,String)> = crate::authority_facts::row(c, "SELECT operation_record_id,credential_id,original_digest,runtime_epoch,endpoint_id,offer_json,audience_json,primary_connection_id FROM issued_native_consultation_legs WHERE connection_id=?1", rusqlite::params![&intent.connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
     let Some((record, credential, digest, runtime, saved_endpoint, offer, audience, _primary)) =
         stored
@@ -353,11 +410,27 @@ pub(crate) fn for_connection(
     connection: &str,
     purpose: Purpose,
 ) -> Result<Option<Context>> {
-    // Keep only compiled SQL in the existing bounded connection cache. Every
-    // lookup binds this current Connection and executes for current floor rows.
-    let floor = replacement_lineage::floor(c, connection)?;
+    // Media keeps refusing a talk that a handoff ended: only that handoff's own
+    // audience may carry it. Signals and presence follow the call as it is now.
+    let floor = match purpose {
+        Purpose::Signal | Purpose::Presence => replacement_lineage::open_floor(c, connection)?,
+        Purpose::Media | Purpose::CurrentMedia | Purpose::InstalledMedia => {
+            replacement_lineage::floor(c, connection)?
+        }
+    };
     let record = if let Some(floor) = floor {
-        let sip: bool = c.query_row("SELECT candidate_kind='sip' FROM consultation_candidate_bindings WHERE operation_record_id=?1", [&floor.record], |r| r.get(0)).map_err(|_|Error::storage())?;
+        let sip = if crate::transitions::private_execution::floor::mounted(c, connection)? {
+            crate::transitions::private_execution::links::binding(
+                c,
+                &floor.record,
+                store.runtime_epoch(),
+            )?
+            .1
+            .sip_policy
+            .is_some()
+        } else {
+            c.query_row("SELECT candidate_kind='sip' FROM consultation_candidate_bindings WHERE operation_record_id=?1", [&floor.record], |r| r.get(0)).map_err(|_|Error::storage())?
+        };
         (sip || floor.candidate).then_some(floor.record)
     } else {
         None
@@ -372,30 +445,31 @@ pub(crate) fn registered_current(
     record: &str,
     purpose: Purpose,
 ) -> Result<Context> {
-    let handed_off:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
-    let restored:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
-    let unavailable:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_private_provider_contexts p WHERE p.operation_record_id=?1 AND (p.closed_at IS NOT NULL OR ((p.uncertain=1 OR p.export_uncertain=1) AND p.delivered_at IS NULL)))",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if handed_off || restored || unavailable {
-        return Err(Error::forbidden());
-    }
-    let (candidate,kind,credential,digest,runtime,audience):(String,String,String,String,String,String)=c.query_row("SELECT connection_id,candidate_kind,credential_id,original_digest,runtime_epoch,audience_json FROM consultation_candidate_bindings WHERE operation_record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
-    let audience: Vec<(String, String, u64)> =
-        serde_json::from_str(&audience).map_err(|_| Error::storage())?;
-    if kind == "native" {
-        // Generic context lookup must retain the original native invitation's
-        // Endpoint/Device binding, including before a physical floor exists.
-        let (offer, endpoint): (String, String) = c.query_row(
-            "SELECT offer_json,endpoint_id FROM issued_native_consultation_legs WHERE connection_id=?1 AND operation_record_id=?2",
-            params![candidate,record], |r|Ok((r.get(0)?,r.get(1)?)),
-        ).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
-        let offer: OfferIntent = serde_json::from_str(&offer).map_err(|_| Error::storage())?;
-        let original = context(c, &offer, Some(&endpoint))?.ok_or_else(Error::forbidden)?;
-        if original.record != record || original.audience != audience {
-            return Err(Error::forbidden());
-        }
-    }
+    let registration = private_media::registration(c, record, store.runtime_epoch())?;
+    let (candidate, kind, credential, digest, runtime, audience) =
+        if let Some(binding) = &registration {
+            let leg = &binding.candidate;
+            let (kind, audience) = if leg.sip_policy.is_some() {
+                (
+                    "sip",
+                    serde_json::from_str(&leg.audience).map_err(|_| Error::storage())?,
+                )
+            } else {
+                ("native", invitation_context(c, record, leg, None)?.audience)
+            };
+            (
+                leg.connection.clone(),
+                kind.to_owned(),
+                leg.credential.clone(),
+                binding.digest.clone(),
+                store.runtime_epoch().to_owned(),
+                audience,
+            )
+        } else {
+            historical_registration(c, record)?
+        };
     let established = match purpose {
-        Purpose::InstalledMedia => active::current_installed(store, c, record)?,
+        Purpose::InstalledMedia => active::current_switched(store, c, record)?,
         Purpose::Media | Purpose::CurrentMedia => active::current(store, c, record)?,
         Purpose::Signal | Purpose::Presence => active::current_for(store, c, record, purpose)?,
     };
@@ -407,7 +481,7 @@ pub(crate) fn registered_current(
             expires_at: active.expires_at,
         });
     }
-    let origin = NativeConsultationOrigin::from_private_leg(
+    let (origin, actor, mut scopes) = NativeConsultationOrigin::from_private_leg(
         store,
         c,
         record.into(),
@@ -415,11 +489,14 @@ pub(crate) fn registered_current(
         digest,
         runtime,
     )?;
-    let (actor, mut scopes) = origin.require(store, c)?;
     let mut expires_at = actor.expires_at.min(origin.request().expires_at);
     // A private signal needs actual captured application, not preparation or a
     // future route. Before sealing it still needs current original execution.
-    let selected:Option<String>=c.query_row("SELECT n.selection_json FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.started=1 AND n.applied_json IS NOT NULL",params![record,store.runtime_epoch()],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let selected = if let Some(binding) = registration {
+        binding.selected()
+    } else {
+        c.query_row("SELECT n.selection_json FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.started=1 AND n.applied_json IS NOT NULL",params![record,store.runtime_epoch()],|r|r.get(0)).optional().map_err(|_|Error::storage())?
+    };
     if matches!(purpose, Purpose::Signal | Purpose::CurrentMedia) && selected.is_none() {
         return Err(Error::forbidden());
     }
@@ -475,11 +552,62 @@ pub(crate) fn registered_current(
     })
 }
 
-/// Historical private metadata never becomes visible through a later epoch.
-pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
-    if !super::handoff_preparation::visible(c, actor, connection)? {
-        return Ok(false);
+type HistoricalRegistration = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Vec<(String, String, u64)>,
+);
+fn historical_registration(c: &Connection, record: &str) -> Result<HistoricalRegistration> {
+    let handed_off:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let restored:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let unavailable:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_private_provider_contexts p WHERE p.operation_record_id=?1 AND (p.closed_at IS NOT NULL OR ((p.uncertain=1 OR p.export_uncertain=1) AND p.delivered_at IS NULL)))",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+    if handed_off || restored || unavailable {
+        return Err(Error::forbidden());
     }
+    let (candidate,kind,credential,digest,runtime,audience):(String,String,String,String,String,String)=c.query_row("SELECT connection_id,candidate_kind,credential_id,original_digest,runtime_epoch,audience_json FROM consultation_candidate_bindings WHERE operation_record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    let audience: Vec<(String, String, u64)> =
+        serde_json::from_str(&audience).map_err(|_| Error::storage())?;
+    if kind == "native" {
+        // Generic context lookup must retain the original native invitation's
+        // Endpoint/Device binding, including before a physical floor exists.
+        let (offer, endpoint): (String, String) = c.query_row(
+            "SELECT offer_json,endpoint_id FROM issued_native_consultation_legs WHERE connection_id=?1 AND operation_record_id=?2",
+            params![candidate,record], |r|Ok((r.get(0)?,r.get(1)?)),
+        ).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let offer: OfferIntent = serde_json::from_str(&offer).map_err(|_| Error::storage())?;
+        let original = context(c, &offer, Some(&endpoint))?.ok_or_else(Error::forbidden)?;
+        if original.record != record || original.audience != audience {
+            return Err(Error::forbidden());
+        }
+    }
+    Ok((candidate, kind, credential, digest, runtime, audience))
+}
+
+/// Historical private metadata never becomes visible through a later epoch or
+/// a later handoff. Use this for events and for a connection that ended.
+pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
+    Ok(super::handoff_preparation::visible(c, actor, connection)?
+        && audience_visible(c, actor, connection)?)
+}
+
+/// Whether a list of the live connections may show this one now.
+pub(crate) fn listed(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
+    Ok(super::handoff_preparation::visible(c, actor, connection)?
+        && audience_listed(c, actor, connection)?)
+}
+
+/// Only the private audience. It ends when a confirmed handoff made the person
+/// public. A device move keeps it, so a reader of the new connection must also
+/// pass this for every connection it replaced.
+pub(crate) fn audience_listed(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
+    use crate::transitions::private_execution::links;
+    Ok(audience_visible(c, actor, connection)? || links::handed_over(c, connection)?)
+}
+
+pub(crate) fn audience_visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
     let audience: Option<Vec<(String, String, u64)>> = if let Some(value) =
         crate::transitions::private_execution::links::audience(c, connection)?
     {
@@ -512,7 +640,7 @@ pub(crate) fn observation_allowed(
     if !super::handoff_preparation::observation_allowed(c, connection, selected)? {
         return Ok(false);
     }
-    let audience = replacement_lineage::floor(c, connection)?.map(|floor| floor.audience);
+    let audience = replacement_lineage::open_floor(c, connection)?.map(|floor| floor.audience);
     let Some(audience) = audience else {
         return Ok(true);
     };
@@ -543,13 +671,19 @@ pub(crate) fn observation_source_current(
 }
 
 pub(crate) fn private_partner(c: &Connection, connection: &str) -> Result<Option<String>> {
-    // Reuse the compiled view query, never its rows or a prior authority grant.
-    // Every packet still executes against this current connection/snapshot.
     Ok(replacement_lineage::floor(c, connection)?.map(|floor| floor.partner))
 }
 
+/// Like `private_partner`, for a talk that is still going on.
+pub(crate) fn open_partner(c: &Connection, connection: &str) -> Result<Option<String>> {
+    Ok(replacement_lineage::open_floor(c, connection)?.map(|floor| floor.partner))
+}
+
 pub(crate) fn require_connection_context(c: &Connection, session: &str) -> Result<()> {
-    let private:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings l JOIN current_native_connections v ON v.id=l.connection_id WHERE v.session_id=?1)",[session],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let private = match private_media::requires_context(c, session)? {
+        Some(value) => value,
+        None => c.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings l JOIN current_native_connections v ON v.id=l.connection_id WHERE v.session_id=?1)",[session],|r|r.get(0)).map_err(|_|Error::storage())?,
+    };
     if private {
         return Err(Error::new(
             "private-context-required",
@@ -568,9 +702,24 @@ impl Store {
         parent: &NativeConsultationOrigin,
         candidate: &crate::NativeMediaOrigin,
     ) -> Result<bool> {
+        if let Some(matched) = candidate.session_consultation_candidate(self, parent)? {
+            return Ok(matched);
+        }
         candidate.require_runtime(self)?;
         let c = self.try_connection()?;
         parent.require(self, &c)?;
+        if let Some(registered) =
+            private_media::candidate_matches(&c, parent, candidate.connection_id(), false)?
+        {
+            if registered {
+                crate::transitions::native_command::require_candidate(
+                    &c,
+                    candidate,
+                    self.runtime_epoch(),
+                )?;
+            }
+            return Ok(registered);
+        }
         let registered: bool = c
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM issued_native_consultation_legs

@@ -194,6 +194,52 @@ async fn final_observation_guard_refuses_a_stale_flow_or_directory_before_publis
 }
 
 #[tokio::test]
+async fn an_observation_the_journal_lost_is_made_again_by_the_next_commit_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lost.sqlite");
+    let w = writer(&path);
+    let d = named_room("Original name");
+    w.delivery.prepare();
+    first(&w, &d).await;
+    let events = w.delivery.events.get().unwrap();
+    let now = 1_765_432_101_000;
+    let database = rusqlite::Connection::open(&path).unwrap();
+    database
+        .execute_batch(&format!(
+            "CREATE TRIGGER lose BEFORE INSERT ON durable_journal_facts
+             WHEN NEW.subject_kind={SUBJECT_LIFECYCLE}
+             BEGIN SELECT RAISE(ABORT,'isolated storage failure'); END;"
+        ))
+        .unwrap();
+    events.lock().ready.clear();
+    for attempt in 1..=PROMPT_REPEATS + 1 {
+        let event = appearance(&w, &d, "spf_lost", now);
+        assert_eq!(append(&w, &d, event, now).await, Err(Refusal::Unavailable));
+        let mut q = events.lock();
+        assert_eq!(q.ready.pop_first().is_some(), attempt <= PROMPT_REPEATS);
+        assert!(q.sessions["call"].joined.is_empty());
+    }
+    // Several prompt repeats, then nothing until the writer commits again.
+    let mut next = Box::pin(w.delivery.next_session());
+    for _ in 0..2 {
+        poll_fn(|cx| {
+            assert!(next.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+    database.execute_batch("DROP TRIGGER lose").unwrap();
+    w.journal.write(|_| Ok(())).await.unwrap();
+    let woken = tokio::time::timeout(Duration::from_secs(5), next).await;
+    assert_eq!(woken.unwrap().as_deref(), Some("call"));
+    let event = appearance(&w, &d, "spf_kept", now);
+    append(&w, &d, event, now).await.unwrap();
+    let q = events.lock();
+    assert!(q.sessions["call"].joined.contains_key("pid1"));
+    assert!(q.unsaved.is_empty() && q.sessions["call"].refused == 0);
+}
+
+#[tokio::test]
 async fn provisioning_lost_before_submit_cannot_publish_an_old_profile_at_the_new_generation() {
     use crate::session_runtime::durable_open::TestStore;
     let tmp = tempfile::tempdir().unwrap();
@@ -650,3 +696,253 @@ async fn crossed_label_epoch_or_role_cannot_publish_or_restore_a_join() {
 
 #[path = "tests/native.rs"]
 mod native;
+
+#[tokio::test]
+async fn session_end_settlement_binds_each_joined_appearance_before_the_original() {
+    use crate::session_runtime::membership_journal::tests::{accept, admission, req};
+    for case in ["ok", "interrupted", "missing", "wrong", "repeated"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("end.sqlite");
+        let w = writer(&path);
+        w.delivery.prepare();
+        let d = room();
+        first(&w, &d).await;
+        w.execute(
+            admission(&d, 2, false),
+            req("accept", Some(0), accept()),
+            || true,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        let mut grant = admission(&d, 1, false);
+        grant.record_retention = Some(Default::default());
+        let at = grant.occurred_ms;
+        append(&w, &d, appearance(&w, &d, "spf_ready", at), at)
+            .await
+            .unwrap();
+        let command = req(
+            "end",
+            Some(1),
+            Action::End {
+                reason_code: 0,
+                reason: "done".into(),
+            },
+        );
+        let Stage::Append(_, stamp, mut fact, _, intent) = w
+            .turn()
+            .stage(&w.runtime, grant.clone(), command.clone(), Some(&w))
+            .unwrap()
+        else {
+            panic!("new End")
+        };
+        let events = w
+            .delivery
+            .end_departures(&grant, &w.views, &command, &intent)
+            .unwrap();
+        assert_eq!(events.len(), 1, "only a committed appearance can leave");
+        assert!(
+            matches!(&events[0].data, JournalData::SessionParticipantLeft(v)
+            if v.participant_id == "pid1" && v.membership_epoch == 1 && v.reason == "all-connections-ended")
+        );
+        fact.deliveries.sort_unstable_by_key(|d| d.recipient_k);
+        if case == "ok" {
+            end_size_boundary(&fact, &events[0], false);
+            end_size_boundary(&fact, &events[0], true);
+            assert!(stamp.end_issue().is_none());
+        }
+        let (frozen, mut rows) = end_attempt::freeze(&fact, &events, None).unwrap();
+        let issue = end_attempt::issue_bound(
+            &w.journal,
+            &fact,
+            &stamp,
+            w.clock,
+            end_attempt::Release::Core,
+            None,
+            &frozen,
+            || true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(issue.data_statements(), 1);
+        if case != "interrupted" {
+            end_attempt::settle_bound(&w.journal, &mut fact, &stamp, &frozen).unwrap();
+            let mut changed = events[0].clone();
+            if let JournalData::SessionParticipantLeft(left) = &mut changed.data {
+                left.fact_id = "spf_crossed".into();
+                if case == "wrong" {
+                    left.membership_epoch += 1;
+                }
+            }
+            let crossed = changed.seal([9, 11, 101], 1, at).unwrap();
+            match case {
+                "wrong" => rows[0] = crossed,
+                "missing" => rows.clear(),
+                "repeated" => rows.push(crossed),
+                _ => {}
+            }
+            rows.push(fact);
+            let receipt = w
+                .journal
+                .write(move |tx| tx.append_session_facts(&rows))
+                .await
+                .unwrap();
+            assert_eq!(receipt.cost.data_statements(), 2);
+        }
+        drop(w);
+        let mut restored = writer(&path);
+        let catalog = Catalog::load(&restored.journal).await;
+        if !matches!(case, "ok" | "interrupted") {
+            assert!(catalog.is_err(), "{case} departure accepted");
+            continue;
+        }
+        restored.catalog = Arc::new(catalog.unwrap());
+        restored.delivery.prepare();
+        restored
+            .recover(room(), SessionId::new("call").unwrap(), 101, || true)
+            .await
+            .unwrap();
+        assert_eq!(restored.views.session("call").unwrap().state, "ended");
+        assert!(restored.delivery.current_event(&events[0]));
+        let rows = restored
+            .journal
+            .read(|r| r.session_recovery(5, 4))
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].fact.subject_kind, SUBJECT_LIFECYCLE);
+        assert_eq!(rows[1].fact.subject_kind, SUBJECT_SESSION);
+    }
+}
+
+// Charge a real departure at exactly the budget and one byte over. The
+// private draft below isolates the two changing arrays in Store's envelope.
+// The mounted Task tests exercise the signed envelope and actual recovery.
+fn end_size_boundary(original: &Fact, event: &Published, paired: bool) {
+    use connect_durable::session_journal::{MAX_BATCH_BYTES, SUBJECT_TASK_EFFECT};
+    let mut parent = original.clone();
+    let mut body: Body = serde_json::from_slice(&parent.body).unwrap();
+    let max = [u8::MAX; 32];
+    let mut draft = None;
+    let mut receipt_bytes = 0;
+    if paired {
+        body.task_intent = Some("session-end".into());
+        parent.body = serde_jcs::to_vec(&body).unwrap();
+        let mut task = parent.clone();
+        task.subject_kind = SUBJECT_TASK_EFFECT;
+        task.session_k = None;
+        task.deliveries.clear();
+        task.phase = Phase::Immediate {
+            mutation_id: format!("task_effect_{}", "0".repeat(64)),
+            digest: [0; 32],
+        };
+        let envelope = |digest: [u8; 32], witness: [u8; 32]| {
+            serde_json::to_vec(&serde_json::json!({
+                "decision": { "paired": [parent.subject_k, parent.occurred_ms, digest] },
+                "witness": witness,
+            }))
+            .unwrap()
+        };
+        task.body = envelope(max, max);
+        receipt_bytes = task.append_bytes();
+        task.body = envelope(Sha256::digest(&parent.body).into(), [0; 32]);
+        assert!(receipt_bytes > task.append_bytes());
+        draft = Some(task);
+    }
+    let mut settled = parent.clone();
+    body.end_witness = Some(max);
+    settled.body = serde_json::to_vec(&body).unwrap();
+    settled.phase = Phase::Settlement {
+        original_seq: 1,
+        attempt_seq: 2,
+        terminal: true,
+    };
+    let row = event
+        .seal([9, 11, 101], parent.actor_k, parent.occurred_ms)
+        .unwrap();
+    let padding = MAX_BATCH_BYTES - row.append_bytes() - settled.append_bytes() - receipt_bytes;
+    // The previous check counted the original parent and no Task body.
+    // Even the oversized settlement fit that weaker budget.
+    assert!(row.append_bytes() + padding + 1 + parent.append_bytes() <= MAX_BATCH_BYTES);
+    let mut event = event.clone();
+    let grow = |event: &mut Published, count: usize| {
+        let JournalData::SessionParticipantLeft(left) = &mut event.data else {
+            unreachable!()
+        };
+        left.fact_id.push_str(&"x".repeat(count));
+    };
+    grow(&mut event, padding);
+    end_attempt::freeze(&parent, std::slice::from_ref(&event), draft.as_ref()).unwrap();
+    grow(&mut event, 1);
+    assert!(matches!(
+        end_attempt::freeze(&parent, &[event], draft.as_ref()),
+        Err(Refusal::Capacity)
+    ));
+}
+
+#[tokio::test]
+async fn recovered_oversized_session_can_shrink_before_publishing_another_appearance() {
+    use crate::session_runtime::membership_journal::tests::{admission, end_boundary, req};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("older-room.sqlite");
+    let (d, limit, command) = end_boundary();
+    let w = writer(&path);
+    // Recreate the pre-reservation journal using the actual staged
+    // membership fact. Live admission would now reject this opening.
+    let Stage::Append(_, _, mut fact, _, _) = w
+        .turn()
+        .stage(&w.runtime, admission(&d, 1, true), command, Some(&w))
+        .unwrap()
+    else {
+        panic!("new invitation")
+    };
+    fact.deliveries
+        .sort_unstable_by_key(|delivery| delivery.recipient_k);
+    w.journal
+        .write(move |tx| tx.append_session_facts(&[fact]))
+        .await
+        .unwrap();
+    drop(w);
+    let w = writer(&path);
+    w.delivery.prepare();
+    w.recover(d.clone(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    let at = admission(&d, 1, false).occurred_ms;
+    assert_eq!(
+        append(&w, &d, appearance(&w, &d, "spf_too_many", at), at).await,
+        Err(Refusal::Capacity)
+    );
+    assert!(w
+        .journal
+        .read(|r| r.session_recovery(1, 1))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+    // A rejection reduces potential appearances by one. The former
+    // invitee remains an End recipient, so the batch now fits exactly.
+    w.execute(
+        admission(&d, 2, false),
+        req(
+            "reject",
+            Some(0),
+            Action::Reject {
+                reason: "declined".into(),
+                reason_code: 0,
+            },
+        ),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        limit * limit,
+        connect_durable::session_journal::MAX_DELIVERIES
+    );
+    append(&w, &d, appearance(&w, &d, "spf_ready", at), at)
+        .await
+        .unwrap();
+}

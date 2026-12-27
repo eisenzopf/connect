@@ -208,6 +208,7 @@ impl Store {
     ) -> Result<ProviderIncomingVoiceResolutionPreparation> {
         selection.validate()?;
         role.require(self)?;
+        self.require_provider_account()?;
         let held = self.stable_authority(
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
@@ -286,6 +287,7 @@ impl Store {
         captured: &ProviderIncomingVoiceResolutionCapture,
         issue: bool,
     ) -> Result<ProviderIncomingVoiceResolutionResult> {
+        self.require_provider_account()?;
         let ticket = &captured.ticket;
         let scan = &ticket.scan;
         let selection = &ticket.selection;

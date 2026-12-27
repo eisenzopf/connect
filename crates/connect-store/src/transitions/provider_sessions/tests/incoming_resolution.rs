@@ -109,6 +109,40 @@ fn explicit_selection_imports_one_original_observed_session_and_returns_owned_or
     assert_eq!(counts(&f), before);
 }
 #[test]
+fn a_restored_copy_refuses_to_pick_up_a_waiting_call_until_the_takeover() {
+    let (f, w, contact) = setup();
+    let first = incoming_policy(&f, &w, "first");
+    let path = f._dir.path().join("copy.sqlite3");
+    f.store.backup(&path).unwrap();
+    let pick_up = || {
+        let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let _host = store.session_host_for_test();
+        let store = Arc::new(store);
+        let worker = store.acquire_provider_session_voice_worker().unwrap();
+        store.recover_provider_session_voice(&worker).unwrap();
+        store
+            .configure_provider_voice_ingress(&worker, first.clone())
+            .unwrap();
+        let index = usize::from(contact.candidates[0].conversation_id != first.conversation_id);
+        let asked = store
+            .prepare_incoming_voice_resolution(
+                &worker,
+                &f.keys[0],
+                selection(&contact, index, "pick-up"),
+                &manifest(),
+            )
+            .map(|_| ());
+        let kept = store.incoming_contact(&f.keys[0], &contact.id).unwrap();
+        assert_eq!(kept, contact, "nothing is stored and nobody is invited");
+        asked
+    };
+    assert_eq!(pick_up().unwrap_err().code, "authority-unavailable");
+    let owner = InstallationOwnership::acquire(&path).unwrap();
+    assert!(Store::take_over_provider_account(&owner, &path).unwrap());
+    drop(owner);
+    pick_up().unwrap();
+}
+#[test]
 fn fresh_read_requires_the_original_resource_and_immutable_binding() {
     let (f, w, contact) = setup();
     let before = counts(&f);

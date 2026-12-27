@@ -13,7 +13,7 @@ use connect_session_runtime::{
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, OnceLock, Weak,
+    Arc, OnceLock,
 };
 
 /// Process-wide agreement counters, read by tests and diagnostics.
@@ -77,10 +77,11 @@ pub(crate) enum Kind {
 /// One followed move. Dropping it without a Store outcome counts as a
 /// Store abandonment.
 pub(crate) struct ShadowReplace {
-    owner: Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     slot: SlotRef,
     original: OriginalId,
     successor: ConnectionId,
+    outgoing: Option<ConnectionId>,
     attempt: OnceLock<CutAttempt>,
     decided: AtomicBool,
     settled: AtomicBool,
@@ -210,12 +211,12 @@ impl ShadowReplace {
             variant: match kind {
                 Kind::Replace => MoveVariant::ReplaceAttachment {
                     participant,
-                    old,
+                    old: old.clone(),
                     new: new.clone(),
                 },
                 Kind::Transfer { disposition, scope } => MoveVariant::TransferResponsibility {
                     from: participant,
-                    from_connection: old,
+                    from_connection: old.clone(),
                     to: incoming,
                     to_connection: new.clone(),
                     disposition,
@@ -242,10 +243,11 @@ impl ShadowReplace {
             Err(_) => return Err("stale-slot"),
         }
         Ok(Self {
-            owner: Arc::downgrade(owner),
+            owner: Arc::downgrade(owner).into(),
             slot,
             original,
             successor: new,
+            outgoing: matches!(kind, Kind::Transfer { .. }).then_some(old),
             attempt: OnceLock::new(),
             decided: AtomicBool::new(false),
             settled: AtomicBool::new(false),
@@ -339,6 +341,14 @@ impl ShadowReplace {
 
     /// The Store's terminal outcome. `committed` is the Store's own record.
     pub(crate) fn settle(&self, committed: bool) {
+        self.settle_observed(committed, None);
+    }
+
+    pub(crate) fn settle_handoff(&self, roles: [(&str, u64, Option<String>); 2]) {
+        self.settle_observed(true, Some(roles));
+    }
+
+    fn settle_observed(&self, committed: bool, roles: Option<[(&str, u64, Option<String>); 2]>) {
         if self.settled.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -377,7 +387,12 @@ impl ShadowReplace {
             } else {
                 CutOutcome::Unpublished
             };
-            let completed = owner.complete_cut(self.slot, attempt, outcome);
+            let completed = match (&self.outgoing, roles) {
+                (Some(outgoing), Some(roles)) => {
+                    owner.complete_transfer(self.slot, attempt, [outgoing, &self.successor], roles)
+                }
+                _ => owner.complete_cut(self.slot, attempt, outcome),
+            };
             if !committed && matches!(completed, Ok(Ok(()))) {
                 // An unpublished cut may be retried; the Store will not, so
                 // the owner's move is withdrawn rather than left preparing.
@@ -399,6 +414,52 @@ impl ShadowReplace {
                 effects.extend(s.cancel(&self.original).unwrap_or_default());
                 ((), effects)
             });
+        }
+    }
+
+    /// A published handoff cut holds the next topology revision for its own
+    /// signed commit. Name the Store record that commit will carry. The
+    /// worker that saves it keeps the guard: however that worker ends, the
+    /// Session can then be changed and ended again.
+    pub(crate) fn hold_for_record(self: &Arc<Self>, record: &str) -> HeldRecord {
+        self.reserve_for_record(record);
+        HeldRecord {
+            shadow: self.clone(),
+            record: record.to_owned(),
+            committed: false,
+        }
+    }
+
+    fn reserve_for_record(&self, record: &str) {
+        let (Some(owner), Some(attempt)) = (self.owner.upgrade(), self.attempt.get()) else {
+            return;
+        };
+        let held = owner
+            .read(self.slot, |s| s.phase(&self.original).is_some())
+            .unwrap_or(false);
+        if !held {
+            return;
+        }
+        if let Ok(mut map) = owner.handoff_reservations.lock() {
+            map.insert(record.to_owned(), (self.slot, attempt.clone()));
+        };
+    }
+
+    /// The signed commit happened (`committed`) or the handoff failed after
+    /// publication. A failure returns the owner to the journal's revision.
+    fn release_record(&self, record: &str, committed: bool) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let held = owner
+            .handoff_reservations
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(record));
+        if let (false, Some((slot, attempt))) = (committed, held) {
+            let _ = owner.turn(slot, |s| ((), s.release_handoff_reservation(&attempt)));
+            tracing::info!(target: TARGET, original = %self.original, record,
+                "Released the revision a failed handoff reserved");
         }
     }
 
@@ -442,6 +503,25 @@ impl ShadowReplace {
             tracing::warn!(target: TARGET, original = %self.original, point, phase,
                 "Shadow replace disagreed");
         }
+    }
+}
+
+/// The next topology revision, held for one published handoff.
+pub(crate) struct HeldRecord {
+    shadow: Arc<ShadowReplace>,
+    record: String,
+    committed: bool,
+}
+
+impl HeldRecord {
+    pub(crate) fn committed(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for HeldRecord {
+    fn drop(&mut self) {
+        self.shadow.release_record(&self.record, self.committed);
     }
 }
 

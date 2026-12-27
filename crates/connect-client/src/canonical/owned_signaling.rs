@@ -2,6 +2,7 @@
 use super::*;
 use std::sync::Mutex;
 use tokio::sync::{watch, Notify};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 struct Inbox {
@@ -19,6 +20,18 @@ impl Inbox {
             Payload::StreamOpened(opened) => Some(opened.stream.strm_id.as_str()),
             Payload::StreamClosed(closed) => Some(closed.strm_id.as_str()),
             _ => None,
+        }
+    }
+
+    /// Install a verified withdrawal in the same critical section as its
+    /// frame, before waking the consumer. A full queue cannot turn a signed
+    /// authority loss into a protocol failure or release an older reply.
+    fn push_verified(&mut self, frame: Envelope, terminal: bool) -> Result<()> {
+        if terminal {
+            self.native_failure = Some(ClientError::Authentication);
+            self.push(frame).map_err(|_| ClientError::Authentication)
+        } else {
+            self.push(frame)
         }
     }
 
@@ -151,6 +164,7 @@ fn observe_expected_step_up(frame: &Envelope, expected: &Mutex<Option<ExpectedSt
 /// Shared terminal evidence; no second reader, queue or lock is created.
 pub(super) struct NativeStatus {
     inbox: Arc<Mutex<Inbox>>,
+    settled: CancellationToken,
 }
 impl NativeStatus {
     pub(super) fn terminal_error(&self) -> Option<ClientError> {
@@ -158,6 +172,21 @@ impl NativeStatus {
             Ok(inbox) => inbox.native_failure.as_ref().map(copy_terminal_error),
             Err(_) => Some(ClientError::Protocol),
         }
+    }
+    /// The cause of a connection that is already closed. The server closes it
+    /// once the transport acknowledges the signed notice, which may still be
+    /// waiting here for verification. Closing ends the reader, so this is
+    /// bounded by the frames already received; it needs no timer.
+    pub(super) async fn settled_error(
+        &self,
+        connection: &quinn::Connection,
+        error: ClientError,
+    ) -> ClientError {
+        if connection.close_reason().is_none() {
+            return error;
+        }
+        self.settled.cancelled().await;
+        self.terminal_error().unwrap_or(error)
     }
 }
 fn copy_terminal_error(error: &ClientError) -> ClientError {
@@ -183,6 +212,7 @@ pub(super) struct OwnedSignaling {
     expected_step_up: Arc<Mutex<Option<ExpectedStepUp>>>,
     connection: quinn::Connection,
     closed: Arc<AtomicBool>,
+    settled: CancellationToken,
 }
 impl Drop for OwnedSignaling {
     fn drop(&mut self) {
@@ -193,6 +223,7 @@ impl OwnedSignaling {
     pub(super) fn native_status(&self) -> NativeStatus {
         NativeStatus {
             inbox: self.inbox.clone(),
+            settled: self.settled.clone(),
         }
     }
     /// Explicit ownership close joins the reader after cancellation. Drop remains
@@ -215,6 +246,7 @@ impl OwnedSignaling {
         pin_until: chrono::DateTime<chrono::Utc>,
         deadline: Duration,
         native_video: Arc<native_video::Shared>,
+        #[cfg(test)] verify_pause: Option<Arc<super::tests::sdk_native::isolation::WritePause>>,
     ) -> Self {
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let changed = Arc::new(Notify::new());
@@ -226,7 +258,11 @@ impl OwnedSignaling {
         let step_up = expected_step_up.clone();
         let peer = connection.clone();
         let retired = closed.clone();
+        let settled = CancellationToken::new();
+        let reading = settled.clone().drop_guard();
         let task = tokio::spawn(async move {
+            // Fires after the cause is stored, and also if this task is aborted.
+            let _reading = reading;
             // Updating the timer must never cancel an unfinished framed read.
             // Only a fully validated refresh may publish a successor deadline.
             let expiration = async {
@@ -273,10 +309,17 @@ impl OwnedSignaling {
                             .await
                             .map_err(|_| ClientError::Transport)?;
                         let frame = Envelope::parse(&bytes).map_err(|_| ClientError::Protocol)?;
+                        // Only controlled unit fixtures can hold a received frame.
+                        #[cfg(test)]
+                        if let Some(pause) = &verify_pause {
+                            pause.enter().await;
+                        }
+                        // Nobody is known to have said this. It ends the peer,
+                        // but it is no evidence that authority was withdrawn.
                         verifier
                             .verify_with_context(frame.original(), &verification)
                             .await
-                            .map_err(|_| ClientError::Authentication)?;
+                            .map_err(|_| ClientError::Transport)?;
                         Ok(frame)
                     })
                     .await
@@ -293,13 +336,9 @@ impl OwnedSignaling {
                     received
                         .lock()
                         .map_err(|_| ClientError::Protocol)?
-                        .push(frame)?;
+                        .push_verified(frame, terminal)?;
                     notify.notify_one();
                     if terminal {
-                        received
-                            .lock()
-                            .map_err(|_| ClientError::Protocol)?
-                            .native_failure = Some(ClientError::Authentication);
                         return Err(ClientError::Transport);
                     }
                     tokio::task::consume_budget().await;
@@ -331,6 +370,7 @@ impl OwnedSignaling {
             expected_step_up,
             connection: peer,
             closed: retired,
+            settled,
         }
     }
     pub(super) fn expect_step_up(
@@ -389,7 +429,13 @@ impl OwnedSignaling {
             Ok(inbox) => inbox,
             Err(_) => return Some(ClientError::Protocol),
         };
-        inbox.failure.as_ref().map(copy_terminal_error)
+        // A verified `auth.bye` ends the stream too. Report the signed cause,
+        // not the transport close that follows it.
+        inbox
+            .native_failure
+            .as_ref()
+            .or(inbox.failure.as_ref())
+            .map(copy_terminal_error)
     }
     pub(super) async fn receive(&self) -> Result<Envelope> {
         loop {
@@ -437,6 +483,8 @@ impl CanonicalClient {
             self.server_key_expires_at,
             self.deadline,
             self.native_video.clone(),
+            #[cfg(test)]
+            self.verify_pause.clone(),
         ));
         current.complete = true;
         Ok(())

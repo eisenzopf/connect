@@ -42,6 +42,7 @@ def schemas():
     out['ConversationClosedFact']=obj(dict(conversation_id=ID,reason_code=N,reason=dict(S,maxLength=512,pattern=r'^[^\u0000-\u001f\u007f-\u009f]*$',**{'x-max-utf8-bytes':512}),closed_at=P))
     out['ConversationClosedFact']['description']='Immutable original closure shared by the cursor-bearing journal fact and signed conversation.closed observation. Observations remain hints; current membership and recipient ceilings govern every actual delivery.'
     out['Appearance']=obj(dict(session_id=ID,participant_id=ID,membership_epoch=P,role=dict(S,minLength=1,maxLength=64),state=enum('invited','joining','present','left','removed')))
+    out['Appearance']['properties']['alone']=dict(B,description='True while this Participant is the only one connected to the Session in public, and absent otherwise. A private consultation never changes it. Read from the live Session for this snapshot; it is never an event or a stored fact.')
     out['Connection']=obj(dict(connection_id=ID,session_id=ID,participant_id=ID,membership_epoch=P,endpoint_id=ID,device_id=ID,generation=P,revision=N,state=enum('preparing','ready','active','held','retiring','retired','interrupted','unknown','failed'),replaces=nullable(ID)))
     out['ConnectionReady']=copy.deepcopy(out['Connection']);out['ConnectionReady']['properties'].update(state={'const':'ready'},revision=P)
     out['ConnectionRetired']=copy.deepcopy(out['Connection']);out['ConnectionRetired']['properties'].update(state={'const':'retired'},generation=dict(P,minimum=2),revision=P)

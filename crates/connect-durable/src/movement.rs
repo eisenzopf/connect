@@ -4,6 +4,9 @@
 //! to ordinary events in the transaction. Never queue work on a writer
 //! while holding that writer's SQLite file lock.
 pub(crate) mod history;
+mod order;
+pub use order::{JournalCut, JournalMark, JournalOrder};
+pub(crate) mod store_originals;
 use crate::originals::{Name, Originals, Owner};
 use crate::session_journal::{append, Fact, Phase, SUBJECT_TASK_EFFECT, SUBJECT_TOPOLOGY_PROGRESS};
 use crate::session_journal::{SUBJECT_INCOMING_CONTACT, SUBJECT_PROVIDER_EFFECT};
@@ -46,6 +49,18 @@ pub(crate) fn sealed_application(f: &Fact) -> bool {
         }
 }
 
+fn frees_a_dial(fact: &Fact) -> bool {
+    fact.subject_kind == crate::session_journal::SUBJECT_PRIVATE_CONSULTATION
+        && fact.session_k.is_none()
+        && fact.conversation_k.is_some()
+        && fact.revision.is_some_and(|revision| revision > 1)
+        && matches!(&fact.phase, Phase::Immediate { mutation_id, .. }
+            if mutation_id.starts_with("private_exec_sip_"))
+        && matches!(fact.deliveries.as_slice(), [one] if one.recipient_k == fact.actor_k)
+        && serde_json::from_slice::<serde_json::Value>(&fact.body)
+            .is_ok_and(|body| body["sip"]["action"]["free"].is_object())
+}
+
 /// Account custody has no Conversation delivery, even when it names a call.
 /// Only an explicit decision or an automatic binding consumes a receipt.
 pub(crate) fn private_contact(f: &Fact) -> bool {
@@ -75,8 +90,11 @@ pub(crate) fn private_contact(f: &Fact) -> bool {
 
 #[derive(Default)]
 struct Head {
+    operations: crate::movement_ledger::Committed,
     high: i64,
     ordinary: bool,
+    order: Option<Arc<JournalOrder>>,
+    store: Option<Arc<Mutex<store_originals::StoreOriginals>>>,
     // The ordered worker incorporates these claims before the next job.
     names: Vec<Name>,
     bindings: Vec<crate::provisioning::Assignment>,
@@ -87,6 +105,20 @@ struct Head {
 pub(crate) struct Sequence(Mutex<Head>);
 
 impl Sequence {
+    pub(crate) fn install_operations(
+        &self,
+        ledger: &crate::movement_ledger::Ledger,
+        originals: &Originals,
+    ) -> Result<()> {
+        self.head()?.operations = crate::movement_ledger::Committed::restored(ledger, originals);
+        Ok(())
+    }
+
+    pub(crate) fn operation(&self, id: Name) -> Result<crate::movement_ledger::SessionLookup> {
+        let answer = self.head()?.operations.select(id);
+        Ok(answer())
+    }
+
     pub(crate) fn initialize(&self, high: i64, ordinary: bool) {
         let mut head = self.0.lock().expect("private Session sequence at open");
         head.high = high;
@@ -139,26 +171,64 @@ impl Sequence {
         Ok(())
     }
 
+    /// Unlike adoption for a pure read, this runs only under BEGIN IMMEDIATE.
+    pub(crate) fn begin_order(
+        &self,
+        keys: &mut crate::keys::Keys,
+        db: &rusqlite::Connection,
+    ) -> Result<()> {
+        keys.ordinary_high = self
+            .head()?
+            .order
+            .as_ref()
+            .map(|order| order.writer_high(db))
+            .transpose()?;
+        Ok(())
+    }
+
     pub(crate) fn commit_group(
         &self,
         before: i64,
         after: i64,
+        ordinary_high: Option<i64>,
+        runs: &[(i64, i64)],
         db: &rusqlite::Connection,
-        commit: impl FnOnce() -> Result<()>,
+        changes: &mut Vec<store_originals::Change>,
+        commit: impl FnOnce(&mut crate::movement_ledger::Committed) -> Result<()>,
     ) -> Result<()> {
         // Hold through COMMIT, including the outcome check. A second Store
         // writer must not see an old boundary after SQLite releases it.
-        let mut head = self.head()?;
+        let mut guard = self.head()?;
+        let head = &mut *guard;
         if head.high != before || after < before {
             head.fenced = true;
             return Err(Error::Storage);
         }
-        if let Err(e) = commit() {
+        let mut store = if changes.is_empty() {
+            None
+        } else {
+            Some(
+                head.store
+                    .as_ref()
+                    .ok_or(Error::Storage)?
+                    .lock()
+                    .map_err(|_| Error::Storage)?,
+            )
+        };
+        if let Err(e) = commit(&mut head.operations) {
+            drop(store);
             // An active transaction still owns the SQLite writer lock and
             // the worker can attempt an explicit rollback. Otherwise the
             // acknowledgement is ambiguous until installation recovery.
             head.fenced = db.is_autocommit();
             return Err(e);
+        }
+        if let Some(index) = store.as_mut() {
+            index.publish(changes);
+        }
+        drop(store);
+        if let Some(order) = &head.order {
+            order.publish(order::tag(db), runs, ordinary_high);
         }
         head.high = after;
         Ok(())
@@ -169,6 +239,7 @@ struct Claim {
     wake: crate::worker::MovementWake,
     sequence: Arc<Sequence>,
     seq: i64,
+    anchor: Option<i64>,
     binding: Option<crate::provisioning::Assignment>,
     names: Vec<Name>,
 }
@@ -210,11 +281,24 @@ impl<'c> MovementTransaction<'c> {
         if head.high.checked_add(1) != Some(claim.seq) {
             return Err(Error::Conflict("stale Session movement"));
         }
+        let mut store = match (claim.binding.as_ref(), &head.store) {
+            (Some(_), Some(index)) => Some(index.lock().map_err(|_| Error::Storage)?),
+            _ => None,
+        };
+        let connection = order::tag(&self.tx);
         if self.tx.commit().is_err() {
+            drop(store);
             head.fenced = true;
             drop(head);
             claim.wake.fence();
             return Err(Error::Storage);
+        }
+        if let (Some(index), Some(binding)) = (store.as_mut(), claim.binding.as_ref()) {
+            index.publish_binding(binding);
+        }
+        drop(store);
+        if let (Some(order), Some(anchor)) = (&head.order, claim.anchor) {
+            order.publish(connection, &[(claim.seq, anchor)], None);
         }
         head.high = claim.seq + (claim.names.len() - 1) as i64;
         head.names.extend(claim.names);
@@ -249,6 +333,19 @@ impl Durable {
     /// Borrow the same guarded sequence and publish its name with that commit.
     pub fn append_application(&self, tx: &MovementTransaction<'_>, fact: &Fact) -> Result<()> {
         self.append_application_group(tx, std::slice::from_ref(fact))
+    }
+
+    /// Position for an application payload that authenticates its own
+    /// sequence. Read only inside the Store's write transaction, before
+    /// staging its single group. The writer fence excludes any intervening
+    /// commit. This neither consumes a number nor enters the ordered worker.
+    pub fn next_application_sequence(&self, tx: &rusqlite::Connection) -> Result<i64> {
+        self.require_store_writer(tx)?;
+        self.sequence()
+            .head()?
+            .high
+            .checked_add(1)
+            .ok_or(Error::Storage)
     }
 
     pub fn append_application_group(
@@ -301,7 +398,8 @@ impl Durable {
                         SUBJECT_PROVISIONING
                             | SUBJECT_INCOMING_CONTACT
                             | crate::session_journal::SUBJECT_CREDENTIAL_GRANT
-                    ) || fact.is_record_policy()))
+                    ) || fact.is_record_policy()
+                        || fact.is_private_decision()))
             || (matches!(
                 fact.subject_kind,
                 SUBJECT_PROVISIONING
@@ -337,6 +435,8 @@ impl Durable {
                             ["decision"]["problem"]
                             .is_null())))
             || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_CONTROL
+                && !fact.is_private_decision()
+                && !fact.is_terminal_evidence()
                 && (fact.deliveries.len() != 1 || fact.deliveries[0].recipient_k != fact.actor_k))
             || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_ATTEMPT
                 && (fact.deliveries.len() != 1
@@ -390,29 +490,17 @@ impl Durable {
         self.append_store_group(tx, facts, true)
     }
 
-    fn append_store_group(
-        &self,
-        tx: &MovementTransaction<'_>,
-        facts: &[Fact],
-        application: bool,
-    ) -> Result<()> {
+    fn require_store_writer(&self, tx: &rusqlite::Connection) -> Result<()> {
         let database = self.journal_database.as_ref().ok_or(Error::Storage)?;
-        if tx.attempted.replace(true)
-            || tx
-                .transaction_state(Some(DatabaseName::Main))
-                .map_err(crate::check::storage)?
-                != TransactionState::Write
+        if tx
+            .transaction_state(Some(DatabaseName::Main))
+            .map_err(crate::check::storage)?
+            != TransactionState::Write
         {
             return Err(Error::Invalid(
                 "expected one movement in a write transaction",
             ));
         }
-        let Some((fact, notices)) = facts.split_first() else {
-            return Err(Error::Invalid("empty movement"));
-        };
-        let Phase::Immediate { mutation_id, .. } = &fact.phase else {
-            return Err(Error::Invalid("missing Session movement original"));
-        };
         // memdb reports an empty filename. The Store additionally binds
         // the exact installed writer Arc, including its private VFS name.
         let memory = database
@@ -424,10 +512,34 @@ impl Durable {
             } else {
                 std::path::Path::new(path) != database.as_path()
             }
-        }) || (!application
+        }) {
+            return Err(Error::Invalid("unbound Session movement"));
+        }
+        Ok(())
+    }
+
+    fn append_store_group(
+        &self,
+        tx: &MovementTransaction<'_>,
+        facts: &[Fact],
+        application: bool,
+    ) -> Result<()> {
+        if tx.attempted.replace(true) {
+            return Err(Error::Invalid(
+                "expected one movement in a write transaction",
+            ));
+        }
+        self.require_store_writer(tx)?;
+        let Some((fact, notices)) = facts.split_first() else {
+            return Err(Error::Invalid("empty movement"));
+        };
+        let Phase::Immediate { mutation_id, .. } = &fact.phase else {
+            return Err(Error::Invalid("missing Session movement original"));
+        };
+        if !application
             && (fact.subject_kind != 7
                 || fact.session_k != Some(fact.subject_k)
-                || !mutation_id.starts_with("topology_")))
+                || !mutation_id.starts_with("topology_"))
         {
             return Err(Error::Invalid("unbound Session movement"));
         }
@@ -595,8 +707,20 @@ impl Durable {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 == prefix.len();
+        // Dials that nobody answered before a crash, freed at one moment by the
+        // server. Each keeps its own caller, room and original chain.
+        let freed = application
+            && (2..=crate::session_journal::MAX_FACTS).contains(&facts.len())
+            && facts.iter().all(frees_a_dial)
+            && facts
+                .iter()
+                .map(|entry| entry.subject_k)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == facts.len();
         if application {
             if !imports
+                && !freed
                 && !enrollment
                 && !custody
                 && !paired_effect
@@ -632,7 +756,7 @@ impl Durable {
                 names.push(Name::new(notice.tenant_k, notice.actor_k, id.as_bytes()));
                 continue;
             }
-            let scope = if native_message {
+            let scope = if native_message || freed {
                 true
             } else if imports {
                 notice.subject_kind == fact.subject_kind
@@ -671,11 +795,13 @@ impl Durable {
                     && notice.revision == notices[progress].revision
             };
             if !scope
-                || (!imports && notice.subject_k != fact.subject_k)
+                || (!imports && !freed && notice.subject_k != fact.subject_k)
                 || notice.session_k != fact.session_k
                 || notice.tenant_k != fact.tenant_k
-                || (notice.actor_k != fact.actor_k && !(cancellation && index + 1 == progress))
-                || notice.conversation_k != fact.conversation_k
+                || (notice.actor_k != fact.actor_k
+                    && !freed
+                    && !(cancellation && index + 1 == progress))
+                || (notice.conversation_k != fact.conversation_k && !freed)
                 || notice.occurred_ms != fact.occurred_ms
                 || notice
                     .deliveries
@@ -701,18 +827,36 @@ impl Durable {
         }
         let wake = self.movement_wake()?;
         let sequence = self.sequence().clone();
-        let (high, ordinary) = {
-            let head = sequence.head()?;
-            (head.high, head.ordinary)
-        };
         let binding = crate::provisioning::assignment(fact)?;
-        // STORE_DISJOINT in the fact INSERT checks both operation owners.
-        let (seq, _) = append(tx, high, facts, true, ordinary)?;
+        let (high, ordinary, mixed, anchor) = {
+            let head = sequence.head()?;
+            if let Some(index) = &head.store {
+                index.lock().map_err(|_| Error::Storage)?.external(
+                    facts,
+                    binding.as_ref(),
+                    &names,
+                )?;
+            }
+            (
+                head.high,
+                head.ordinary,
+                head.store.is_none(),
+                head.order
+                    .as_ref()
+                    .map(|order| order.writer_high(tx))
+                    .transpose()?,
+            )
+        };
+        let (seq, _) = append(tx, high, facts, mixed, ordinary, anchor)?;
+        if let Some(order) = &sequence.head()?.order {
+            order.note_lost(order::tag(tx), facts)?;
+        }
         tx.claim
             .set(Claim {
                 wake,
                 sequence,
                 seq: seq[0],
+                anchor,
                 binding,
                 names,
             })

@@ -92,7 +92,11 @@ struct Appearance {
     accepted: Option<Value>,
 }
 
+#[derive(Clone)]
 struct Live {
+    // Only a committed local opening proves absence of a prior incarnation's
+    // cuts. Scratch recovery and projected history never grant this witness.
+    local_opening: Option<connect_session_runtime::SlotRef>,
     // A shared turn only for competing decisions on this exact Session.
     invitation_turn: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>>,
 
@@ -105,6 +109,8 @@ struct Live {
     conversation_k: i64,
     participants: HashMap<String, Appearance>,
     seq: i64,
+    /// The widest audience one of this Session's facts has had.
+    width: u64,
 }
 
 #[derive(Default)]
@@ -166,6 +172,12 @@ pub(crate) struct Proposal {
     session: SessionView,
     changes: Vec<Appearance>,
     source: Option<(String, Option<(String, u64)>)>,
+    /// The Session's promise before this command, and what remains after.
+    promised_before: connect_durable::SessionPromise,
+    promised_facts: u64,
+    width: u64,
+    /// Its own write transaction already told the capacity ledger.
+    charged: bool,
 }
 
 pub(super) fn is_terminal(intent: &Intent) -> bool {
@@ -197,24 +209,72 @@ fn finish(session: &mut SessionView, end: &Ending) {
 }
 
 impl Views {
+    // A new End that waited on the winning receipt has no reason to
+    // reactivate its retired actor. Always defer exact originals to the
+    // ordinary replay checks, including receipt ownership and epoch.
+    pub(super) fn competing_end(
+        &self,
+        admission: &Admission,
+        request: &Request,
+    ) -> Result<Option<Refusal>, Refusal> {
+        let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
+        let actor = &admission.actor;
+        if state
+            .receipt(actor.identity.as_str(), &request.operation_id)
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let key = (admission.directory.tenant_k, admission.session_k);
+        let Some(live) = state.sessions.get(&key) else {
+            return Ok(None);
+        };
+        if !terminal(&live.session.state) {
+            return Ok(None);
+        }
+        Ok(Some(
+            if live.initiator == actor.identity.as_str() || actor.admin || actor.manage_sessions {
+                Refusal::Conflict
+            } else {
+                Refusal::Forbidden
+            },
+        ))
+    }
+
     pub(super) fn invitation_turn(
         &self,
         admission: &Admission,
         request: &Request,
     ) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, Refusal> {
-        if !matches!(
-            request.action,
-            Action::Accept { .. } | Action::Reject { .. } | Action::Cancel { .. }
-        ) {
+        // Only an opening invitation has no prior decision to join. A Role,
+        // Leave or codec update must not consume an issued cut's revision.
+        if admission.initial && matches!(request.action, Action::Invite { .. }) {
             return Ok(None);
         }
-        let key = (admission.directory.tenant_k, admission.session_k);
+        if request.conversation_id != admission.directory.conversation.as_str() {
+            return Err(Refusal::WrongScope);
+        }
+        self.session_turn(
+            &admission.directory,
+            admission.session_k,
+            &request.session_id,
+        )
+    }
+
+    pub(super) fn session_turn(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        sid: &str,
+    ) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, Refusal> {
+        let key = (directory.tenant_k, session_k);
         let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
         let Some(live) = state.sessions.get(&key) else {
             return Ok(None);
         };
-        if live.session.id != request.session_id
-            || live.session.conversation_id != request.conversation_id
+        if live.session.id != sid
+            || live.session.conversation_id != directory.conversation.as_str()
+            || live.conversation_k != directory.conversation_k
         {
             return Err(Refusal::WrongScope);
         }
@@ -246,10 +306,18 @@ impl Views {
         let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
         let mut new_sessions = 0;
         let mut new_receipts = 0;
+        let mut recovered = connect_durable::SessionCharge::default();
+        let add = |total: &mut connect_durable::SessionPromise, live: &Live| {
+            let promised = live.promised();
+            total.rows = total.rows.saturating_add(promised.rows);
+            total.receipts = total.receipts.saturating_add(promised.receipts);
+        };
         for (key, live) in &staged.sessions {
-            if !state.sessions.contains_key(key) {
-                new_sessions += 1;
+            match state.sessions.get(key) {
+                Some(old) => add(&mut recovered.before, old),
+                None => new_sessions += 1,
             }
+            add(&mut recovered.after, live);
             if state.sessions.get(key).is_some_and(|old| {
                 old.session.id != live.session.id
                     || old.conversation_k != live.conversation_k
@@ -274,6 +342,8 @@ impl Views {
             }
         }
         self.restored(new_sessions, new_receipts)?;
+        recovered.receipts = new_receipts;
+        self.budget.adjust(&recovered);
         for (key, mut live) in staged.sessions {
             if let Some(previous) = state.sessions.get_mut(&key) {
                 live.invitation_turn = std::mem::take(&mut previous.invitation_turn);
@@ -292,13 +362,90 @@ impl Views {
     /// retain their own Session metadata when the next command publishes.
     pub(crate) fn commit(
         &self,
+        proposal: Proposal,
+        seq: i64,
+        stamp: &MembershipStamp,
+    ) -> Result<(), Refusal> {
+        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        self.commit_locked(&mut state, proposal, seq, stamp)
+    }
+
+    pub(super) fn commit_live(
+        &self,
+        proposal: Proposal,
+        seq: i64,
+        stamp: &MembershipStamp,
+        slot: connect_session_runtime::SlotRef,
+    ) -> Result<(), Refusal> {
+        if !proposal.initial || self.restoring {
+            return self.commit(proposal, seq, stamp);
+        }
+        let key = proposal.key;
+        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        let fresh = !state.sessions.contains_key(&key);
+        self.commit_locked(&mut state, proposal, seq, stamp)?;
+        if fresh {
+            state
+                .sessions
+                .get_mut(&key)
+                .ok_or(Refusal::Unavailable)?
+                .local_opening = Some(slot);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn local_opening(
+        &self,
+        conversation: i64,
+        cid: &str,
+        sid: &str,
+    ) -> Option<connect_session_runtime::SlotRef> {
+        let state = self.state.read().ok()?;
+        let key = (*state.names.get(sid)?)?;
+        let live = state.sessions.get(&key)?;
+        if live.conversation_k != conversation
+            || live.session.conversation_id != cid
+            || live.session.id != sid
+            || terminal(&live.session.state)
+        {
+            return None;
+        }
+        live.local_opening
+    }
+
+    /// One projection writer holds the Session across both confirmed rows.
+    pub(super) fn commit_consultation(
+        &self,
+        invite: Proposal,
+        mut accept: Proposal,
+        seq: i64,
+        first: &MembershipStamp,
+        second: &MembershipStamp,
+    ) -> Result<(), Refusal> {
+        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        let next = seq.checked_add(1).ok_or(Refusal::Capacity)?;
+        if invite.key != accept.key
+            || invite.seq_base != accept.seq_base
+            || second.confirmed_consultation_accept().is_none()
+        {
+            return Err(Refusal::Conflict);
+        }
+        self.commit_locked(&mut state, invite, seq, first)?;
+        accept.seq_base = Some(seq);
+        self.commit_locked(&mut state, accept, next, second)
+    }
+
+    fn commit_locked(
+        &self,
+        state: &mut State,
         mut proposal: Proposal,
         seq: i64,
         stamp: &MembershipStamp,
     ) -> Result<(), Refusal> {
         let original = stamp.confirmed_original().ok_or(Refusal::Unavailable)?;
         let key = proposal.key;
-        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        // A recovered roster reports once, when it is installed.
+        let settled = proposal.settled().filter(|_| !self.restoring);
         if seq <= 0
             || stamp.issuer().as_str() != proposal.issuer.identity
             || stamp.original().id.as_str() != proposal.request.operation_id
@@ -347,6 +494,7 @@ impl Views {
             state.index(&proposal.session.id, key);
         }
         let live = state.sessions.entry(key).or_insert_with(|| Live {
+            local_opening: None,
             invitation_turn: Default::default(),
             codec_policy: None,
             retention: None,
@@ -364,6 +512,7 @@ impl Views {
                 ),
             participants: HashMap::new(),
             seq,
+            width: proposal.width,
         });
         if matches!(proposal.request.action, Action::Renegotiate { .. }) {
             live.codec_policy = Some(connect_store::RuntimeCodecPolicy {
@@ -375,6 +524,7 @@ impl Views {
             });
         }
         live.seq = seq;
+        live.width = proposal.width;
         live.session = proposal.session;
         for appearance in proposal.changes {
             live.participants
@@ -388,6 +538,9 @@ impl Views {
         state.save(receipt);
         if let Some(held) = proposal.reservation {
             held.retain();
+        }
+        if let Some(charge) = settled {
+            self.budget.adjust(&charge);
         }
         Ok(())
     }
@@ -410,6 +563,7 @@ impl Views {
         let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
         let live = state.sessions.get_mut(&key).ok_or(Refusal::Unavailable)?;
         live.check(directory, intent)?;
+        let before = live.promised();
         let member = live
             .participants
             .get_mut(participant.as_str())
@@ -433,6 +587,7 @@ impl Views {
                     .observe(key, directory.conversation_k, false, true);
             }
         }
+        self.settle(before, live.promised());
         Ok(())
     }
 }
@@ -480,10 +635,23 @@ impl Views {
             .sessions
             .get_mut(&(dir.tenant_k, k))
             .ok_or(Refusal::WrongScope)?;
+        if live.seq >= seq {
+            return Err(Refusal::Conflict);
+        }
+        let before = live.promised();
+        live.moved(effect, at)?;
+        live.seq = seq;
+        self.settle(before, live.promised());
+        Ok(())
+    }
+}
+
+impl Live {
+    fn moved(&mut self, effect: &connect_store::ConfirmedTopology, at: i64) -> Result<(), Refusal> {
+        let live = self;
         if live.session.id != effect.session
             || live.session.conversation_id != effect.conversation
             || live.session.topology_revision != effect.base
-            || live.seq >= seq
             || terminal(&live.session.state)
         {
             return Err(Refusal::Conflict);
@@ -519,7 +687,6 @@ impl Views {
             .checked_add(1)
             .ok_or(Refusal::Conflict)?;
         live.session.updated_at = at.div_euclid(1000);
-        live.seq = seq;
         Ok(())
     }
 }

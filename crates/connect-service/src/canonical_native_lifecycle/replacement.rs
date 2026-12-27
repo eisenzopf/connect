@@ -10,13 +10,13 @@ const MOVING: u8 = 1;
 const ORDINARY: u8 = 2;
 struct State {
     entry: OnceLock<Arc<Connection>>,
-    target: OnceLock<Weak<TargetPolicy>>,
+    target: OnceLock<crate::back_reference::BackRef<TargetPolicy>>,
     phase: Arc<AtomicU8>,
 }
 pub(crate) struct PreparedReplacementLifecycle {
     id: ConnectionId,
     state: Arc<State>,
-    physical: Weak<Physical>,
+    physical: crate::back_reference::BackRef<Physical>,
     registration: Arc<rvoip_uctp::v2::native_lifecycle::NativeLifecycleRegistration>,
     registered: Mutex<bool>,
 }
@@ -77,7 +77,7 @@ impl ReplacementPolicy {
                 .state
                 .target
                 .get()
-                .and_then(Weak::upgrade)
+                .and_then(crate::back_reference::BackRef::upgrade)
                 .ok_or(DispatchError::StorageUnavailable)?;
             if phase == MOVING {
                 let continuation = target
@@ -188,7 +188,7 @@ impl Runtime {
         Ok(PreparedReplacementLifecycle {
             id: id.clone(),
             state,
-            physical: Arc::downgrade(physical),
+            physical: Arc::downgrade(physical).into(),
             registration,
             registered: Mutex::new(false),
         })
@@ -216,13 +216,13 @@ impl PreparedReplacementLifecycle {
     }
     pub(crate) fn start_private(&self, target: &Arc<TargetPolicy>) -> connect_protocol::Result<()> {
         if let Some(old) = self.state.target.get() {
-            if !Weak::ptr_eq(old, &Arc::downgrade(target)) {
+            if !old.is(target) {
                 return Err(connect_protocol::Error::forbidden());
             }
         } else {
             self.state
                 .target
-                .set(Arc::downgrade(target))
+                .set(Arc::downgrade(target).into())
                 .map_err(|_| connect_protocol::Error::forbidden())?;
         }
         self.register()

@@ -1,13 +1,14 @@
 #![allow(clippy::unwrap_used)] // Bounded integration assertions deliberately panic.
 
 use connect_client::{ClientConfig, ConnectClient};
+use connect_protocol::events::SnapshotItem;
 use connect_protocol::media_profile::{AUDIO_FRAME_DURATION, AUDIO_QUEUE_CAPACITY};
 use connect_server::{cli::init, config::ServerConfig, runtime::RunningServer};
 use connect_store::Scope;
 use std::time::{Duration, Instant};
 
 mod gate3_support;
-use gate3_support::wire_audio::{wait_binding_ended, WireAudioPeer};
+use gate3_support::wire_audio::{accepted_audio, wait_binding_ended, WireAudioPeer};
 
 #[tokio::test]
 async fn reordered_rtp_unknown_stream_burst_and_peer_drop_preserve_control() {
@@ -15,21 +16,27 @@ async fn reordered_rtp_unknown_stream_burst_and_peer_drop_preserve_control() {
     let directory = temp.path().join("state");
     init::initialize(&directory, true, "127.0.0.1:0".parse().unwrap()).unwrap();
     let config = ServerConfig::load(&directory.join("server.toml")).unwrap();
-    let database = config.database.clone();
-    let server = RunningServer::start(config).await.unwrap();
+    let server = RunningServer::start_local(config, Some("127.0.0.1:0".parse().unwrap()), false)
+        .await
+        .unwrap();
+    let mut bindings = server.store.session_socket_trace_for_test().unwrap();
     let mut app_config = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
     let mut agent_config = ClientConfig::load(&directory.join("agent.toml")).unwrap();
     let app_identity = app_config.identity_id.clone();
     let agent_identity = agent_config.identity_id.clone();
     for (config, remote) in [
         (&mut app_config, agent_identity),
-        (&mut agent_config, app_identity),
+        (&mut agent_config, app_identity.clone()),
     ] {
+        let mut scope = Scope::communications(vec![remote]);
+        if config.identity_id == app_identity {
+            scope.operations.push("conversation.get".into());
+        }
         let key = server
             .store
             .issue(
                 &config.identity_id,
-                Scope::communications(vec![remote]),
+                scope,
                 chrono::Utc::now().timestamp() + 60,
             )
             .unwrap();
@@ -37,25 +44,9 @@ async fn reordered_rtp_unknown_stream_burst_and_peer_drop_preserve_control() {
         config.credential = key.token;
         config.credential_id = key.id;
     }
-    let mut app = ConnectClient::open(app_config.clone()).await.unwrap();
+    let (mut app, conversation, session) =
+        accepted_audio(&server, &app_config, &agent_config).await;
     let mut agent = ConnectClient::open(agent_config.clone()).await.unwrap();
-    let conversation = app
-        .create("fault-create", vec![agent_config.identity_id.clone()])
-        .await
-        .unwrap();
-    let session = app
-        .session_invite(
-            "fault-invite",
-            &conversation.id,
-            &agent_config.identity_id,
-            vec!["audio".into()],
-        )
-        .await
-        .unwrap();
-    agent
-        .session_accept("fault-accept", &conversation.id, &session.id)
-        .await
-        .unwrap();
     let wire = WireAudioPeer::open(
         &app_config,
         &conversation.id,
@@ -99,10 +90,11 @@ async fn reordered_rtp_unknown_stream_burst_and_peer_drop_preserve_control() {
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     let started = Instant::now();
-    app.send(
+    app.send_message(
         "fault-after-burst",
         &conversation.id,
-        "Control survived the media burst.",
+        "fault-after-burst-message",
+        connect_client::MessageDraft::text_all("Control survived the media burst."),
     )
     .await
     .unwrap();
@@ -110,35 +102,43 @@ async fn reordered_rtp_unknown_stream_burst_and_peer_drop_preserve_control() {
     wire.peer
         .connection
         .close(0u32.into(), b"fixture-peer-drop");
-    wait_binding_ended(&database, &session.id, &app_config.credential_id).await;
+    wait_binding_ended(&mut bindings, &session.id, &app_config.credential_id).await;
     // The other physical connection is still live. Retiring it must leave
-    // the durable Session reconnectable, without ending the Conversation.
+    // the Session reconnectable, without ending the Conversation.
     agent.close_native_audio(&audio).await.unwrap();
-    wait_binding_ended(&database, &session.id, &agent_config.credential_id).await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let session = app
-                .session_get(&conversation.id, &session.id)
-                .await
-                .unwrap();
-            if session.state == "accepted" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_binding_ended(&mut bindings, &session.id, &agent_config.credential_id).await;
+    let page = app
+        .conversation_snapshot(
+            &conversation.id,
+            serde_json::from_value(serde_json::json!({"limit":100})).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(!page.has_more && page.next_page.is_none());
+    let current = page
+        .items
+        .into_iter()
+        .find_map(
+            |item| match serde_json::from_value::<SnapshotItem>(item).unwrap() {
+                SnapshotItem::Session(s) if s.id == session.id => Some(s),
+                _ => None,
+            },
+        )
+        .expect("the Session must remain visible after peer loss");
+    assert_eq!(current.state, "accepted");
     assert_eq!(
-        app.history(&conversation.id, None, 100)
-            .await
-            .unwrap()
-            .messages
-            .len(),
+        app.history(
+            &conversation.id,
+            serde_json::from_value(serde_json::json!({"limit":100})).unwrap(),
+        )
+        .await
+        .unwrap()
+        .messages
+        .len(),
         1
     );
     agent.close().await;
-    app.close().await;
+    drop(app);
     tokio::time::timeout(Duration::from_secs(5), server.shutdown())
         .await
         .unwrap()

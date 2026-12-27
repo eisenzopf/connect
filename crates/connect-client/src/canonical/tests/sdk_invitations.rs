@@ -5,6 +5,7 @@ use crate::sdk::{self, Client, ErrorKind, RequestOptions};
 #[derive(Clone, Copy, Debug)]
 pub(in crate::canonical) enum Case {
     Outbound,
+    AnsweredFirst,
     InvitationStatus { additional: bool },
     StaleReceipt,
     WrongInvitationEcho,
@@ -57,6 +58,26 @@ fn invitation(index: usize, wire: usize, case: Case) -> Value {
     };
     value
 }
+/// The server tells the inviting device that its invitation was answered. The
+/// invitation's own command replied earlier, on this same reliable stream.
+pub(super) fn answer(kind: &str, request: &str) -> Value {
+    let mut value = envelope(
+        kind,
+        if kind == "session.accept" {
+            json!({"by":"part_target","capabilities_answer":{"audio":["g.711-mu"]}})
+        } else {
+            json!({"by":"part_target","reason_code":486,"reason":"busy"})
+        },
+    );
+    value["cid"] = json!("conv_one");
+    value["sid"] = json!("session_one");
+    value["operation_id"] = json!("original-invite");
+    value["in_reply_to"] = json!(request);
+    value
+}
+pub(super) async fn answered(writer: &mut quinn::SendStream, signer: &Sig9421Signer) {
+    raw(writer, signer, answer("session.accept", "invite-request")).await;
+}
 async fn read(reader: &mut quinn::RecvStream) -> Option<Envelope> {
     let mut p = [0; 4];
     reader.read_exact(&mut p).await.ok()?;
@@ -89,6 +110,7 @@ pub(super) async fn emit(
     if matches!(
         case,
         Case::Outbound
+            | Case::AnsweredFirst
             | Case::StaleReceipt
             | Case::WrongInvitationEcho
             | Case::InvitationStatus { .. }

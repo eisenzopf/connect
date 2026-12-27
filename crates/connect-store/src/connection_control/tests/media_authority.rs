@@ -37,9 +37,12 @@ impl Fixture {
             )
             .unwrap();
         let lease = self.media_attempt(actor, &proof);
-        self.store
+        let origin = self
+            .store
             .native_media_origin_with_peer(&self.keys[actor], &proof, &lease)
-            .unwrap()
+            .unwrap();
+        self.offers.lock().unwrap().push(lease);
+        origin
     }
 }
 #[test]
@@ -220,7 +223,7 @@ fn current_media_rechecks_source_credential_key_device_and_endpoint_retirement()
             _ => ProvisioningCommand::RevokeEndpoint {
                 operation_id: "retire-source".into(),
                 endpoint_id: f.endpoints[1].clone(),
-                expected_revision: 0,
+                expected_revision: 1,
             },
         };
         f.store.execute_provisioning(&f.admin, command).unwrap();
@@ -318,30 +321,36 @@ fn current_media_accepts_its_process_observation_and_refuses_another_runtime_epo
     let target = f.origin(0, "target");
     let source = f.origin(1, "source");
     assert!(f.store.try_native_media_read(&target, None).is_ok());
-    // These controlled process observations grant no physical media readiness.
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET observed_runtime_id=?2 WHERE id=?1",
-            params![target.connection_id(), f.store.runtime_epoch()],
-        )
-        .unwrap();
-    assert!(f.store.try_native_media_read(&target, None).is_ok());
-    let foreign = Fixture::new();
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET observed_runtime_id=?2 WHERE id=?1",
-            params![target.connection_id(), foreign.store.runtime_epoch()],
-        )
-        .unwrap();
-    assert_eq!(
-        f.store
-            .try_native_media_read(&target, None)
-            .err()
-            .unwrap()
-            .code,
-        "forbidden"
-    );
     assert!(f.store.try_native_media_read(&source, None).is_ok());
+    // Another installation's process never adopts this origin.
+    let foreign = Fixture::new();
+    assert!(foreign.store.try_native_media_read(&target, None).is_err());
+    // Nor does a successor process over the same committed state. An origin
+    // belongs to the runtime epoch whose signed attempt it names.
+    let epoch = f.store.runtime_epoch().to_owned();
+    let path = f.store.path().to_owned();
+    let Fixture {
+        _dir,
+        store,
+        _session_host,
+        signal_writer,
+        packet_scope,
+        offers,
+        ..
+    } = f;
+    drop(_session_host.unwrap().stop_for_restart());
+    // A lease keeps its acceptance witness, and so its installation.
+    drop((offers, packet_scope, signal_writer, store));
+    let next = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    assert_ne!(next.runtime_epoch(), epoch);
+    for origin in [&target, &source] {
+        assert_eq!(
+            next.try_native_media_read(origin, None).err().unwrap().code,
+            "forbidden"
+        );
+    }
+    drop(next);
+    drop(_dir);
 }
 
 #[test]
@@ -507,15 +516,14 @@ fn native_wire_cancellation_fences_media_origin_and_held_control_without_retirin
         .unwrap()
         .id;
     let other = f.origin(1, "other");
-    let request = f.native_request(600);
+    let endpoint = native_wire::web_rtc_endpoint(&mut f);
+    let request = native_wire::web_rtc_request(&f);
+    let crate::PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+        panic!()
+    };
     let proof = f.admit(&request);
     f.store
-        .prepare_connection_with_peer(
-            &f.keys[0],
-            f.request(0, "native").intent,
-            f.endpoints[0].clone(),
-            &proof,
-        )
+        .prepare_connection_with_peer(&f.keys[0], intent.clone(), endpoint.clone(), &proof)
         .unwrap();
     let lease = f.media_attempt(0, &proof);
     let target = f
@@ -587,7 +595,7 @@ fn native_wire_cancellation_fences_media_origin_and_held_control_without_retirin
         .connection()
         .unwrap()
         .query_row(
-            "SELECT state FROM connections WHERE id=?1",
+            "SELECT state FROM current_native_connections WHERE id=?1",
             [target.connection_id()],
             |r| r.get(0),
         )
@@ -597,17 +605,16 @@ fn native_wire_cancellation_fences_media_origin_and_held_control_without_retirin
 
 #[test]
 fn native_media_origin_cannot_renew_an_accepted_sources_deadline_with_a_fresh_proof() {
-    let f = Fixture::new();
-    let request = f.native_request(600);
+    let mut f = Fixture::new();
+    let endpoint = native_wire::web_rtc_endpoint(&mut f);
+    let request = native_wire::web_rtc_request(&f);
+    let crate::PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+        panic!()
+    };
     let mut original = f.admit(&request);
     original.limit_expiry(crate::now() + 2).unwrap();
     f.store
-        .prepare_connection_with_peer(
-            &f.keys[0],
-            f.request(0, "native").intent,
-            f.endpoints[0].clone(),
-            &original,
-        )
+        .prepare_connection_with_peer(&f.keys[0], intent.clone(), endpoint.clone(), &original)
         .unwrap();
     let lease = f.media_attempt(0, &original);
     let fresh = f.admit(&request);
@@ -661,27 +668,15 @@ fn native_packet_source_reads_keep_subscription_permission_separate_and_current(
         .unwrap();
     assert!(read.permits_subscriptions());
     drop(read);
-    // Controlled current-policy narrowing under the actual owning Identity
-    // writer. This is a Store authorization fixture, not physical IO evidence.
-    let held = f
-        .store
-        .acquire_authority(
-            &[AuthorityScope::identity(&actor.identity_id, AuthorityMode::Write).unwrap()],
-            &crate::AuthorityWait::new(Duration::from_secs(1)),
-        )
-        .unwrap();
+    // The administrator narrows this exact credential while it is in use.
     f.store
-        .connection_with_authority(&held)
-        .unwrap()
-        .execute(
-            "UPDATE credentials SET operations=?2 WHERE id=?1",
-            params![
-                f.keys[0],
-                serde_json::to_string(&Scope::collaboration(vec!["*".into()]).operations).unwrap()
-            ],
+        .set_credential_operations_for_test(
+            &f.store.revalidate(&f.admin).unwrap(),
+            &actor.identity_id,
+            &f.keys[0],
+            &Scope::collaboration(vec!["*".into()]).operations,
         )
         .unwrap();
-    drop(held);
     let current = f
         .store
         .try_native_media_read(&target, Some(&source))

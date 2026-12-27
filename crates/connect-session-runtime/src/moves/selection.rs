@@ -57,6 +57,11 @@ impl Flow {
         &self.phase
     }
 
+    /// Every region that this move holds, for a row that spans more than one.
+    pub(crate) fn state(&self) -> State {
+        self.state
+    }
+
     pub(crate) fn transition(&self) -> &'static str {
         self.transition
     }

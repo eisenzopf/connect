@@ -77,6 +77,14 @@ impl Registry {
         if control.external_failed || intersects(&control.external_scopes, &scopes) {
             return Err(Error::forbidden());
         }
+        if let Some(retry) = control.writers.iter().find_map(|writer| {
+            let retry = writer.retry.as_ref()?;
+            intersects(&writer.scopes, &scopes).then(|| retry.clone())
+        }) {
+            drop(control);
+            crate::installation_ownership::native_work_membership(|| Some(retry));
+            return Err(busy());
+        }
         if control.blocks(&scopes) {
             wake.invalidate(&until);
         } else {

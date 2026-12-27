@@ -250,7 +250,7 @@ impl Store {
             return Err(conflict());
         }
         tx.execute("UPDATE operation_effects SET state='cancelled' WHERE operation_record_id=?1 AND state='prepared'",[record]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE operations SET state=?2,revision=revision+1,updated_at=?3,cancel_requested=1 WHERE record_id=?1",params![record,next.as_str(),crate::now()]).map_err(|_|Error::storage())?;
+        crate::operations::update_operation(&tx, crate::operations::Prior::both(row.record.state, row.record.cancel_requested), "UPDATE operations SET state=?2,revision=revision+1,updated_at=?3,cancel_requested=1 WHERE record_id=?1",params![record,next.as_str(),crate::now()])?;
         workers::invalidate(&tx, record)?;
         let decision_record = format!("opr_{}", uuid::Uuid::new_v4());
         let result = serde_json::json!({"target_record_id":record,"state_at_decision":next,"disposition":"verified_cleanup","evidence_id":observation});

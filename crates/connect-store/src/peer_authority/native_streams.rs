@@ -74,7 +74,7 @@ pub(super) fn project_validated(
     }
     if signal {
         let origin = store
-            .session_origins(&intent.conversation_id, &intent.session_id)?
+            .session_signal_origins(&intent.conversation_id, &intent.session_id)?
             .into_iter()
             .find(|origin| origin.connection_id() == intent.connection_id)
             .ok_or_else(Error::forbidden)?;
@@ -84,7 +84,7 @@ pub(super) fn project_validated(
             return Err(Error::forbidden());
         }
         return Ok((
-            origin.session_signal_projection(store, actor, device, key)?,
+            origin.session_dtmf_projection(store, actor, device, key)?,
             vec![],
         ));
     }
@@ -170,6 +170,32 @@ pub(super) fn scopes(
     scopes_for_admission(store, c, actor, device, key, intent, false)
 }
 pub(super) fn scopes_for_admission(
+    store: &Store,
+    c: &Connection,
+    actor: &crate::Actor,
+    device: &str,
+    key: &str,
+    intent: &Intent,
+    recover_due: bool,
+) -> Result<Vec<AuthorityScope>> {
+    let mut scopes = command_scopes(store, c, actor, device, key, intent, recover_due)?;
+    if intent.is_ice_restart() {
+        // The restart reads the media of its connection under this admission.
+        // One that arrived by a device move also depends on what the move was
+        // admitted with, which the command itself does not name.
+        let origins = store.session_origins(&intent.conversation_id, &intent.session_id)?;
+        if let Some(admitted) = origins
+            .iter()
+            .find(|origin| origin.connection_id() == intent.connection_id)
+            .and_then(|origin| origin.session_scopes())
+        {
+            scopes.extend(admitted.iter().cloned());
+            return AuthorityScope::merged(&scopes);
+        }
+    }
+    Ok(scopes)
+}
+fn command_scopes(
     store: &Store,
     c: &Connection,
     actor: &crate::Actor,
@@ -305,7 +331,7 @@ pub(super) fn projected_scopes(
             AuthorityMode::Read,
         )?);
     } else if intent.command == connect_protocol::native_streams::Command::Dtmf {
-        let origins = store.session_origins(&intent.conversation_id, &intent.session_id)?;
+        let origins = store.session_signal_origins(&intent.conversation_id, &intent.session_id)?;
         if origins.len() > store.limits.connections {
             return Err(Error::forbidden());
         }
@@ -399,6 +425,28 @@ fn dtmf_scene_scopes(
         .map(|id| AuthorityScope::identity(id, AuthorityMode::Read))
         .collect::<Result<Vec<_>>>()?;
     scopes.extend(store.telephone_scene_scopes(c, &intent.conversation_id, &intent.session_id)?);
+    // A member may have moved to a telephone inside the running Session. The
+    // account behind it is named by that member's verified endpoint.
+    if let Some(owner) = crate::operations::application::installed(c) {
+        let limit = store.limits().connections;
+        let mut accounts = std::collections::BTreeSet::new();
+        for id in &ids {
+            for endpoint in owner.resources.participant_endpoints(id, limit)? {
+                if endpoint.verified() && endpoint.transport.as_str() == "telephone" {
+                    accounts.insert(endpoint.route_owner);
+                }
+            }
+        }
+        if accounts.len() > limit {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "DTMF scene exceeds its bounded profile",
+            ));
+        }
+        for id in &accounts {
+            scopes.push(AuthorityScope::identity(id, AuthorityMode::Read)?);
+        }
+    }
     AuthorityScope::merged(&scopes)
 }
 impl Store {
@@ -568,15 +616,22 @@ impl Store {
         intent: &Intent,
     ) -> Result<(NativeStreamProjection, Vec<AuthorityScope>, i64)> {
         let meta = crate::peer_credentials::credential_metadata(c, credential)?;
-        let algorithm: String = c
-            .query_row(
+        // A key enrolled by the installed owner has no row in main.
+        let algorithm = if let Some(owner) = crate::operations::application::installed(c) {
+            owner
+                .resources
+                .signing(key_id)?
+                .map(|key| key.algorithm.as_str().to_owned())
+        } else {
+            c.query_row(
                 "SELECT algorithm FROM peer_signing_keys WHERE key_id=?1",
                 [key_id],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)?;
+        }
+        .ok_or_else(Error::forbidden)?;
         let key = crate::peer_credentials::peer_signing_key(
             c,
             credential,

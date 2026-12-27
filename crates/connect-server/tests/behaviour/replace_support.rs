@@ -86,7 +86,7 @@ async fn control_or_wake(
     Err(ClientError::Protocol)
 }
 
-fn answer_for(callback: &Envelope, capabilities: &Value) -> Value {
+pub(crate) fn answer_for(callback: &Envelope, capabilities: &Value) -> Value {
     let p = &callback.original()["payload"];
     let streams = p["substrate_setup"]["streams"]
         .as_array()
@@ -375,16 +375,29 @@ pub(crate) struct Call {
     pub(crate) old_handle: u16,
     /// A separate SDK device of the retained identity for public reads.
     pub(crate) observer: CanonicalClientConfig,
+    /// The Participant IDs of the client identity and of the peer identity.
+    #[allow(dead_code)]
+    pub(crate) owner_participant: String,
+    #[allow(dead_code)]
+    pub(crate) peer_participant: String,
 }
 
 pub(crate) async fn call() -> Call {
-    let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+    call_with(&[]).await
+}
+
+/// The same call, in which both people have these permissions as well.
+pub(crate) async fn call_with(extra: &[&str]) -> Call {
+    let f = Fixture::with_extra_scopes("EdDSA", 16, true, true, true, extra).await;
     super::canonical_native_connections::ready_endpoint_with_capabilities(&f, vec!["audio".into()])
         .await;
     let mut scope_all = Scope::collaboration(vec!["*".into()]);
     scope_all
         .operations
         .extend(["stream.subscribe".into(), "stream.unsubscribe".into()]);
+    scope_all
+        .operations
+        .extend(extra.iter().map(|name| (*name).to_owned()));
     let retained_config = super::canonical_native_connections::party_with_scope(
         &f,
         &f.peer.identity_id,
@@ -526,6 +539,8 @@ pub(crate) async fn call() -> Call {
         old,
         old_handle,
         observer,
+        owner_participant: owner_id.clone(),
+        peer_participant: peer_id.clone(),
     }
 }
 
@@ -629,22 +644,25 @@ async fn session(
 
 /// The Session's current topology revision, read through the public SDK.
 pub(crate) async fn topology_revision(call: &Call) -> u64 {
+    session_now(call).await.topology_revision.get()
+}
+
+/// The Session as an observer reads it now.
+pub(crate) async fn session_now(call: &Call) -> connect_client::sdk::SessionSnapshot {
     let cid = &call.cid;
     let client =
         connect_client::sdk::Client::connect(call.observer.clone(), "tnt_default".parse().unwrap())
             .await
             .unwrap();
     let options = connect_client::sdk::RequestOptions::new(Duration::from_secs(10)).unwrap();
-    let revision = client
+    let snapshot = client
         .conversation_by_id(cid.parse().unwrap())
         .session_by_id(SESSION.parse().unwrap())
         .refresh(options.clone())
         .await
-        .unwrap()
-        .topology_revision
-        .get();
+        .unwrap();
     let _ = client.close(options).await;
-    revision
+    snapshot
 }
 
 /// A controller credential for the replaced identity. `replace` controls
@@ -1015,15 +1033,17 @@ pub(crate) async fn prepare(
     )
 }
 
-/// The replacement device decodes the retained speaker's private audio (the
-/// retained device must be speaking) and submits its decoded readiness.
-pub(crate) async fn confirm(prepared: &mut Prepared, epoch: Instant) {
+/// Decode the isolated PCMU probe and return its largest outer sequence
+/// for comparison with the original's signed activation floor.
+pub(crate) async fn confirm(prepared: &mut Prepared, epoch: Instant) -> u32 {
     let until = Instant::now() + Duration::from_secs(10);
     let input = prepared.decoder.encoded_silence().unwrap();
     let mut clock = AudioClock::new(epoch);
     let samples_per_frame = prepared.decoder.rate() / 50;
     let audio = prepared.readiness.audio();
     assert_eq!(audio.stream_local_id, prepared.handle);
+    assert_eq!(audio.payload_type, 0);
+    let mut highest = None::<u32>;
     let (mut sent, mut received, mut matching, mut decoded, mut resets) = (0, 0, 0, 0, 0);
     while !prepared.decoder.usable() {
         tokio::select! {
@@ -1057,9 +1077,14 @@ pub(crate) async fn confirm(prepared: &mut Prepared, epoch: Instant) {
                 matching += 1;
                 let p = packet.rtp.into_packet();
                 assert_eq!(p.header.payload_type, audio.payload_type);
+                assert!(
+                    p.payload.iter().all(|byte| matches!(*byte, 0xff | 0x7f)),
+                    "non-neutral audio in isolated PCMU preparation"
+                );
                 if prepared.decoder.decode(p.header.ssrc, p.header.sequence_number, p.header.timestamp, &p.payload)
                     .expect("private preparation audio decode")
                 {
+                    highest = Some(highest.map_or(packet.seq, |previous| previous.max(packet.seq)));
                     decoded += 1;
                     if prepared.decoder.continuity().is_some_and(|frame| frame.reset.any()) {
                         resets += 1;
@@ -1097,4 +1122,5 @@ pub(crate) async fn confirm(prepared: &mut Prepared, epoch: Instant) {
         }
         Err(error) => panic!("decoded readiness refused: {error:?}"),
     }
+    highest.expect("readiness without decoded private audio")
 }

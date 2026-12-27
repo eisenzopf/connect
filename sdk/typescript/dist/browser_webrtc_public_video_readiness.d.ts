@@ -1,4 +1,4 @@
-import type { OperationWatch } from "./operation_watch.js";
+import { OperationWatch } from "./operation_watch.js";
 import { type WebRtcBridgeFeeding, type WebRtcBridgeReadyMarker, type WebRtcReceiverPostCut } from "./browser_webrtc_public_video_bridge.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import type { BrowserWebRtcReplacement } from "./browser_webrtc_replacement.js";

@@ -43,6 +43,22 @@ pub trait TransitionCapacity: Send + Sync {
         Ok(())
     }
     fn rollback_deliveries(&self, _rows: u64) {}
+    /// Count the rows of a call's membership and lifecycle facts. Nothing
+    /// checked them against an allowance, so an implementation that hands
+    /// out permits ahead of time must work them out again.
+    fn record_session_deliveries(&self, rows: u64) -> Result<()> {
+        self.record_deliveries(rows)
+    }
+
+    /// Account for one batch of a Session's membership journal. A new
+    /// invitation is refused with [`Error::Busy`] unless its rows, its
+    /// receipt and everything it promises fit beside every other promise.
+    /// Every other command is counted and never refused. The rows
+    /// themselves follow through [`Self::record_deliveries`].
+    fn charge_session(&self, _db: &Connection, _charge: &SessionCharge) -> Result<()> {
+        Ok(())
+    }
+    fn rollback_session(&self, _charge: &SessionCharge) {}
 
     /// Only ordinary rows actually inserted by this writer use these
     /// debits. Addressed Session rows have their own recovery fold.
@@ -99,6 +115,29 @@ pub trait TransitionCapacity: Send + Sync {
     fn rolled_back(&self, covered: u64, retiring: Option<OpKey>);
 }
 
+/// What a live Session may still write without asking again: the answer
+/// and the departure of everyone invited, the departure of everyone
+/// present, and its end. A function of the live Session alone, so a restart
+/// derives the same value from the journal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionPromise {
+    pub rows: u64,
+    pub receipts: u64,
+}
+
+/// One membership batch as the installation's capacity sees it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionCharge {
+    /// A new invitation. Only this can be refused for room.
+    pub admission: bool,
+    /// Addressed deliveries in this batch.
+    pub rows: u64,
+    /// One when the command keeps a new receipt.
+    pub receipts: u64,
+    pub before: SessionPromise,
+    pub after: SessionPromise,
+}
+
 pub(crate) fn installation_lease(
     journal: Option<&TransitionJournal>,
     opening: Option<(&std::path::Path, bool)>,
@@ -126,6 +165,7 @@ pub(crate) struct Charges {
     covered: u64,
     deliveries: u64,
     ordinary: u64,
+    session: Option<SessionCharge>,
     unregistered: Vec<OpKey>,
     // Publish the immutable end audience after COMMIT even if the
     // submitting request is cancelled before the worker replies.
@@ -173,6 +213,9 @@ impl Drop for Charges {
             }
             if self.deliveries != 0 {
                 budget.rollback_deliveries(self.deliveries);
+            }
+            if let Some(charge) = self.session.take() {
+                budget.rollback_session(&charge);
             }
             budget.rolled_back(self.covered, self.retiring.map(|r| r.0));
             for op in self.reserved.drain(..) {
@@ -295,6 +338,40 @@ impl Tx<'_> {
         budget.record_deliveries(rows)?;
         self.charges.budget = Some(budget.clone());
         self.charges.deliveries = total;
+        Ok(())
+    }
+
+    pub(crate) fn record_session_deliveries(&mut self, rows: u64) -> Result<()> {
+        let Some(budget) = self.transition.and_then(|j| j.capacity.as_ref()) else {
+            return Ok(());
+        };
+        if rows == 0 {
+            return Ok(());
+        }
+        let total = self
+            .charges
+            .deliveries
+            .checked_add(rows)
+            .ok_or(Error::Storage)?;
+        budget.record_session_deliveries(rows)?;
+        self.charges.budget = Some(budget.clone());
+        self.charges.deliveries = total;
+        Ok(())
+    }
+
+    /// Once per job, before its membership batch is appended.
+    pub fn charge_session(&mut self, charge: SessionCharge) -> Result<()> {
+        if self.charges.session.is_some() || self.session_appended {
+            return self.poison(Error::Conflict("one Session charge per job"));
+        }
+        let Some(budget) = self.transition.and_then(|j| j.capacity.as_ref()) else {
+            return Ok(());
+        };
+        if let Err(error) = budget.charge_session(self.sql, &charge) {
+            return self.poison(error);
+        }
+        self.charges.budget = Some(budget.clone());
+        self.charges.session = Some(charge);
         Ok(())
     }
 

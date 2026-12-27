@@ -10,7 +10,7 @@ type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const OPERATION: &str = "postcommit-data-subscription";
 
 async fn reached(
-    probe: &std::sync::atomic::AtomicUsize,
+    probe: &connect_service::RegistryProbe,
     expected: usize,
     until: tokio::time::Instant,
 ) -> TestResult<()> {
@@ -25,8 +25,10 @@ async fn reached(
             )
             .into());
         }
-        tokio::time::sleep_until(until.min(tokio::time::Instant::now() + Duration::from_millis(1)))
-            .await;
+        tokio::select! {
+            _ = tokio::time::sleep_until(until) => {}
+            _ = probe.changed_from(actual) => {}
+        }
     }
 }
 

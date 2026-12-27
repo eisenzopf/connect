@@ -62,10 +62,13 @@ impl Selection {
         let Ok(connection) = runtime.media.entry(id) else {
             return Ok(None);
         };
-        let Some(&(slot, generation)) = connection.owner_attachment.get() else {
+        let Some((slot, generation)) = connection.session_attachment() else {
             return Ok(None);
         };
-        if !connection.has_ordinary_established_rtp() {
+        // A native port can remain ordinary for restoration while the
+        // consultation owns both selected audio directions. Ordinary route
+        // enrollment cannot publish (even an empty) selection for this pair.
+        if !connection.has_ordinary_established_rtp() || runtime.media.in_private_audio(id) {
             return Ok(None);
         }
         if connection.origin.session_id() != session.as_str()
@@ -103,7 +106,11 @@ impl Selection {
 
     /// Check the physical leases after the complete registration pass. The
     /// publisher can sort after a receiver. No registry lock crosses the turn.
-    pub(super) fn finish(self, still_selected: impl Fn() -> bool) -> Result<()> {
+    pub(super) fn finish(
+        self,
+        still_selected: impl Fn() -> bool,
+        private_owner: impl Fn() -> bool,
+    ) -> Result<()> {
         let installed = complete(self.selected.into_iter().map(|edge| {
             InstalledPair::observe(self.slot, &edge.source, &edge.receiver, edge.ports)
         }))?;
@@ -111,6 +118,12 @@ impl Selection {
             .turn(self.slot, |s| {
                 if s.topology_revision() != self.topology || !still_selected() {
                     return (Err(changed()), Vec::new());
+                }
+                // An activation may have won after begin, even though
+                // the ordinary selector itself did not change. Do not let
+                // that delayed projection retire the new private witness.
+                if private_owner() {
+                    return (Ok(()), Vec::new());
                 }
                 // This second check belongs inside the Session turn. Even
                 // one lost projection means we cannot infer an unsubscribe.

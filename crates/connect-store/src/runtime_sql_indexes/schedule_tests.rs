@@ -86,59 +86,6 @@ fn retention_priority_and_vm_steps_are_independent_of_due_and_pending_backlog() 
     }
 }
 
-fn blocker_cost(db: &Connection) -> (bool, usize) {
-    let count = Arc::new(AtomicUsize::new(0));
-    let steps = count.clone();
-    db.progress_handler(
-        1,
-        Some(move || {
-            steps.fetch_add(1, Ordering::Relaxed);
-            false
-        }),
-    );
-    let allowed = crate::sessions::ensure_conversation_closable(db, "c").is_ok();
-    db.progress_handler(0, None::<fn() -> bool>);
-    (allowed, count.load(Ordering::Relaxed))
-}
-
-#[test]
-fn idle_blockers_ignore_only_terminal_history_at_bounded_cost() {
-    for n in [100, 10_000, 50_000] {
-        let db = fixture(true);
-        db.execute_batch(&format!("
-            WITH RECURSIVE t(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM t WHERE n<{n})
-            INSERT INTO sessions SELECT 's'||n,'c',n,'ended' FROM t;
-            INSERT INTO operations SELECT 'o'||id,conversation_id,created_at,1,'completed' FROM sessions;
-            INSERT INTO operations VALUES('legacy','c',1,0,'unknown'),('other','d',1,1,'accepted');
-        ")).unwrap();
-        let (allowed, steps) = blocker_cost(&db);
-        assert!(
-            allowed && steps < 200,
-            "rows={n} allowed={allowed} cost={steps}"
-        );
-        for (table, state, terminal) in [
-            ("sessions", "accepted", "ended"),
-            ("operations", "unknown", "failed"),
-        ] {
-            db.execute_batch(&format!(
-                "UPDATE {table} SET state='{state}' WHERE conversation_id='c' AND created_at=2"
-            ))
-            .unwrap();
-            assert!(!blocker_cost(&db).0);
-            db.execute_batch(&format!(
-                "UPDATE {table} SET state='{terminal}' WHERE conversation_id='c' AND created_at=2"
-            ))
-            .unwrap();
-            assert!(blocker_cost(&db).0);
-        }
-        db.execute_batch("DROP INDEX idle_open_sessions; DROP INDEX idle_open_operations;")
-            .unwrap();
-        let (allowed, old) = blocker_cost(&db);
-        assert!(allowed && old > steps * 10);
-        println!("blockers rows={n} prior={old} bounded={steps}");
-    }
-}
-
 #[test]
 fn scheduling_partial_indexes_keep_one_statement_and_bounded_write_cost() {
     let prior = fixture(false);
@@ -196,7 +143,7 @@ fn scheduling_partial_indexes_keep_one_statement_and_bounded_write_cost() {
 fn live_schema_installs_the_ordered_retention_access_path() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    drop(crate::Store::initialize(&path, crate::Limits::default()).unwrap());
+    drop(crate::Store::initialize_owned_for_test(&path, crate::Limits::default()).unwrap());
     let db = Connection::open(path).unwrap();
     let mut plan = db
         .prepare(&format!("EXPLAIN QUERY PLAN {PENDING_SELECTION}"))

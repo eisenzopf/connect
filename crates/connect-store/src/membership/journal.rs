@@ -19,15 +19,19 @@ use std::{
 };
 mod admin;
 mod directory;
+mod lookup;
 pub(crate) use admin::AdminGrant;
 pub(crate) use directory::{
     address_high, address_id, address_key, appearance, current_epoch, idle_page, participant, room,
     room_page, roster, session_history, RoomInfo,
 };
 mod command;
+mod history_rule;
 pub(crate) mod idle;
 pub(crate) mod idle_rule;
-mod opening;
+mod invitation_rule;
+pub(crate) mod member_rule;
+pub(crate) mod opening;
 pub(crate) use opening::prior_address;
 pub(crate) mod opening_rule;
 pub(crate) use opening::open;
@@ -36,7 +40,7 @@ pub(crate) mod parent_schema;
 mod projections;
 mod roles;
 pub(crate) use command::stage;
-pub(crate) use events::{event, facts};
+pub(crate) use events::{event, prepared};
 pub(crate) use projections::{register, register_bindings};
 pub(crate) use roles::{prepare_roles, RoleChange};
 
@@ -48,6 +52,9 @@ fn storage<T>(_: T) -> Error {
 pub(crate) struct Index(RwLock<State>);
 #[derive(Default)]
 struct State {
+    /// Journal handoffs as builds did before notices named invitations.
+    #[cfg(test)]
+    unnamed_cancellations: bool,
     // Address order is also the high-water mark of a list cursor. Failed
     // reservations may leave a gap, but a published address is never reused.
     address_high: i64,
@@ -60,7 +67,11 @@ struct State {
     // Only the cold-start binding of a pre-journal Create belongs here.
     // Its result and current disclosure authority are checked separately.
     adopted_openings: HashMap<(String, String, String), Option<String>>,
+    // Only prior membership control origins. New mutations live in originals.
+    adopted_origins: HashMap<(String, String), Option<(String, String, u64)>>,
     invitation_high: i64,
+    by_invitee: HashMap<String, BTreeMap<i64, (String, String)>>,
+    by_inviter: HashMap<String, BTreeMap<i64, (String, String)>>,
 }
 #[derive(Default)]
 struct Room {
@@ -71,6 +82,8 @@ struct Room {
     idle_close: Option<(i64, [u8; 32])>,
     members: BTreeMap<String, Appearance>,
     invites: BTreeMap<String, Invite>,
+    pending: BTreeMap<i64, String>,
+    adopted: HashMap<String, lookup::Adopted>,
     shares: BTreeMap<String, Share>,
     // Exact authorization lookup. Several distinct shares can name a source.
     grants: HashMap<(String, String, String, u64), usize>,
@@ -83,7 +96,7 @@ struct Appearance {
     joined: i64,
     removed: Option<i64>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Invite {
     sequence: i64,
@@ -97,7 +110,7 @@ struct Invite {
     state: String,
     joined: Option<u64>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Share {
     id: String,
@@ -107,6 +120,15 @@ struct Share {
     revoked: Option<String>,
     targets: Vec<Address>,
     sources: Vec<ContentRef>,
+    // Captured under the same authority as the grant. Never consult newer
+    // resource versions when replaying an old history notice.
+    versions: Vec<u64>,
+}
+fn valid_versions(share: &Share) -> bool {
+    share.sources.len() == share.versions.len()
+        && share.sources.iter().zip(&share.versions).all(|(s, v)| {
+            (*v != 0 || s.kind == ContentKind::Session) && *v <= 9_007_199_254_740_991
+        })
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -293,13 +315,15 @@ impl Store {
 impl Room {
     fn share(&mut self, share: Share) -> Result<()> {
         let new = share.revoked.is_none();
-        if new && self.shares.contains_key(&share.id) {
-            return Err(Error::storage());
+        let prior = self.share_record(&share.id).ok();
+        match (new, prior) {
+            (true, None) => (),
+            (false, Some(active)) if history_rule::matches_grant(active, &share) => (),
+            _ => return Err(Error::storage()),
         }
-        let was_active = self
-            .shares
-            .get(&share.id)
-            .is_some_and(|s| s.revoked.is_none());
+        // An adopted grant is tracked by its immutable inherited references.
+        // Withdrawing it must not decrement a separate, later explicit grant.
+        let was_active = !new && self.shares.contains_key(&share.id);
         for target in &share.targets {
             for source in &share.sources {
                 let key = (
@@ -401,6 +425,10 @@ impl State {
                 room.members
                     .insert(m.identity_id.clone(), appearance.clone());
             }
+            if let Some(share) = &v.delta.share {
+                room.share(share.clone())?;
+            }
+            room.advances = room.advances.checked_add(1).ok_or_else(Error::storage)?;
             for inv in &v.delta.invites {
                 if inv.state == "pending" {
                     if inv.sequence <= self.invitation_high {
@@ -408,12 +436,8 @@ impl State {
                     }
                     self.invitation_high = inv.sequence;
                 }
-                room.invites.insert(inv.id.clone(), inv.clone());
+                self.install_invite(&v.request.conversation_id, inv.clone())?;
             }
-            if let Some(share) = &v.delta.share {
-                room.share(share.clone())?;
-            }
-            room.advances = room.advances.checked_add(1).ok_or_else(Error::storage)?;
         } else if !v.addresses.is_empty() {
             return Err(Error::storage());
         }
@@ -473,36 +497,10 @@ impl Index {
     ) -> Result<Arc<Self>> {
         let mut state = State::default();
         directory::bootstrap(c, &mut state)?;
-        state.invitation_high = c
-            .query_row(
-                "SELECT COALESCE(MAX(sequence),0) FROM main.membership_invitations",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(storage)?;
-        // Import each exact historical tuple, never the Cartesian product
-        // of an older sharing record's source and participant sets.
-        let mut statement=c.prepare("SELECT x.conversation_id,x.kind,x.source_id,x.participant_id,x.membership_epoch,x.sharing_id
-            FROM main.history_share_items x JOIN main.history_shares s
-            ON s.id=x.sharing_id AND s.conversation_id=x.conversation_id AND s.active=1").map_err(storage)?;
-        let mut rows = statement.query([]).map_err(storage)?;
-        while let Some(row) = rows.next().map_err(storage)? {
-            let room = state.rooms.entry(row.get(0).map_err(storage)?).or_default();
-            let key = (
-                row.get(1).map_err(storage)?,
-                row.get(2).map_err(storage)?,
-                row.get(3).map_err(storage)?,
-                row.get(4).map_err(storage)?,
-            );
-            room.inherited
-                .entry(key)
-                .or_default()
-                .push(row.get(5).map_err(storage)?);
-        }
-        drop(rows);
-        drop(statement);
+        lookup::bootstrap(c, &mut state)?;
         let mut cursor = 0;
         let mut roles = roles::Replay::default();
+        let mut closed = HashMap::new();
         let mut notices = std::collections::VecDeque::new();
         loop {
             let page = membership_recovery(c, cursor).map_err(storage)?;
@@ -523,6 +521,19 @@ impl Index {
                     return Err(Error::storage());
                 }
                 roles.observe(&entry, writer, &mut state)?;
+                if entry.fact.subject_kind
+                    == connect_durable::session_journal::SUBJECT_CONVERSATION_CLOSE
+                {
+                    let at = entry
+                        .fact
+                        .sealed_close_revision(writer)
+                        .ok_or_else(Error::storage)?;
+                    let key = (entry.fact.tenant_k, entry.fact.subject_k);
+                    if closed.insert(key, at).is_some() {
+                        return Err(Error::storage());
+                    }
+                    continue;
+                }
                 if entry.fact.subject_kind == connect_durable::session_journal::SUBJECT_PROVISIONING
                 {
                     if let Some(admin) = crate::provisioning::journal::grants(&entry, writer)? {
@@ -541,10 +552,14 @@ impl Index {
                     continue;
                 }
                 let env = decode(&entry)?;
-                if env.seal != env.decision.seal(writer)? {
-                    return Err(Error::storage());
-                }
-                for (i, row) in facts(entry.fact)?.into_iter().enumerate().skip(1) {
+                let close = closed
+                    .get(&(env.decision.tenant, env.decision.conversation))
+                    .copied();
+                member_rule::restore(&entry, &env, &state, writer, &originals.identities, close)?;
+                history_rule::restore(&entry, &env, &state, writer, &originals.identities, close)?;
+                let mut group = vec![entry.fact];
+                events::extend_history(&mut group, &env.decision)?;
+                for (i, row) in group.into_iter().enumerate().skip(1) {
                     notices.push_back((
                         cursor.checked_add(i as i64).ok_or_else(Error::storage)?,
                         row,
@@ -591,6 +606,37 @@ pub(crate) fn changed_member(
         return Err(Error::forbidden());
     }
     Ok(Some(m))
+}
+/// A terminal Record may refer to a departed appearance. Its original
+/// epoch must be attributable to this room even after a later readmission.
+pub(crate) fn validate_record_epochs(
+    c: &Connection,
+    cid: &str,
+    tenant: &str,
+    epochs: &[crate::records::RecordSourceEpoch],
+) -> Result<()> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    let room = state.rooms.get(cid).ok_or_else(Error::forbidden)?;
+    if room.parent.as_ref().is_none_or(|r| r.tenant != tenant) {
+        return Err(Error::forbidden());
+    }
+    for epoch in epochs {
+        let pid = &epoch.participant_id;
+        let (_, who) = state
+            .participants
+            .get(pid)
+            .filter(|(id, _)| id == cid)
+            .ok_or_else(Error::forbidden)?;
+        let current = &room.members.get(who).ok_or_else(Error::forbidden)?.member;
+        if current.participant_id != *pid
+            || epoch.membership_epoch == 0
+            || epoch.membership_epoch > current.membership_epoch
+        {
+            return Err(Error::forbidden());
+        }
+    }
+    Ok(())
 }
 pub(crate) fn shared(c: &Connection, m: &MemberView, kind: ContentKind, id: &str) -> Result<bool> {
     if !m.active {
@@ -667,6 +713,7 @@ mod tests {
                 kind: ContentKind::Message,
                 id: "private".into(),
             }],
+            versions: vec![1],
         }
     }
     #[test]
@@ -685,10 +732,18 @@ mod tests {
         assert_eq!(room.grants.get(&key(1)), Some(&2));
         assert!(!room.grants.contains_key(&key(2)));
         room.share(share("c", 2)).unwrap();
-        for name in ["a", "a", "b"] {
+        let mut wrong = share("missing", 1);
+        wrong.revoked = Some("issuer".into());
+        assert!(room.share(wrong).is_err());
+        let mut crossed = share("a", 2);
+        crossed.revoked = Some("issuer".into());
+        assert!(room.share(crossed).is_err());
+        assert_eq!(room.grants.get(&key(1)), Some(&2));
+        for name in ["a", "b"] {
             let mut grant = share(name, 1);
             grant.revoked = Some("issuer".into());
-            room.share(grant).unwrap();
+            room.share(grant.clone()).unwrap();
+            assert!(room.share(grant).is_err());
         }
         assert!(!room.grants.contains_key(&key(1)));
         assert_eq!(room.grants.get(&key(2)), Some(&1));

@@ -48,6 +48,43 @@ impl Session {
             })
     }
 
+    /// A transfer always needs a speaker. A replacement can instead carry
+    /// an Observer's existing incoming selection. A revoked speaker still
+    /// has a send-capable role and cannot qualify through that exception.
+    pub(super) fn move_authorized(&self, request: &MoveRequest) -> bool {
+        let successor = request.variant.successor();
+        if self.may_send(successor) {
+            return request.successor_may_receive.is_empty() || self.may_receive(successor);
+        }
+        let MoveVariant::ReplaceAttachment {
+            participant,
+            old,
+            new,
+        } = &request.variant
+        else {
+            return false;
+        };
+        let Some(permit) = self
+            .permit_of(participant)
+            .filter(|p| !p.may_send && p.may_receive)
+        else {
+            return false;
+        };
+        [old, new].into_iter().all(|id| {
+            self.may_receive(id)
+                && self.attachments.get(id).is_some_and(|a| {
+                    &a.participant == participant && a.membership_epoch == permit.epoch && !a.sends
+                })
+        }) && self.by_connection.get(old).is_some_and(|edges| {
+            edges.iter().all(|e| &e.source != old)
+                && edges.iter().any(|e| {
+                    request.successor_may_receive.contains(&e.source)
+                        && self.current_edge(e)
+                        && self.route_permitted(&e.source, old)
+                })
+        })
+    }
+
     /// Reserve a move under its original and dispatch private preparation.
     /// The incumbent keeps serving.
     pub fn admit(&mut self, request: MoveRequest) -> Result<AdmitOutcome, MoveError> {
@@ -94,12 +131,12 @@ impl Session {
     }
 
     /// A linked handoff comes with the consultation the handoff owner
-    /// resolved and validated. The pair must also agree with any private
-    /// floor published by membership.
+    /// resolved and validated, and whether its private audio was ever heard.
+    /// The pair must also agree with any private floor published by membership.
     pub(crate) fn admit_move(
         &mut self,
         request: MoveRequest,
-        consultation: Option<&OriginalId>,
+        consultation: Option<(&OriginalId, bool)>,
     ) -> Result<AdmitOutcome, MoveError> {
         if let Some(receipt) = self.receipts.get(&request.original) {
             return if receipt.digest == request.digest {
@@ -116,6 +153,8 @@ impl Session {
         if incumbent == successor {
             return Err(MoveError::InvalidRequest);
         }
+        let heard = consultation.is_some_and(|(_, heard)| heard);
+        let consultation = consultation.map(|(id, _)| id);
         // A connection under a private floor moves only by its own
         // consultation's handoff: a transfer between its two Private ends.
         let linked = match (self.floors.get(&incumbent), self.floors.get(&successor)) {
@@ -129,10 +168,8 @@ impl Session {
             }
             _ => return Err(MoveError::Busy),
         };
-        // The successor serves after the cut: its participant must hold the
-        // send permission now (the cut makes it a source), and the receive
-        // permission if the move gives it receive routes. A permission lost
-        // later revokes the move through `withdraw`.
+        // Establish the exact participant scope before deriving directional
+        // authority for the chart. Losing a permission revokes pending work.
         let (inc, suc) = match (
             self.attachments.get(&incumbent),
             self.attachments.get(&successor),
@@ -161,8 +198,8 @@ impl Session {
         let event = match (replace, linked, request.durable) {
             (true, _, true) => Event::ConnectionReplace,
             (true, _, false) => Event::ConnectionReplaceEphemeral,
-            (false, true, true) => Event::SessionHandoffLinked,
-            (false, true, false) => Event::SessionHandoffLinkedEphemeral,
+            (false, true, true) => Event::SessionHandoffLinkedHeard,
+            (false, true, false) => Event::SessionHandoffLinkedEphemeralHeard,
             (false, false, true) => Event::SessionHandoff,
             (false, false, false) => Event::SessionHandoffEphemeral,
         };
@@ -178,8 +215,7 @@ impl Session {
             ..State::default()
         };
         let guards = GuardValues {
-            fact_current_authority: self.may_send(&successor)
-                && (request.successor_may_receive.is_empty() || self.may_receive(&successor)),
+            fact_current_authority: self.move_authorized(&request),
             event_revision: Some(request.expected_revision),
             fact_revision: Some(self.topology_revision()),
             fact_allowed_overlap: self.connection_authorized(&incumbent)
@@ -193,6 +229,7 @@ impl Session {
             fact_same_participant: inc.participant == suc.participant,
             fact_transfer_scope: inc.participant != suc.participant,
             fact_private_scope: linked,
+            fact_private_audio_heard: heard,
             ..GuardValues::default()
         };
         let (flow, step) = self
@@ -266,10 +303,12 @@ impl Session {
             original,
             Move {
                 request,
+                overlap: None,
                 flow,
                 readiness,
                 expected,
                 plan: None,
+                issued_sender: false,
                 projected_cut: false,
                 public_claim: None,
                 deferred: Vec::new(),
@@ -288,9 +327,7 @@ impl Session {
         if !m.flow.awaiting_reservation() {
             return Vec::new();
         }
-        let target = m.request.variant.successor();
-        let authorized = self.may_send(target)
-            && (m.request.successor_may_receive.is_empty() || self.may_receive(target));
+        let authorized = self.move_authorized(&m.request);
         let guards = GuardValues {
             event_custody_matches_fact_custody: m.request.original == *original,
             event_applied_witness: m.flow.awaiting_reservation(),

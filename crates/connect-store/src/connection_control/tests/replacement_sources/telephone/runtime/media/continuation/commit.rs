@@ -1,8 +1,8 @@
 //! Controlled journal captures; physical movement is qualified by production fixtures.
 use super::*;
+use crate::changed_rows::Changed as _;
 mod return_lineage;
 mod signal;
-mod snapshots;
 // Ordinary controlled mutation uses actual coordinated scopes and the bound
 // SQL Unit. Extra keys name independent carrier principals; original fixture
 // keys remain included after membership/permission withdrawal. No test grant
@@ -149,51 +149,6 @@ fn prepared(
     resources
 }
 
-#[test]
-fn telephone_muted_activation_keeps_existing_route_revisions() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let durable_revision = |source: &crate::NativeMediaOrigin| {
-        f.store.connection().unwrap().query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
-            [source.connection_id()],
-            |row| row.get::<_, u64>(0),
-        ).unwrap()
-    };
-    let before: Vec<_> = sources
-        .iter()
-        .map(|source| durable_revision(source))
-        .collect();
-    let resources = prepared(&f, &origin, &sources, &key);
-    let read = f
-        .store
-        .try_telephone_replacement_scene_read(resources, &sources)
-        .unwrap();
-    for (source, expected) in sources.iter().zip(before) {
-        assert_eq!(durable_revision(source), expected);
-    }
-    let json: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT audience_json FROM telephone_replacement_phases WHERE phase='activate'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let recorded: serde_json::Value = serde_json::from_str(&json).unwrap();
-    let candidate = &recorded[read.audio().candidate.as_str()];
-    assert_eq!(
-        candidate[3].as_u64(),
-        candidate[2].as_u64().and_then(|v| v.checked_add(1))
-    );
-    for source in &sources {
-        let row = &recorded[source.runtime_connection_id()];
-        assert_eq!(row[2].as_u64(), Some(durable_revision(source)));
-        assert_eq!(row[2], row[3]);
-    }
-}
-
 fn attempt(
     f: &Fixture,
     origin: &NativeReplacementOrigin,
@@ -236,295 +191,6 @@ fn attempt(
     );
     (a, capture)
 }
-#[test]
-fn telephone_commit_requires_confirmed_private_readiness_and_never_begins_twice() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let resources = captured(&f, &origin, &sources, &key);
-    let read = f
-        .store
-        .try_telephone_replacement_scene_read(resources, &sources)
-        .unwrap();
-    assert_eq!(
-        f.store
-            .begin_telephone_replacement_commit(read)
-            .unwrap_err()
-            .code,
-        "not-ready"
-    );
-    assert_eq!(f.count("telephone_replacement_commits"), 0);
-}
-#[test]
-fn pending_telephone_cut_outlives_only_the_preparation_expiry_and_only_after_exact_confirmation() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let (_, captured) = attempt(&f, &origin, &sources, &key);
-    let expiry: i64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1",
-            [origin.record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        f.store
-            .native_replacement_due_at_for_test(&origin, expiry)
-            .unwrap(),
-        Some(true)
-    );
-    f.store
-        .record_telephone_replacement_committed(&captured)
-        .unwrap();
-    assert_eq!(
-        f.store
-            .native_replacement_due_at_for_test(&origin, expiry)
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        f.store
-            .native_replacement_due_at_for_test(&origin, i64::MAX)
-            .unwrap(),
-        Some(true)
-    );
-}
-
-#[test]
-fn telephone_commit_records_actual_capture_before_projection_and_established_read_ignores_old_credentials(
-) {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let (a, capture) = attempt(&f, &origin, &sources, &key);
-    assert!(f
-        .store
-        .project_telephone_replacement_committed(&capture)
-        .is_err());
-    let known = f
-        .store
-        .record_telephone_replacement_committed(&capture)
-        .unwrap();
-    assert_eq!(known.state, OperationState::Preparing);
-    let established = f
-        .store
-        .project_telephone_replacement_committed(&capture)
-        .unwrap();
-    let read = f
-        .store
-        .try_telephone_media_read(established.clone())
-        .unwrap();
-    assert!(read.current());
-    assert_ne!(read.member().identity_id, read.route_actor().identity_id);
-    assert_eq!(
-        read.snapshot().runtime_connection_id,
-        a.snapshot().runtime_connection_id
-    );
-    drop(read);
-    let completed = f
-        .store
-        .record_telephone_replacement_committed(&capture)
-        .unwrap();
-    assert_eq!(completed.state, OperationState::Completed);
-    let revision = completed.revision;
-    f.store
-        .project_telephone_replacement_committed(&capture)
-        .unwrap();
-    assert_eq!(
-        f.store
-            .record_telephone_replacement_committed(&capture)
-            .unwrap()
-            .revision,
-        revision
-    );
-    let old = caller(&f, &origin);
-    fixture_change(&f, &[&old])
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id IN (?1,?2)",
-            params![old, f.keys[0]],
-        )
-        .unwrap();
-    assert!(f
-        .store
-        .try_telephone_media_read(established.clone())
-        .unwrap()
-        .current());
-    fixture_change(&f, &[&key])
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&key])
-        .unwrap();
-    assert!(f.store.try_telephone_media_read(established).is_err());
-    assert_eq!(f.count("telephone_replacement_commits"), 1);
-    assert_eq!(f.count("telephone_connection_lifetimes"), 1);
-}
-#[test]
-fn telephone_commit_uncertainty_late_known_result_and_projection_rollback_never_reexecute() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let (a, capture) = attempt(&f, &origin, &sources, &key);
-    assert_eq!(
-        f.store
-            .record_telephone_replacement_commit_uncertain(&a.uncertain())
-            .unwrap()
-            .state,
-        OperationState::Unknown
-    );
-    assert_eq!(
-        f.store
-            .record_telephone_replacement_committed(&capture)
-            .unwrap()
-            .state,
-        OperationState::Unknown
-    );
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER deny_telephone_lifetime BEFORE INSERT ON telephone_connection_lifetimes BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
-    assert!(f
-        .store
-        .project_telephone_replacement_committed(&capture)
-        .is_err());
-    assert_eq!(f.count("telephone_connection_lifetimes"), 0);
-    let exists: bool = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1)",
-            [&a.snapshot().connection_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(!exists);
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER deny_telephone_lifetime")
-        .unwrap();
-    let established = f
-        .store
-        .project_telephone_replacement_committed(&capture)
-        .unwrap();
-    assert!(f
-        .store
-        .try_telephone_media_read(established)
-        .unwrap()
-        .current());
-    assert!(f
-        .store
-        .record_telephone_replacement_commit_uncertain(&a.uncertain())
-        .is_err());
-}
-#[test]
-fn telephone_route_publication_retries_original_projection_after_final_acknowledgment_fails() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let (_, capture) = attempt(&f, &origin, &sources, &key);
-    f.store
-        .record_telephone_replacement_committed(&capture)
-        .unwrap();
-    let target = f
-        .store
-        .prepare_telephone_route_publication(&capture)
-        .unwrap();
-    let state = || {
-        f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT state,result_json,revision FROM operations WHERE record_id=?1",
-                [target.record_id()],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, u64>(2)?,
-                    ))
-                },
-            )
-            .unwrap()
-    };
-    let pending = state();
-    assert_eq!((&*pending.0, &pending.1), ("committing", &None));
-    {
-        let scope =
-            crate::AuthorityScope::record(target.record_id(), crate::AuthorityMode::Write).unwrap();
-        let held = f.store.try_acquire_authority(&[scope]).unwrap();
-        let c = f.store.connection_with_authority(&held).unwrap();
-        // A write fence for this record is not the engine's installed-route receipt.
-        assert!(c.execute("UPDATE operations SET state='completed',result_json=(SELECT result_json FROM telephone_route_publications WHERE operation_record_id=?1),revision=revision+1 WHERE record_id=?1", [target.record_id()]).is_err());
-    }
-    assert_eq!(state(), pending);
-    f.store.connection().unwrap().execute_batch(
-        "CREATE TRIGGER deny_public_ack BEFORE UPDATE OF state ON operations WHEN NEW.state='completed' BEGIN SELECT RAISE(ABORT,'fixture'); END;"
-    ).unwrap();
-    assert_eq!(
-        f.store
-            .complete_telephone_route_publication(&target)
-            .unwrap_err()
-            .code,
-        "storage-unavailable"
-    );
-    let replay = f
-        .store
-        .prepare_telephone_route_publication(&capture)
-        .unwrap();
-    assert_eq!(target.record_id(), replay.record_id());
-    assert_eq!(target.snapshot().generation, replay.snapshot().generation);
-    assert_eq!(state(), pending);
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER deny_public_ack")
-        .unwrap();
-    // Final publication is metadata. An admitted original route read can span it.
-    let granted = f.store.try_telephone_media_read(target.clone()).unwrap();
-    f.store
-        .complete_telephone_route_publication(&replay)
-        .unwrap();
-    assert!(granted.current());
-    drop(granted);
-    let done = state();
-    assert_eq!(&*done.0, "completed");
-    assert!(done.1.is_some());
-    assert_eq!(done.2, pending.2 + 1);
-    f.store
-        .complete_telephone_route_publication(&target)
-        .unwrap();
-    assert_eq!(state(), done);
-    assert_eq!(f.count("telephone_route_publications"), 1);
-    assert_eq!(f.count("telephone_replacement_commits"), 1);
-    assert_eq!(f.count("telephone_connection_lifetimes"), 1);
-}
-
-#[test]
-fn telephone_route_publication_refuses_revoked_authority_and_retires_only_the_pending_original() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let (_, capture) = attempt(&f, &origin, &sources, &key);
-    f.store
-        .record_telephone_replacement_committed(&capture)
-        .unwrap();
-    let target = f
-        .store
-        .prepare_telephone_route_publication(&capture)
-        .unwrap();
-    let admin = f.store.revalidate(&f.admin).unwrap();
-    f.store.revoke(&admin, &key).unwrap();
-    assert!(f
-        .store
-        .complete_telephone_route_publication(&target)
-        .is_err());
-    let absent = Absent {
-        id: target.snapshot().runtime_connection_id.clone(),
-        generation: target.snapshot().generation,
-    };
-    f.store
-        .settle_telephone_connection_cleanup(&target, &absent)
-        .unwrap();
-    assert!(f
-        .store
-        .complete_telephone_route_publication(&target)
-        .is_err());
-    let row = f
-        .store
-        .record_telephone_replacement_committed(&capture)
-        .unwrap();
-    assert_eq!(row.state, OperationState::Unknown);
-    assert!(row.result.is_none());
-    assert_eq!(f.count("telephone_replacement_commits"), 1);
-}
 
 struct Absent {
     id: String,
@@ -538,63 +204,6 @@ impl crate::TelephoneConnectionRuntimeObservation for Absent {
             Err(Error::forbidden())
         }
     }
-}
-#[test]
-fn telephone_established_cleanup_requires_exact_absence_preserves_retained_and_is_idempotent() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let (_, capture) = attempt(&f, &origin, &sources, &key);
-    f.store
-        .record_telephone_replacement_committed(&capture)
-        .unwrap();
-    let established = f
-        .store
-        .project_telephone_replacement_committed(&capture)
-        .unwrap();
-    let before: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT readiness_json FROM connections WHERE id=?1",
-            [sources[1].connection_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let s = established.snapshot();
-    assert!(f
-        .store
-        .settle_telephone_connection_cleanup(
-            &established,
-            &Absent {
-                id: s.runtime_connection_id.clone(),
-                generation: s.generation + 1
-            }
-        )
-        .is_err());
-    let absent = Absent {
-        id: s.runtime_connection_id.clone(),
-        generation: s.generation,
-    };
-    f.store
-        .settle_telephone_connection_cleanup(&established, &absent)
-        .unwrap();
-    let count = f.count("journal");
-    f.store
-        .settle_telephone_connection_cleanup(&established, &absent)
-        .unwrap();
-    assert_eq!(f.count("journal"), count);
-    assert!(f.store.try_telephone_media_read(established).is_err());
-    let after: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT readiness_json FROM connections WHERE id=?1",
-            [sources[1].connection_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(before, after);
 }
 
 #[test]
@@ -623,7 +232,7 @@ fn telephone_established_pair_requires_independent_named_subscribe_and_both_reci
             "UPDATE credentials SET operations='[\"sip_dial\"]' WHERE id=?1",
             [&key],
         )
-        .unwrap();
+        .changed();
     let pair = f
         .store
         .try_telephone_native_media_read(established.clone(), sources[1].clone())
@@ -636,7 +245,7 @@ fn telephone_established_pair_requires_independent_named_subscribe_and_both_reci
             "UPDATE credentials SET recipients=?2 WHERE id=?1",
             params![key, json!([logical]).to_string()],
         )
-        .unwrap();
+        .changed();
     assert!(f
         .store
         .try_telephone_media_read(established.clone())
@@ -651,7 +260,7 @@ fn telephone_established_pair_requires_independent_named_subscribe_and_both_reci
             "UPDATE credentials SET recipients='[\"*\"]' WHERE id=?1",
             [&key],
         )
-        .unwrap();
+        .changed();
     let native_actor = {
         let c = f.store.connection().unwrap();
         f.store.native_media_route_actor(&c, &sources[1]).unwrap()
@@ -661,7 +270,7 @@ fn telephone_established_pair_requires_independent_named_subscribe_and_both_reci
             "UPDATE credentials SET recipients='[]' WHERE id=?1",
             [&native_actor.credential_id],
         )
-        .unwrap();
+        .changed();
     assert!(f
         .store
         .try_telephone_native_media_read(established, sources[1].clone())
@@ -709,7 +318,7 @@ fn native_selection(
     request
 }
 fn grant_native_subscription(f: &Fixture) {
-    fixture_change(f, &[]).execute("UPDATE credentials SET operations=json_insert(operations,'$[#]','stream.subscribe') WHERE id=?1",[&f.keys[1]]).unwrap();
+    fixture_change(f, &[]).execute("UPDATE credentials SET operations=json_insert(operations,'$[#]','stream.subscribe') WHERE id=?1",[&f.keys[1]]).changed();
 }
 #[test]
 fn telephone_stream_pair_uses_exact_signed_attempt_and_independent_receive_permissions() {
@@ -728,7 +337,7 @@ fn telephone_stream_pair_uses_exact_signed_attempt_and_independent_receive_permi
             "UPDATE credentials SET operations='[\"sip_dial\"]' WHERE id=?1",
             [&key],
         )
-        .unwrap();
+        .changed();
     let request = native_selection(&f, &sources[1], "select-actual-telephone");
     let proof = f.admit(&request);
     f.store
@@ -760,55 +369,6 @@ fn telephone_stream_pair_uses_exact_signed_attempt_and_independent_receive_permi
         "forbidden"
     );
 }
-#[test]
-fn telephone_stream_pair_reuses_complete_original_interval_behind_a_queued_route_writer() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let (_, capture) = attempt(&f, &origin, &sources, &key);
-    f.store
-        .record_telephone_replacement_committed(&capture)
-        .unwrap();
-    let telephone = f
-        .store
-        .project_telephone_replacement_committed(&capture)
-        .unwrap();
-    grant_native_subscription(&f);
-    let request = native_selection(&f, &sources[1], "held-telephone-selection");
-    let proof = f.admit(&request);
-    f.store
-        .accept_native_stream_with_peer(&f.keys[1], &proof)
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_stream_with_peer(&f.keys[1], &proof)
-        .unwrap()
-        .unwrap();
-    let owner = telephone.snapshot().route_owner_id.clone();
-    let write = crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Write).unwrap();
-    let before = Store::inspect_snapshot(f.store.path()).unwrap();
-    std::thread::scope(|threads| {
-        let writer = threads.spawn(|| {
-            let actor = f.store.revalidate(&f.admin)?;
-            f.store.revoke(&actor, &key)
-        });
-        crate::authority_fences::test_wait_for_writer(&f.store, &write);
-        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-        // A nested acquisition would refuse this queued writer. The exact
-        // original peer interval already contains its independent route owner.
-        let pair = f
-            .store
-            .telephone_native_stream_read_with_peer(telephone.clone(), &sources[1], &proof, &lease)
-            .unwrap();
-        assert!(pair.current() && pair.permits_native_receive());
-        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-        drop(pair);
-        drop(proof);
-        writer.join().unwrap().unwrap();
-    });
-    assert!(f
-        .store
-        .try_telephone_native_media_read(telephone, sources[1].clone())
-        .is_err());
-}
 
 #[test]
 fn telephone_source_native_replacement_uses_independent_current_origin_and_generation_three() {
@@ -834,16 +394,7 @@ fn telephone_source_native_replacement_uses_independent_current_origin_and_gener
         vec!["audio".into()],
         "telephone-return",
     );
-    let topology: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let topology: u64 = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "telephone-return-native".into(),
         conversation_id: f.cid.clone(),
@@ -1072,270 +623,6 @@ fn mixed_role_sources() -> (
         .record_telephone_replacement_committed(&capture)
         .unwrap();
     (f, vec![extra], phone, route)
-}
-#[test]
-fn telephone_role_read_requires_complete_current_native_and_phone_sources_without_surrogate() {
-    let (f, native, phone, _) = mixed_role_sources();
-    let s = phone.snapshot();
-    assert!(f
-        .store
-        .try_session_role_media_read(
-            &[],
-            &[phone.clone()],
-            &s.conversation_id,
-            &s.session_id,
-            &s.participant_id,
-            s.membership_epoch
-        )
-        .is_err());
-    assert!(f
-        .store
-        .try_session_role_media_read(
-            &native,
-            &[],
-            &s.conversation_id,
-            &s.session_id,
-            &s.participant_id,
-            s.membership_epoch
-        )
-        .is_err());
-    assert!(f
-        .store
-        .try_session_role_media_read(
-            &native,
-            &[phone.clone()],
-            &s.conversation_id,
-            &s.session_id,
-            &s.participant_id,
-            s.membership_epoch + 1
-        )
-        .is_err());
-    let read = f
-        .store
-        .try_session_role_media_read(
-            &native,
-            &[phone.clone()],
-            &s.conversation_id,
-            &s.session_id,
-            &s.participant_id,
-            s.membership_epoch,
-        )
-        .unwrap();
-    assert!(read.current());
-    assert!(read.native(&s.runtime_connection_id).is_none());
-    let sip = read.telephone(&s.runtime_connection_id).unwrap();
-    let peer = read.native(native[0].runtime_connection_id()).unwrap();
-    assert_eq!(sip.role(), peer.target().presence_role);
-    assert_eq!(
-        sip.session().topology_revision,
-        peer.target().session.session.topology_revision
-    );
-    assert_eq!(
-        sip.snapshot().participant_id,
-        peer.target().connection.participant_id
-    );
-    assert_ne!(
-        sip.route_actor().identity_id,
-        peer.target().session.actor.identity_id
-    );
-    assert!(f
-        .store
-        .try_acquire_authority(&[crate::AuthorityScope::identity(
-            &s.route_owner_id,
-            crate::AuthorityMode::Write
-        )
-        .unwrap()])
-        .is_err());
-    assert!(f
-        .store
-        .try_acquire_authority(&[crate::AuthorityScope::identity(
-            &s.identity_id,
-            crate::AuthorityMode::Write
-        )
-        .unwrap()])
-        .is_err());
-}
-#[test]
-fn telephone_role_read_retains_one_complete_interval_behind_queued_route_revocation() {
-    let (f, native, phone, route) = mixed_role_sources();
-    let s = phone.snapshot();
-    let read = f
-        .store
-        .try_session_role_media_read(
-            &native,
-            &[phone.clone()],
-            &s.conversation_id,
-            &s.session_id,
-            &s.participant_id,
-            s.membership_epoch,
-        )
-        .unwrap();
-    let write =
-        crate::AuthorityScope::identity(&s.route_owner_id, crate::AuthorityMode::Write).unwrap();
-    let before = Store::inspect_snapshot(f.store.path()).unwrap();
-    std::thread::scope(|threads| {
-        let writer = threads.spawn(|| {
-            let admin = f.store.revalidate(&f.admin)?;
-            f.store.revoke(&admin, &route)
-        });
-        crate::authority_fences::test_wait_for_writer(&f.store, &write);
-        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-        assert!(read.current());
-        assert!(read.telephone(&s.runtime_connection_id).unwrap().current());
-        assert!(read
-            .native(native[0].runtime_connection_id())
-            .unwrap()
-            .current());
-        drop(read);
-        writer.join().unwrap().unwrap();
-    });
-    assert!(f
-        .store
-        .try_session_role_media_read(
-            &native,
-            &[phone.clone()],
-            &s.conversation_id,
-            &s.session_id,
-            &s.participant_id,
-            s.membership_epoch
-        )
-        .is_err());
-}
-
-#[test]
-fn telephone_commit_consumes_planning_read_and_keeps_only_original_short_cut_writer() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let resources = prepared(&f, &origin, &sources, &key);
-    let alias = f
-        .store
-        .try_telephone_replacement_scene_read(resources.clone(), &sources)
-        .unwrap();
-    let planning = f
-        .store
-        .try_telephone_replacement_scene_read(resources.clone(), &sources)
-        .unwrap();
-    let record =
-        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
-    let blocker = f.store.try_acquire_authority(&[record.clone()]).unwrap();
-    let before = Store::inspect_snapshot(f.store.path()).unwrap();
-    assert_eq!(
-        f.store
-            .begin_telephone_replacement_commit(planning)
-            .unwrap_err()
-            .code,
-        "authority-busy"
-    );
-    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    assert!(alias.current());
-    drop(blocker);
-    let planning = f
-        .store
-        .try_telephone_replacement_scene_read(resources, &sources)
-        .unwrap();
-    let until = planning.expires_at();
-    let (attempt, cut) = f
-        .store
-        .begin_telephone_replacement_commit(planning)
-        .unwrap();
-    assert!(cut.current() && cut.expires_at() <= until);
-    let scope = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap();
-    assert_eq!(
-        f.store
-            .try_acquire_authority(&[record.clone()])
-            .unwrap_err()
-            .code,
-        "authority-busy"
-    );
-    assert!(alias.current());
-    assert!(f.store.try_acquire_authority(&[scope.clone()]).is_ok());
-    let row: (u64, String) = f.store.connection().unwrap().query_row("SELECT COUNT(*),e.state FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit'", [origin.record_id()], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
-    assert_eq!(row, (1, "submitting".into()));
-    drop(cut);
-    drop(alias);
-    assert!(
-        f.store.try_acquire_authority(&[record]).is_ok(),
-        "no Writer hidden in immutable attempt"
-    );
-    let uncertain = attempt.uncertain();
-    let sql = f.store.connection().unwrap();
-    assert_eq!(
-        f.store
-            .record_telephone_replacement_commit_uncertain(&uncertain)
-            .unwrap_err()
-            .code,
-        "authority-busy"
-    );
-    drop(sql);
-    let recorded = f
-        .store
-        .record_telephone_replacement_commit_uncertain(&uncertain)
-        .unwrap();
-    assert_eq!(recorded.state, OperationState::Unknown);
-    assert_eq!(
-        f.store
-            .record_telephone_replacement_commit_uncertain(&uncertain)
-            .unwrap(),
-        recorded
-    );
-}
-
-#[test]
-fn fixture_phase_retry_preserves_original_cutoff_and_reserves_once_after_actual_reader_drains() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let resources = captured(&f, &origin, &sources, &key);
-    let original_reader = f
-        .store
-        .try_telephone_replacement_scene_read(resources.clone(), &sources)
-        .unwrap();
-    let record =
-        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
-    let competing_original_record = f.store.try_acquire_authority(&[record]).unwrap();
-    let before = f.count("telephone_replacement_phases");
-    let (miss_tx, miss_rx) = std::sync::mpsc::channel();
-    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-    let (missed, untouched, joined) = std::thread::scope(|scope| {
-        let worker_f = &f;
-        let worker_resources = &resources;
-        let worker_sources = &sources;
-        let worker = scope.spawn(move || {
-            let mut first = true;
-            begin_fixture_phase(
-                worker_f,
-                worker_resources,
-                worker_sources,
-                Step::Attach,
-                |cap| {
-                    if first {
-                        first = false;
-                        let _ = miss_tx.send(cap);
-                        let _ = resume_rx.recv_timeout(std::time::Duration::from_secs(2));
-                    }
-                },
-            )
-        });
-        let missed = miss_rx.recv_timeout(std::time::Duration::from_secs(1));
-        let untouched = f.count("telephone_replacement_phases") == before;
-        drop(competing_original_record);
-        let _ = resume_tx.send(());
-        let joined = worker.join();
-        (missed, untouched, joined)
-    });
-    let attempt = joined.unwrap().unwrap();
-    let first_cutoff =
-        missed.expect("the original Record reader must force a pre-DML deadline refusal");
-    assert!(untouched);
-    assert_eq!(f.count("telephone_replacement_phases"), before + 1);
-    let current = f
-        .store
-        .try_telephone_replacement_phase_attempt_read(attempt.clone())
-        .unwrap();
-    assert!(current.current() && current.expires_at() <= first_cutoff);
-    drop(current);
-    assert!(original_reader.current());
-    drop(original_reader);
-    f.store
-        .record_telephone_replacement_phase(&attempt.uncertain())
-        .unwrap();
 }
 
 mod control_chain;

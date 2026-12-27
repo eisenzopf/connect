@@ -177,7 +177,7 @@ async fn catch_up(http: &mut CanonicalHttpClient, cid: &str, mut after: String) 
 }
 
 async fn peer_event(peer: &mut CanonicalClient, kind: &str, cid: &str) -> Envelope {
-    let event = peer.receive().await.unwrap();
+    let event = presence(peer).await;
     assert_eq!(event.kind(), kind, "{:?}", event.original());
     assert_eq!(event.original()["cid"], cid);
     assert_eq!(event.original()["sid"], "native-session");
@@ -186,16 +186,19 @@ async fn peer_event(peer: &mut CanonicalClient, kind: &str, cid: &str) -> Envelo
     }
     event
 }
+/// The next frame that is not the hint that the Session's vCon is ready.
+async fn presence(peer: &mut CanonicalClient) -> Envelope {
+    loop {
+        let event = peer.receive().await.unwrap();
+        if event.kind() != "recording.vcon-ready" {
+            return event;
+        }
+        assert!(super::lifecycle::session_start(&event));
+    }
+}
 async fn quiet(peer: &mut CanonicalClient) {
     let request = peer.keepalive().await.unwrap();
-    let ack = loop {
-        let event = peer.receive().await.unwrap();
-        if event.kind() == "recording.vcon-ready" {
-            assert!(super::lifecycle::session_start(&event));
-            continue;
-        }
-        break event;
-    };
+    let ack = presence(peer).await;
     assert_eq!(
         ack.kind(),
         "ack",
@@ -204,9 +207,68 @@ async fn quiet(peer: &mut CanonicalClient) {
     );
     assert_eq!(ack.original()["in_reply_to"], request);
 }
+/// When each last departure was recorded, and the reconnect deadline that it
+/// saved, in milliseconds. The deadline goes only by a later appearance.
+fn loss_deadlines(db: &rusqlite::Connection) -> Vec<(i64, i64)> {
+    let mut query = db
+        .prepare(
+            "SELECT occurred_ms,body FROM durable_journal_facts WHERE subject_kind=8 ORDER BY seq",
+        )
+        .unwrap();
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get::<_, Vec<u8>>(1)?)))
+        .unwrap()
+        .filter_map(|row| {
+            let (at, body) = row.unwrap();
+            let fact: Value = serde_json::from_slice(&body).unwrap();
+            Some((at, fact["loss_deadline_ms"].as_i64()?))
+        })
+        .collect()
+}
+/// Every recorded end of a Session, whoever ended it.
+async fn recorded_ends(
+    f: &Fixture,
+    cid: &str,
+    after: &str,
+) -> Vec<connect_protocol::events::SessionEnded> {
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let journal = catch_up(&mut http, cid, after.into()).await;
+    journal
+        .iter()
+        .filter(|frame| frame.kind() == "conversation.event")
+        .filter_map(|frame| {
+            let event: connect_protocol::events::JournalEvent =
+                serde_json::from_value(frame.original()["payload"]["data"].clone()).unwrap();
+            match event.data {
+                connect_protocol::events::JournalData::SessionEnded(end) => Some(end),
+                _ => None,
+            }
+        })
+        .collect()
+}
+async fn cursor(client: &mut CanonicalClient, cid: &str) -> String {
+    client
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap()
+        .cursor
+}
+async fn ended(f: &Fixture, within: Duration) {
+    let until = tokio::time::Instant::now() + within;
+    while session_beside(f).await.state != "ended" {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "nobody came back, and the Session never ended"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 // Observe committed lifecycle evidence only. The signed frames below are
 // checked separately against the original typed facts, including their epoch.
-fn observed_lifecycle(
+pub(super) fn observed_lifecycle(
     db: &rusqlite::Connection,
     conversation: &str,
 ) -> Vec<connect_protocol::events::JournalData> {
@@ -501,8 +563,10 @@ async fn production_participant_presence_joins_once_across_connections_and_leave
 async fn production_reconnect_grace_preserves_same_session_ignores_silence_and_explicit_end_is_immediate(
 ) {
     for algorithm in ["EdDSA", "ES256"] {
-        let f = Fixture::with_native_end_scope(algorithm, 12).await;
-        f.server.store.configure_session_reconnect_grace(2).unwrap();
+        let f = Fixture::with_native_end_scope(algorithm, 12)
+            .await
+            .with_reconnect_grace(2)
+            .await;
         ready_endpoint(&f).await;
         let mut source = CanonicalClient::open(f.client.clone()).await.unwrap();
         let cid = session(&f, &mut source).await;
@@ -529,16 +593,8 @@ async fn production_reconnect_grace_preserves_same_session_ignores_silence_and_e
         tokio::time::sleep(Duration::from_millis(2200)).await;
         quiet(&mut peer).await;
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "active"
-        );
-        assert!(db.query_row("SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id='native-session'",[],|r|r.get::<_,Option<i64>>(0)).unwrap().is_none());
+        assert_eq!(session_now(&f).state, "active");
+        assert!(loss_deadlines(&db).is_empty());
         end_native_connection(
             &mut source,
             &cid,
@@ -550,14 +606,21 @@ async fn production_reconnect_grace_preserves_same_session_ignores_silence_and_e
         .await;
         wait_slots(&f, 0).await;
         peer_event(&mut peer, "session.participant.left", &cid).await;
-        let deadline:i64=db.query_row("SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id='native-session'",[],|r|r.get(0)).unwrap();
-        assert!(deadline > chrono::Utc::now().timestamp_millis());
+        let lost = loss_deadlines(&db);
+        assert_eq!(lost.len(), 1);
+        assert!(lost[0].1 > chrono::Utc::now().timestamp_millis());
         let second = media(&mut source, &cid, "grace-second").await;
         flow(&source, second, 101).await;
         peer_event(&mut peer, "session.participant.joined", &cid).await;
-        assert!(db.query_row("SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id='native-session'",[],|r|r.get::<_,Option<i64>>(0)).unwrap().is_none());
         tokio::time::sleep(Duration::from_millis(2200)).await;
         quiet(&mut peer).await;
+        assert!(chrono::Utc::now().timestamp_millis() > lost[0].1);
+        assert_eq!(
+            session_now(&f).state,
+            "active",
+            "the first loss outlived the return"
+        );
+        assert_eq!(loss_deadlines(&db), lost, "silence is not a loss");
         let end = Request {
             operation_id: "grace-explicit-end".into(),
             conversation_id: cid.clone(),
@@ -579,19 +642,15 @@ async fn production_reconnect_grace_preserves_same_session_ignores_silence_and_e
         );
         assert_eq!(ended.original()["payload"]["reason"], "explicit-completion");
         assert_eq!(ended.original()["payload"]["reason_code"], 486);
-        let terminal: String = db
-            .query_row(
-                "SELECT fact_json FROM session_terminal_facts WHERE session_id='native-session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let fact: connect_protocol::events::SessionEnded = serde_json::from_str(&terminal).unwrap();
+        let mut facts = recorded_ends(&f, &cid, &baseline).await;
+        assert_eq!(facts.len(), 1);
+        let fact = facts.pop().unwrap();
+        assert_eq!(session_now(&f).state, "ended");
         assert_eq!(
             ended.original()["payload"]["by"],
             json!(fact.by_participant)
         );
-        assert!(db.query_row("SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id='native-session'",[],|r|r.get::<_,Option<i64>>(0)).unwrap().is_none());
+        assert_eq!(loss_deadlines(&db), lost, "an explicit end is not a loss");
         assert_eq!(source.session_command(end).await.unwrap(), receipt);
         quiet(&mut peer).await;
         let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
@@ -653,6 +712,7 @@ async fn production_default_thirty_second_loss_grace_ends_once_and_requires_new_
         ))
         .await
         .unwrap();
+        let baseline = cursor(&mut source, &cid).await;
         let mut coverage = cover_accepted_peer(&f, &cid, Some(&mut peer)).await;
         let first = media(&mut source, &cid, "default-grace-first").await;
         flow(&source, first, 1).await;
@@ -671,8 +731,11 @@ async fn production_default_thirty_second_loss_grace_ends_once_and_requires_new_
         wait_slots(&f, 0).await;
         peer_event(&mut peer, "session.participant.left", &cid).await;
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        let (loss,deadline):(i64,i64)=db.query_row("SELECT lost_at_millis,deadline_millis FROM session_reconnect_boundaries WHERE session_id='native-session'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(deadline - loss, 30_000);
+        let lost = loss_deadlines(&db);
+        assert_eq!(lost.len(), 1);
+        let (loss, deadline) = lost[0];
+        // The record follows the loss by the time it took to notice and save.
+        assert!((29_000..=30_000).contains(&(deadline - loss)), "{lost:?}");
         while deadline - chrono::Utc::now().timestamp_millis() > 500 {
             let remaining = (deadline - chrono::Utc::now().timestamp_millis() - 500).max(0) as u64;
             tokio::time::sleep(Duration::from_millis(remaining.min(5000))).await;
@@ -682,35 +745,10 @@ async fn production_default_thirty_second_loss_grace_ends_once_and_requires_new_
             assert_eq!(ack.kind(), "ack");
             assert_eq!(ack.original()["in_reply_to"], request);
         }
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "active"
-        );
+        assert_eq!(session_now(&f).state, "active");
         quiet(&mut peer).await;
-        let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if db
-                .query_row(
-                    "SELECT state FROM sessions WHERE id='native-session'",
-                    [],
-                    |r| r.get::<_, String>(0),
-                )
-                .unwrap()
-                == "ended"
-            {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < until,
-                "grace worker did not close the Session"
-            );
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        ended(&f, Duration::from_secs(5)).await;
+        assert!(chrono::Utc::now().timestamp_millis() >= deadline);
         let ended = peer_event(&mut peer, "session.ended", &cid).await;
         assert_eq!(
             ended.original()["payload"]["reason"],
@@ -718,39 +756,61 @@ async fn production_default_thirty_second_loss_grace_ends_once_and_requires_new_
         );
         assert_eq!(ended.original()["payload"]["reason_code"], 408);
         assert!(ended.original()["payload"]["by"].is_null());
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM session_terminal_facts", [], |r| r
-                .get::<_, u64>(0))
-                .unwrap(),
-            1
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM session_lifecycle_hints WHERE kind='session_ended'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            1
-        );
+        let ends = recorded_ends(&f, &cid, &baseline).await;
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].reason, "reconnect-grace-expired");
+        assert!(ends[0].by_participant.is_none());
         let refused=source.send_value("connection.offer",json!({"substrate":"quic","capabilities":av_capabilities(),"streams_offered":[{"id":"late-audio","kind":"audio","direction":"sendonly","codec_preferences":["g.711-mu"]}]}),CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("late-after-grace".into()),operation_id:Some("late-after-grace".into()),expected_revision:Some(0)}).await.unwrap();
+        // connect-operations.md: a refusal before admission needs no append.
+        // So the offer gets an error, and no operation exists for it.
         let failure = source.receive_control().await.unwrap();
         assert_eq!(failure.original()["in_reply_to"], refused);
-        assert_eq!(failure.kind(), "operation.updated");
-        assert_eq!(failure.original()["payload"]["state"], "failed");
-        let ack = source.receive_control().await.unwrap();
-        assert_eq!(ack.original()["in_reply_to"], refused);
-        assert_eq!(ack.kind(), "ack");
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM connections WHERE id='late-after-grace'",
-                [],
-                |r| r.get::<_, u64>(0)
+        assert_eq!(failure.kind(), "error", "{:?}", failure.original());
+        // Nobody is invited any more, so nobody has the right to offer.
+        assert_eq!(failure.original()["payload"]["code"], 403);
+        assert_eq!(failure.original()["payload"]["category"], "auth");
+        let store = f.server.store.clone();
+        let key = store
+            .authenticate(&f.client.credential)
+            .unwrap()
+            .credential_id;
+        let recorded = tokio::task::spawn_blocking(move || {
+            store.execute_operation_action(
+                &key,
+                connect_protocol::transitions::OperationAction::Get {
+                    operation_id: "late-after-grace".into(),
+                },
             )
-            .unwrap(),
-            0
+        })
+        .await
+        .unwrap();
+        assert_eq!(recorded.unwrap_err().code, "forbidden");
+        // "forbidden" also hides operations of others, so read the journal.
+        // It names this conversation, and nowhere the refused offer.
+        let db = rusqlite::Connection::open(&f.config.database).unwrap();
+        let named = |text: &str| -> i64 {
+            db.query_row(
+                "SELECT count(*) FROM durable_journal_facts
+                 WHERE instr(CAST(body AS TEXT), ?1) > 0",
+                [text],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert!(named(&cid) > 0);
+        assert_eq!(named("late-after-grace"), 0);
+        assert!(
+            !source
+                .conversation_snapshot(&cid, serde_json::from_value(json!({})).unwrap())
+                .await
+                .unwrap()
+                .items
+                .iter()
+                .any(|item| item["kind"] == "connection"
+                    && item["data"]["connection_id"] == "late-after-grace"),
+            "a refused offer left a Connection behind"
         );
-        assert_eq!(db.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='late-after-grace'",[],|r|r.get::<_,u64>(0)).unwrap(),0);
+        wait_slots(&f, 0).await;
         quiet(&mut peer).await;
         let invited = source
             .session_command(Request {
@@ -785,8 +845,10 @@ async fn production_default_thirty_second_loss_grace_ends_once_and_requires_new_
 #[tokio::test]
 async fn production_current_native_offer_in_flight_survives_grace_and_reconnects_same_session() {
     for algorithm in ["EdDSA", "ES256"] {
-        let f = Fixture::with_native_end_scope(algorithm, 12).await;
-        f.server.store.configure_session_reconnect_grace(2).unwrap();
+        let f = Fixture::with_native_end_scope(algorithm, 12)
+            .await
+            .with_reconnect_grace(2)
+            .await;
         ready_endpoint(&f).await;
         let mut source = CanonicalClient::open(f.client.clone()).await.unwrap();
         let cid = session(&f, &mut source).await;
@@ -799,6 +861,7 @@ async fn production_current_native_offer_in_flight_survives_grace_and_reconnects
         ))
         .await
         .unwrap();
+        let baseline = cursor(&mut source, &cid).await;
         let mut coverage = cover_accepted_peer(&f, &cid, Some(&mut peer)).await;
         let first = media(&mut source, &cid, "pending-first").await;
         flow(&source, first, 1).await;
@@ -831,23 +894,26 @@ async fn production_current_native_offer_in_flight_survives_grace_and_reconnects
         assert_eq!(callback.kind(), "connection.offer");
         tokio::time::sleep(Duration::from_millis(2300)).await;
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, String>(0)
+        assert_eq!(session_now(&f).state, "active");
+        let lost = loss_deadlines(&db);
+        assert_eq!(lost.len(), 1);
+        assert!(chrono::Utc::now().timestamp_millis() > lost[0].1);
+        let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
+            .await
+            .unwrap();
+        let in_flight = http
+            .operation_get(
+                "pending-reconnect",
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    ..Default::default()
+                },
             )
-            .unwrap(),
-            "active"
-        );
+            .await
+            .unwrap();
         assert_eq!(
-            db.query_row(
-                "SELECT state FROM operations WHERE operation_id='pending-reconnect'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "preparing"
+            in_flight.state,
+            rvoip_uctp::v2::payloads::OperationState::Preparing
         );
         quiet(&mut peer).await;
         let handle = answer.original()["payload"]["substrate_setup"]["streams"][0]
@@ -866,13 +932,11 @@ async fn production_current_native_offer_in_flight_survives_grace_and_reconnects
             joined.original()["payload"]["via_connection"],
             "pending-reconnect"
         );
-        assert!(db.query_row("SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id='native-session'",[],|r|r.get::<_,Option<i64>>(0)).unwrap().is_none());
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM session_terminal_facts", [], |r| r
-                .get::<_, u64>(0))
-                .unwrap(),
-            0
-        );
+        // The grace that ran out meanwhile must not end the Session now.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(session_now(&f).state, "active");
+        assert_eq!(loss_deadlines(&db), lost);
+        assert!(recorded_ends(&f, &cid, &baseline).await.is_empty());
         if let Some(directory) = std::env::var_os("CONNECT_G6_RECONNECT_SAMPLES") {
             let directory = std::path::PathBuf::from(directory);
             std::fs::create_dir_all(&directory).unwrap();
@@ -887,8 +951,10 @@ async fn production_current_native_offer_in_flight_survives_grace_and_reconnects
 #[tokio::test]
 async fn production_confirmed_loss_deadline_survives_owned_listener_restart_and_policy_change() {
     for algorithm in ["EdDSA", "ES256"] {
-        let mut f = Fixture::with_native_end_scope(algorithm, 12).await;
-        f.server.store.configure_session_reconnect_grace(5).unwrap();
+        let mut f = Fixture::with_native_end_scope(algorithm, 12)
+            .await
+            .with_reconnect_grace(5)
+            .await;
         ready_endpoint(&f).await;
         let mut source = CanonicalClient::open(f.client.clone()).await.unwrap();
         let cid = session(&f, &mut source).await;
@@ -903,13 +969,13 @@ async fn production_confirmed_loss_deadline_survives_owned_listener_restart_and_
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
         let until = tokio::time::Instant::now() + Duration::from_secs(3);
         loop {
-            if db
-                .query_row("SELECT COUNT(*) FROM session_started_facts", [], |r| {
-                    r.get::<_, u64>(0)
-                })
-                .unwrap()
-                == 1
-            {
+            let started = observed_lifecycle(&db, &cid).iter().any(|fact| {
+                matches!(
+                    fact,
+                    connect_protocol::events::JournalData::SessionStarted(_)
+                )
+            });
+            if started {
                 break;
             }
             assert!(tokio::time::Instant::now() < until);
@@ -928,9 +994,8 @@ async fn production_confirmed_loss_deadline_survives_owned_listener_restart_and_
         wait_slots(&f, 0).await;
         let durable = tokio::time::Instant::now() + Duration::from_secs(3);
         let (lost, deadline) = loop {
-            let (lost,deadline):(Option<i64>,Option<i64>)=db.query_row("SELECT lost_at_millis,deadline_millis FROM session_reconnect_boundaries WHERE session_id='native-session'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-            if let (Some(lost), Some(deadline)) = (lost, deadline) {
-                break (lost, deadline);
+            if let [only] = loss_deadlines(&db)[..] {
+                break only;
             }
             assert!(
                 tokio::time::Instant::now() < durable,
@@ -938,55 +1003,26 @@ async fn production_confirmed_loss_deadline_survives_owned_listener_restart_and_
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
-        assert_eq!(deadline - lost, 5000);
+        // The record follows the loss by the time it took to notice and save.
+        assert!((4_000..=5_000).contains(&(deadline - lost)));
         let original_runtime = f.server.store.runtime_epoch().to_owned();
         source.close();
         f.server.shutdown().await.unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "active",
-            "restart must exercise a live loss deadline"
-        );
+        // A restart after the deadline would prove nothing.
         assert!(chrono::Utc::now().timestamp_millis() < deadline);
-        // The protected server configuration defaults to 30 seconds. This may
-        // affect future invitations, never renew an existing loss deadline.
+        // The new policy may affect future invitations, never renew an
+        // existing loss deadline.
+        f.config.session_reconnect_grace_seconds = 30;
         f.server = RunningCanonicalServer::start(f.config.clone())
             .await
             .unwrap();
         f.client.endpoint = f.server.address;
         assert_ne!(original_runtime, f.server.store.runtime_epoch());
-        assert_eq!(db.query_row("SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id='native-session'",[],|r|r.get::<_,i64>(0)).unwrap(),deadline);
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "active"
-        );
-        assert_eq!(db.query_row("SELECT grace_seconds FROM session_reconnect_boundaries WHERE session_id='native-session'",[],|r|r.get::<_,u32>(0)).unwrap(),5);
-        let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let current: String = db
-                .query_row(
-                    "SELECT state FROM sessions WHERE id='native-session'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            if current == "ended" {
-                break;
-            }
-            assert_eq!(db.query_row("SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id='native-session'",[],|r|r.get::<_,i64>(0)).unwrap(),deadline);
-            assert!(tokio::time::Instant::now() < until);
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        assert_eq!(loss_deadlines(&db), [(lost, deadline)]);
+        assert_eq!(session_now(&f).state, "active");
+        // The server's policy is 30 s by now, so only the old 5 s can end it.
+        ended(&f, Duration::from_secs(5)).await;
+        assert_eq!(loss_deadlines(&db), [(lost, deadline)]);
         assert!(chrono::Utc::now().timestamp_millis() >= deadline);
         let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
             .await

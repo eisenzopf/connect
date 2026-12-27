@@ -7,44 +7,8 @@ fn ready_with_lease(
     actor: usize,
 ) -> (Arc<NativeMediaOrigin>, crate::NativeOfferLease) {
     let request = f.native_request_for(actor, 600, &format!("commit-retired-{actor}"));
-    let proof = f.admit(&request);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    drop(proof);
-    // Same controlled ready fixture as consultation_reads::ready_request,
-    // retaining its ORIGINAL real lease solely for the real cleanup API below.
-    let writer = f.controlled_conversation_writer(actor);
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let tx = c.transaction().unwrap();
-    tx.execute(
-        "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-        [lease.effect_id()],
-    )
-    .unwrap();
-    tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1",params![lease.connection_id(),f.store.runtime_epoch(),crate::now(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-    tx.execute(
-        "UPDATE operations SET state='completed',revision=revision+1 WHERE record_id=?1",
-        [lease.record_id()],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch(),lease.generation()]).unwrap();
-    tx.commit().unwrap();
-    drop(c);
-    drop(writer);
+    // Retain the original real lease for the real cleanup API below.
+    let (lease, origin) = f.observed_offer(actor, &request);
     (origin, lease)
 }
 
@@ -57,6 +21,8 @@ fn movement() -> (
     let f = Fixture::new();
     let (old, lease) = ready_with_lease(&f, 0);
     let retained = crate::connection_control::tests::consultation_reads::ready(&f, 1);
+    // Replacement begins only in active engagement (ORCH-REPLACE).
+    f.engage_session();
     let target = fixtures::endpoint(&f, vec!["audio".into()], "replacement");
     let key = fixtures::key(&f);
     let command = TransitionCommand {
@@ -193,16 +159,7 @@ fn known_commit_after_real_replacement_origin_retirement_preserves_new_healthy_e
     let f = first.f;
     let endpoint = fixtures::endpoint(&f, vec!["audio".into()], "return-target");
     let key = fixtures::key(&f);
-    let topology = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let topology = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "move-established-replacement-again".into(),
         conversation_id: f.cid.clone(),

@@ -27,6 +27,10 @@ pub(in crate::peer_authority::connection_media) struct Successor {
 }
 
 impl SignedRole {
+    pub(in crate::peer_authority::connection_media) fn retained(&self) -> &str {
+        &self.original.retained
+    }
+
     pub(in crate::peer_authority::connection_media) fn capture(
         replacement: &RuntimeReplacement,
         metadata: &CredentialMetadata,
@@ -88,8 +92,31 @@ impl SignedRole {
             handoff_preparation: false,
             publication_suspended: false,
         };
+        let mut slot = vec![
+            view.connection.connection_id.clone(),
+            self.original.old.clone(),
+        ];
+        let mut joined = None;
+        if let Some(previous) = owner
+            .session_offers
+            .lookup(&intent.session_id, &self.original.old)?
+            .as_ref()
+            .and_then(|origin| origin.session_active())
+        {
+            slot.extend(previous.slot.iter().skip(1).cloned());
+            // A private leg was never offered to the others of the call.
+            let of = &previous.view.connection;
+            if previous.view.private_consultation.is_none()
+                && of.participant_id == view.connection.participant_id
+                && of.membership_epoch == view.connection.membership_epoch
+            {
+                joined = previous.joined;
+            }
+        }
         let active = Arc::new(Active {
+            installation: Arc::downgrade(owner),
             record: record.into(),
+            slot: slot.into(),
             ready_sequence: Default::default(),
             ready_streams: Default::default(),
             actor: self.actor.clone(),
@@ -106,9 +133,12 @@ impl SignedRole {
             credential_epoch: 0,
             credential_phase: AtomicU8::new(READY),
             admission: member.generation,
+            pending_controller: None,
             stream_revision: Default::default(),
+            revision_changed: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
+            streams: Default::default(),
             // A replacement's public snapshot is decoded by its own history.
             audience: Audience::Successor {
                 conversation: intent.conversation_id.clone(),
@@ -116,6 +146,7 @@ impl SignedRole {
                 subjects: member.subjects.into(),
                 epochs: member.memberships,
             },
+            joined,
             topology_floor: Default::default(),
             first_flow: Default::default(),
         });
@@ -127,6 +158,17 @@ impl SignedRole {
 }
 
 impl Successor {
+    /// The same published move under the next signer of this device.
+    pub(in crate::peer_authority::connection_media) fn renewed(&self, active: Arc<Active>) -> Self {
+        Self {
+            active,
+            original: self.original.clone(),
+        }
+    }
+    /// Also before its publication, unlike [`Self::published`].
+    pub(super) fn active(&self) -> &Arc<Active> {
+        &self.active
+    }
     pub(super) fn predecessor(&self) -> &str {
         &self.original.old
     }
@@ -139,6 +181,39 @@ impl Successor {
 }
 
 impl NativeMediaOrigin {
+    /// Check the signed replacement offer's exact recipient and role before
+    /// retaining a previously established, reciprocal SIP subscription. The
+    /// caller must also hold both selected incumbent ports and the same call.
+    pub fn retained_sip_direction(
+        &self,
+        predecessor: &str,
+        identity: &str,
+        participant: &str,
+        epoch: u64,
+    ) -> Result<SessionLifetime> {
+        let NativeMediaAdmission::Runtime(runtime) = &self.attempt else {
+            return Err(Error::forbidden());
+        };
+        let active = &runtime.activated.active;
+        let audience = active.control_audience()?;
+        if runtime.private.is_some()
+            || runtime.activated.predecessor() != predecessor
+            || self.runtime_successor_current() != Some(true)
+            || !active.actor.permits("connection.offer")
+            || !active.actor.permits("stream.subscribe")
+            || !active.actor.permits_recipient(identity)
+            || !audience.recipients.iter().zip(audience.epochs.iter()).any(
+                |(recipient, (pid, incarnation))| {
+                    recipient == identity && pid == participant && *incarnation == epoch
+                },
+            )
+        {
+            return Err(Error::forbidden());
+        }
+        self.capture_publication_direction()?
+            .ok_or_else(Error::forbidden)
+    }
+
     /// A negative source-direction witness for a staged pair. It cannot
     /// authorize an unpublished connection or mint a new route.
     pub fn capture_publication_direction(&self) -> Result<Option<SessionLifetime>> {
@@ -162,6 +237,28 @@ impl NativeMediaOrigin {
         (self.runtime_successor_current() == Some(true)
             && active.phase.load(Ordering::Acquire) == READY)
             .then_some(revision)
+    }
+
+    /// Keep the streams that the physical cut installed until its journaled
+    /// receipt confirms the same revision. Nobody can read them before that.
+    pub fn prepare_successor_streams(
+        &self,
+        revision: u64,
+        bindings: &[connect_protocol::native_streams::CodecBinding],
+        gates: &[connect_protocol::native_audience::AudienceStreamState],
+    ) -> Result<()> {
+        let NativeMediaAdmission::Runtime(runtime) = &self.attempt else {
+            return Err(Error::forbidden());
+        };
+        let active = &runtime.activated.active;
+        let _control = active.control.lock().map_err(|_| Error::storage())?;
+        if active.phase.load(Ordering::Acquire) != PENDING {
+            return Err(Error::forbidden());
+        }
+        let mut streams = active.streams()?;
+        streams.start(revision, self.generation(), bindings);
+        streams.audience(revision, revision, gates);
+        Ok(())
     }
 
     pub fn retire_runtime_successor(self: &Arc<Self>) {

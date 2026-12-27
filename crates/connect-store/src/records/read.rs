@@ -80,22 +80,30 @@ pub(crate) fn participant_mutation_origin(
     intent.validate()?;
     actor.require("record_get")?;
     crate::conversations::authorized_conversation(c, actor, &intent.conversation_id)?;
-    crate::sessions::get(c, &intent.conversation_id, &intent.session_id)?;
-    crate::audience::require(
-        c,
-        actor,
-        &intent.conversation_id,
-        ContentKind::Session,
-        &intent.session_id,
-    )?;
-    let member = crate::audience::member(c, &actor.identity_id, &intent.conversation_id, true)?;
-    let tenant_id: String = c
-        .query_row(
-            "SELECT tenant_id FROM conversations WHERE id=?1",
-            [&intent.conversation_id],
-            |r| r.get(0),
+    let readable = || {
+        crate::audience::require(
+            c,
+            actor,
+            &intent.conversation_id,
+            ContentKind::Session,
+            &intent.session_id,
         )
-        .map_err(|_| Error::storage())?;
+    };
+    match crate::sessions::get(c, &intent.conversation_id, &intent.session_id) {
+        // The roster is being republished. Only a reader it can still admit
+        // is told to retry; anybody else is refused here.
+        Err(e) if e.code == "forbidden" => {
+            readable()?;
+            return Err(Error::new(
+                "authority-busy",
+                "Session membership is changing",
+            ));
+        }
+        answer => answer?,
+    };
+    readable()?;
+    let member = crate::audience::member(c, &actor.identity_id, &intent.conversation_id, true)?;
+    let tenant_id = crate::membership::journal::room(c, &intent.conversation_id)?.tenant;
     Ok(RecordViewOrigin {
         scope: RecordScope {
             tenant_id,
@@ -139,6 +147,9 @@ pub(crate) fn participant_origin(
         }
         d.scope.tenant_id
     } else {
+        if objects::installed(c).is_some() {
+            return Err(Error::forbidden());
+        }
         c.query_row("SELECT tenant_id FROM session_record_intents WHERE uuid=?1 AND conversation_id=?2 AND session_id=?3",params![id,intent.conversation_id,intent.session_id],|r|r.get(0)).map_err(|_|Error::forbidden())?
     };
     Ok(RecordViewOrigin {
@@ -153,6 +164,25 @@ pub(crate) fn participant_origin(
         },
     })
 }
+fn shared(
+    c: &Connection,
+    intent: &RecordFetchIntent,
+    participant: &str,
+    epoch: u64,
+    record: Option<&str>,
+) -> Result<bool> {
+    let member = crate::membership::journal::participant(c, &intent.conversation_id, participant)?;
+    if member.membership_epoch != epoch {
+        return Err(Error::forbidden());
+    }
+    if crate::membership::journal::shared(c, &member, ContentKind::Session, &intent.session_id)? {
+        return Ok(true);
+    }
+    record.map_or(Ok(false), |id| {
+        crate::membership::journal::shared(c, &member, ContentKind::Record, id)
+    })
+}
+
 pub(crate) fn origin(
     c: &Connection,
     actor: &Actor,
@@ -184,9 +214,7 @@ pub(crate) fn origin(
     let Some((tenant_id, role, revision, private_sources)) = role else {
         return participant_origin(c, actor, intent);
     };
-    let owned = crate::audience::session_runtime(c)?
-        .memberships
-        .session_tenant(&intent.conversation_id, &intent.session_id)?
+    let owned = crate::audience::session_tenant(c, &intent.conversation_id, &intent.session_id)?
         .as_deref()
         == Some(tenant_id.as_str());
     if !owned {
@@ -208,7 +236,15 @@ pub(crate) fn origin(
                         return Ok(member);
                     }
                 }
-                let eligible:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_record_intents i JOIN session_record_audiences a ON a.uuid=i.uuid WHERE i.conversation_id=?1 AND i.session_id=?2 AND a.source_group='session' AND a.participant_id=?3 AND a.membership_epoch=?4) OR EXISTS(SELECT 1 FROM history_share_items h JOIN history_shares s ON s.id=h.sharing_id AND s.active=1 WHERE ((h.kind='session' AND h.source_id=?2) OR (h.kind='record' AND h.source_id=?5)) AND h.conversation_id=?1 AND h.participant_id=?3 AND h.membership_epoch=?4)",params![intent.conversation_id,intent.session_id,pid,epoch,intent.uuid.clone().or_else(||intent.url.as_deref().and_then(selected_uuid))],|r|r.get(0)).map_err(|_|Error::storage())?;
+                let eligible = if objects::installed(c).is_some() {
+                    let id = intent
+                        .uuid
+                        .clone()
+                        .or_else(|| intent.url.as_deref().and_then(selected_uuid));
+                    shared(c, intent, pid, epoch, id.as_deref())?
+                } else {
+                    c.query_row("SELECT EXISTS(SELECT 1 FROM session_record_intents i JOIN session_record_audiences a ON a.uuid=i.uuid WHERE i.conversation_id=?1 AND i.session_id=?2 AND a.source_group='session' AND a.participant_id=?3 AND a.membership_epoch=?4) OR EXISTS(SELECT 1 FROM history_share_items h JOIN history_shares s ON s.id=h.sharing_id AND s.active=1 WHERE ((h.kind='session' AND h.source_id=?2) OR (h.kind='record' AND h.source_id=?5)) AND h.conversation_id=?1 AND h.participant_id=?3 AND h.membership_epoch=?4)",params![intent.conversation_id,intent.session_id,pid,epoch,intent.uuid.clone().or_else(||intent.url.as_deref().and_then(selected_uuid))],|r|r.get(0)).map_err(|_|Error::storage())?
+                };
                 if eligible {
                     return Ok(member);
                 }
@@ -345,6 +381,9 @@ pub(super) fn participant_sources(
     let groups = if let Some(current) = objects::current(c, uuid)? {
         current.groups(participant, epoch)
     } else {
+        if objects::installed(c).is_some() {
+            return Err(Error::forbidden());
+        }
         let mut q=c.prepare("SELECT source_group FROM session_record_audiences WHERE uuid=?1 AND participant_id=?2 AND membership_epoch=?3").map_err(|_|Error::storage())?;
         let groups = q
             .query_map(params![uuid, participant, epoch], |r| r.get::<_, String>(0))
@@ -353,7 +392,17 @@ pub(super) fn participant_sources(
             .map_err(|_| Error::storage())?;
         groups
     };
-    let shared:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM history_share_items i JOIN history_shares h ON h.id=i.sharing_id AND h.active=1 WHERE ((i.kind='session' AND i.source_id=?1) OR (?6=1 AND i.kind='record' AND i.source_id=?5)) AND i.conversation_id=?2 AND i.participant_id=?3 AND i.membership_epoch=?4)",params![intent.session_id,intent.conversation_id,participant,epoch,uuid,allow_record_share],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let shared = if objects::installed(c).is_some() {
+        shared(
+            c,
+            intent,
+            participant,
+            epoch,
+            allow_record_share.then_some(uuid),
+        )?
+    } else {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM history_share_items i JOIN history_shares h ON h.id=i.sharing_id AND h.active=1 WHERE ((i.kind='session' AND i.source_id=?1) OR (?6=1 AND i.kind='record' AND i.source_id=?5)) AND i.conversation_id=?2 AND i.participant_id=?3 AND i.membership_epoch=?4)",params![intent.session_id,intent.conversation_id,participant,epoch,uuid,allow_record_share],|r|r.get(0)).map_err(|_|Error::storage())?
+    };
     if !groups.contains("session") && !shared {
         return Err(Error::forbidden());
     }
@@ -366,15 +415,11 @@ pub(super) fn participant_sources(
         let id = rule["id"].as_str().ok_or_else(Error::storage)?;
         let permit = if matches!(id, "document" | "session.outcome") {
             true
-        } else if let Some(index) = id
-            .strip_prefix("appearance.")
-            .and_then(|n| n.parse::<usize>().ok())
-        {
-            let subject = body["parties"]
-                .get(index)
-                .and_then(|p| p["connect_participant_id"].as_str());
-            if let Some(subject) = subject {
-                let identity:Option<String>=c.query_row("SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2",params![subject,intent.conversation_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+        } else if id.starts_with("appearance.") {
+            if let Some(subject) = mutations::appearance(body, rule)? {
+                let identity = crate::membership::journal::appearance(c, subject)?
+                    .filter(|(cid, _)| cid == &intent.conversation_id)
+                    .map(|(_, who)| who);
                 identity.is_some_and(|id| recipient(&id))
             } else {
                 false
@@ -429,15 +474,11 @@ fn tenant_sources(
         let id = rule["id"].as_str().ok_or_else(Error::storage)?;
         let permit = if matches!(id, "document" | "session.outcome") {
             true
-        } else if let Some(index) = id
-            .strip_prefix("appearance.")
-            .and_then(|n| n.parse::<usize>().ok())
-        {
-            if let Some(pid) = body["parties"]
-                .get(index)
-                .and_then(|v| v["connect_participant_id"].as_str())
-            {
-                let owner:Option<String>=c.query_row("SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2",params![pid,intent.conversation_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+        } else if id.starts_with("appearance.") {
+            if let Some(pid) = mutations::appearance(body, rule)? {
+                let owner = crate::membership::journal::appearance(c, pid)?
+                    .filter(|(cid, _)| cid == &intent.conversation_id)
+                    .map(|(_, who)| who);
                 owner.is_some_and(|owner| actor.permits_recipient(&owner))
             } else {
                 false
@@ -445,7 +486,6 @@ fn tenant_sources(
         } else if id.starts_with("connection.") && private_sources {
             let owners = if let Some(d) = objects::current(c, uuid)? {
                 let mut owners = Vec::new();
-                let mut q=c.prepare_cached("SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2").map_err(|_|Error::storage())?;
                 for m in d
                     .epochs
                     .iter()
@@ -453,10 +493,10 @@ fn tenant_sources(
                     .filter(|a| a.source_group == id)
                 {
                     owners.push(
-                        q.query_row(params![m.participant_id, intent.conversation_id], |r| {
-                            r.get::<_, String>(0)
-                        })
-                        .map_err(|_| Error::forbidden())?,
+                        crate::membership::journal::appearance(c, &m.participant_id)?
+                            .filter(|(cid, _)| cid == &intent.conversation_id)
+                            .map(|(_, who)| who)
+                            .ok_or_else(Error::forbidden)?,
                     );
                 }
                 owners
@@ -589,9 +629,7 @@ pub(crate) fn availability(
     }
     let member = crate::audience::member(c, &actor.identity_id, cid, true)?;
     if let Some(id) = objects::for_session(c, cid, sid)? {
-        let shared:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM history_share_items i JOIN history_shares h ON h.id=i.sharing_id AND h.active=1
-            WHERE i.kind='session' AND i.source_id=?1 AND i.conversation_id=?2 AND i.participant_id=?3 AND i.membership_epoch=?4)",
-            params![sid,cid,member.participant_id,member.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let shared = crate::membership::journal::shared(c, &member, ContentKind::Session, sid)?;
         if let Some(d) = objects::current(c, &id)? {
             if !shared
                 && !d
@@ -624,6 +662,9 @@ pub(crate) fn availability(
         return Ok((shared || original).then(|| RecordAvailability::Pending {
             session_id: sid.into(),
         }));
+    }
+    if objects::installed(c).is_some() {
+        return Ok(None);
     }
     let value: Option<(String,String,u64,bool)> = c.query_row(
         "SELECT i.uuid,i.state,i.format_version,

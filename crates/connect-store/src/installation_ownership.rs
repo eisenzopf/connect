@@ -16,6 +16,11 @@ use std::{
 };
 
 mod native_work;
+pub(crate) use native_work::{
+    changed as native_work_changed, expired as native_work_expired,
+    membership as native_work_membership, recheck as native_work_recheck,
+    recheck_lock as native_work_recheck_lock,
+};
 pub use native_work::{NativeRecoveryWait, NativeWorkCursor};
 
 type Fingerprint = (u64, u64, u32);
@@ -81,6 +86,8 @@ pub struct InstallationOwnership {
     /// handles cannot use it to authorize an offline writer.
     exclusive: bool,
     retired: Arc<AtomicBool>,
+    /// Cancelled by `retire`, for transports parked on this owner's custody.
+    ended: tokio_util::sync::CancellationToken,
     ephemeral_database_claimed: AtomicBool,
     offline_writer_claimed: AtomicBool,
     epoch: String,
@@ -96,8 +103,12 @@ pub struct InstallationOwnership {
     pub(crate) private_executions: OnceLock<Arc<crate::transitions::private_execution::Index>>,
     pub(crate) session_grace_seconds: std::sync::atomic::AtomicU32,
     pub(crate) replacement_admission: OnceLock<Arc<dyn crate::RuntimeReplacementAdmission>>,
+    pub(crate) consultation_owner: OnceLock<Arc<dyn crate::ConsultationOwner>>,
     pub(crate) session_media: OnceLock<Weak<dyn crate::RuntimeSessionMedia>>,
     pub(crate) session_offers: crate::peer_authority::SessionOffers,
+    // Shared by joined Store handles. Replacement ownership starts a fresh
+    // epoch and must re-establish custody before creating a source.
+    pub(crate) observation_contracts: crate::events::observations::Contracts,
     pub(crate) session_activation: Mutex<()>,
     pub(crate) identities: OnceLock<Arc<crate::identity::directory::Directory>>,
     pub(crate) startup_record_policy: Mutex<Option<connect_protocol::record_retention::Policy>>,
@@ -118,6 +129,10 @@ fn owners() -> &'static Mutex<BTreeMap<Fingerprint, Weak<InstallationOwnership>>
     OWNERS.get_or_init(Default::default)
 }
 impl InstallationOwnership {
+    pub(crate) fn runtime_epoch(&self) -> &str {
+        &self.epoch
+    }
+
     /// Acquire a new exclusive runtime/maintenance owner. A second server cannot
     /// join an existing owner, even in the same process. Failure never adopts it.
     pub fn acquire(database: &Path) -> Result<Arc<Self>> {
@@ -189,6 +204,7 @@ impl InstallationOwnership {
             _file: file,
             exclusive: !join,
             retired: Arc::new(AtomicBool::new(false)),
+            ended: Default::default(),
             ephemeral_database_claimed: AtomicBool::new(false),
             offline_writer_claimed: AtomicBool::new(false),
             epoch: format!("runtime_{}", uuid::Uuid::new_v4().simple()),
@@ -202,8 +218,10 @@ impl InstallationOwnership {
             private_executions: OnceLock::new(),
             session_grace_seconds: std::sync::atomic::AtomicU32::new(30),
             replacement_admission: Default::default(),
+            consultation_owner: Default::default(),
             session_media: Default::default(),
             session_offers: Default::default(),
+            observation_contracts: Default::default(),
             session_activation: Default::default(),
             identities: Default::default(),
             startup_record_policy: Default::default(),
@@ -261,6 +279,7 @@ impl InstallationOwnership {
         if self.retired.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.ended.cancel();
         if let Some(writer) = self.session_writer.get() {
             writer.telephone.retired.cancel();
         }
@@ -271,6 +290,10 @@ impl InstallationOwnership {
                 signal.retire();
             }
         }
+    }
+    /// Cancelled when this owner retires.
+    pub(crate) fn ended(&self) -> tokio_util::sync::CancellationToken {
+        self.ended.clone()
     }
     /// A Rust Session publication can remove an idle blocker without a
     /// Store transaction. Notify only subscribers tracking this Conversation.
@@ -819,7 +842,13 @@ impl Store {
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let owner = self.runtime_ownership.permit(&self.path)?;
-        let connection = self.packet_connections.connection(observation, original)?;
+        let connect = || self.packet_connections.connection(observation, original);
+        // A recording attempt keeps the release of these exact observer slots.
+        let connection = native_work::recheck(
+            connect(),
+            self.packet_connections.claim_released(),
+            &connect,
+        )?;
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }
@@ -925,7 +954,11 @@ impl Store {
         if let Some(owner) = &owner {
             self.ensure_authority_projection(&connection, owner)?;
         }
-        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
+        let facts = crate::authority_facts::Interval::writer(
+            &connection,
+            owner.as_ref(),
+            &self.authority_writer_boundary,
+        );
         Ok(ConnectionGuard {
             _facts: facts,
             writer,
@@ -947,12 +980,16 @@ impl Store {
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let owner = self.runtime_ownership.permit(&self.path)?;
-        let connection = self.connection.try_lock().map_err(|error| match error {
-            std::sync::TryLockError::WouldBlock => {
-                Error::new("authority-busy", "Current state is busy")
-            }
-            std::sync::TryLockError::Poisoned(_) => Error::storage(),
-        })?;
+        let lock = || {
+            self.connection.try_lock().map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => {
+                    Error::new("authority-busy", "Current state is busy")
+                }
+                std::sync::TryLockError::Poisoned(_) => Error::storage(),
+            })
+        };
+        // A recording attempt keeps the release of exactly this mutex.
+        let connection = native_work::recheck(lock(), &self.sql_released, &lock)?;
         let timing = SqlCustodyTiming::capture();
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
@@ -966,7 +1003,11 @@ impl Store {
         if let Some(owner) = &owner {
             self.ensure_authority_projection(&connection, owner)?;
         }
-        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
+        let facts = crate::authority_facts::Interval::writer(
+            &connection,
+            owner.as_ref(),
+            &self.authority_writer_boundary,
+        );
         Ok(ConnectionGuard {
             _facts: facts,
             writer,
@@ -988,11 +1029,13 @@ impl Store {
         crate::packet_policy_probe::note_sql();
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
+        let mut turn = crate::wake::Turn::new(&self.sql_released);
         loop {
             wait.check()?;
             let seen = self.sql_released.seen();
             match self.try_connection() {
                 Ok(connection) => {
+                    turn.taken();
                     wait.check()?;
                     return Ok(connection);
                 }
@@ -1001,12 +1044,44 @@ impl Store {
                     crate::authority_admission::observe_primary_sql_wait();
                     // Only this process locks this connection; its guard
                     // notifies on release.
-                    wait.block(&self.sql_released, seen)?;
+                    wait.block_turn(&self.sql_released, seen, &mut turn)?;
                 }
                 Err(error) => return Err(error),
             }
         }
     }
+    /// A local administrative Get may observe an already mounted
+    /// installation through a query-only connection. Do not attach that
+    /// owner to the administrative command handle or initiate recovery.
+    pub(crate) fn inspect_installed_operation<T>(
+        &self,
+        read: impl FnOnce(&rusqlite::Connection) -> Result<T>,
+    ) -> Result<Option<T>> {
+        if !matches!(self.runtime_ownership, Binding::Administration) {
+            return Ok(None);
+        }
+        let owner = owners()
+            .lock()
+            .map_err(|_| Error::storage())?
+            .get(&fingerprint(&self.path)?)
+            .and_then(Weak::upgrade);
+        let Some(owner) = owner.filter(|o| o.session_writer.get().is_some()) else {
+            return Ok(None);
+        };
+        if owner.epoch != self.runtime_epoch {
+            return Err(Error::forbidden());
+        }
+        owner.check(&self.path)?;
+        let c = crate::database::Database::file(&self.path)
+            .bind_session_owner(Some(&owner))
+            .reader(authority_fences::DEFAULT_WAIT)?;
+        let _facts =
+            crate::authority_facts::Interval::begin(&c, Some(&owner)).ok_or_else(Error::storage)?;
+        let value = read(&c)?;
+        owner.check(&self.path)?;
+        Ok(Some(value))
+    }
+
     pub(crate) fn checked_runtime_owner(&self) -> Result<CheckedRuntimeOwner<'_>> {
         Ok(CheckedRuntimeOwner {
             store: self,
@@ -1101,10 +1176,16 @@ mod tests;
 pub struct ProviderWorkerOwnership {
     owner: Arc<InstallationOwnership>,
     retired: AtomicBool,
+    ended: tokio_util::sync::CancellationToken,
 }
 impl ProviderWorkerOwnership {
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Release);
+        self.ended.cancel();
+    }
+    /// Cancelled when this role or its installation owner retires.
+    pub(crate) fn ended(&self) -> tokio_util::sync::CancellationToken {
+        self.ended.clone()
     }
     pub(crate) fn current(&self) -> bool {
         !self.retired.load(Ordering::Acquire) && !self.owner.retired.load(Ordering::Acquire)
@@ -1128,6 +1209,7 @@ impl Store {
         let role = Arc::new(ProviderWorkerOwnership {
             owner: owner.clone(),
             retired: AtomicBool::new(false),
+            ended: owner.ended.child_token(),
         });
         *slot = Some(Arc::downgrade(&role));
         Ok(role)

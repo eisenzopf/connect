@@ -1,11 +1,11 @@
 //! Capture both current native owners and bind the logical participant to
 //! the route account before reserving a private Core candidate.
 use super::{
-    control::{active, member, Invocation},
+    control::{member, Invocation},
     permit::Permit,
     TelephoneMove,
 };
-use crate::canonical_media::Connection;
+use crate::canonical_media::{owner_members::active, Connection};
 use crate::canonical_runtime::participant_role;
 use connect_media::replace::{
     live::{Preparation, SourceMedia},
@@ -84,7 +84,7 @@ impl TelephoneMove {
         }
         let prepared = self.preparation(ctx)?;
         live.preparation = Some(prepared.clone());
-        let old = active(&self.pair.source)?;
+        let old = active(&self.pair.source).map_err(|_| Error::forbidden())?;
         let destination = self.route.destination(&ctx.target_address);
         let resolved = c4::target(
             live,

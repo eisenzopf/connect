@@ -6,8 +6,9 @@ use crate::canonical_native::Reply;
 use connect_protocol::native_streams::SelectionObservation;
 use connect_session_runtime::connection::OfferOutcome;
 use control::{Armed, Start};
+use engine::Engine;
 use rvoip_uctp::v2::{
-    native::CanonicalNativeAdapter,
+    auth_dispatch::DispatchError,
     native_negotiation::NativeOfferError,
     native_subscriptions::{NativeSubscriptionOutcome, NativeSubscriptionPlan},
 };
@@ -26,19 +27,98 @@ fn refused(error: NativeOfferError) -> Error {
             Error::new("conflict", "Selection revision or catalog changed")
         }
         NativeOfferError::NegotiationBusy => Error::new("busy", "Media negotiation in progress"),
-        _ => Error::forbidden(),
+        // Another holder has the route installation right now. That is not a
+        // refusal of this caller, and nothing has been changed yet.
+        NativeOfferError::Dispatch(DispatchError::StorageUnavailable) => {
+            Error::new("busy", "Media route installation is in use")
+        }
+        NativeOfferError::Dispatch(DispatchError::AuthorityBusy) => {
+            Error::new("authority-busy", "Current authority admission is busy")
+        }
+        // These deny the caller or its scope, or report a broken invariant.
+        // A stop or deadline is labelled from the operation, not from here.
+        NativeOfferError::Invalid
+        | NativeOfferError::Scope
+        | NativeOfferError::Authority
+        | NativeOfferError::Capacity
+        | NativeOfferError::Cancelled
+        | NativeOfferError::Deadline
+        | NativeOfferError::Confirmation
+        | NativeOfferError::CleanupUnconfirmed
+        | NativeOfferError::Dispatch(_) => Error::forbidden(),
+    }
+}
+
+#[cfg(test)]
+mod refusal_codes {
+    use super::*;
+
+    #[test]
+    fn resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry() {
+        use OfferOutcome::{Cancelled, Expired, Refused};
+        for (error, expected, code) in [
+            (NativeOfferError::NotReady, Refused, "not-found"),
+            (NativeOfferError::Conflict, Refused, "conflict"),
+            (
+                NativeOfferError::Unsupported,
+                Refused,
+                "incompatible-capabilities",
+            ),
+            (NativeOfferError::Authority, Refused, "forbidden"),
+            (NativeOfferError::Deadline, Expired, "forbidden"),
+            (NativeOfferError::Cancelled, Cancelled, "forbidden"),
+        ] {
+            let mut disclosure = Disclosure::Preparing;
+            let failure = disclosure.prepare_error(error);
+            let Disclosure::PreparationFailed(observed) = disclosure else {
+                panic!("a failed exchange cannot disclose a reply")
+            };
+            assert_eq!(observed, expected);
+            if observed == Refused {
+                assert_eq!(failure.code, code);
+            }
+            assert_eq!(Disclosure::broker_outcome(observed, false, false), expected);
+            assert_eq!(Disclosure::broker_outcome(observed, true, false), Cancelled);
+            assert_eq!(
+                Disclosure::broker_outcome(observed, false, true),
+                if observed == Cancelled {
+                    Cancelled
+                } else {
+                    Expired
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_contended_installation_is_busy_and_never_forbidden() {
+        let busy = refused(NativeOfferError::Dispatch(
+            DispatchError::StorageUnavailable,
+        ));
+        assert_eq!(busy.code, "busy");
+        let admission = refused(NativeOfferError::Dispatch(DispatchError::AuthorityBusy));
+        assert_eq!(admission.code, "authority-busy");
+        assert_eq!(refused(NativeOfferError::NegotiationBusy).code, "busy");
+        assert_eq!(refused(NativeOfferError::Authority).code, "forbidden");
+        assert_eq!(
+            refused(NativeOfferError::Dispatch(DispatchError::Authority)).code,
+            "forbidden"
+        );
     }
 }
 
 struct Selection<'a> {
     runtime: &'a Arc<Runtime>,
-    native: Arc<CanonicalNativeAdapter>,
+    engine: Engine,
     physical: Arc<Physical>,
     armed: Armed,
     id: ConnectionId,
     deadline: Instant,
     attempted: bool,
     formats: Option<PendingFormats>,
+    observation: Option<
+        Arc<rvoip_core::staged_streams::subscription_observation::SubscriptionCommitObservation>,
+    >,
     disclosure: Disclosure,
 }
 
@@ -49,7 +129,7 @@ impl Runtime {
         physical: Arc<Physical>,
         credential: &str,
     ) -> Result<Reply> {
-        let native = self.native_adapter(physical.binding.transport())?;
+        let engine = Engine::of(self, &physical)?;
         let armed = match self.start_control(&a, &physical, credential).await? {
             Start::Reply(reply) => return Ok(reply),
             Start::Dispatch(armed) => armed,
@@ -58,16 +138,17 @@ impl Runtime {
         let id = ConnectionId::from_string(armed.prepared.origin().runtime_connection_id());
         let mut selection = Selection {
             runtime: self,
-            native,
+            engine,
             physical,
             armed,
             id,
             attempted: false,
             formats: None,
-            disclosure: Disclosure::Original,
+            observation: None,
+            disclosure: Disclosure::Original(a),
             deadline,
         };
-        let result = selection.perform(a).await;
+        let result = selection.perform().await;
         selection.finish(result).await
     }
 }
@@ -77,8 +158,23 @@ impl Selection<'_> {
         let plan = &self.armed.prepared;
         let open = &self.armed.open;
         let store = &self.runtime.media.store;
-        let pending = match result {
-            Ok(outcome) => {
+        #[cfg(feature = "test-support")]
+        let metadata = super::selection_probe::watch(self.runtime, plan)
+            .filter(|_| result.is_ok())
+            .and_then(|probe| {
+                let controller = self.engine.controller(&self.id).ok()?;
+                Some(probe.hold_metadata(controller))
+            });
+        let committed = result.map(|outcome| {
+            let bindings = self.observation.as_ref().and_then(|observation| {
+                committed_projection(observation, plan.stream_revision(), outcome.revision)
+            });
+            (outcome, bindings)
+        });
+        let pending = match committed {
+            // The effect happened but cannot be described completely.
+            Ok((_, None)) => open.settle(store.clone(), OfferOutcome::Unknown)?,
+            Ok((outcome, Some(bindings))) => {
                 let observed = SelectionObservation {
                     connection_id: plan.origin().connection_id().to_owned(),
                     command_type: plan.intent().command,
@@ -86,7 +182,7 @@ impl Selection<'_> {
                     expected_revision: plan.stream_revision(),
                     stream_revision: outcome.revision,
                     resources_changed: outcome.resources_changed,
-                    stream_bindings: captured_projection(self.runtime, &self.id, outcome.revision),
+                    stream_bindings: Some(bindings),
                 };
                 open.selection(store.clone(), plan, &observed)
                     .or_else(|_| open.settle(store.clone(), OfferOutcome::Unknown))?
@@ -95,6 +191,14 @@ impl Selection<'_> {
                 tracing::debug!(code=%error.code,attempted=self.attempted,"Session subscription stopped");
                 let outcome = if self.attempted {
                     OfferOutcome::Unknown
+                } else if let Disclosure::PreparationFailed(observed) = &self.disclosure {
+                    Disclosure::broker_outcome(
+                        *observed,
+                        self.runtime.stop.is_cancelled()
+                            || self.physical.lifetime.is_cancelled()
+                            || self.armed.registered.cancellation_requested()?,
+                        Instant::now() >= self.deadline,
+                    )
                 } else {
                     self.armed.refused()
                 };
@@ -105,6 +209,8 @@ impl Selection<'_> {
                 }
             }
         };
+        #[cfg(feature = "test-support")]
+        drop(metadata);
         let (reply, _) = self.armed.settle_held(self.runtime, pending, None).await?;
         if reply.record.state == OperationState::Completed {
             if let Some(formats) = self.formats.take() {
@@ -120,7 +226,7 @@ impl Selection<'_> {
         Ok(reply)
     }
 
-    fn committing(&mut self) -> Result<()> {
+    fn check_lifetime(&self) -> Result<()> {
         if Instant::now() >= self.deadline
             || self.physical.lifetime.is_cancelled()
             || self.runtime.stop.is_cancelled()
@@ -128,6 +234,18 @@ impl Selection<'_> {
         {
             return Err(Error::forbidden());
         }
+        Ok(())
+    }
+
+    fn committing(&mut self, invocation: &StreamInvocation) -> Result<()> {
+        self.check_lifetime()?;
+        // Without an observer the commit could not be described later.
+        let controller = self.engine.controller(&self.id)?;
+        self.observation = Some(
+            invocation
+                .begin_subscription_observation(&controller)
+                .ok_or_else(Error::forbidden)?,
+        );
         self.armed.committing(
             self.runtime,
             connect_session_runtime::connection::ControlEffect::ReplaceProgram,
@@ -136,33 +254,96 @@ impl Selection<'_> {
         Ok(())
     }
 
-    async fn perform(&mut self, a: Arc<AuthorizedEnvelope>) -> Result<NativeSubscriptionOutcome> {
+    async fn perform(&mut self) -> Result<NativeSubscriptionOutcome> {
+        match self.engine {
+            Engine::Native(_) => self.perform_native().await,
+            Engine::Rtc(_) => self.perform_rtc().await,
+        }
+    }
+
+    /// Only ports this browser already negotiated can carry the selection,
+    /// so there is never a parameter exchange before the one Core commit.
+    async fn perform_rtc(&mut self) -> Result<NativeSubscriptionOutcome> {
+        let Disclosure::Original(a) = &self.disclosure else {
+            return Err(Error::forbidden());
+        };
+        let a = a.clone();
         self.armed.check(self.runtime, &a, &self.physical)?;
-        let plan = self
-            .native
-            .plan_native_subscriptions(&self.runtime.core, &self.id, &a)
-            .map_err(refused)?;
-        let invocation = self.runtime.media.selection_invocation(
-            &self.runtime.core,
-            a.clone(),
-            plan.clone(),
-            &self.armed.prepared,
-            self.deadline,
-            None,
-        )?;
+        let session = self.armed.prepared.origin().session_id().to_owned();
+        let revision = self.armed.prepared.stream_revision();
+        let (plan, invocation) = self
+            .runtime
+            .media
+            .selection_invocation(
+                &self.runtime.core,
+                a.clone(),
+                || {
+                    self.runtime
+                        .rtc_subscription_plan(&a, &self.id, &session, revision)
+                },
+                &self.armed.prepared,
+                self.deadline,
+                None,
+                [
+                    &self.runtime.stop,
+                    &self.physical.lifetime,
+                    &self.armed.stop,
+                ],
+            )
+            .await?;
+        self.armed.check(self.runtime, &a, &self.physical)?;
+        invocation.selection_current()?;
+        self.committing(&invocation)?;
+        let revision = self
+            .runtime
+            .rtc_select(&session, &self.id, &plan, &a, &invocation, self.deadline)
+            .await?;
+        Ok(NativeSubscriptionOutcome {
+            revision,
+            resources_changed: false,
+        })
+    }
+
+    async fn perform_native(&mut self) -> Result<NativeSubscriptionOutcome> {
+        let Disclosure::Original(a) = &self.disclosure else {
+            return Err(Error::forbidden());
+        };
+        self.armed.check(self.runtime, a, &self.physical)?;
+        let native = self.engine.native()?.clone();
+        let (plan, invocation) = self
+            .runtime
+            .media
+            .selection_invocation(
+                &self.runtime.core,
+                a.clone(),
+                || {
+                    native
+                        .plan_native_subscriptions(&self.runtime.core, &self.id, a)
+                        .map_err(refused)
+                },
+                &self.armed.prepared,
+                self.deadline,
+                None,
+                [
+                    &self.runtime.stop,
+                    &self.physical.lifetime,
+                    &self.armed.stop,
+                ],
+            )
+            .await?;
         crate::peer_authority::bind_native_stream_plan(
-            &a,
+            a,
             plan.media(),
             self.physical.binding.transport(),
         )?;
         if plan.changes_resources() {
-            return self.exchange(a, plan, invocation).await;
+            return self.exchange(plan, invocation).await;
         }
-        self.armed.check(self.runtime, &a, &self.physical)?;
+        self.armed.check(self.runtime, a, &self.physical)?;
         invocation.selection_current()?;
-        self.committing()?;
-        let result = self
-            .native
+        let a = a.clone();
+        self.committing(&invocation)?;
+        let result = native
             .subscribe_native_media(
                 &self.runtime.core,
                 &self.id,

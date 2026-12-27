@@ -10,9 +10,11 @@ use connect_session_runtime::CutPlan;
 use rvoip_core::{
     ids::ConversationId,
     orchestrator::participant_control::{
-        FinalControlGrant, ManagedAttemptBinding, ManagedCutAttempt, ManagedCutPostPublication,
-        ManagedCutPublished, ParticipantControlError, ParticipantReplacementLease,
-        ParticipantReplacementScope, PreparedManagedCut, ReplacementPhase,
+        FinalControlGrant, ManagedAttemptBinding, ManagedAudioDeviceReplacementPlan,
+        ManagedCutAttempt, ManagedCutPostCompletion, ManagedCutPostFinishError,
+        ManagedCutPostPublication, ManagedCutPublished, ParticipantControlError,
+        ParticipantReplacementLease, ParticipantReplacementScope, PreparedManagedCut,
+        ReplacementPhase,
     },
     staged_streams::{
         device_replacement::{AudioDeviceReplacementHandle, AudioDeviceReplacementOutcome},
@@ -25,6 +27,40 @@ pub(crate) struct Publication {
     pub(super) pair: Pair,
     pub(super) observed: AudioDeviceReplacementOutcome,
     pub(super) handle: AudioDeviceReplacementHandle,
+    pub(super) retained_before: Option<u64>,
+    pub(super) sip_before: Option<u64>,
+    pub(super) private_before: Option<std::collections::BTreeMap<ConnectionId, u64>>,
+    /// Everybody else in the call, at the revision the plan was made for.
+    pub(super) others_before: std::collections::BTreeMap<ConnectionId, u64>,
+}
+
+impl Publication {
+    pub(super) fn others(
+        plan: &ManagedAudioDeviceReplacementPlan,
+        moved: &AudioDeviceReplacementOutcome,
+        phone: Option<&ConnectionId>,
+    ) -> std::collections::BTreeMap<ConnectionId, u64> {
+        plan.media()
+            .audience()
+            .expected_receiver_revisions()
+            .iter()
+            .filter(|(id, _)| {
+                ![&moved.replaced, &moved.admitted, &moved.retained].contains(id)
+                    && Some(*id) != phone
+            })
+            .map(|(id, revision)| (id.clone(), *revision))
+            .collect()
+    }
+
+    /// Whether Core moved this other person on by this one switch and nothing
+    /// else. The rules on who may hear whom now name the new device, which
+    /// counts as one step even for somebody whose own choice stays the same.
+    pub(super) fn kept(&self, id: &ConnectionId) -> bool {
+        let after = self.observed.media.receiver_revisions.get(id).copied();
+        self.others_before.get(id).is_some_and(|before| {
+            *before != 0 && (after == Some(*before) || after == before.checked_add(1))
+        })
+    }
 }
 
 pub(crate) enum Outcome {
@@ -44,7 +80,17 @@ fn metadata_contended(error: &ParticipantControlError) -> bool {
     )
 }
 
-fn reason(error: &ParticipantControlError) -> &'static str {
+/// Say why one move was not applied. Names no person, account or number.
+pub(super) fn cut_refused(stage: &'static str, error: &ParticipantControlError) {
+    tracing::warn!(
+        stage,
+        reason = reason(error),
+        ?error,
+        "Replacement cut refused"
+    );
+}
+
+pub(super) fn reason(error: &ParticipantControlError) -> &'static str {
     match error {
         ParticipantControlError::Authority => "authority",
         ParticipantControlError::Cancelled => "cancelled",
@@ -60,14 +106,59 @@ fn reason(error: &ParticipantControlError) -> &'static str {
     }
 }
 
+/// A wait with nothing recorded ends the move, so name what was busy.
+fn waiting(stage: &'static str, busy: &StreamControlError, refused: &metadata_release::Refused) {
+    tracing::debug!(
+        stage,
+        reason = %busy,
+        recorded = refused.len(),
+        "Replacement cut waits for a busy resource"
+    );
+}
+
 fn resources(
     token: &PreparedManagedCut,
     held: &Invocation,
     issued: &CutPlan,
-    successor: &Arc<NativeMediaOrigin>,
+    successor: &Arc<Connection>,
 ) -> ControlResult<(FinalResourceBank, Pair)> {
     let requirements = token.try_final_replacement_packet_requirements()?;
+    if let Some(sip) = &held.root.sip {
+        // Match the exact controller before the cut. After publication the
+        // physical leg may retire without erasing Core's original observation.
+        let controller = sip.controller().ok_or(StreamControlError::Authority)?;
+        let mut selected = requirements
+            .controls
+            .iter()
+            .filter(|(id, _, _)| sip.names(id));
+        if !selected
+            .next()
+            .is_some_and(|(_, c, _)| Arc::ptr_eq(c, &controller))
+            || selected.next().is_some()
+        {
+            return Err(StreamControlError::Authority);
+        }
+    }
     let start = &held.started()?.start;
+    // Core and the Session name the same people, or somebody changed since.
+    if held.root.moves_others() {
+        let (new, name) = (
+            &held.root.candidate,
+            |id: &connect_session_runtime::ConnectionId| ConnectionId::from_string(id.as_str()),
+        );
+        let heard = issued
+            .add_receivers
+            .iter()
+            .map(|e| (new.clone(), name(&e.source)));
+        let hearing = issued
+            .switch_sources
+            .iter()
+            .map(|e| (name(&e.receiver), new.clone()));
+        if heard.chain(hearing).collect::<BTreeSet<_>>() != requirements.replacement_audio_edges {
+            tracing::warn!(stage = "carried-edges", "Replacement cut refused");
+            return Err(StreamControlError::Authority);
+        }
+    }
     let pair = Pair::stage(
         held,
         &issued.attempt,
@@ -86,6 +177,9 @@ fn resources(
                 generation: start.pending.generation(),
             });
         }
+        if let Some(sip) = held.root.phone(id) {
+            return Ok(FinalResourceOwner::RetainedSip(sip.phone.clone()));
+        }
         let entry = held.entry(id)?;
         Ok(FinalResourceOwner::Canonical {
             activation: entry.activation()?.ok_or(StreamControlError::NotReady)?,
@@ -100,10 +194,10 @@ impl Prepared {
     pub(super) async fn commit(
         self,
         issued: &CutPlan,
-        successor: &Arc<NativeMediaOrigin>,
+        successor: &Arc<Connection>,
         record: &str,
         attempt: &ExternalAttempt,
-    ) -> Result<Outcome> {
+    ) -> Result<(Outcome, Option<ManagedCutPostCompletion>)> {
         let Prepared {
             runtime,
             held,
@@ -132,11 +226,19 @@ impl Prepared {
                 result = token.wait_for_current_warm_claim() => result.map_err(|_| Error::forbidden())?,
             }
             root.check_cut(issued)?;
+            // Held until this turn ends, so nobody can lose a right between
+            // the proof and the switch.
+            let proofs = root.prove_others(&runtime, successor, &cancel).await?;
+
             let (selected, refused) =
                 metadata_release::recording(|| resources(&token, &held, issued, successor));
             let (bank, pair) = match selected {
                 Ok(resources) => resources,
-                Err(StreamControlError::MetadataBusy | StreamControlError::Backpressure) => {
+                Err(
+                    error @ (StreamControlError::MetadataBusy | StreamControlError::Backpressure),
+                ) => {
+                    waiting("resources", &error, &refused);
+                    drop(proofs);
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
@@ -161,7 +263,7 @@ impl Prepared {
                     phase: ReplacementPhase::Commit,
                     plan: Some(plan.media()),
                 };
-                let current = Current::capture(&held, binding, &bank, &pair)?;
+                let current = Current::capture(&held, binding, &bank, &pair, &proofs)?;
                 let authority = held.current(&scope)?;
                 started.lifecycle.begin_movement();
                 Ok::<_, ParticipantControlError>(runtime.core.try_commit_prepared_managed_cut(
@@ -177,8 +279,12 @@ impl Prepared {
                 ))
             });
             drop(bank);
+            drop(proofs);
             let (outcome, post) = match result {
                 Err(error) if metadata_contended(&error) => {
+                    if let ParticipantControlError::Media(busy) = &error {
+                        waiting("final-authority", busy, &refused);
+                    }
                     token = entering.take().ok_or_else(Error::forbidden)?;
                     drop(pair);
                     root.wait_release(&cancel, refused).await?;
@@ -193,6 +299,7 @@ impl Prepared {
                     return Err(Error::forbidden());
                 }
                 Ok(ManagedCutAttempt::StillUnpublished(same)) => {
+                    waiting("core", same.reason(), &refused);
                     token = same.into_prepared();
                     drop(pair);
                     root.wait_release(&cancel, refused).await?;
@@ -221,8 +328,40 @@ impl Prepared {
                 })) => (
                     Outcome::Moved(Box::new(Publication {
                         pair,
+                        retained_before: plan
+                            .media()
+                            .audience()
+                            .expected_receiver_revisions()
+                            .get(&outcome.retained)
+                            .copied(),
+                        sip_before: root.sip.as_ref().and_then(|sip| {
+                            plan.media()
+                                .audience()
+                                .expected_receiver_revisions()
+                                .get(sip.phone.owner.connection.connection())
+                                .copied()
+                        }),
+                        others_before: if root.private.is_none() {
+                            Publication::others(
+                                &plan,
+                                &outcome,
+                                root.sip
+                                    .as_ref()
+                                    .map(|sip| sip.phone.owner.connection.connection()),
+                            )
+                        } else {
+                            Default::default()
+                        },
                         observed: outcome,
                         handle,
+                        // Keep the same plan's immutable pre-cut observations.
+                        // Cleanup can close either physical receiver before recording.
+                        private_before: root.private.as_ref().map(|_| {
+                            plan.media()
+                                .audience()
+                                .expected_receiver_revisions()
+                                .clone()
+                        }),
                     })),
                     post,
                 ),
@@ -230,26 +369,72 @@ impl Prepared {
                     (Outcome::Uncertain, post)
                 }
             };
-            finish_post(&runtime, post).await;
-            return Ok(outcome);
+            if matches!(outcome, Outcome::Moved(_)) {
+                #[cfg(feature = "test-support")]
+                tracing::debug!(target: "connect_service::core_replacement_publication",
+                    operation_record = record, attempt_id = attempt.id.as_str(), "Core published replacement");
+                // Core cannot complete an armed drain until the successor has
+                // presented, authority ends, or the original deadline expires.
+                // Submit its reserved worker now. The same control worker must
+                // project the move and release B before joining that worker.
+                if root.video.as_ref().is_some_and(|v| v.overlap().is_some()) {
+                    return Ok(match start_post(&runtime, binding, post) {
+                        Some(completion) => (outcome, Some(completion)),
+                        None => (Outcome::Uncertain, None),
+                    });
+                }
+            }
+            if !finish_post(&runtime, binding, post).await && matches!(outcome, Outcome::Moved(_)) {
+                return Ok((Outcome::Uncertain, None));
+            }
+            return Ok((outcome, None));
+        }
+    }
+}
+
+fn start_post(
+    runtime: &Arc<crate::canonical_runtime::Runtime>,
+    binding: ManagedAttemptBinding<'_>,
+    post: ManagedCutPostPublication,
+) -> Option<ManagedCutPostCompletion> {
+    match runtime.core.start_managed_cut_publication(post) {
+        Ok(completion) => Some(completion),
+        Err(failure) => {
+            // Core already consumed the final token. A rejected submission
+            // returns the original post. Retain it until the host has joined
+            // every admitted job. Never start another cut or release B.
+            runtime.retirement_failed.store(true, Ordering::Release);
+            runtime.stop.cancel();
+            if let ManagedCutPostFinishError::SubmissionFailed { post, .. } = failure {
+                runtime
+                    .consultation_jobs
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .retain_failed_move(binding, post);
+            }
+            tracing::error!(
+                record = binding.record,
+                "Managed move cleanup remains unconfirmed"
+            );
+            None
         }
     }
 }
 
 pub(super) async fn finish_post(
     runtime: &Arc<crate::canonical_runtime::Runtime>,
+    binding: ManagedAttemptBinding<'_>,
     post: ManagedCutPostPublication,
-) {
-    // Every consumed final token has a cleanup obligation even on refusal.
-    // Cleanup failure cannot turn publication into a new send opportunity.
-    if runtime
-        .core
-        .finish_managed_cut_publication(post)
-        .await
-        .is_err()
-    {
+) -> bool {
+    let Some(completion) = start_post(runtime, binding, post) else {
+        return false;
+    };
+    if completion.wait().await.is_err() {
         runtime.retirement_failed.store(true, Ordering::Release);
+        runtime.stop.cancel();
+        return false;
     }
+    true
 }
 
 #[cfg(test)]

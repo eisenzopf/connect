@@ -18,6 +18,14 @@ fn pending(f: &Fixture) -> Vec<durable::EffectRecord> {
         .value
 }
 
+fn cut() -> ExternalAttempt {
+    ExternalAttempt {
+        id: "local:cut:7:9:1".into(),
+        provider: "telephone-cut",
+        idempotency_key: "local:7:9:1".into(),
+    }
+}
+
 fn dial() -> ExternalAttempt {
     ExternalAttempt {
         id: "local:dial:call@example.invalid".into(),
@@ -26,16 +34,199 @@ fn dial() -> ExternalAttempt {
     }
 }
 
+/// The same cold reader used by Session activation must see the committed
+/// cut, even if no lifecycle event followed it before shutdown.
+#[test]
+fn a_completed_telephone_cut_replays_one_movement_without_legacy_rows() {
+    use crate::session_runtime::durable_open::test_config;
+    use durable::session_journal::{Phase, SUBJECT_MOVEMENT};
+    let f = fixture();
+    let before = f.sink.spent();
+    let accepted = accept_telephone(&f, "phone-complete");
+    assert_eq!(
+        f.sink.spent().data_statements() - before.data_statements(),
+        1
+    );
+    for attempt in [dial(), cut()] {
+        let before = f.sink.spent();
+        f.sink.begin_external(&accepted, &attempt).unwrap();
+        let issued = f.sink.spent();
+        assert_eq!(issued.data_statements() - before.data_statements(), 1);
+        f.sink.begin_external(&accepted, &attempt).unwrap();
+        assert_eq!(f.sink.spent(), issued);
+    }
+    let attempts = pending(&f);
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0].provider, durable::Provider::SipReplace);
+    assert_eq!(attempts[1].provider, durable::Provider::DeviceSignal);
+    let outcome = Finish::Completed {
+        result_json: r#"{"connection_id":"phone","generation":2}"#.into(),
+    };
+    let before = f.sink.spent();
+    let done = f
+        .sink
+        .finish(&accepted, &outcome, &[note(&owner())])
+        .unwrap();
+    assert_eq!(
+        f.sink.spent().data_statements() - before.data_statements(),
+        2
+    );
+    assert_eq!(done.state, DurableState::Completed);
+    assert_eq!(f.sink.finish(&accepted, &outcome, &[]), Ok(done.clone()));
+    assert!(pending(&f).is_empty());
+    assert_eq!(f.entries().len(), 1);
+    drop(f.sink);
+    drop(f.journal);
+    f.world.release_view();
+    Arc::try_unwrap(f.durable).ok().unwrap().close();
+
+    let path = f.dir.path().join("state.sqlite");
+    let db = durable::Durable::open(&path, test_config(2)).unwrap();
+    let cid = f.world.conversation_k;
+    let tenant = accepted.key.keys.tenant;
+    let sid = durable::movement_ledger::session_address(tenant, cid, "ses");
+    let receipt = f
+        ._runtime
+        .block_on(db.read(move |reads| {
+            let rows = reads.session_observations(tenant, cid, sid, 0, 8)?;
+            assert_eq!(rows.len(), 1, "exactly one replayable topology cut");
+            let row = &rows[0];
+            assert_eq!(row.fact.subject_kind, SUBJECT_MOVEMENT);
+            assert!(matches!(
+                row.fact.phase,
+                Phase::Settlement { terminal: true, .. }
+            ));
+            assert_eq!(row.fact.deliveries.len(), 1);
+            let source = reads.verify_movement(row)?;
+            assert_eq!(source.expected_revision, Some(7));
+            assert_eq!(
+                source.replacement().unwrap().transport,
+                Some(durable::ReplacementTransport::Telephone)
+            );
+            let op = attempts[0].op;
+            for original in attempts {
+                let effect = reads.effect(original.effect)?.unwrap();
+                assert_eq!(effect.op.get(), row.fact.subject_k);
+                assert_eq!(effect.state, durable::EffectState::Confirmed);
+                assert_eq!(effect.provider, original.provider);
+                assert_eq!(effect.provider_ref, original.provider_ref);
+                assert_eq!(effect.idempotency_key, original.idempotency_key);
+            }
+            Ok(reads.operation_by_key(op)?.unwrap())
+        }))
+        .unwrap()
+        .value;
+    assert_eq!(receipt.state, durable::OperationState::Succeeded);
+    assert_eq!(db.ids().encode(receipt.op), accepted.record_id);
+    assert_eq!(receipt.operation_id, b"phone-complete");
+    db.close();
+    let raw =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let legacy: i64 = raw
+        .query_row(
+            "SELECT (SELECT count(*) FROM durable_operations)
+              + (SELECT count(*) FROM durable_operation_outcomes)
+              + (SELECT count(*) FROM durable_external_effects)
+              + (SELECT count(*) FROM journal)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        legacy, 0,
+        "the operation, its effects and its delivery belong to the movement journal"
+    );
+}
+
+#[test]
+fn only_a_proved_sip_cut_advances_topology_in_an_unknown_finish_and_cold_fold() {
+    use crate::session_runtime::durable_open::test_config;
+    use durable::movement_ledger::{applied_cut, session_address};
+    for proved in [false, true] {
+        let f = fixture();
+        let accepted = accept_telephone(&f, "withdrawn");
+        for attempt in [dial(), cut()] {
+            f.sink.begin_external(&accepted, &attempt).unwrap();
+        }
+        let (finish, crossed) = if proved {
+            (Finish::UnknownAfterCut, Finish::Unknown)
+        } else {
+            (Finish::Unknown, Finish::UnknownAfterCut)
+        };
+        let notes = [note(&owner())];
+        let before = f.sink.spent();
+        LOSE.with(|lose| lose.set(true));
+        assert_eq!(
+            f.sink.finish(&accepted, &finish, &notes),
+            Err(DurableError::Unknown)
+        );
+        assert_eq!(
+            f.sink.spent().data_statements() - before.data_statements(),
+            2
+        );
+        assert_eq!(
+            f.sink.finish(&accepted, &crossed, &notes),
+            Err(DurableError::NotOpen)
+        );
+        let (done, grant) = f.sink.finish_published(&accepted, &finish, &notes).unwrap();
+        assert!(grant.is_none());
+        assert_eq!(done.state, DurableState::Unknown);
+        assert_eq!(done.applied_cut(), proved);
+        assert_eq!(done.outcome, Some(finish));
+        assert_eq!(f.entries().len(), 1);
+        assert_eq!(
+            f.sink.begin_external(&accepted, &dial()),
+            Err(DurableError::NotOpen)
+        );
+        let attempts = pending(&f);
+        assert_eq!(attempts.len(), 2);
+        assert!(attempts
+            .iter()
+            .all(|e| e.state == durable::EffectState::Unknown));
+        let op = attempts[0].op;
+        drop(f.sink);
+        drop(f.journal);
+        f.world.release_view();
+        Arc::try_unwrap(f.durable).ok().unwrap().close();
+        let db =
+            durable::Durable::open(&f.dir.path().join("state.sqlite"), test_config(2)).unwrap();
+        let cid = f.world.conversation_k;
+        let tenant = accepted.key.keys.tenant;
+        let sid = session_address(tenant, cid, "ses");
+        f._runtime
+            .block_on(db.read(move |reader| {
+                let rows = reader.session_observations(tenant, cid, sid, 0, 8)?;
+                let mut cuts = 0;
+                for row in rows {
+                    reader.verify_movement(&row)?;
+                    if applied_cut(&row.fact)? {
+                        cuts += 1;
+                        assert_eq!(row.fact.deliveries.len(), 1);
+                        assert!(matches!(
+                            row.fact.phase,
+                            durable::session_journal::Phase::Unknown { .. }
+                        ));
+                    }
+                }
+                assert_eq!(cuts, usize::from(proved));
+                assert_eq!(reader.movement_withdrawn_cut(op), proved);
+                let row = reader.operation_by_key(op)?.unwrap();
+                assert_eq!(row.state, durable::OperationState::Unknown);
+                assert!(row.outcome.is_none());
+                Ok(())
+            }))
+            .unwrap();
+        db.close();
+    }
+}
+
 fn lose_begin(second: bool) {
     let f = fixture();
-    let accepted = accept(&f.sink, "op-dropped-begin");
+    let accepted = accept_telephone(&f, "op-dropped-begin");
     let attempt = if second {
         f.sink.begin_external(&accepted, &dial()).unwrap();
-        ExternalAttempt {
-            id: "local:cut:7:9:1".into(),
-            provider: "telephone-cut",
-            idempotency_key: "local:7:9:1".into(),
-        }
+        cut()
     } else {
         dial()
     };
@@ -65,6 +256,11 @@ fn lose_begin(second: bool) {
     assert!(f.entries().is_empty());
 
     let notes = [note(&owner())];
+    assert_eq!(
+        f.sink.finish(&accepted, &Finish::UnknownAfterCut, &notes),
+        Err(DurableError::Refused)
+    );
+    assert_eq!(pending(&f), before);
     let done = f.sink.finish(&accepted, &Finish::Unknown, &notes).unwrap();
     assert_eq!(done.accepted, accepted);
     assert_eq!(done.state, DurableState::Unknown);
@@ -114,7 +310,7 @@ fn a_dial_needs_teardown_to_distinguish_expiry_from_uncertainty() {
         (true, Finish::ExpiredAfterTeardown, Finish::expired()),
     ] {
         let f = fixture();
-        let accepted = accept(&f.sink, "op-expiry");
+        let accepted = accept_telephone(&f, "op-expiry");
         if sent {
             f.sink.begin_external(&accepted, &dial()).unwrap();
         }
@@ -145,16 +341,12 @@ fn a_dial_needs_teardown_to_distinguish_expiry_from_uncertainty() {
 
 #[test]
 fn an_ambiguous_sip_begin_cannot_grant_a_dial_or_a_different_provider() {
-    for cut in [false, true] {
+    for after_dial in [false, true] {
         let f = fixture();
-        let accepted = accept(&f.sink, "fenced-call");
-        let attempt = if cut {
+        let accepted = accept_telephone(&f, "fenced-call");
+        let attempt = if after_dial {
             f.sink.begin_external(&accepted, &dial()).unwrap();
-            ExternalAttempt {
-                id: "local:cut:7:9:1".into(),
-                provider: "telephone-cut",
-                idempotency_key: "local:7:9:1".into(),
-            }
+            cut()
         } else {
             dial()
         };
@@ -164,7 +356,7 @@ fn an_ambiguous_sip_begin_cannot_grant_a_dial_or_a_different_provider() {
             Err(DurableError::Unknown)
         );
         let before = pending(&f);
-        assert_eq!(before.len(), if cut { 2 } else { 1 });
+        assert_eq!(before.len(), if after_dial { 2 } else { 1 });
         let mut conflict = attempt.clone();
         conflict.idempotency_key.push('x');
         for denied in [takeover("fenced-call"), dial(), attempt, conflict] {
@@ -190,7 +382,7 @@ fn an_ambiguous_sip_begin_cannot_grant_a_dial_or_a_different_provider() {
 #[test]
 fn a_lost_native_finish_preserves_exactly_one_installation_receipt() {
     let f = fixture();
-    let accepted = accept(&f.sink, "native-ack");
+    let accepted = prepared_native(&f, "native-ack");
     f.sink
         .begin_external(&accepted, &takeover("native-ack"))
         .unwrap();

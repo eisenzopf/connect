@@ -2,12 +2,12 @@
 #![allow(clippy::unwrap_used)]
 use connect_connector_api::{manifest::Manifest, Descriptor};
 use connect_protocol::{Operation, Outcome};
-use connect_store::{SchemaStep, Scope, Store};
+use connect_store::{Scope, Store};
 #[test]
 fn snapshot_detects_contact_and_manifest_drift_and_restores_current_revocation() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("state.db");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let owner = store.create_identity("owner").unwrap();
     let peer = store.create_identity("peer").unwrap();
     let until = chrono::Utc::now().timestamp() + 600;
@@ -48,29 +48,38 @@ fn snapshot_detects_contact_and_manifest_drift_and_restores_current_revocation()
         );
         assert_eq!(Store::inspect_snapshot(&path).unwrap(), saved);
     }
-    // No journal or request row changes: detect each setup table independently.
-    store
-        .apply_schema_fixture_for_test(SchemaStep::IncrementSnapshotPairing)
-        .unwrap();
+    // Capture a real unsuccessful attempt. It changes the private pairing
+    // fact while the earlier backup retains the original challenge.
+    let failed = Operation::ContactPairingComplete {
+        request_id: "failed-pairing".into(),
+        pairing_id: pairing.id.clone(),
+        challenge: "incorrect".into(),
+    };
+    assert!(
+        matches!(store.execute(&peer_key.id,&failed).unwrap(),Outcome::ContactPairing(p) if p.state==connect_protocol::contacts::OwnershipState::Pending)
+    );
     assert_ne!(Store::inspect_snapshot(&path).unwrap().digest, saved.digest);
     assert_eq!(
         Store::migrate(&path, &saved_path, &saved).unwrap_err().code,
         "unsupported-schema"
     );
+    let after_pairing = Store::inspect_snapshot(&path).unwrap();
+    assert_eq!(Store::inspect_snapshot(&saved_path).unwrap(), saved);
+    // A manifest is journaled by the owner, so its drift is a real command.
+    let drift = Descriptor::one_way("snapshot-drift");
     store
-        .apply_schema_fixture_for_test(SchemaStep::RestoreSnapshotPairing)
+        .register_connector_manifest(drift, &Manifest::messaging(drift))
         .unwrap();
-    assert_eq!(Store::inspect_snapshot(&path).unwrap(), saved);
-    store
-        .apply_schema_fixture_for_test(SchemaStep::ChangeSnapshotManifest)
-        .unwrap();
-    assert_ne!(Store::inspect_snapshot(&path).unwrap().digest, saved.digest);
+    assert_ne!(
+        Store::inspect_snapshot(&path).unwrap().digest,
+        after_pairing.digest
+    );
     assert_eq!(
         Store::migrate(&path, &saved_path, &saved).unwrap_err().code,
         "unsupported-schema"
     );
     assert_eq!(Store::inspect_snapshot(&saved_path).unwrap(), saved);
-    let restored = Store::open(&saved_path, Default::default()).unwrap();
+    let restored = Store::open_owned_for_test(&saved_path, Default::default()).unwrap();
     restored
         .register_connector_manifest(descriptor, &manifest)
         .unwrap();

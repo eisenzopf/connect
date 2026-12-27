@@ -248,36 +248,51 @@ export class BrowserIceRestart {
             this.peer.remoteDescription?.sdp !== a.appliedAnswer ||
             this.peer.signalingState !== "stable")
             throw new ConnectError("protocol", "Original ICE peer descriptions changed");
-        for (;;) {
-            const state = await wait(this.client.operationStatus(String(a.scope.cid), String(a.scope.operation_id), { timeoutMs: budget.remaining(), signal }));
-            this.check();
-            if (state.operation_id !== a.scope.operation_id)
-                throw new ConnectError("protocol", "Foreign ICE operation status");
-            if (state.state === "completed") {
-                const result = state.result;
-                if (!jsonObject(result) ||
-                    result.action !== "ice-restart" ||
-                    result.connection_id !== a.scope.connid ||
-                    result.ice_generation !== a.expected + 1 ||
-                    result.stream_revision !== a.scope.expected_revision ||
-                    result.resources_changed !== false ||
-                    !Number.isSafeInteger(result.connection_generation) ||
-                    Number(result.connection_generation) < 1)
-                    throw new ConnectError("protocol", "Invalid captured ICE completion");
-                this.generation = a.expected + 1;
-                a.receipt = Object.freeze({
-                    operationId: String(a.scope.operation_id),
-                    iceGeneration: this.generation,
-                    streamRevision: Number(a.scope.expected_revision),
-                    connectionGeneration: Number(result.connection_generation),
-                });
-                return a.receipt;
+        // A notice can arrive while the first status read is still in flight.
+        // Keep it until the signed reply has been checked against the attempt.
+        const moved = this.client.watchOperation(String(a.scope.operation_id));
+        try {
+            for (;;) {
+                const state = await wait(this.client.operationStatus(String(a.scope.cid), String(a.scope.operation_id), { timeoutMs: budget.remaining(), signal }));
+                this.check();
+                if (state.operation_id !== a.scope.operation_id)
+                    throw new ConnectError("protocol", "Foreign ICE operation status");
+                if (state.state === "completed") {
+                    const result = state.result;
+                    if (!jsonObject(result) ||
+                        result.action !== "ice-restart" ||
+                        result.connection_id !== a.scope.connid ||
+                        result.ice_generation !== a.expected + 1 ||
+                        result.stream_revision !== a.scope.expected_revision ||
+                        result.resources_changed !== false ||
+                        !Number.isSafeInteger(result.connection_generation) ||
+                        Number(result.connection_generation) < 1)
+                        throw new ConnectError("protocol", "Invalid captured ICE completion");
+                    this.generation = a.expected + 1;
+                    a.receipt = Object.freeze({
+                        operationId: String(a.scope.operation_id),
+                        iceGeneration: this.generation,
+                        streamRevision: Number(a.scope.expected_revision),
+                        connectionGeneration: Number(result.connection_generation),
+                    });
+                    return a.receipt;
+                }
+                if (state.state === "failed" || state.state === "cancelled")
+                    throw new ConnectError("operation-failed", "Original ICE attempt was refused");
+                if (state.state !== "preparing" && state.state !== "accepted")
+                    throw unresolved();
+                const wake = await moved.waitForChange(budget.remaining(), signal);
+                this.check();
+                if (wake === "closed")
+                    throw new ConnectError("closed", "Original ICE peer retired");
+                if (wake === "cancelled" || signal.aborted)
+                    throw new ConnectError("cancelled", "ICE wait cancelled");
+                if (wake === "deadline")
+                    throw new ConnectError("timeout", "Original ICE completion remains uncertain");
             }
-            if (state.state === "failed" || state.state === "cancelled")
-                throw new ConnectError("operation-failed", "Original ICE attempt was refused");
-            if (state.state !== "preparing" && state.state !== "accepted")
-                throw unresolved();
-            await wait(new Promise((resolve) => setTimeout(resolve, 25)));
+        }
+        finally {
+            moved.close();
         }
     }
     async shutdown() {

@@ -25,6 +25,40 @@ pub(crate) struct Resolved {
     pub private_expires_at: Option<i64>,
 }
 impl Successor {
+    fn check_slot(&self, record: &str, selected: &str, original: &Value) -> Result<()> {
+        for slot in [original, &self.predecessor, &self.target] {
+            native(slot)?;
+            if slot["participant_id"] != original["participant_id"]
+                || slot["membership_epoch"] != original["membership_epoch"]
+                || slot["physical_expires_at"]
+                    .as_i64()
+                    .is_none_or(|t| t < self.private_expires_at)
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        let first = self.predecessor["connection_id"] == self.original_primary_connection_id;
+        if record != self.consultation_record_id
+            || original["connection_id"] != self.original_primary_connection_id
+            || self.original_selection_sha256 != hash(selected)
+            || self.private_expires_at <= 0
+            || self.predecessor_record_id.is_empty()
+            || number(&self.predecessor, "generation")?.checked_add(1)
+                != Some(number(&self.target, "generation")?)
+            || self.predecessor["connection_id"] == self.target["connection_id"]
+            || self.predecessor["runtime_connection_id"] == self.target["runtime_connection_id"]
+            || first && (self.predecessor != *original || self.predecessor_capture_sha256.is_some())
+            || !first
+                && self
+                    .predecessor_capture_sha256
+                    .as_ref()
+                    .is_none_or(|v| v.len() != 64)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
     pub(crate) fn original_primary(&self) -> &str {
         &self.original_primary_connection_id
     }
@@ -154,8 +188,68 @@ pub(crate) fn resolve(
         .ok_or_else(Error::storage)?
         .iter()
         .find(|p| p["connection_id"] == primary)
-        .cloned()
         .ok_or_else(Error::forbidden)?;
+    // A signed consultation is issued after the standalone replacement
+    // writer is fenced. Control replay rejects a colliding historical record.
+    // Choose the directory by the original, never by a miss on a target ID.
+    if let Some(parent) = crate::runtime_membership::topology::attempts::control::parent(c, record)?
+    {
+        let admitted = &parent.admission;
+        let generation = number(original, "generation")?;
+        let participant = text(original, "participant_id")?;
+        let epoch = number(original, "membership_epoch")?;
+        if parent.progress.command != "session.consult"
+            || admitted.runtime != runtime
+            || admitted.connection.as_deref() != Some(primary)
+            || admitted.connections.get(primary) != Some(&generation)
+            || admitted.members.get(participant).map(|m| m.1) != Some(epoch)
+        {
+            return Err(Error::forbidden());
+        }
+        // An unfinished consultation has only the admitted primary. Once
+        // settled, pin the exact applied selection as well. A return can
+        // still need the pair when the original media wait did not complete.
+        if crate::runtime_membership::topology::settled(c, record)?.is_some() {
+            let pair =
+                crate::transitions::private_execution::links::applied_lifetime(c, record, false)?
+                    .ok_or_else(Error::forbidden)?;
+            if pair.selection != selected || pair.runtime != runtime || pair.primary != primary {
+                return Err(Error::forbidden());
+            }
+            let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+            if let Some(capture) = owner.session_offers.private_primary(
+                &parent.progress.session,
+                record,
+                primary,
+                text(original, "runtime_connection_id")?,
+                generation,
+                (participant, epoch),
+            )? {
+                let lineage: Successor =
+                    serde_json::from_value(capture).map_err(|_| Error::forbidden())?;
+                lineage.check_slot(record, selected, original)?;
+                let primary = text(&lineage.target, "connection_id")?.to_owned();
+                let slot = selection["private"]
+                    .as_array_mut()
+                    .ok_or_else(Error::storage)?
+                    .iter_mut()
+                    .find(|v| v["connection_id"] == lineage.original_primary_connection_id)
+                    .ok_or_else(Error::forbidden)?;
+                *slot = lineage.target;
+                return Ok(Resolved {
+                    primary,
+                    selection,
+                    private_expires_at: Some(lineage.private_expires_at),
+                });
+            }
+        }
+        return Ok(Resolved {
+            primary: primary.into(),
+            selection,
+            private_expires_at: None,
+        });
+    }
+    // Standalone originals retain their complete physical predecessor proof.
     let mut statement = c.prepare_cached(
         "SELECT s.observation_json,n.plan_json,n.candidate_connection_id,n.candidate_runtime_id,n.generation,
          l.credential_id,l.key_id,l.device_id,l.endpoint_id,l.participant_id,l.membership_epoch,l.source_expires_at,o.connection_id
@@ -218,7 +312,7 @@ pub(crate) fn resolve(
         serde_json::from_value(captured["projection"]["private_successor"].clone())
             .map_err(|_| Error::storage())?;
     let plan: Value = serde_json::from_str(&plan).map_err(|_| Error::storage())?;
-    native(&original)?;
+    native(original)?;
     native(&lineage.predecessor)?;
     native(&lineage.target)?;
     if lineage.consultation_record_id != record
@@ -247,7 +341,7 @@ pub(crate) fn resolve(
         || captured["movement"]["candidate"] != core
         || captured["movement"]["generation"] != generation
         || lineage.private_expires_at <= 0
-        || [&original, &lineage.predecessor, &lineage.target]
+        || [original, &lineage.predecessor, &lineage.target]
             .iter()
             .any(|slot| {
                 slot["physical_expires_at"]
@@ -257,7 +351,7 @@ pub(crate) fn resolve(
     {
         return Err(Error::forbidden());
     }
-    require_predecessor(c, &lineage, &original, runtime)?;
+    require_predecessor(c, &lineage, original, runtime)?;
     let slot = selection["private"]
         .as_array_mut()
         .ok_or_else(Error::storage)?
@@ -276,10 +370,9 @@ pub(crate) fn resolve(
 /// media wait has not yet produced an established lifetime. The caller still
 /// verifies its original return intent and fresh physical/purpose authority.
 pub(crate) fn primary_for_return(c: &Connection, record: &str, runtime: &str) -> Result<String> {
-    let (selected,primary,original_runtime):(String,String,String)=c.query_row(
-        "SELECT n.selection_json,b.primary_connection_id,n.runtime_epoch FROM issued_native_consultations n JOIN consultation_candidate_bindings b ON b.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.started=1 AND n.applied_json IS NOT NULL",
-        [record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-    ).map_err(|_|Error::storage())?;
+    let pair = crate::transitions::private_execution::links::applied_lifetime(c, record, false)?
+        .ok_or_else(Error::forbidden)?;
+    let (selected, primary, original_runtime) = (pair.selection, pair.primary, pair.runtime);
     if original_runtime != runtime {
         return Err(Error::forbidden());
     }
@@ -287,7 +380,11 @@ pub(crate) fn primary_for_return(c: &Connection, record: &str, runtime: &str) ->
 }
 
 fn established(c: &Connection, record: &str) -> Result<Option<(String, String, String)>> {
-    c.query_row("SELECT v.selection_json,b.primary_connection_id,v.runtime_epoch FROM confirmed_private_lifetimes v JOIN consultation_candidate_bindings b ON b.operation_record_id=v.operation_record_id WHERE v.operation_record_id=?1 AND v.restored_at IS NULL", [record], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_| Error::storage())
+    Ok(
+        crate::transitions::private_execution::links::applied_lifetime(c, record, true)?
+            .filter(|v| !v.restored)
+            .map(|v| (v.selection, v.primary, v.runtime)),
+    )
 }
 // Restriction-only ancestry: absence of a valid successor capture must never
 // erase an existing private floor. UNION visits each retained physical ID once,
@@ -303,7 +400,19 @@ fn has_private_ancestor(c: &Connection, connection: &str) -> Result<bool> {
 fn context_consumed(c: &Connection, record: &str) -> Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL) OR EXISTS(SELECT 1 FROM issued_native_handoffs h JOIN handoff_operations o ON o.record_id=h.operation_record_id JOIN handoff_effects e ON e.id=h.effect_id AND e.operation_record_id=h.operation_record_id AND e.state='confirmed' WHERE h.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())
 }
+/// The floor that still binds this Connection. See `floor::open`.
+pub(crate) fn open_floor(c: &Connection, connection: &str) -> Result<Option<Floor>> {
+    use crate::transitions::private_execution::floor;
+    if floor::mounted(c, connection)? {
+        return floor::open(c, connection);
+    }
+    self::floor(c, connection)
+}
 pub(crate) fn floor(c: &Connection, connection: &str) -> Result<Option<Floor>> {
+    use crate::transitions::private_execution::floor;
+    if floor::mounted(c, connection)? {
+        return floor::content(c, connection);
+    }
     let mut matches = crate::authority_facts::all(
         c,
         "SELECT /*completed replacements only*/ operation_record_id,partner_connection_id,audience_json,is_candidate
@@ -388,7 +497,7 @@ pub(crate) fn capture(
     expires_at: i64,
     held: &crate::AuthorityGuardSet,
 ) -> Result<Option<Successor>> {
-    let Some(floor) = floor(c, source)? else {
+    let Some(floor) = open_floor(c, source)? else {
         let held_remote:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM confirmed_private_lifetimes v WHERE v.runtime_epoch=?1 AND v.restored_at IS NULL AND json_extract(v.selection_json,'$.remote.connection_id')=?2)", params![store.runtime_epoch(),source], |r|r.get(0)).map_err(|_|Error::storage())?;
         if held_remote {
             return Err(Error::new(
@@ -486,4 +595,52 @@ pub(crate) fn require_published(
         return Err(Error::forbidden());
     }
     Ok(())
+}
+
+#[test]
+fn mounted_private_successor_preserves_the_selection_appearance_and_earliest_expiry() {
+    let port = |id: &str, generation: u64| {
+        json!({
+            "connection_id":id,"runtime_connection_id":format!("physical-{id}"),
+            "participant_id":"owner","membership_epoch":7,"generation":generation,
+            "credential_id":format!("cred-{id}"),"key_id":format!("key-{id}"),
+            "key_algorithm":"ed25519","public_key_sha256":"1".repeat(64),
+            "device_id":id,"device_kind":"desktop","device_platform":"mac",
+            "endpoint_id":format!("ep-{id}"),"physical_expires_at":500
+        })
+    };
+    let first = port("first", 1);
+    let selection = json!({"private":[first,{"connection_id":"partner"}]}).to_string();
+    let lineage = Successor {
+        consultation_record_id: "parent".into(),
+        original_primary_connection_id: "first".into(),
+        original_selection_sha256: hash(&selection),
+        private_expires_at: 480,
+        predecessor_record_id: "offer-first".into(),
+        predecessor_capture_sha256: None,
+        predecessor: first.clone(),
+        target: port("second", 2),
+    };
+    let accepted = |step: &Successor| step.check_slot("parent", &selection, &first).is_ok();
+    assert!(accepted(&lineage));
+    assert!(lineage.check_slot("different", &selection, &first).is_err());
+    assert!(lineage.check_slot("parent", "changed", &first).is_err());
+    for (field, changed) in [
+        ("generation", json!(3)),
+        ("membership_epoch", json!(8)),
+        ("participant_id", json!("other")),
+        ("physical_expires_at", json!(479)),
+        ("runtime_connection_id", json!("physical-first")),
+    ] {
+        let mut invalid = lineage.clone();
+        invalid.target[field] = changed;
+        assert!(!accepted(&invalid), "{field}");
+    }
+    let mut next = lineage.clone();
+    next.predecessor = lineage.target.clone();
+    next.predecessor_record_id = "replacement-second".into();
+    next.target = port("third", 3);
+    assert!(!accepted(&next));
+    next.predecessor_capture_sha256 = Some(hash("exact prior capture"));
+    assert!(accepted(&next));
 }

@@ -1,10 +1,12 @@
 //! Actual original SIP candidate, its distinct public sibling and fresh return.
-use super::super::super::received::privacy::{settled, signal};
-use super::super::super::received::{send_info, send_rfc};
+use super::super::super::received::privacy::{settled, settled_with_tail, signal};
+use super::super::super::received::{send_bye, send_info, send_rfc};
 use super::*;
 use rvoip_uctp::v2::Scope as WireScope;
 #[path = "return_tail.rs"]
 mod return_tail;
+#[path = "signed.rs"]
+mod signed;
 
 pub(super) async fn exercise(
     f: &Fixture,
@@ -16,13 +18,9 @@ pub(super) async fn exercise(
     mut observed: Value,
     public_media: Option<std::net::SocketAddr>,
     public_dialog: Option<Dialog>,
-    pending_signal: bool,
+    ending: Ending,
 ) {
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
+    let db = LiveCalls::new(f);
     let cid = observed["conversation_id"].as_str().unwrap().to_owned();
     let record = observed["record"].as_str().unwrap().to_owned();
     let child = observed["child"].as_str().unwrap().to_owned();
@@ -39,18 +37,18 @@ pub(super) async fn exercise(
         .unwrap(),
         "human"
     );
-    let until = tokio::time::Instant::now() + Duration::from_secs(8);
-    let selected: Value = loop {
-        let value: Option<String> = db.query_row("SELECT selection_json FROM native_consultation_attempts WHERE operation_record_id=?1 AND applied_json IS NOT NULL", [&record], |r|r.get(0)).optional().unwrap();
-        if let Some(value) = value {
-            break serde_json::from_str(&value).unwrap();
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "original SIP candidate audience was not applied"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let selected = operation_watch::checkpoint(
+        f,
+        &command.operation_id,
+        tokio::time::Instant::now() + Duration::from_secs(8),
+        || signed::applied(f, &command.operation_id, &record, false),
+    )
+    .await;
+    let expires = signed::private_call(f, &observed, false);
+    let pair = selected["private"].as_array().unwrap();
+    assert_eq!(pair.len(), 2);
+    assert!(pair.iter().any(|p| p["connection_id"] == clients[0].id));
+    assert_eq!(selected["remote"]["connection_id"], clients[1].id);
     let selected_phone = selected["private"]
         .as_array()
         .unwrap()
@@ -106,6 +104,11 @@ pub(super) async fn exercise(
         "native private input reached public SIP sibling"
     );
     let completed = wait_state(f, controller_key, &command.operation_id, true).await;
+    assert_eq!(completed.record_id, record);
+    assert_eq!(
+        signed::applied(f, &command.operation_id, &record, true).unwrap(),
+        selected
+    );
     assert_eq!(completed.effects.len(), 1);
     assert_eq!(completed.effects[0].attempt, 1);
     assert_eq!(
@@ -113,6 +116,28 @@ pub(super) async fn exercise(
         completed.result
     );
     assert_eq!(peer.unique(), 2);
+    if let Ending::CallerRefreshed { listens } = ending {
+        let media = (private_media.unwrap(), public_media.unwrap());
+        refreshed(f, peer, clients, media, listens).await;
+        return;
+    }
+    if ending == Ending::PhoneHangsUp {
+        gone_from_the_telephone(
+            f,
+            peer,
+            clients,
+            &phone,
+            private_media.unwrap(),
+            public_media,
+        )
+        .await;
+        return;
+    }
+    if ending == Ending::PhoneOutOfReach {
+        #[cfg(feature = "test-support")]
+        out_of_reach(f, peer, clients, &phone, &selected_phone, public_media).await;
+        return;
+    }
 
     let source_key = f
         .server
@@ -146,6 +171,7 @@ pub(super) async fn exercise(
         );
         assert_eq!(frame.original()["payload"]["digits"], "5");
         let status = settled(
+            f,
             &mut source_status,
             frame.scope(WireScope::Operation).unwrap(),
             &cid,
@@ -176,33 +202,22 @@ pub(super) async fn exercise(
     .await;
     let info_before = peer.info.lock().unwrap().len();
     let primary = clients[1].id.clone();
-    clients[1]
-        .client
-        .send_native_dtmf(
-            CommandScope {
-                conversation_id: Some(cid.clone()),
-                session_id: Some("native-session".into()),
-                connection_id: Some(primary.clone()),
-                operation_id: Some("primary-to-original-private-sip-candidate".into()),
-                ..Default::default()
-            },
-            "9",
-            100,
-            "info",
-        )
-        .await
-        .unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(4);
-    loop {
-        if peer.info.lock().unwrap().len() == info_before + 1 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "native primary INFO did not reach private SIP candidate"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    super::super::super::tone(
+        &mut clients[1].client,
+        CommandScope {
+            conversation_id: Some(cid.clone()),
+            session_id: Some("native-session".into()),
+            connection_id: Some(primary.clone()),
+            operation_id: Some("primary-to-original-private-sip-candidate".into()),
+            ..Default::default()
+        },
+        "9",
+        100,
+        "info",
+    )
+    .await
+    .unwrap();
+    peer.wait_info_after(info_before).await;
     let info = String::from_utf8(peer.info.lock().unwrap().last().unwrap().clone()).unwrap();
     assert!(info.contains("Signal=9"));
     assert_eq!(
@@ -217,6 +232,7 @@ pub(super) async fn exercise(
     cfg.credential = clients[1].config.as_ref().unwrap().credential.clone();
     let mut primary_status = CanonicalHttpClient::open(cfg).await.unwrap();
     let sent = settled(
+        f,
         &mut primary_status,
         "primary-to-original-private-sip-candidate",
         &cid,
@@ -242,13 +258,6 @@ pub(super) async fn exercise(
         matches!(controller.transition(command.clone()).await, Err(connect_client::ClientError::Application(ref e)) if e.code == "unauthorized" || e.code == "forbidden"),
         "revoked controller still replayed consultation"
     );
-    let expires: i64 = db
-        .query_row(
-            "SELECT expires_at FROM operations WHERE record_id=?1",
-            [&child],
-            |r| r.get(0),
-        )
-        .unwrap();
     let remaining = (expires + 1 - chrono::Utc::now().timestamp()).max(0);
     assert!(remaining <= 31, "fixture admission deadline is not bounded");
     if remaining > 0 {
@@ -308,6 +317,69 @@ pub(super) async fn exercise(
         "expired admission/controller replacement redialed the original candidate"
     );
 
+    if ending == Ending::PhoneRevoked {
+        super::super::received::waiting::audio_beside_a_waiting_key_press(
+            f,
+            peer,
+            &mut clients[1],
+            &cid,
+        )
+        .await;
+        let source = selected_phone
+            .get("endpoint_credential_id")
+            .unwrap_or(&selected_phone["route_credential_id"])
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let store = f.server.store.clone();
+        let admin = store.authenticate(&f.admin).unwrap();
+        // The phone speaks before, during and after the revocation.
+        let start = tokio::time::Instant::now();
+        let (_, last_heard, (asked, answered)) = tokio::join!(
+            async {
+                for _ in 0..4 {
+                    peer.rtp(0).await;
+                }
+            },
+            last_marked(clients, Duration::from_millis(3000)),
+            async {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                let asked = start.elapsed();
+                let revoked = tokio::task::spawn_blocking(move || {
+                    let revoked = store.revoke(&admin, &source);
+                    (revoked, start.elapsed())
+                });
+                let (revoked, answered) = revoked.await.unwrap();
+                revoked.unwrap();
+                (asked, answered)
+            }
+        );
+        eprintln!(
+            "phone revocation: asked at {asked:?}, answered at {answered:?}, last heard at {last_heard:?}"
+        );
+        assert!(
+            last_heard + Duration::from_millis(200) > asked,
+            "no audio before the revocation"
+        );
+        // Only packets admitted before the commit may still arrive.
+        assert!(
+            last_heard < answered + Duration::from_millis(200),
+            "revoked private phone was heard until {last_heard:?}, revoked at {answered:?}"
+        );
+        assert_eq!(
+            marked(peer, clients).await,
+            vec![0, 0],
+            "revoked private phone was still heard"
+        );
+        drain_audio(peer).await;
+        let (_, sent) = tokio::join!(
+            probe(clients, 1, &[], "private-sip-after-phone-revocation"),
+            audio_by_call(peer, private_media.unwrap(), public_media.unwrap())
+        );
+        assert_eq!(sent, [0, 0], "revoked private phone still received audio");
+        return;
+    }
+
     let key = f
         .server
         .store
@@ -320,7 +392,7 @@ pub(super) async fn exercise(
     let mut cfg = canonical_http_config(f);
     cfg.credential = key.token;
     let mut returning = CanonicalHttpClient::open(cfg).await.unwrap();
-    let pending = if pending_signal {
+    let pending = if ending == Ending::ReturnWithPendingInfo {
         Some(
             return_tail::begin(
                 f,
@@ -350,6 +422,7 @@ pub(super) async fn exercise(
     };
     returning.transition(return_command.clone()).await.unwrap();
     let returned = wait_state(f, &key.id, &return_command.operation_id, true).await;
+    let return_id = return_command.operation_id.clone();
     assert_eq!(
         returned.result.as_ref().unwrap()["retired_connection_ids"],
         json!([phone])
@@ -360,8 +433,12 @@ pub(super) async fn exercise(
         returning.transition(return_command).await.unwrap().result,
         returned.result
     );
-    assert!(db.query_row("SELECT a.retired_at IS NOT NULL AND c.state='retired' FROM initial_telephone_answers a JOIN operations o ON o.record_id=a.operation_record_id JOIN connections c ON c.id=o.connection_id WHERE o.record_id=?1",[&child],|r|r.get::<_,bool>(0)).unwrap());
-    assert!(db.query_row("SELECT a.retired_at IS NULL AND c.state IN ('ready','active') FROM initial_telephone_answers a JOIN operations o ON o.record_id=a.operation_record_id JOIN connections c ON c.id=o.connection_id WHERE c.id=?1",[&public],|r|r.get::<_,bool>(0)).unwrap());
+    signed::restored(f, &return_id, &returned.record_id, &record, &selected);
+    assert_eq!(signed::private_call(f, &observed, true), expires);
+    // Also compare the live owner after replay. The original public call
+    // must remain usable and the exact private candidate must be retired.
+    assert!(db.query_row("SELECT a.retired_at IS NOT NULL AND c.state='retired' FROM issued_initial_telephone_answers a JOIN private_execution_operations o ON o.record_id=a.operation_record_id JOIN current_native_connections c ON c.id=o.connection_id WHERE o.record_id=?1",[&child],|r|r.get::<_,bool>(0)).unwrap());
+    assert!(db.query_row("SELECT a.retired_at IS NULL AND c.state IN ('ready','active') FROM issued_initial_telephone_answers a JOIN private_execution_operations o ON o.record_id=a.operation_record_id JOIN current_native_connections c ON c.id=o.connection_id WHERE c.id=?1",[&public],|r|r.get::<_,bool>(0)).unwrap());
     if let Some(pending) = pending {
         observed["pending_return"] = return_tail::finish(
             f,
@@ -377,6 +454,11 @@ pub(super) async fn exercise(
         )
         .await;
     }
+    assert_eq!(
+        marked(peer, clients).await,
+        vec![0, 0],
+        "ended private phone audio was still heard"
+    );
     let before_replay: u64 = db
         .query_row(
             signal_evidence!("SELECT count(*) FROM received_signals"),
@@ -410,6 +492,7 @@ pub(super) async fn exercise(
     for (frame, status) in frames.iter().zip(&statuses) {
         assert_eq!(
             &settled(
+                f,
                 &mut source_status,
                 frame["operation_id"].as_str().unwrap(),
                 &cid
@@ -436,6 +519,7 @@ pub(super) async fn exercise(
             .unwrap();
         assert_eq!(frame.scope(WireScope::Connection), Some(p.id.as_str()));
         let status = settled(
+            f,
             &mut source_status,
             frame.scope(WireScope::Operation).unwrap(),
             &cid,
@@ -546,4 +630,192 @@ async fn audio_by_call(
         }
     }
     counts
+}
+
+/// The private pair after its device signed in again with other rights.
+async fn refreshed(
+    f: &Fixture,
+    peer: &PeerSip,
+    clients: &mut Vec<Peer>,
+    (private_media, public_media): (std::net::SocketAddr, std::net::SocketAddr),
+    listens: bool,
+) {
+    let config = clients[1].config.clone().unwrap();
+    let store = &f.server.store;
+    let old = store.authenticate(&config.credential).unwrap();
+    assert!(old.permits("stream.subscribe"));
+    let mut scope = old.scope.clone();
+    assert!(!scope.operations.iter().any(|name| name == "*"));
+    if !listens {
+        scope.operations.retain(|name| name != "stream.subscribe");
+    }
+    let next = store
+        .issue(&old.identity_id, scope, old.expires_at)
+        .unwrap();
+    crate::canonical_native_connections::dtmf::bind_fixture_successor(
+        f,
+        &config,
+        &next.id,
+        "private-call-refresh",
+    );
+    // A refusal keeps the original credential, so the same one is sent again.
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    while let Err(error) = clients[1]
+        .client
+        .refresh_credential(next.token.clone())
+        .await
+    {
+        let busy = matches!(&error, connect_client::ClientError::Application(e) if e.code == "authority-busy");
+        assert!(
+            busy && tokio::time::Instant::now() < until,
+            "refresh during a private phone call was refused: {error:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Only packets admitted before the change may still arrive.
+    observe_marked(clients, Duration::from_millis(200)).await;
+    let heard = marked(peer, clients).await;
+    drain_audio(peer).await;
+    let (_, sent) = tokio::join!(
+        probe(clients, 1, &[], "private-sip-after-refresh"),
+        audio_by_call(peer, private_media, public_media)
+    );
+    println!("after a refresh, listening {listens}: device heard {heard:?}, phone heard {sent:?}");
+    assert_eq!((heard[0], sent[1]), (0, 0), "private audio reached others");
+    if listens {
+        assert!(
+            heard[1] > 10 && sent[0] > 10,
+            "a refresh with the same rights stopped the private call"
+        );
+    } else {
+        assert_eq!(
+            (heard[1], sent[0]),
+            (0, 0),
+            "the private call went on without the right to listen"
+        );
+    }
+    // The phone lost its rights in this pair, not its call.
+    assert!(!peer
+        .methods
+        .lock()
+        .unwrap()
+        .contains(&rvoip_sip_core::prelude::Method::Bye));
+}
+
+/// The person hangs up the private call and keeps their public one. The server
+/// ends the consultation itself: everybody hears everybody again.
+async fn revoke_phone(f: &Fixture, selected: &Value) {
+    let source = selected
+        .get("endpoint_credential_id")
+        .unwrap_or(&selected["route_credential_id"])
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let store = f.server.store.clone();
+    let admin = store.authenticate(&f.admin).unwrap();
+    tokio::task::spawn_blocking(move || store.revoke(&admin, &source))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// The caller and the agent talk again while the BYE is still on its way, and
+/// what the phone goes on sending reaches neither of them.
+#[cfg(feature = "test-support")]
+async fn out_of_reach(
+    f: &Fixture,
+    peer: &PeerSip,
+    clients: &mut Vec<Peer>,
+    phone: &str,
+    selected: &Value,
+    public_media: Option<std::net::SocketAddr>,
+) {
+    peer.unreachable
+        .store(true, std::sync::atomic::Ordering::Release);
+    let revoked = tokio::time::Instant::now();
+    revoke_phone(f, selected).await;
+    while installed_private_endpoints(f) != 0 {
+        assert!(
+            revoked.elapsed() < Duration::from_secs(5),
+            "the caller waits for the BYE"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    eprintln!("PRIVATE_SIP_OUT_OF_REACH_BACK_AFTER {:?}", revoked.elapsed());
+    probe(clients, 1, &[0], "caller-after-the-phone-was-lost").await;
+    let still_ending = LiveCalls::new(f)
+        .query_row(
+            "SELECT state<>'retired' FROM current_native_connections WHERE id=?1",
+            [phone],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap();
+    assert!(still_ending, "the BYE was confirmed, so this proves nothing");
+    let byes = |peer: &PeerSip| {
+        let methods = peer.methods.lock().unwrap();
+        methods.iter().filter(|m| **m == Method::Bye).count()
+    };
+    assert!(byes(peer) > 0, "the phone was not hung up");
+    let private_media = *peer.media_target.lock().unwrap();
+    for target in [private_media, public_media] {
+        *peer.media_target.lock().unwrap() = target;
+        assert_eq!(
+            marked(peer, clients).await,
+            vec![0, 0],
+            "the lost phone is still heard"
+        );
+    }
+    assert_eq!(peer.unique(), 2, "somebody was called again");
+}
+
+async fn gone_from_the_telephone(
+    f: &Fixture,
+    peer: &PeerSip,
+    clients: &mut Vec<Peer>,
+    phone: &str,
+    private_media: std::net::SocketAddr,
+    public_media: Option<std::net::SocketAddr>,
+) {
+    send_bye(peer).await;
+    let until = tokio::time::Instant::now() + Duration::from_secs(30);
+    #[cfg(feature = "test-support")]
+    while installed_private_endpoints(f) != 0 {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the consultation outlived the private call"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut heard = vec![0; clients.len()];
+    while heard.iter().any(|count| *count == 0) {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the call was not given back: {heard:?}"
+        );
+        *peer.media_target.lock().unwrap() = public_media;
+        heard = marked(peer, clients).await;
+    }
+    // These two browsers never subscribed to each other. The telephone hears
+    // both again, on its public call and on no other.
+    for (source, name) in [
+        (0, "remote-after-private-hang-up"),
+        (1, "primary-after-private-hang-up"),
+    ] {
+        drain_audio(peer).await;
+        let (_, calls) = tokio::join!(
+            probe(clients, source, &[], name),
+            audio_by_call(peer, private_media, public_media.unwrap())
+        );
+        assert!(calls[1] > 10, "{name}: {calls:?}");
+        assert_eq!(calls[0], 0, "{name}: the private call still hears");
+    }
+    let gone = LiveCalls::new(f)
+        .query_row(
+            "SELECT state='retired' FROM current_native_connections WHERE id=?1",
+            [phone],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap();
+    assert!(gone, "the private call is still held");
+    assert_eq!(peer.unique(), 2, "somebody was called again");
 }

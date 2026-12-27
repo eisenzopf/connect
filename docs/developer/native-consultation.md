@@ -4,8 +4,9 @@ G6-039 is complete for the installed canonical runtime and its qualified local
 native/designated-provider profiles. `session.consult` admits durable intention. Once a trusted
 coordinator registers a fresh candidate and its signed native preparation finishes,
 an exact authenticated replay can apply the private audio bridge and silent remote
-hold. Actual decoded audio is recorded separately. Native human consultants now
-complete after verified private preparation and actual decoded media, with a
+hold. The consultation is `completed` when that switch is recorded, for people and
+assistants alike. The consultant's first private sound is recorded separately and
+changes nobody's operation. The pair keeps a
 separate active private lifetime. AI provider initialization, configured invitation
 and authorized return are installed; see the current
 [private provider guide](private-provider-context.md). The [completion audit](../evidence/gate-6/private-consultation-complete.json)
@@ -119,17 +120,26 @@ can advance its native stream observation; a retired/replaced or later observed
 slot is never revived or overwritten. Journal attribution uses the original actor
 epoch, so readmission cannot inherit the old operation's private progress.
 
-This audience-application observation is not consulting audio readiness or overall
-operation completion. The native human completion path additionally requires actual
-decoded media and verified distinct private preparation. AI context/provider
-readiness remains a separate boundary. The native coordinator now calls this attempt API.
+Recording this audience application completes the operation right away. The begin
+has already checked everything that `completed` proves: the consultant's device is
+the one that was prepared, muted, for this consultation, every selected connection
+is current, and an assistant has its private context. Core isn't called without
+that. Completion is not evidence that somebody was heard. The native coordinator
+listens for the consultant's first decoded sound for as long as the private audience
+lasts and records it once. Until then a handoff out of the consultation is refused
+with `not-ready`. A return never needs it.
 Generic worker, provider observation, attestation/reconciliation and cleanup
 hooks cannot claim its effects. The dedicated native coordinator owns its later
 restoration and readiness work.
 
 Before begin, cancellation is definitive and prevents any native attempt. After
-possible submission, cancellation or an engine error remains unknown until actual
-outcomes establish what happened. Restart/lease expiry distinguishes an unstarted
+possible submission, a cancelled or expired original stays open while its attempt
+can still report the exact outcome. If the engine was never entered or refused the
+switch, nothing changed: the original ends `failed` (or `cancelled` when that was
+requested) with `problem.code=native-consultation-not-applied`, the caller is heard
+again and the consultant's leg is over. If its AI provider still exists, the original
+first waits for that provider's end. A lost attempt or a restart
+leaves nobody to report the outcome, and the original finishes unknown. Restart/lease expiry distinguishes an unstarted
 plan (known failure with no native attempt) from possible application (unknown);
 it never resubmits either. Administrative status inspection preserves a live foreign
 worker lease; it does not classify that active work as abandoned. Predecessor tokens cannot record into a successor.
@@ -225,7 +235,8 @@ configured source fails before any audience effect.
 The actual returned handle is retained immediately for later recovery. Its sealed
 commit carries existing native confirmations across the exact changed routes.
 After dropping all readers, the worker records the captured applied observation;
-bounded recording retries never repeat Core IO. The confirmed effect describes
+recording retries never repeat Core IO. They continue while the Store is busy or
+full, until the server stops. The confirmed effect describes
 the audience commit only. Waiting for actual decoded consulting audio retains
 metadata rather than command readers. Decoded audio sets an internal historical
 flag. A separate native human completion path uses that observation and the exact
@@ -308,6 +319,10 @@ current original operator or primary-owner epoch and current recipient ceilings.
 The old execution credential is unnecessary. The root reference cannot authorize
 Core or substitute a newly admitted physical Connection.
 
+A return that changed nothing ends `failed` with
+`problem.code=native-consultation-return-not-applied`. The consultation stays private
+and connected, the caller stays on hold, and another return may follow.
+
 The service retains the actual original Core handle and captured application
 receipt as metadata. It resolves a complete current native scene, retains its
 bounded readers through one exact scene-issued restoration, and records the
@@ -325,6 +340,26 @@ keeps its bounded saved-program identity even after both private origins depart;
 actual restoration consumes that identity once, and scene teardown clears it.
 A pending original consultation becomes cancelled after confirmed restoration;
 an already completed consultation remains historical completion.
+
+If the agent or the consultant is gone, the server ends the consultation itself
+(ORCH-CONSULT/party-gone). An ordinary disconnect counts like a revocation. The
+[contract](../../contracts/private-consultation.md#when-someone-is-gone) orders the
+steps, and `canonical_consultation/ending.rs` runs them:
+
+1. The Store takes the consultant's private connection its rights and admits no
+   later one. The server closes that connection, its private phone or browser route
+   and the private assistant's loop. This may take 10 seconds. A phone leaves Core's
+   audio at once (`detach_session_connection`). Its BYE goes on beside the call, because
+   an unreachable phone takes up to 11 seconds, and nobody waits for that.
+2. Core restores the original programmes of everyone who is still connected. This may
+   take 15 seconds. A changed scene is planned again. The server waits for changes and
+   never asks on a timer.
+3. The journal records the end. The restored audio doesn't wait for it.
+
+If step 1 or 2 can't be confirmed in time, the Session ends with the reason
+`consultation-end-failed`. The end is nobody's operation: it has no operation ID and
+uses no credential, so nobody can cancel, repeat or block it. A return or handoff that
+is switching at that moment decides first.
 
 Metadata recording outages retain captured receipts for authenticated replay,
 which resumes recording/observation without repeating Core audience application.

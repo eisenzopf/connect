@@ -90,6 +90,31 @@ fn av_records(value: &serde_json::Value) -> Result<BTreeMap<String, serde_json::
         .map(|v| Ok((v["id"].as_str().ok_or_else(invalid)?.to_owned(), v.clone())))
         .collect()
 }
+/// The live descriptor of this exact receiver generation and revision.
+fn current_descriptor(
+    c: &Connection,
+    lease: &NativeStreamLease,
+) -> Result<Option<serde_json::Value>> {
+    crate::native_stream_projection::projected(c, &lease.connection)?
+        .filter(|(generation, revision, available, _)| {
+            *generation == lease.generation && *revision == lease.expected_revision && *available
+        })
+        .map(|(_, _, _, raw)| serde_json::from_str(&raw).map_err(|_| Error::storage()))
+        .transpose()
+}
+fn describes_data(
+    value: &serde_json::Value,
+    binding: &connect_protocol::native_streams::CodecBinding,
+) -> bool {
+    value["stream_metadata"].as_array().is_some_and(|streams| {
+        streams.iter().any(|v| {
+            v["id"] == binding.stream_id.as_str()
+                && v["medium"] == "data"
+                && v["generation"] == binding.stream_generation
+                && v["state"] != "ended"
+        })
+    })
+}
 struct Candidate {
     row: rows::Saved,
     required: Vec<AuthorityScope>,
@@ -217,14 +242,18 @@ impl NativeStreamCommitted {
             return Ok(None);
         };
         let lease = &self.lease;
+        let issued = native_command::get(c, &lease.record)?.is_some();
         // This optimization proves a physical descriptor row byte-for-byte.
-        // An installed audience successor needs the full guarded reducer.
-        if crate::runtime_membership::topology::attempts::media::owns(
-            c,
-            &lease.connection,
-            lease.generation,
-            lease.expected_revision,
-        )? {
+        // An installed audience successor needs the full guarded reducer. An
+        // issued command has no such row: its journal projection is compared.
+        if !issued
+            && crate::runtime_membership::topology::attempts::media::owns(
+                c,
+                &lease.connection,
+                lease.generation,
+                lease.expected_revision,
+            )?
+        {
             return Ok(None);
         }
         if row.record.state != OperationState::Preparing
@@ -260,8 +289,19 @@ impl NativeStreamCommitted {
             return Ok(None);
         }
         if let CommittedOutcome::Gates { streams, .. } = &self.outcome {
+            let described = if issued {
+                current_descriptor(c, lease)?
+            } else {
+                None
+            };
             for stream in streams {
-                let known:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_snapshots s,json_each(s.projection_json,'$.stream_metadata') j WHERE s.connection_id=?1 AND s.generation=?2 AND s.stream_revision=?3 AND s.available=1 AND json_extract(j.value,'$.id')=?4 AND json_extract(j.value,'$.medium')='data' AND json_extract(j.value,'$.generation')=?5 AND json_extract(j.value,'$.state')!='ended')",params![lease.connection,lease.generation,lease.expected_revision,stream.binding.stream_id,stream.binding.stream_generation],|r|r.get(0)).map_err(|_|Error::storage())?;
+                let known: bool = if issued {
+                    described
+                        .as_ref()
+                        .is_some_and(|v| describes_data(v, &stream.binding))
+                } else {
+                    c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_snapshots s,json_each(s.projection_json,'$.stream_metadata') j WHERE s.connection_id=?1 AND s.generation=?2 AND s.stream_revision=?3 AND s.available=1 AND json_extract(j.value,'$.id')=?4 AND json_extract(j.value,'$.medium')='data' AND json_extract(j.value,'$.generation')=?5 AND json_extract(j.value,'$.state')!='ended')",params![lease.connection,lease.generation,lease.expected_revision,stream.binding.stream_id,stream.binding.stream_generation],|r|r.get(0)).map_err(|_|Error::storage())?
+                };
                 let offered = projection.connection.offer["streams_offered"]
                     .as_array()
                     .is_some_and(|values| {
@@ -615,9 +655,54 @@ impl Store {
             return Ok(Some(row.record));
         }
         c.bind_available_mutation_authority(self, &authority)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
+        if native_command::get(&tx, &receipt.lease.record)?.is_some() {
+            // Derive every fact afresh under this writer transaction.
+            let Some(candidate) = receipt.data_candidate(self, &tx)? else {
+                return Ok(None);
+            };
+            if !self.authority_covers(&authority, &candidate.required) {
+                return Ok(None);
+            }
+            let projection = issued_projection(&tx, receipt, &candidate.result)?;
+            // A descriptor that moved any audio or video entry is not a
+            // Data-only control and takes the full media writer instead.
+            if let (Some(before), Some(after)) = (
+                current_descriptor(&tx, &receipt.lease)?,
+                projection
+                    .as_ref()
+                    .and_then(|media| media.snapshot.as_ref()),
+            ) {
+                if av_records(&before)? != av_records(after)? {
+                    return Ok(None);
+                }
+            }
+            return native_command::commit(
+                self,
+                tx,
+                &receipt.lease.record,
+                native_command::Change::Finish {
+                    state: OperationState::Completed,
+                    effect: Some(receipt.lease.effect.clone()),
+                    result: Some(candidate.result),
+                    problem: None,
+                },
+                projection,
+                None,
+                || {
+                    // The outcome is historical and must still be recorded. A
+                    // retry finds no candidate and takes the broad writer.
+                    if crate::now() >= candidate.until {
+                        return Err(Error::new(
+                            "authority-busy",
+                            "Data control authority ended before its outcome was recorded",
+                        ));
+                    }
+                    Ok(())
+                },
+            )
+            .map(Some);
+        }
         let Some((permit, plan)) = self
             .authority_writer_boundary
             .native_data_control_ledger(self, &tx, &authority, receipt)?

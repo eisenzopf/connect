@@ -29,17 +29,10 @@ async fn only_confirmed_current_descriptors_can_reach_another_signed_device() {
     f.store.bind_session_writer(&db).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let (host, guest) = db
-        .write(|tx| {
-            let t = tx.provision_tenant("tenant")?;
-            Ok((
-                tx.provision_principal(t, "host")?,
-                tx.provision_principal(t, "guest")?,
-            ))
-        })
-        .await
-        .unwrap()
-        .value;
+    let (host, guest) = (
+        f.durable_principal(&db, 0).await,
+        f.durable_principal(&db, 1).await,
+    );
     let (issuer, mut signed) = role_wake::activate_signed(&f, &db, host, 0).await;
     let (listener, _) = role_wake::activate_signed(&f, &db, guest, 1).await;
     let origin = issuer.origin();
@@ -120,7 +113,16 @@ async fn only_confirmed_current_descriptors_can_reach_another_signed_device() {
         prior = Some((id, payload));
     }
     let (id, payload) = prior.unwrap();
+    // A queued write must lose authority on retirement even if the Store's
+    // command connection is unavailable for the entire interval.
+    let _busy = f.store.connection().unwrap();
+    let read = delivery(&id, &payload).unwrap();
+    assert!(read.current());
+    assert!(origin.session_descriptor_candidate(listener.origin()));
+    assert!(!origin.session_descriptor_candidate(origin));
     listener.retire();
+    assert!(!origin.session_descriptor_candidate(listener.origin()));
+    assert!(!read.current());
     assert!(delivery(&id, &payload).is_err());
     issuer.retire();
     assert_eq!(

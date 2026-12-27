@@ -111,16 +111,17 @@ impl RuntimeSessionDirectory {
         Ok(own)
     }
 
-    /// The owner checks the exact live Session authority, invitation issue
-    /// and original. This layer checks credential ceilings on named inputs.
-    pub(crate) fn command(&self, meta: &CredentialMetadata, request: &Request) -> Result<()> {
-        let mut normalized = request.clone();
-        normalized.normalize()?;
-        if request != &normalized || self.conversation != request.conversation_id {
+    /// Everything about the issuer that does not depend on whom the command
+    /// names. It runs before any address in the command is looked up.
+    pub(crate) fn issuer_command(
+        &self,
+        meta: &CredentialMetadata,
+        request: &Request,
+    ) -> Result<()> {
+        if self.conversation != request.conversation_id {
             return Err(Error::forbidden());
         }
-        let actor = &meta.actor;
-        actor.require(request.action.required_scope())?;
+        meta.actor.require(request.action.required_scope())?;
         let own = &self.issuer(meta)?.member;
         if request
             .by_participant
@@ -140,9 +141,18 @@ impl RuntimeSessionDirectory {
         {
             return Err(Error::new("conversation-closed", "Conversation is closed"));
         }
+        Ok(())
+    }
+
+    /// The owner checks the exact live Session authority, invitation issue
+    /// and original. This layer checks credential ceilings on named inputs.
+    pub(crate) fn command(&self, meta: &CredentialMetadata, request: &Request) -> Result<()> {
+        self.issuer_command(meta, request)?;
+        let actor = &meta.actor;
         match &request.action {
             Action::Invite { participants, .. } => {
                 let mut invited = HashSet::new();
+                let mut duplicate = false;
                 for target in participants {
                     let Target::Member(name) = Target::parse(target)? else {
                         return Err(Error::new(
@@ -153,10 +163,18 @@ impl RuntimeSessionDirectory {
                     let resolved = &self.resolve(&name)?.member;
                     if resolved.identity_id == actor.identity_id
                         || !actor.permits_recipient(&resolved.identity_id)
-                        || !invited.insert(&resolved.participant_id)
                     {
                         return Err(Error::forbidden());
                     }
+                    duplicate |= !invited.insert(&resolved.participant_id);
+                }
+                // Every target is authorized first, so a repeated name never
+                // hides a target this issuer may not reach.
+                if duplicate {
+                    return Err(Error::new(
+                        "invalid-request",
+                        "An invitation names one Participant more than once",
+                    ));
                 }
             }
             Action::Role { participant_id, .. } | Action::Leave { participant_id } => {
@@ -168,6 +186,13 @@ impl RuntimeSessionDirectory {
                 }
             }
             _ => {}
+        }
+        // The form of a resolved request can say who an address belongs to,
+        // so it is judged last, for an issuer who may reach every target.
+        let mut normalized = request.clone();
+        normalized.normalize()?;
+        if request != &normalized {
+            return Err(Error::forbidden());
         }
         Ok(())
     }
@@ -214,6 +239,30 @@ enum HttpSession<'a> {
 }
 
 impl Store {
+    /// The current grant and witness behind one credential ID.
+    pub(crate) fn session_credential(
+        &self,
+        credential: &str,
+        wait: &AuthorityWait,
+    ) -> Result<(CredentialMetadata, RuntimeCredentialWitness)> {
+        let owner = self.require_runtime_owner()?;
+        let resident = owner
+            .session_writer
+            .get()
+            .map(|binding| binding.direct.session_caller(self, credential))
+            .transpose()?;
+        if let Some(current) = resident {
+            return Ok(current);
+        }
+        let db = self.try_connection_with_wait(wait)?;
+        crate::authority_facts::steady(&db, |c| {
+            let metadata = crate::peer_credentials::credential_metadata(c, credential)?;
+            let witness =
+                crate::peer_authority::credential_witness::session_http(&owner, &metadata)?;
+            Ok((metadata, witness))
+        })
+    }
+
     fn admit_session_http(
         &self,
         credential: &str,
@@ -225,26 +274,8 @@ impl Store {
             HttpSession::Target(_) => None,
         };
         let wait = AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
-        let (directory, guard, gateway) = self.session_inputs(cid, request, &wait)?;
-        let owner = self.require_runtime_owner()?;
-        let resident = owner
-            .session_writer
-            .get()
-            .map(|binding| binding.direct.session_caller(self, credential))
-            .transpose()?
-            .flatten();
-        let (metadata, witness) = match resident {
-            Some(current) => current,
-            None => {
-                let db = self.try_connection_with_wait(&wait)?;
-                crate::authority_facts::steady(&db, |c| {
-                    let metadata = crate::peer_credentials::credential_metadata(c, credential)?;
-                    let witness =
-                        crate::peer_authority::credential_witness::session_http(&owner, &metadata)?;
-                    Ok((metadata, witness))
-                })?
-            }
-        };
+        let (directory, guard, gateway) = self.session_inputs(cid, request, credential, &wait)?;
+        let (metadata, witness) = self.session_credential(credential, &wait)?;
         match purpose {
             HttpSession::Command(command) => {
                 directory.command(&metadata, gateway.as_ref().map_or(command, |g| &g.request))?;
@@ -515,7 +546,8 @@ fn installed_http_get_includes_admission_and_rejects_a_revoked_witness_without_s
     thread_local! { static SQL: Cell<usize> = const { Cell::new(0) }; }
     let dir = tempfile::tempdir().unwrap();
     let store =
-        Store::initialize(&dir.path().join("authority.sqlite3"), Limits::default()).unwrap();
+        Store::initialize_owned_for_test(&dir.path().join("authority.sqlite3"), Limits::default())
+            .unwrap();
     let owner = store.create_identity("owner").unwrap().id;
     let peer = store.create_identity("peer").unwrap().id;
     let issue = || {
@@ -624,6 +656,17 @@ fn installed_http_get_includes_admission_and_rejects_a_revoked_witness_without_s
         0,
         "loss of authority must invalidate a retained witness immediately"
     );
+    let unknown = "0".repeat(64);
+    for token in [&reader.token, &unknown] {
+        assert!(matches!(store.admit_http_credential(token), Err(e) if e.code == "unauthorized"));
+        assert!(matches!(store.authenticate_metadata(token), Err(e) if e.code == "unauthorized"));
+        assert!(matches!(store.authenticate(token), Err(e) if e.code == "unauthorized"));
+    }
+    assert!(store.authenticate(&admin.token).is_ok());
     store.connection().unwrap().trace(None);
-    assert!(store.admit_http_credential(&reader.token).is_err());
+    assert_eq!(
+        SQL.get(),
+        0,
+        "fresh denied and unrelated live grants must stay resident"
+    );
 }

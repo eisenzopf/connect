@@ -98,6 +98,31 @@ async def refused(action,kind=None):
         raise AssertionError('Expected current control refusal')
 
 
+async def activate(session,peer_session):
+    """Both people hear each other, so the Session turns active. That
+    observation advances only its state revision, which can never stand in for
+    the topology revision. Both devices stay connected."""
+    global checkpoint
+    checkpoint='session-active'
+    async def offer(where,side):
+        return await completed(where.connections.offer(ConnectionId('python-live-'+side),NonEmpty(OfferedStream(
+            StreamId('python-live-'+side+'-audio'),'audio','sendrecv',NonEmpty('g.711-mu'))),mutation('python-live-'+side+'-offer')))
+    source=await offer(session,'source');target=await offer(peer_session,'target')
+    for connection,remote in ((source,'target'),(target,'source')):
+        await completed(connection.streams.subscribe(NonEmpty(StreamTarget(StreamId('python-live-'+remote+'-audio'))),
+            connection.receipt_stream_revision,mutation(str(connection.id)+'-select')))
+    async def speak(connection,side,ssrc):
+        stream=connection.streams.by_id(StreamId('python-live-'+side+'-audio')).media
+        for n in range(1,51):
+            header=struct.pack('!BBHII',0x80,0,n,n*160,ssrc)
+            await stream.send_rtp(RtpPacket(n,header+bytes([0x80])*160),options)
+            await asyncio.sleep(.02)
+    await asyncio.gather(speak(source,'source',0x50430001),speak(target,'target',0x50440001))
+    active=await session.refresh(options)
+    assert active.state=='active' and active.revision!=active.topology_revision
+    await refused(session.end(1000,'wrong revision family',active.revision,mutation('python-control-session-wrong-family')))
+
+
 async def audio_video(owner,other,session,peer_session):
     global checkpoint
     checkpoint='media-av'
@@ -255,10 +280,11 @@ async def controls(owner):
         return await completed(solo.update(value,current.topology_revision,mutation(id)))
     await update_session(RoleChange(own.id,'observer'),'python-control-session-role')
     await update_session(RoleChange(own.id,'participant'),'python-control-session-role-return')
+    before_upgrade=(await solo.refresh(options)).topology_revision
     await update_session(MediumUpgrade(NonEmpty('audio',('video',))),'python-control-session-upgrade')
     current=await solo.refresh(options)
-    assert 'video' in current.media and current.revision!=current.topology_revision
-    await refused(solo.end(1000,'stale topology',current.revision,mutation('python-control-session-stale')))
+    assert 'video' in current.media and current.topology_revision>before_upgrade
+    await refused(solo.end(1000,'stale topology',before_upgrade,mutation('python-control-session-stale')))
     await update_session(CodecRenegotiate(NonEmpty('g.711-mu',('vp8',))),'python-control-session-codecs')
     assert (await solo.refresh(options)).codec_preferences==('g.711-mu','vp8')
     async with Client(spec['peer_config']) as other:
@@ -349,6 +375,7 @@ async def controls(owner):
         await completed(remote.end(1000,'complete',None,mutation('python-control-peer-end')))
         emit({'phase':'native-completed','native_controls_completed':True,'stream_selection_completed':True})
         checkpoint='session-decisions'
+        await activate(solo,peer_solo)
         await update_session(ParticipantLeave(peer.id),'python-control-peer-leave')
         current=await solo.refresh(options)
         await completed(solo.end(1000,'complete',current.topology_revision,mutation('python-control-session-end')))

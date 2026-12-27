@@ -300,6 +300,10 @@ export class BrowserVideoEpochs {
         this.pending = retained;
         return accepted;
     }
+    get nextPacketExpiry(): number {
+        // The single datagram reader appends and drains in arrival order.
+        return this.pending.length ? this.pending[0].arrived + 200 : Infinity;
+    }
     expire(now: number): void {
         this.pending = this.pending.filter(
             (p) => now >= p.arrived && now - p.arrived < 200,
@@ -345,16 +349,14 @@ export class BrowserVideoEpochs {
             now - hint.arrived < 200
         );
     }
+    get nextRequestAt(): number {
+        return this.receiver && this.currentReceiver(this.receiver) &&
+            this.binding.direction !== "sendonly"
+            ? this.lastRequest + 100
+            : Infinity;
+    }
     request(now: number): VideoFeedbackWrite | undefined {
-        if (
-            this.stopped ||
-            !this.receiveGate ||
-            !this.receiveActive ||
-            !this.receiver ||
-            this.binding.direction === "sendonly" ||
-            now - this.lastRequest < 100
-        )
-            return undefined;
+        if (!this.receiver || now < this.nextRequestAt) return undefined;
         this.lastRequest = now;
         const sequence = this.sendSequence;
         this.sendSequence = (sequence + 1) >>> 0;

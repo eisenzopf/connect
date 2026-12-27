@@ -122,11 +122,15 @@ pub(super) async fn invite(
 }
 
 pub(super) async fn open(f: &Fixture, stamp: Instant) -> Consultation {
-    open_scene(f, stamp, FIRST, None).await
+    open_scene(f, stamp, FIRST, None, false).await
 }
 
 pub(super) async fn open_second(f: &Fixture, stamp: Instant, first: &Consultation) -> Consultation {
-    open_scene(f, stamp, SECOND, Some(first)).await
+    open_scene(f, stamp, SECOND, Some(first), false).await
+}
+
+pub(super) async fn open_journey(f: &Fixture, send_first: bool) -> Consultation {
+    open_scene(f, Instant::now(), FIRST, None, send_first).await
 }
 
 async fn open_scene(
@@ -134,6 +138,7 @@ async fn open_scene(
     stamp: Instant,
     scene: Scene,
     existing: Option<&Consultation>,
+    send_first: bool,
 ) -> Consultation {
     let grant = media_grant();
     let (retained, control_config) = if let Some(first) = existing {
@@ -170,9 +175,9 @@ async fn open_scene(
             first.retained_pid.clone(),
         )
     } else {
-        let mut create = connect_client::conversations::CreateRequest::persistent(vec![
-            retained.identity_id.clone(),
-        ]);
+        let mut create = connect_client::conversations::CreateRequest::persistent(vec![retained
+            .identity_id
+            .clone()]);
         create.tenant_id = Some("tnt_default".into());
         let room = owner
             .create_conversation("qualification-room", create)
@@ -190,6 +195,22 @@ async fn open_scene(
         (room.id, parties.0, parties.1)
     };
     let cid = &conversation;
+    if send_first {
+        let receipt = owner
+            .send_message(
+                "journey-initial",
+                cid,
+                "journey-m1",
+                connect_client::MessageDraft::text(
+                    connect_client::MessageAudience::Participants(vec![retained_pid.clone()]),
+                    "Review requested",
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.conversation_id, conversation);
+        assert_eq!(receipt.message_id, "journey-m1");
+    }
     invite(
         scene,
         &mut owner,
@@ -213,6 +234,38 @@ async fn open_scene(
         .await
         .unwrap();
     }
+    // Establish the public pair before changing the conversation or moving
+    // either endpoint into a private consultation. Subscriptions alone are
+    // not proof of a started Session.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let started = async {
+            loop {
+                let event = owner.receive().await.unwrap();
+                if event.kind() == "session.started" && event.original()["sid"] == scene.session {
+                    let body = &event.original()["payload"];
+                    assert_eq!(body["active_connections"].as_array().unwrap().len(), 2);
+                    let present = body["participants_present"].as_array().unwrap();
+                    assert_eq!(present.len(), 2);
+                    for id in [&outgoing_pid, &retained_pid] {
+                        assert!(present.iter().any(|v| v == id));
+                    }
+                    break;
+                }
+            }
+        };
+        let audio = async {
+            let mut cadence = tokio::time::interval(Duration::from_millis(20));
+            cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                cadence.tick().await;
+                outgoing_audio.send_pcmu(&[0xff; 160]).unwrap();
+                retained_audio.send_pcmu(&[0xff; 160]).unwrap();
+            }
+        };
+        tokio::select! { () = started => (), _ = audio => unreachable!() }
+    })
+    .await
+    .expect("signed public pair must start before consultation");
     let admin = f.server.store.authenticate(&f.admin).unwrap();
     let (candidate, endpoint, incoming_pid) = if let Some(first) = existing {
         (
@@ -395,12 +448,7 @@ pub(super) async fn attach_consultant(
     incoming_control: &mut CanonicalClient,
     endpoint: &str,
     command: TransitionCommand,
-) -> (
-    Audio,
-    String,
-    String,
-    String,
-) {
+) -> (Audio, String, String, String) {
     let cid = command.conversation_id.clone();
     let credential = f
         .server

@@ -90,7 +90,16 @@ pub(super) fn require_epoch(
     c: &Connection,
     origin: &NativeMediaOrigin,
 ) -> Result<()> {
-    if matches!(&origin.attempt, NativeMediaAdmission::Session(_)) {
+    // Published by its Session owner, as an original offer or as a move.
+    if origin.session_active().is_some() {
+        return current_owner(store, origin).map(|_| ());
+    }
+    // A Session successor is registered by its activation owner. There
+    // is no Store offer or legacy credential row for that generation.
+    if let Some(live) = origin.runtime_successor_current() {
+        if !live || origin.credential_epoch != 0 || origin.rtp_credential_projection.is_some() {
+            return Err(Error::forbidden());
+        }
         return current_owner(store, origin).map(|_| ());
     }
     if let Some(projection) = &origin.rtp_credential_projection {
@@ -188,10 +197,10 @@ fn derive(
     {
         return Err(Error::forbidden());
     }
-    let session = matches!(&origins[0].attempt, NativeMediaAdmission::Session(_));
+    let session = origins[0].session_active().is_some();
     if origins
         .iter()
-        .any(|o| matches!(&o.attempt, NativeMediaAdmission::Session(_)) != session)
+        .any(|o| o.session_active().is_some() != session)
     {
         return Err(Error::forbidden());
     }
@@ -377,7 +386,9 @@ impl Store {
         let next_expiry = metadata.actor.expires_at.min(key.expires_at);
         let mut next_binding = binding.clone();
         next_binding.credentials = vec![binding.credentials[1].clone()];
-        let session = matches!(&originals[0].attempt, NativeMediaAdmission::Session(_))
+        let session = originals[0]
+            .session_active()
+            .is_some()
             .then(|| Arc::new(session::Token::default()));
         let mut targets = Vec::new();
         for (origin, view) in originals.into_iter().zip(views) {

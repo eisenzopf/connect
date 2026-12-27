@@ -74,6 +74,9 @@ pub(crate) fn select(
             d.owner.clone(),
         )
     } else {
+        if objects::installed(c).is_some() {
+            return Err(Error::forbidden());
+        }
         c.query_row("SELECT i.tenant_id,i.session_id,r.owner_id FROM session_record_intents i JOIN audience_resources r ON r.kind='record' AND r.id=i.uuid AND r.conversation_id=i.conversation_id WHERE i.uuid=?1 AND i.conversation_id=?2 AND i.state='ready'",params![id,cid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::forbidden())?
     };
     let intent = RecordFetchIntent {

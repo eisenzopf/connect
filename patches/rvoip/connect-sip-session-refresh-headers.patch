@@ -1,0 +1,59 @@
+diff --git b/crates/sip/rvoip-sip/tests/session_refresh_invite_headers.rs b/crates/sip/rvoip-sip/tests/session_refresh_invite_headers.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/rvoip-sip/tests/session_refresh_invite_headers.rs
+@@ -0,0 +1,37 @@
++//! A caller that offers session timers must also be able to refresh with a
++//! re-INVITE, which carries Session-Expires once and only once.
++
++#[path = "support/session_timer_peer.rs"]
++mod session_timer_peer;
++
++use std::time::Duration;
++
++use rvoip_sip::{Config, StreamPeer};
++use session_timer_peer::{Answer, SessionTimerPeer};
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_caller_that_offered_timers_refreshes_by_invite() {
++    let peer = SessionTimerPeer::bind("10;refresher=uac").await;
++    let mut config = Config::local("alice", 35_473);
++    config.session_timer_secs = Some(10);
++    config.session_timer_min_se = 5;
++    let mut caller = StreamPeer::with_config(config).await.expect("start caller");
++    let call = caller.invite(peer.uri()).send().await.expect("call");
++    peer.accept_call().await;
++    caller.wait_for_answered(&call).await.expect("answered");
++
++    while let Some((request, from)) = peer.next(Duration::from_secs(8)).await {
++        if request.starts_with("UPDATE ") {
++            let refuse = Answer::Refuse("405 Method Not Allowed");
++            peer.answer(&request, from, refuse).await;
++        } else if request.starts_with("INVITE ") {
++            let timers = request
++                .lines()
++                .filter(|line| line.starts_with("Session-Expires:"))
++                .count();
++            assert_eq!(timers, 1, "{request}");
++            return;
++        }
++    }
++    panic!("the refresh by re-INVITE never arrived");
++}
+diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+--- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
++++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+@@ -2557,7 +2557,12 @@ impl DialogManager {
+                 inject_100rel_policy(&mut request, self.config_100rel_policy());
+                 // RFC 4028: advertise session timers. Only emitted when the
+                 // config has `session_timer_secs = Some(_)`.
+-                if let Some((secs, min_se)) = self.config_session_timer_settings() {
++                // A session refresh brings its own headers for the agreed
++                // interval; a second Session-Expires would be refused.
++                if let Some((secs, min_se)) = self
++                    .config_session_timer_settings()
++                    .filter(|_| request.header(&HeaderName::SessionExpires).is_none())
++                {
+                     inject_session_timer_headers(&mut request, secs, min_se);
+                 }
+             }

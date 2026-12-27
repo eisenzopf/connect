@@ -1,6 +1,8 @@
 //! Separate installed authority for the two sides of the original private cut.
 use super::*;
 use crate::connection_control::private_consultation::active;
+use crate::sip_established::{PreparedSipPair, SipPrivateRequest};
+use crate::transitions::private_execution::links::media::registration;
 use std::sync::Weak;
 mod credential_refresh;
 
@@ -22,11 +24,32 @@ pub struct NativePrivateConsultationSeal {
     credential_origins: std::collections::BTreeMap<String, Arc<NativeMediaOrigin>>,
 }
 
+#[cfg(feature = "test-support")]
+impl NativePrivateConsultationSeal {
+    /// A seal without an installation. Every authority read refuses it.
+    pub fn detached_for_test(record: &str) -> Self {
+        Self {
+            owner: Weak::new(),
+            record: record.into(),
+            attempt: String::new(),
+            effect: String::new(),
+            digest: String::new(),
+            execution_expires_at: 0,
+            selection: String::new(),
+            audience: String::new(),
+            members: BTreeSet::new(),
+            predecessor: None,
+            credential_origins: Default::default(),
+        }
+    }
+}
+
 // Owned only by the bounded, post-Begin consultation read. Long-lived private
 // media grants retain their own selected seal, never this whole preparation.
 pub(crate) struct PreparedPrivateAudio {
     private: Arc<NativePrivateConsultationSeal>,
     routes: Vec<Seal>,
+    phones: Vec<PreparedSipPair>,
 }
 
 impl PreparedPrivateAudio {
@@ -64,7 +87,10 @@ impl NativePrivateConsultationSeal {
         execution_expires_at: i64,
         read: &crate::NativeConsultationRead,
     ) -> Result<PreparedPrivateAudio> {
-        let audience = c
+        let audience = if let Some(bound) = registration(c, record, store.runtime_epoch())? {
+            bound.candidate.audience
+        } else {
+            c
             .query_row(
                 "SELECT audience_json FROM consultation_candidate_bindings WHERE operation_record_id=?1 AND runtime_epoch=?2",
                 params![record, store.runtime_epoch()],
@@ -72,7 +98,8 @@ impl NativePrivateConsultationSeal {
             )
             .optional()
             .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)?;
+            .ok_or_else(Error::forbidden)?
+        };
         let selected: serde_json::Value =
             serde_json::from_str(selection).map_err(|_| Error::storage())?;
         let members = selected["private"]
@@ -120,10 +147,27 @@ impl NativePrivateConsultationSeal {
                 routes.push(store.private_audio_base_seal(target, source, held, &private, facts)?);
             }
         }
+        let mut phones = Vec::new();
+        for (phone, native) in read.private_sip_pairs() {
+            let (_, held) = read
+                .sip_receive(native.connection_id(), phone.connection_id())
+                .ok_or_else(Error::forbidden)?;
+            for format in session_media_formats(held.target())
+                .into_iter()
+                .filter(|format| format.medium == "audio")
+            {
+                let request = SipPrivateRequest::for_pair(phone.clone(), native.clone(), format)?;
+                phones.push(store.prepare_sip_private_audio(c, owner, request, &private, read)?);
+            }
+        }
         if !read.current() {
             return Err(Error::forbidden());
         }
-        Ok(PreparedPrivateAudio { private, routes })
+        Ok(PreparedPrivateAudio {
+            private,
+            routes,
+            phones,
+        })
     }
 
     pub(super) fn credential_origin<'a>(
@@ -155,6 +199,14 @@ impl NativePrivateConsultationSeal {
             .is_some_and(|selection| {
                 selection["remote"]["connection_id"].as_str() == Some(connection)
             })
+    }
+
+    pub(in crate::peer_authority::connection_media) fn binds_pair(
+        &self,
+        selection: &str,
+        audience: &str,
+    ) -> bool {
+        self.selection == selection && self.audience == audience
     }
 
     pub fn record_id(&self) -> &str {
@@ -189,11 +241,22 @@ impl NativePrivateConsultationSeal {
         {
             return Err(Error::forbidden());
         }
+        if let Some(bound) = registration(c, &self.record, store.runtime_epoch())? {
+            return bound.require_route(
+                c,
+                &self.record,
+                &self.attempt,
+                &self.effect,
+                &self.digest,
+                &self.selection,
+                &self.audience,
+            );
+        }
         let live: bool = c.query_row(
             "SELECT EXISTS(
              SELECT 1 FROM issued_native_consultations n
              JOIN private_execution_operations o ON o.record_id=n.operation_record_id
-             JOIN handoff_effects e ON e.operation_record_id=o.record_id AND e.id=n.effect_id
+             JOIN issued_consultation_effects e ON e.operation_record_id=o.record_id AND e.id=n.effect_id
              JOIN consultation_candidate_bindings a ON a.operation_record_id=o.record_id
              WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND
                    n.plan_digest=?4 AND n.selection_json=?5 AND a.audience_json=?6
@@ -226,7 +289,7 @@ impl NativePrivateConsultationSeal {
         owner: &Arc<InstallationOwnership>,
     ) -> Result<active::Established> {
         self.require_original(store, c, owner)?;
-        let current = match active::current_installed(store, c, &self.record)? {
+        let current = match active::current_switched(store, c, &self.record)? {
             Some(current) => current,
             None => {
                 let mut current = active::validate_installed(
@@ -320,7 +383,7 @@ impl NativePrivateConsultationSeal {
         if let Some((source, view)) = source.zip(source_view.as_ref()) {
             attach_keys(c, source, view, &mut keys)?;
         }
-        self.attach_physical_dependencies(c, &mut keys, None)?;
+        self.attach_physical_dependencies(c, &mut keys, None, private.remote_checked)?;
         Ok(CheckedFacts {
             captured: Capture {
                 target: Rights::capture_selected(&target_view)?,
@@ -346,68 +409,107 @@ impl NativePrivateConsultationSeal {
         c: &Connection,
         keys: &mut BTreeSet<Key>,
         exclude: Option<&str>,
+        with_remote: bool,
     ) -> Result<()> {
         let selected: serde_json::Value =
             serde_json::from_str(&self.selection).map_err(|_| Error::storage())?;
-        let private = selected["private"].as_array().ok_or_else(Error::storage)?;
-        for binding in private.iter().chain(std::iter::once(&selected["remote"])) {
-            let connection = binding["connection_id"]
-                .as_str()
-                .ok_or_else(Error::storage)?;
-            if exclude == Some(connection) {
+        let session: String = c
+            .query_row(
+                "SELECT session_id FROM private_execution_operations WHERE record_id=?1",
+                [&self.record],
+                |row| row.get(0),
+            )
+            .map_err(|_| Error::storage())?;
+        attach_physical_bindings(
+            c,
+            &session,
+            &selected,
+            &self.credential_origins,
+            exclude,
+            with_remote,
+            keys,
+        )
+    }
+}
+
+/// Everything the physical members of one private selection depend on: both
+/// private people and, unless the pair alone is asked for, the person who
+/// waits outside.
+pub(crate) fn attach_physical_bindings(
+    c: &Connection,
+    session: &str,
+    selected: &serde_json::Value,
+    origins: &std::collections::BTreeMap<String, Arc<NativeMediaOrigin>>,
+    exclude: Option<&str>,
+    with_remote: bool,
+    keys: &mut BTreeSet<Key>,
+) -> Result<()> {
+    let private = selected["private"].as_array().ok_or_else(Error::storage)?;
+    for binding in private.iter().chain(with_remote.then_some(&selected["remote"])) {
+        let connection = binding["connection_id"]
+            .as_str()
+            .ok_or_else(Error::storage)?;
+        if exclude == Some(connection) {
+            continue;
+        }
+        keys.insert(Key::new("connection", connection, None));
+        let held = crate::peer_authority::held_connection(c, session, connection)?;
+        let credential = if let Some(origin) = origins
+            .get(connection)
+            .map(AsRef::as_ref)
+            .or_else(|| held.as_ref().map(|live| live.origin()))
+        {
+            Some((
+                origin
+                    .binding
+                    .credentials
+                    .last()
+                    .ok_or_else(Error::forbidden)?
+                    .clone(),
+                origin.offer_record_id().to_owned(),
+                origin.credential_epoch(),
+            ))
+        } else {
+            c.query_row("SELECT n.credential_id,n.operation_record_id,COALESCE((SELECT max(b.epoch) FROM current_native_rotations b WHERE b.parent_record_id=n.operation_record_id AND b.runtime_epoch=n.attempt_runtime AND b.state='applied'),0) FROM current_native_sources n WHERE n.connection_id=?1", [connection], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,u64>(2)?))).optional().map_err(|_|Error::storage())?
+        };
+        if let Some((credential, parent, epoch)) = &credential {
+            keys.insert(Key::new("credential", credential, None));
+            keys.insert(Key::new(
+                "credential-epoch",
+                parent,
+                Some(&epoch.to_string()),
+            ));
+        }
+        for (relation, field) in [
+            ("credential", "credential_id"),
+            ("signing-key", "key_id"),
+            ("device", "device_id"),
+            ("endpoint", "endpoint_id"),
+            ("participant", "participant_id"),
+        ] {
+            if relation == "credential" && credential.is_some() {
                 continue;
             }
-            keys.insert(Key::new("connection", connection, None));
-            let credential = if let Some(origin) = self.credential_origins.get(connection) {
-                Some((
-                    origin
-                        .binding
-                        .credentials
-                        .last()
-                        .ok_or_else(Error::forbidden)?
-                        .clone(),
-                    origin.offer_record_id().to_owned(),
-                    origin.credential_epoch(),
-                ))
-            } else {
-                c.query_row("SELECT n.credential_id,n.operation_record_id,COALESCE((SELECT max(b.epoch) FROM current_native_rotations b WHERE b.parent_record_id=n.operation_record_id AND b.runtime_epoch=n.attempt_runtime AND b.state='applied'),0) FROM current_native_sources n WHERE n.connection_id=?1", [connection], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,u64>(2)?))).optional().map_err(|_|Error::storage())?
-            };
-            if let Some((credential, parent, epoch)) = &credential {
-                keys.insert(Key::new("credential", credential, None));
-                keys.insert(Key::new(
-                    "credential-epoch",
-                    parent,
-                    Some(&epoch.to_string()),
-                ));
+            if let Some(id) = binding[field].as_str() {
+                keys.insert(Key::new(relation, id, None));
             }
-            for (relation, field) in [
-                ("credential", "credential_id"),
-                ("signing-key", "key_id"),
-                ("device", "device_id"),
-                ("endpoint", "endpoint_id"),
-                ("participant", "participant_id"),
-            ] {
-                if relation == "credential" && credential.is_some() {
-                    continue;
-                }
-                if let Some(id) = binding[field].as_str() {
-                    keys.insert(Key::new(relation, id, None));
-                }
-            }
-            let identity: Option<String> = c
+        }
+        let identity: Option<String> = match &held {
+            Some(live) => Some(live.identity()?.to_owned()),
+            None => c
                 .query_row(
                     "SELECT identity_id FROM current_native_connections WHERE id=?1",
                     [connection],
                     |row| row.get(0),
                 )
                 .optional()
-                .map_err(|_| Error::storage())?;
-            if let Some(identity) = identity {
-                keys.insert(Key::new("identity", &identity, None));
-            }
+                .map_err(|_| Error::storage())?,
+        };
+        if let Some(identity) = identity {
+            keys.insert(Key::new("identity", &identity, None));
         }
-        Ok(())
     }
+    Ok(())
 }
 
 impl Store {
@@ -425,7 +527,8 @@ impl Store {
     ) -> Result<NativeEstablishedMedia<T>> {
         let owner = current_owner(self, target)?;
         let confirmed = |c: &Connection| {
-            if active::current_installed(self, c, private.record_id())?.is_none() {
+            // The recorded switch, never Core's word alone, renews a route.
+            if active::current_switched(self, c, private.record_id())?.is_none() {
                 return Err(Error::forbidden());
             }
             private.checked_route(self, c, target, source, &owner)
@@ -479,11 +582,7 @@ impl Store {
                 source.map(NativeMediaOrigin::connection_id),
             )
             .ok_or_else(Error::forbidden)?;
-        let prepared = read
-            .private_audio
-            .get()
-            .filter(|p| Arc::ptr_eq(&p.private, private))
-            .ok_or_else(Error::forbidden)?;
+        let prepared = read.prepared_private_audio(private)?;
         // Only the Store-issued origins originally selected for this read can
         // narrow its capture to the actual codec/port footprint supplied by Core.
         let sealed = prepared
@@ -533,7 +632,32 @@ impl Store {
     }
 }
 
-fn same_origin(original: &NativeMediaOrigin, actual: &NativeMediaOrigin) -> bool {
+impl crate::NativeConsultationRead {
+    fn prepared_private_audio(
+        &self,
+        private: &Arc<NativePrivateConsultationSeal>,
+    ) -> Result<&PreparedPrivateAudio> {
+        self.private_audio
+            .get()
+            .filter(|p| Arc::ptr_eq(&p.private, private))
+            .ok_or_else(Error::forbidden)
+    }
+
+    /// The phone facts captured before the Core cut for this exact pair.
+    pub(crate) fn prepared_sip_pair(
+        &self,
+        private: &Arc<NativePrivateConsultationSeal>,
+        request: &SipPrivateRequest,
+    ) -> Result<&PreparedSipPair> {
+        self.prepared_private_audio(private)?
+            .phones
+            .iter()
+            .find(|pair| pair.matches(request))
+            .ok_or_else(Error::forbidden)
+    }
+}
+
+pub(crate) fn same_origin(original: &NativeMediaOrigin, actual: &NativeMediaOrigin) -> bool {
     Arc::ptr_eq(&original.metadata, &actual.metadata)
         && original.credential_epoch() == actual.credential_epoch()
         && original.runtime_connection_id() == actual.runtime_connection_id()

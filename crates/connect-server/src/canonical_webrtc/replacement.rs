@@ -149,23 +149,13 @@ async fn run(
         if !answer.starts_with("v=0\r\n") || answer.len()>512*1024 || answer.contains('\0') {return Err(engine_error());}
         diagnostic_stage = "source-current-before-answer";
         bounded_read(&stop,p.deadline,||p.source.current()).await?;
-        // The replacement has one SDP reader. Its signed readiness is
-        // established separately on the original physical binding. A
-        // connectivity tick cannot give this reader a different answer.
+        // One immutable answer. The service owns revocation during
+        // preparation and adoption, then watches the installed successor.
+        // A former controller's expiry cannot retire the adopted connection.
         state.send_replace(State::Answered(answer));
-        let mut interval=tokio::time::interval(Duration::from_millis(50));interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {biased;
-                _=stop.cancelled()=>{diagnostic_stage="worker-cancelled";return Ok(());},
-                _=peer.wait_failed()=>{diagnostic_stage="peer-failed";return Err(engine_error());},
-                _=interval.tick()=>{
-                    match p.source.current() {
-                        Ok(())=>{},
-                        Err(error) if matches!(error.code.as_str(),"authority-busy"|"storage-unavailable"|"handoff-pending")=>continue,
-                        Err(error)=>{diagnostic_stage="source-current-lifetime";return Err(error);},
-                    }
-                }
-            }
+        tokio::select! { biased;
+            _=stop.cancelled()=>{diagnostic_stage="worker-cancelled";Ok(())},
+            _=peer.wait_failed()=>{diagnostic_stage="peer-failed";Err(engine_error())},
         }
     }.await;
     p.source.release_invocation();

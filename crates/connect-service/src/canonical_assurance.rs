@@ -74,7 +74,8 @@ impl crate::Service {
             self.canonical_runtime
                 .get()
                 .map(std::sync::Arc::downgrade)
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into(),
         )
         .await
     }

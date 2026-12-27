@@ -24,3 +24,18 @@ pub mod task_diagnostics;
 
 pub mod serve;
 pub mod vapi_task;
+
+/// Health names the reason. Tell the operator what to do about it.
+pub fn explain_restored_copy(outcome: &connect_protocol::Outcome) {
+    if let connect_protocol::Outcome::Health {
+        readiness: Some(readiness),
+        ..
+    } = outcome
+    {
+        let refused =
+            |c: &connect_protocol::ComponentReadiness| c.reason == crate::restored_copy::REASON;
+        if readiness.components.iter().any(refused) {
+            eprintln!("{}", crate::restored_copy::NOTICE);
+        }
+    }
+}

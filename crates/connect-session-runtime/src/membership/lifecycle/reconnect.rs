@@ -25,6 +25,14 @@ impl PartialEq for GraceTimer {
 impl Eq for GraceTimer {}
 
 impl SessionMembership {
+    fn return_event(&self) -> Event {
+        if self.started {
+            Event::SessionPublicFlowRestored
+        } else {
+            Event::SessionNegotiatingFlowRestored
+        }
+    }
+
     pub(super) fn admits_new_device(&self, session: &Session) -> bool {
         self.joining.is_none()
             && self.grace.as_ref().is_none_or(|timer| {
@@ -33,7 +41,7 @@ impl SessionMembership {
                     fact_grace_deadline: Some(timer.at),
                     ..Default::default()
                 }
-                .grace_in_time(Event::SessionReconnected)
+                .grace_in_time(self.return_event())
             })
     }
 
@@ -41,17 +49,20 @@ impl SessionMembership {
         self.grace.as_ref()
     }
 
-    pub(super) fn lost_last(&mut self, session: &Session) {
-        if self.phase != Phase::Accepted || self.grace.is_some() || self.joining.is_some() {
+    pub(super) fn lost_last(&mut self, session: &Session, observed_loss: bool) {
+        if self.grace.is_some() || self.joining.is_some() {
             return;
         }
         let inputs = GuardValues {
-            event_custody_matches_fact_custody: self.ending.is_none()
+            event_custody_matches_fact_custody: observed_loss
+                && self.ending.is_none()
                 && self.phase == Phase::Accepted,
             fact_no_eligible_or_pending: session.public_participants() == 0,
             ..Default::default()
         };
-        if let Ok(GraceChange::Arm) = grace(Engagement::Active, Event::SessionLastLoss, &inputs) {
+        if let Ok(GraceChange::Arm) =
+            grace(self.chart_engagement(), Event::SessionLastLoss, &inputs)
+        {
             self.grace_generation += 1;
             self.grace = Some(GraceTimer {
                 routes: self.routes.clone(),
@@ -79,21 +90,25 @@ impl SessionMembership {
             .ok_or(Refusal::UnknownConnection)?;
         let epoch = self.presence[participant].epoch;
         if let Some(timer) = &self.grace {
+            let flow = session
+                .public_flow_inputs(connection, participant, epoch, generation)
+                .map_err(|_| Refusal::Forbidden)?;
             let inputs = GuardValues {
-                event_custody_matches_fact_custody: timer.session == self.session,
-                event_binding_matches_fact_binding: session.attachment(connection).is_some_and(
-                    |a| {
-                        a.generation == generation
-                            && a.membership_epoch == epoch
-                            && &a.participant == participant
-                    },
-                ),
-                fact_all_accepted_ready: self.permits(participant, Permission::Receive),
+                event_custody_matches_fact_custody: timer.session == self.session
+                    && flow.event_custody_matches_fact_custody,
+                event_binding_matches_fact_binding: flow.event_binding_matches_fact_binding,
+                fact_target_authorized: flow.fact_target_authorized,
                 event_now: Some(session.owner_tick()),
-                fact_grace_deadline: Some(timer.at),
+                // `attach` refused every device that came after the deadline.
+                // One that came in time has until its own offer ends.
+                fact_grace_deadline: Some(
+                    session
+                        .device_offer_deadline(connection)
+                        .map_or(timer.at, |offer| offer.max(timer.at)),
+                ),
                 ..Default::default()
             };
-            if grace(Engagement::Grace, Event::SessionReconnected, &inputs)
+            if grace(self.chart_engagement(), self.return_event(), &inputs)
                 != Ok(GraceChange::Resume)
             {
                 return Err(Refusal::WrongState);
@@ -159,26 +174,6 @@ impl SessionMembership {
         if grace(Engagement::Ending, Event::SessionJoined, &inputs) != Ok(GraceChange::RecordEnd) {
             return Err(Refusal::WrongState);
         }
-        let recipients = self.end_recipients();
-        let (ending, mut effects, releases) =
-            self.finish(session, EndKind::Ended, "reconnect-grace-expired");
-        self.advance(session, &mut effects);
-        let intent = self.intent(
-            original,
-            None,
-            Fact::SessionEnded {
-                by: None,
-                reason_code: 0,
-                recipients,
-                ending,
-            },
-        );
-        Ok(Decision {
-            revision: self.revision,
-            intent: Some(intent),
-            effects,
-            releases,
-            ..Default::default()
-        })
+        Ok(self.unrequested_end(session, original, "reconnect-grace-expired"))
     }
 }

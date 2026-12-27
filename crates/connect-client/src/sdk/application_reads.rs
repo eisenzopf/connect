@@ -2,7 +2,6 @@
 use super::*;
 use crate::application::{ApplicationClient, ApplicationOperation};
 use connect_protocol::{Operation as ApplicationCommand, Outcome};
-use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{mpsc, oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
 struct Read {
     command: ApplicationOperation,
@@ -15,7 +14,7 @@ pub(super) struct OwnedReads {
     requests: mpsc::Sender<Read>,
     slots: Arc<Semaphore>,
     stop: CancellationToken,
-    native_closed: Arc<AtomicBool>,
+    native_closed: Arc<lifetime::Lifetime>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 impl Drop for OwnedReads {
@@ -26,7 +25,7 @@ impl Drop for OwnedReads {
 impl OwnedReads {
     pub(super) fn start(
         mut application: ApplicationClient,
-        native_closed: Arc<AtomicBool>,
+        native_closed: Arc<lifetime::Lifetime>,
     ) -> Arc<Self> {
         let (requests, mut receiver) = mpsc::channel::<Read>(16);
         let slots = Arc::new(Semaphore::new(16));
@@ -37,11 +36,10 @@ impl OwnedReads {
             loop {
                 let read = tokio::select! {biased;_=stopping.cancelled()=>break,read=receiver.recv()=>match read {Some(r)=>r,None=>break}};
                 let fail = |kind| Error::request(kind, None, false);
-                let result = if read.reply.is_closed()
-                    || read.signal.is_cancelled()
-                    || native.load(Ordering::Acquire)
-                {
+                let result = if read.reply.is_closed() || read.signal.is_cancelled() {
                     Err(fail(ErrorKind::Cancelled))
+                } else if native.is_closed() {
+                    Err(native.error(None, false))
                 } else if tokio::time::Instant::now() >= read.expires {
                     Err(fail(ErrorKind::Deadline))
                 } else {
@@ -94,11 +92,11 @@ impl OwnedReads {
     async fn read(&self, command: ApplicationCommand, options: RequestOptions) -> Result<Outcome> {
         let fail = |kind| Error::request(kind, None, false);
         options.validate().map_err(|e| fail(e.kind))?;
-        if self.stop.is_cancelled()
-            || self.native_closed.load(Ordering::Acquire)
-            || options.signal.is_cancelled()
-        {
+        if self.stop.is_cancelled() || options.signal.is_cancelled() {
             return Err(fail(ErrorKind::Cancelled));
+        }
+        if self.native_closed.is_closed() {
+            return Err(self.native_closed.error(None, false));
         }
         let expires = tokio::time::Instant::now() + options.timeout;
         let slot = tokio::select! {biased;_=options.signal.cancelled()=>return Err(fail(ErrorKind::Cancelled)),result=tokio::time::timeout_at(expires,self.slots.clone().acquire_owned())=>result.map_err(|_|fail(ErrorKind::Deadline))?.map_err(|_|fail(ErrorKind::Cancelled))?};

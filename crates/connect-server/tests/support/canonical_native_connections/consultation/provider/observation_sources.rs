@@ -405,8 +405,13 @@ pub(super) async fn verify_live(
             break (values,p);
         }
         if tokio::time::Instant::now() >= until {
-            let c = rusqlite::Connection::open(&f.config.database).unwrap();
-            let metadata=c.query_row("SELECT p.closed_at IS NOT NULL,p.uncertain,p.export_uncertain,o.state,v.state,p.delivered_at IS NOT NULL FROM private_provider_contexts p JOIN operations o ON o.record_id=p.operation_record_id JOIN native_consultation_legs l ON l.operation_record_id=o.record_id JOIN connections v ON v.id=l.connection_id WHERE p.delivery_id=?1",[correlation],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?)));
+            let record: String = live::row(
+                f,
+                "SELECT operation_record_id FROM issued_private_provider_contexts WHERE delivery_id=?1",
+                [correlation],
+                |r| r.get(0),
+            );
+            let metadata = live::phases(f, &record);
             panic!("live provider observations not projected: {}; status {}; private metadata {metadata:?}; visible routes {}",values.len(),status(),p.routes.len());
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

@@ -9,7 +9,7 @@ use crate::session_runtime::durable_sink::{
 use connect_session_runtime::capacity::{CapacityLedger, Units};
 use std::sync::Arc;
 
-const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000001";
+pub(in crate::session_runtime) const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 
 /// Native fixture with a single conversation. Use the registered movement
 /// projection so recovery must write the addressed terminal in the ledger.
@@ -103,6 +103,23 @@ fn open(path: &std::path::Path, epoch: u64) -> Arc<durable::Durable> {
     )
 }
 
+/// The journal writer of a real start: its append checks rooms, identities
+/// and members through this Store's installed owner, not through SQL rows.
+pub(in crate::session_runtime) fn open_bound(
+    path: &std::path::Path,
+    epoch: u64,
+    world: &crate::session_runtime::durable_open::TestStore,
+) -> Arc<durable::Durable> {
+    let mut config = crate::session_runtime::durable_open::test_config(epoch);
+    config.transition_journal = Some(
+        world
+            .store
+            .session_capacity(connect_store::runtime_transition_journal())
+            .unwrap(),
+    );
+    Arc::new(durable::Durable::open(path, config).unwrap())
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -113,6 +130,7 @@ fn now_ms() -> u64 {
 fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> AcceptedRef {
     // The movement fixture has no live roster or media.
     let scope = durable::ReplacementAuthority {
+        private_consultation: None,
         transport: Some(connect_durable::ReplacementTransport::Native),
         actor_participant_id: "participant-idn".into(),
         actor_epoch: 1,
@@ -126,7 +144,7 @@ fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> Ac
     accept_in(sink, operation, expires_at, "cnv", 7, "idn", scope)
 }
 
-fn accept_in(
+pub(in crate::session_runtime) fn accept_in(
     sink: &DurableBinding,
     operation: &str,
     expires_at: Option<i64>,
@@ -368,6 +386,7 @@ fn process_exit_before_commit_recovers_exactly_one_journal_entry() {
             conversation_k,
         };
         world.provision_owner(&durable, &runtime);
+        world.install_history(&durable, &runtime);
         let scope = world.replacement_authority("conn-1");
         let journal = Arc::new(ExitBeforeCommit(store));
         let sink = DurableBinding::new(durable, journal, runtime.handle().clone());
@@ -482,6 +501,7 @@ fn a_restart_close_out_is_journaled() {
     {
         let durable = open(&path, 1);
         world.provision_owner(&durable, &runtime);
+        world.install_history(&durable, &runtime);
         let sink = DurableBinding::new(
             durable.clone(),
             world.store.clone(),
@@ -497,8 +517,10 @@ fn a_restart_close_out_is_journaled() {
             world.replacement_authority("conn-1"),
         );
         drop(sink);
+        world.release_view();
         Arc::try_unwrap(durable).ok().unwrap().close();
     }
+    let world = world.reopen();
     let durable = open(&path, 2);
     world.install_history(&durable, &runtime);
     let recovered = runtime
@@ -538,27 +560,40 @@ fn unresolved_journal_address_rolls_back_all_close_outs() {
     let start = world.cursor();
     let durable = open(&path, 1);
     world.provision_owner(&durable, &runtime);
-    let sink = DurableBinding::new(
-        durable.clone(),
-        world.store.clone(),
-        runtime.handle().clone(),
-    );
-    let scope = world.replacement_authority("conn-1");
-    for (operation, key) in [
-        ("first", world.conversation_k),
-        ("lost", world.conversation_k + 1),
-    ] {
-        accept_in(
-            &sink,
-            operation,
-            None,
-            &world.conversation,
-            key,
-            &world.owner,
-            scope.clone(),
-        );
+    // Plant a crossed historical address below the service admission
+    // check. The mounted service refuses such a fresh original outright.
+    let conversation = world.conversation_k;
+    let scope = durable::OperationSource {
+        conversation_id: world.conversation.clone(),
+        session_id: "ses".into(),
+        connection_id: Some("conn-1".into()),
+        expected_revision: Some(7),
+        authority: Some(durable::OperationAuthority::Replacement(
+            world.replacement_authority("conn-1"),
+        )),
+    };
+    let keys = crate::session_runtime::durable_open::TEST_KEYS;
+    for (operation, key) in [("first", conversation), ("lost", conversation + 1)] {
+        let source = scope.clone();
+        runtime
+            .block_on(durable.write(move |tx| {
+                let intent = durable::AcceptIntent {
+                    owner: durable::PrincipalKey::new(
+                        durable::TenantKey::new(keys.tenant),
+                        keys.principal,
+                    ),
+                    operation_id: operation.as_bytes(),
+                    command: durable::Command::ConnectionReplace,
+                    digest: &[1; 32],
+                    session: None,
+                    terminal_reserve: Some(3),
+                    expires_at: None,
+                    journal: Some(key),
+                };
+                tx.accept_with_source(intent, Some(&source))
+            }))
+            .unwrap();
     }
-    drop(sink);
     Arc::try_unwrap(durable).ok().unwrap().close();
     let durable = open(&path, 2);
     world.install_history(&durable, &runtime);
@@ -583,6 +618,15 @@ fn unresolved_journal_address_rolls_back_all_close_outs() {
 /// takeover names no call. Nothing is planned to be sent again.
 #[test]
 fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
+    restart_during_telephone_transfer(false);
+}
+
+#[test]
+fn a_restart_after_the_telephone_cut_recovers_both_effects_without_redial() {
+    restart_during_telephone_transfer(true);
+}
+
+fn restart_during_telephone_transfer(cut_issued: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite");
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -593,8 +637,9 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
     let world = crate::session_runtime::durable_open::TestStore::create(&path);
     let start = world.cursor();
     {
-        let durable = open(&path, 1);
+        let durable = open_bound(&path, 1, &world);
         world.provision_owner(&durable, &runtime);
+        world.install_history(&durable, &runtime);
         let sink = DurableBinding::new(
             durable.clone(),
             world.store.clone(),
@@ -622,6 +667,17 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
             },
         )
         .unwrap();
+        if cut_issued {
+            sink.begin_external(
+                &dialed,
+                &ExternalAttempt {
+                    id: "op-dialed:cut:7:9:1".into(),
+                    provider: "telephone-cut",
+                    idempotency_key: "op-dialed:7:9:1".into(),
+                },
+            )
+            .unwrap();
+        }
         let native = accept_in(
             &sink,
             "op-native",
@@ -647,9 +703,11 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
         )
         .unwrap();
         drop(sink);
+        world.release_view();
         Arc::try_unwrap(durable).ok().unwrap().close();
     }
-    let durable = open(&path, 2);
+    let world = world.reopen();
+    let durable = open_bound(&path, 2, &world);
     world.install_history(&durable, &runtime);
     let recovered = runtime
         .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
@@ -673,6 +731,29 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
         state(&durable, &runtime, "op-native"),
         (durable::OperationState::Unknown, None)
     );
+    // The private SIP dial and the publication attempt are both unsettled.
+    // They share an operation and must never schedule two call teardowns.
+    let unfinished = |db: &durable::Durable| {
+        runtime
+            .block_on(db.read(|r| r.unfinished_effects()))
+            .unwrap()
+            .value
+    };
+    let effects = unfinished(&durable);
+    assert_eq!(effects.len(), if cut_issued { 3 } else { 2 });
+    assert!(effects
+        .iter()
+        .all(|e| e.state == durable::EffectState::Unknown));
+    let dial = &effects[0];
+    assert_eq!(dial.provider, durable::Provider::SipReplace);
+    assert_eq!(dial.provider_ref.as_deref(), Some("call-9@pbx"));
+    if cut_issued {
+        assert_eq!(effects[1].op, dial.op);
+        assert_eq!(effects[1].provider, durable::Provider::DeviceSignal);
+        assert!(effects[1].provider_ref.is_none());
+        assert_ne!(effects[1].effect, dial.effect);
+    }
+    assert_ne!(effects.last().unwrap().op, dial.op);
     let entries = world.operation_events(&start);
     assert_eq!(entries.len(), 2, "{entries:?}");
     for id in ["op-native", "op-dialed"] {
@@ -690,12 +771,14 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
     // A second restart before reconciliation hands the same call back again
     // (the teardown is idempotent); it is never a dial.
     Arc::try_unwrap(durable).ok().unwrap().close();
-    let durable = open(&path, 3);
     let world = world.reopen();
+    let durable = open_bound(&path, 3, &world);
     world.install_history(&durable, &runtime);
     let again = runtime
         .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
         .unwrap();
+    assert_eq!(unfinished(&durable), effects);
+    assert_eq!(again.effects, 0);
     assert_eq!(again.teardown, recovered.teardown);
     assert_eq!(world.operation_events(&start).len(), 2);
 }
@@ -716,9 +799,11 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
         .unwrap()
         .tenant_id;
     let (owner, other) = runtime
-        .block_on(durable.write(move |tx| {
-            let tenant = tx.reads().tenant_by_id(&tenant_id)?.unwrap();
-            let other = tx.provision_tenant("tnt-other")?;
+        .block_on(durable.read(move |reads| {
+            let tenant = reads.tenant_by_id(&tenant_id)?.unwrap();
+            // A mounted installation owns tenant provisioning. The fault
+            // changes only the lookup's numeric tenant, never its issuer.
+            let other = durable::TenantKey::new(tenant.get() + 1);
             Ok((durable::PrincipalKey::new(tenant, 1), other))
         }))
         .unwrap()
@@ -784,6 +869,19 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
     // check must refuse the installation before any recovery job runs.
     world.release_view();
     Arc::try_unwrap(durable).ok().unwrap().close();
+    let removed = rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "DELETE FROM durable_journal_facts
+             WHERE subject_kind=?1 AND revision=3 AND tenant_k=?2 AND subject_k=?3",
+            [
+                durable::session_journal::SUBJECT_PROVISIONING,
+                owner.tenant().get(),
+                owner.get(),
+            ],
+        )
+        .unwrap();
+    assert_eq!(removed, 1, "the owner has exactly one journaled binding");
     assert!(matches!(
         durable::Durable::open(&path, crate::session_runtime::durable_open::test_config(3)),
         Err(durable::Error::Conflict("ambiguous Store operation owner"))
@@ -806,6 +904,7 @@ fn a_cancelled_start_recovers_one_target_lost_delivery_without_takeover() {
     {
         let durable = open(&path, 1);
         world.provision_owner(&durable, &runtime);
+        world.install_history(&durable, &runtime);
         let sink = DurableBinding::new(
             durable.clone(),
             world.store.clone(),
@@ -822,8 +921,10 @@ fn a_cancelled_start_recovers_one_target_lost_delivery_without_takeover() {
         );
         sink.native_setup_fixture(runtime.handle(), &accepted, "conn-target", DIGEST, true);
         drop(sink);
+        world.release_view();
         Arc::try_unwrap(durable).ok().unwrap().close();
     }
+    let world = world.reopen();
     let durable = open(&path, 2);
     world.install_history(&durable, &runtime);
     let recovered = runtime

@@ -25,7 +25,7 @@ async fn actual_worker_recovers_once_and_never_scans_for_an_unrelated_commit() {
         inputs: inputs.clone(),
         rx,
         stop: stop.clone(),
-        runtime: Weak::new(),
+        runtime: Weak::new().into(),
         agenda: Agenda::default(),
         claims: HashSet::new(),
         cursor: String::new(),
@@ -59,7 +59,7 @@ async fn actual_worker_recovers_once_and_never_scans_for_an_unrelated_commit() {
     timeout(limit, task).await.unwrap().unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_terminal_notification_releases_only_a_confirmed_closed_owner() {
     use connect_protocol::{
         session_control::{Action, Request},
@@ -79,6 +79,7 @@ async fn a_dropped_terminal_notification_releases_only_a_confirmed_closed_owner(
             chrono::Utc::now().timestamp() + 600,
         )
         .unwrap();
+    let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Conversation(room) = store
         .execute(
             &key.id,
@@ -101,8 +102,6 @@ async fn a_dropped_terminal_notification_releases_only_a_confirmed_closed_owner(
             .participant_id
             .clone()
     };
-    let service = crate::Service::new(store.clone());
-    service.install_canonical_runtime().unwrap();
     let runtime = service.canonical_runtime.get().unwrap().clone();
     let request = Request {
         operation_id: "scope-invite".into(),
@@ -137,7 +136,6 @@ async fn a_dropped_terminal_notification_releases_only_a_confirmed_closed_owner(
             .unwrap();
         session
     };
-    let real = project("invited");
     let absent = project("never-created");
     // A Store-side command commits without the normal service callback.
     let result = store
@@ -158,6 +156,19 @@ async fn a_dropped_terminal_notification_releases_only_a_confirmed_closed_owner(
         result.state,
         connect_protocol::transitions::OperationState::Completed
     );
+    // The runtime that ran the cancellation retires its own slot. A late
+    // attachment can still open one that no terminal notification will reach.
+    let ended =
+        crate::session_runtime::session_key(Some(runtime.session_namespace.as_str()), "invited")
+            .unwrap();
+    timeout(Duration::from_secs(5), async {
+        while owner.resolve(&ended).is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the cancelled Session kept its slot");
+    let real = project("invited");
     assert!(owner.resolve(&real).is_ok());
     let (inputs, rx) = Inputs::new(1);
     let stop = CancellationToken::new();
@@ -166,7 +177,7 @@ async fn a_dropped_terminal_notification_releases_only_a_confirmed_closed_owner(
         inputs: inputs.clone(),
         rx,
         stop: stop.clone(),
-        runtime: Arc::downgrade(&runtime),
+        runtime: Arc::downgrade(&runtime).into(),
         agenda: Agenda::default(),
         claims: HashSet::new(),
         cursor: String::new(),

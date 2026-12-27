@@ -1,5 +1,6 @@
 //! Real current Store projections for three origins, never Core IO evidence.
 use super::*;
+use crate::changed_rows::Changed as _;
 fn scene() -> Movement {
     let mut f = Fixture::new();
     for index in 0..3 {
@@ -15,18 +16,11 @@ fn scene() -> Movement {
     let sources = (0..3)
         .map(|index| consultation_reads::ready(&f, index))
         .collect::<Vec<_>>();
+    // Replacement begins only in active engagement (ORCH-REPLACE).
+    f.engage_session();
     let target = endpoint(&f, vec!["audio".into()], "replacement");
     let key = key(&f);
-    let revision = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let revision = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "three-source-current-scene".into(),
         conversation_id: f.cid.clone(),
@@ -190,7 +184,7 @@ fn next_scene_call_observes_target_permission_withdrawal_and_restoration_without
             "UPDATE credentials SET operations=?2 WHERE id=?1",
             params![credential, serde_json::to_string(&operations).unwrap()],
         )
-        .unwrap();
+        .changed();
     let before = counts(&m);
     {
         let read =
@@ -205,7 +199,7 @@ fn next_scene_call_observes_target_permission_withdrawal_and_restoration_without
             "UPDATE credentials SET operations=?2 WHERE id=?1",
             params![credential, original],
         )
-        .unwrap();
+        .changed();
     let read =
         m.f.store
             .try_native_replacement_scene_read(&m.origin, &m.sources)
@@ -234,24 +228,24 @@ fn three_source_scene_rechecks_nonretained_generation_revocation_and_original_ca
                     "UPDATE connections SET generation=generation+1 WHERE id=?1",
                     [m.sources[2].connection_id()],
                 )
-                .unwrap();
+                .changed();
             }
             "third-credential" => {
                 c.execute(
                     "UPDATE credentials SET revoked=1 WHERE id=?1",
                     [&m.f.keys[2]],
                 )
-                .unwrap();
+                .changed();
             }
             "third-expiry" => {
                 c.execute(
                     "UPDATE credentials SET expires_at=?2 WHERE id=?1",
                     params![m.f.keys[2], crate::now() - 1],
                 )
-                .unwrap();
+                .changed();
             }
             "original-cancel" => {
-                c.execute("UPDATE operations SET cancel_requested=1 WHERE record_id=(SELECT operation_record_id FROM native_replacements WHERE candidate_connection_id=?1)",["replacement-next"]).unwrap();
+                c.execute("UPDATE operations SET cancel_requested=1 WHERE record_id=(SELECT operation_record_id FROM native_replacements WHERE candidate_connection_id=?1)",["replacement-next"]).changed();
             }
             _ => unreachable!(),
         }
@@ -401,28 +395,28 @@ fn completed_packet_capture_does_not_reuse_operator_endpoint_key_or_cancel_autho
                         "UPDATE credentials SET operations=?2 WHERE id=?1",
                         params![m.key, serde_json::to_string(&operations).unwrap()],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "operator-expiry" => {
                     c.execute(
                         "UPDATE credentials SET expires_at=?2 WHERE id=?1",
                         params![m.key, crate::now() - 1],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "retained-credential" => {
                     c.execute(
                         "UPDATE credentials SET revoked=1 WHERE id=?1",
                         [&m.f.keys[1]],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "target-key" => {
                     c.execute(
                         "UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1",
                         [&m.target_request.key_id],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "target-endpoint" => {
                     let TransitionIntent::Replace {
@@ -436,7 +430,7 @@ fn completed_packet_capture_does_not_reuse_operator_endpoint_key_or_cancel_autho
                         "UPDATE endpoints SET verification_state='unverified' WHERE id=?1",
                         [endpoint],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 _ => unreachable!(),
             }
@@ -484,7 +478,7 @@ fn packet_capture_retained_receiver_permission_changes_are_fresh_without_replayi
                 "UPDATE credentials SET operations=?2 WHERE id=?1",
                 params![m.f.keys[1], encoded],
             )
-            .unwrap();
+            .changed();
         let scene =
             m.f.store
                 .try_native_replacement_scene_read(&m.origin, &m.sources)
@@ -560,7 +554,7 @@ fn packet_scene_actor_reuse_cannot_publish_facts_across_external_recipient_chang
                     "UPDATE credentials SET recipients='[]' WHERE id=?1",
                     [&m.f.keys[2]],
                 )
-                .unwrap();
+                .changed();
             Ok((facts.clone(), held))
         },
     );
@@ -587,7 +581,7 @@ fn packet_scene_actor_reuse_cannot_outlive_original_credential_expiry_at_clock_r
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![m.f.keys[2], expires],
         )
-        .unwrap();
+        .changed();
     let before = counts(&m);
     let finishes = std::cell::Cell::new(0);
     let result = m.f.store.try_current_packet_projection(
@@ -736,7 +730,7 @@ fn current_replacement_rechecks_independent_commit_revocation_expiry_and_writer(
                             "UPDATE credentials SET revoked=1 WHERE id=?1",
                             [&m.f.keys[2]],
                         )
-                        .unwrap();
+                        .changed();
                 }
                 "expire" => {
                     external
@@ -744,7 +738,7 @@ fn current_replacement_rechecks_independent_commit_revocation_expiry_and_writer(
                             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
                             params![m.f.keys[2], crate::now() - 1],
                         )
-                        .unwrap();
+                        .changed();
                 }
                 "generation" => {
                     external
@@ -752,7 +746,7 @@ fn current_replacement_rechecks_independent_commit_revocation_expiry_and_writer(
                             "UPDATE connections SET generation=generation+1 WHERE id=?1",
                             [m.sources[2].connection_id()],
                         )
-                        .unwrap();
+                        .changed();
                 }
                 _ => unreachable!(),
             }
@@ -900,7 +894,7 @@ fn current_replacement_reads_separate_purpose_order_source_subset_and_actual_hel
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![earlier.f.keys[2], short_expiry],
         )
-        .unwrap();
+        .changed();
     fresh_scene_read(&earlier, &earlier.sources);
     let read = earlier
         .f
@@ -1168,14 +1162,14 @@ fn invocation_local_scene_owner_keeps_current_credentials_and_earliest_nested_ex
                         "UPDATE credentials SET revoked=1 WHERE id=?1",
                         [&m.f.keys[position]],
                     )
-                    .unwrap();
+                    .changed();
             } else {
                 external
                     .execute(
                         "UPDATE credentials SET expires_at=?2 WHERE id=?1",
                         params![m.f.keys[position], crate::now() - 1],
                     )
-                    .unwrap();
+                    .changed();
             }
             assert_eq!(
                 m.f.store
@@ -1210,7 +1204,7 @@ fn invocation_local_scene_owner_keeps_current_credentials_and_earliest_nested_ex
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![m.f.keys[2], earlier],
         )
-        .unwrap();
+        .changed();
     fresh_scene_read(&m, &m.sources);
     let read =
         m.f.store

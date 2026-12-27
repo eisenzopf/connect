@@ -29,7 +29,7 @@ struct ReadContext {
     initial: Mutex<Option<Arc<NativeMediaRead>>>,
     resource: Option<Arc<dyn connect_service::canonical_webrtc::ReplacementSource>>,
     #[cfg(test)]
-    busy_reads: std::sync::atomic::AtomicUsize,
+    contention: tests::Contention,
 }
 impl ReadContext {
     fn resource(
@@ -39,7 +39,7 @@ impl ReadContext {
             initial: Mutex::new(None),
             resource: Some(source),
             #[cfg(test)]
-            busy_reads: std::sync::atomic::AtomicUsize::new(0),
+            contention: tests::Contention::default(),
         })
     }
     fn new(initial: Option<Arc<NativeMediaRead>>) -> Arc<Self> {
@@ -47,7 +47,7 @@ impl ReadContext {
             initial: Mutex::new(initial),
             resource: None,
             #[cfg(test)]
-            busy_reads: std::sync::atomic::AtomicUsize::new(0),
+            contention: tests::Contention::default(),
         })
     }
 }
@@ -232,20 +232,7 @@ fn source_read(
     initial: &InitialRead,
 ) -> Result<NativeMediaRead> {
     #[cfg(test)]
-    if initial
-        .busy_reads
-        .fetch_update(
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-            |n| n.checked_sub(1),
-        )
-        .is_ok()
-    {
-        return Err(Error::new(
-            "authority-busy",
-            "Controlled bounded metadata contention",
-        ));
-    }
+    initial.contention.check(store)?;
     let held = initial
         .initial
         .lock()
@@ -334,36 +321,64 @@ fn validate_original_sdp(offer: &serde_json::Value) -> Result<String> {
 }
 /// Retry metadata observation only, never peer allocation or SDP generation.
 /// No reader survives a retry wait, and unavailable metadata grants no IO.
+/// A busy read parks on its exact holder's release, never on a timer.
 async fn bounded_read<T>(
     stop: &CancellationToken,
     deadline: Instant,
-    mut read: impl FnMut() -> Result<T>,
+    read: impl FnMut() -> Result<T>,
 ) -> Result<T> {
+    if stop.is_cancelled() {
+        return Err(Error::new("closed", "WebRTC peer retired"));
+    }
+    if Instant::now() >= deadline {
+        return Err(Error::new("timeout", "WebRTC metadata deadline"));
+    }
+    // A busy owner can arm its actual release. Without such a witness
+    // return the refusal to the original caller, never retry by elapsed time.
+    match crate::store_wait::until_released_inline(stop, deadline, read).await {
+        Err(_) if stop.is_cancelled() => Err(Error::new("closed", "WebRTC peer retired")),
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "authority-busy" | "storage-unavailable"
+            ) && Instant::now() >= deadline =>
+        {
+            Err(Error::new("timeout", "WebRTC metadata deadline"))
+        }
+        result => result,
+    }
+}
+/// A standalone Store preparation has no service custodian. Its physical
+/// authorization can change without a transport callback. The installed
+/// service has its own targeted lifetime and replacement subscriptions.
+async fn standalone_retired(
+    store: &Store,
+    origin: &NativeMediaOrigin,
+    lease_deadline: Instant,
+) -> Result<()> {
+    let mut commits = store.movement_cursor()?;
     loop {
-        if stop.is_cancelled() {
-            return Err(Error::new("closed", "WebRTC peer retired"));
-        }
-        if Instant::now() >= deadline {
-            return Err(Error::new("timeout", "WebRTC metadata deadline"));
-        }
-        match read() {
-            Err(error)
-                if matches!(
-                    error.code.as_str(),
-                    "authority-busy" | "storage-unavailable"
-                ) =>
-            {
-                tokio::select! {
-                    biased;
-                    _ = stop.cancelled() => return Err(Error::new("closed", "WebRTC peer retired")),
-                    _ = tokio::time::sleep_until(deadline) => return Err(Error::new("timeout", "WebRTC metadata deadline")),
-                    _ = tokio::time::sleep(Duration::from_millis(5)) => {},
-                }
+        commits.begin_scan();
+        let scope = store.release_scope();
+        let refused = match scope.enter(|| store.try_native_connection_current(origin)) {
+            Ok(true) => None,
+            // A pending handoff retains the incumbent. The settlement
+            // commit wakes us. No packet or route permission is inferred.
+            Err(e) if e.code == "handoff-pending" => None,
+            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
+                Some(scope.busy())
             }
-            result => return result,
+            _ => return Err(Error::forbidden()),
+        };
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(lease_deadline) => return Err(Error::forbidden()),
+            _ = commits.changed() => {},
+            _ = async { if let Some(ready) = refused { ready.await } else { std::future::pending().await } } => {},
         }
     }
 }
+
 fn engine_error() -> Error {
     Error::new("webrtc-failed", "WebRTC peer setup or transport failed")
 }
@@ -381,8 +396,11 @@ async fn worker(
     #[cfg(test)] close_gate: CloseGateSlot,
     #[cfg(test)] reservation: Option<tests::reservation::Reservation>,
 ) -> Result<()> {
-    let remaining = attempt.expires_at() - chrono::Utc::now().timestamp();
-    let lease_deadline = Instant::now() + Duration::from_secs(remaining.max(0) as u64);
+    let remaining = attempt
+        .expires_at()
+        .saturating_mul(1000)
+        .saturating_sub(chrono::Utc::now().timestamp_millis());
+    let lease_deadline = Instant::now() + Duration::from_millis(remaining.max(0) as u64);
     let original_deadline = deadline;
     let deadline = deadline.min(lease_deadline);
     let result: Result<()> = async {
@@ -405,43 +423,21 @@ async fn worker(
         bounded_read(&stop,deadline,||original_sdp(&store,&origin,&initial)).await?;
         if stop.is_cancelled(){return Err(Error::new("cancelled","WebRTC preparation cancelled"));}
         state.send_replace(State::Answered(answer.clone()));
-        let mut interval=tokio::time::interval(Duration::from_millis(50));interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut handoff_deferred = false;
-        loop {
-            tokio::select! {
-                biased;
-                _=stop.cancelled()=>return Ok(()),
-                _=peer.wait_failed()=>return Err(engine_error()),
-                _=interval.tick()=>{
-                    // No domain reader is retained across this idle wait.
-                    let current = match &initial.resource {
-                        Some(resource) => resource.current().map(|_| true),
-                        None => store.try_native_connection_current(&origin),
-                    };
-                    match current {
-                        Ok(true)=>{
-                            if handoff_deferred {
-                                tracing::debug!(connection=origin.connection_id(),"RTC original lifetime observation resumed after handoff attribution");
-                                handoff_deferred = false;
-                            }
-                        },
-                        Err(error) if error.code == "handoff-pending" => {
-                            // This exact original route is temporarily unreadable
-                            // between durable start and attributed handoff outcome.
-                            // Retain custody; fresh packet policy still refuses IO.
-                            // A pending observation is not proof of retirement.
-                            if !handoff_deferred {
-                                tracing::debug!(connection=origin.connection_id(),"RTC original lifetime retained during pending handoff attribution");
-                                handoff_deferred = true;
-                            }
-                            continue;
-                        },
-                        Err(error) if matches!(error.code.as_str(),"authority-busy"|"storage-unavailable")=>continue,
-                        _=>return Err(Error::forbidden()),
-                    }
-                    if peer.is_connected(){state.send_if_modified(|s|{if matches!(s,State::Connected(_)){false}else{*s=State::Connected(answer.clone());true}});}
+        // The service subscribes to the pending grant before the answer
+        // and owns admission, credential succession and retirement after it.
+        // Its cancellation joins this driver. Only bare Store peers need a
+        // separate observer. The transport edge never authorizes media IO.
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => Ok(()),
+            lost = standalone_retired(&store, &origin, lease_deadline),
+                if initial.resource.is_none() => lost,
+            _ = async {
+                if peer.wait_connected().await {
+                    state.send_replace(State::Connected(answer));
+                    peer.wait_failed().await;
                 }
-            }
+            } => Err(engine_error()),
         }
     }
     .await;

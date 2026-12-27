@@ -76,11 +76,75 @@ pub(super) fn assert_continuous(watch: &MediaWatch, start: Instant) {
     );
 }
 
-pub(super) fn assert_revoked(result: connect_client::Result<OperationUpdated>) {
-    match result {
-        Err(ClientError::Authentication) => {}
+/// Revocation retires the device's whole authenticated binding, so the signed
+/// `authority-retired` notice and close can reach it before a reply to the
+/// readiness it has in flight (docs/developer/assurance-retirement.md). A lost
+/// connection proves nothing by itself: `status`, read by another party after
+/// the fact, must show that this revocation refused the move.
+pub(super) fn assert_revoked(
+    result: connect_client::Result<OperationUpdated>,
+    status: &OperationUpdated,
+) {
+    let branch = match result {
+        Err(ClientError::Authentication) => "authentication",
         Err(ClientError::Application(problem))
-            if matches!(problem.code.as_str(), "unauthorized" | "forbidden") => {}
+            if matches!(problem.code.as_str(), "unauthorized" | "forbidden") =>
+        {
+            "application-refusal"
+        }
+        // Temporary: goes once the ALIGN-013 client change lands. The test will
+        // then require authentication/uncertain with the original request ID.
+        Err(ClientError::Transport) => "transport",
         other => panic!("expected revoked readiness to be refused, got {other:?}"),
+    };
+    eprintln!("revoked readiness branch={branch}");
+    assert_eq!(state_of(status), "failed");
+    assert!(status.result.is_none());
+    assert_eq!(
+        status
+            .problem
+            .as_ref()
+            .and_then(|p| p.get("code"))
+            .and_then(|code| code.as_str()),
+        Some("credential-revoked"),
+        "the move must be refused because the device was revoked"
+    );
+}
+
+mod revoked_evidence {
+    use super::*;
+    use serde_json::json;
+
+    fn status(state: &str, code: Option<&str>) -> OperationUpdated {
+        let mut update =
+            json!({"operation_id":"move","record_id":"rec","state":state,"revision":4});
+        if let Some(code) = code {
+            update["problem"] = json!({"code":code});
+        }
+        serde_json::from_value(update).unwrap()
+    }
+    fn lost() -> connect_client::Result<OperationUpdated> {
+        Err(ClientError::Transport)
+    }
+
+    #[test]
+    fn a_lost_connection_counts_only_with_a_recorded_revocation() {
+        assert_revoked(lost(), &status("failed", Some("credential-revoked")));
+    }
+    #[test]
+    #[should_panic(expected = "because the device was revoked")]
+    fn a_lost_connection_with_another_refusal_is_not_a_revocation() {
+        assert_revoked(lost(), &status("failed", Some("refused")));
+    }
+    #[test]
+    #[should_panic(expected = "preparing")]
+    fn a_lost_connection_with_a_pending_move_is_not_a_revocation() {
+        assert_revoked(lost(), &status("preparing", Some("credential-revoked")));
+    }
+    #[test]
+    #[should_panic(expected = "expected revoked readiness to be refused")]
+    fn a_confirmed_readiness_is_not_a_revocation() {
+        let confirmed = status("failed", Some("credential-revoked"));
+        assert_revoked(Ok(confirmed.clone()), &confirmed);
     }
 }

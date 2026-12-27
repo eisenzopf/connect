@@ -61,6 +61,40 @@ impl Worker {
             _ => Err(ClientError::Protocol),
         }
     }
+    /// Read the task owner's inbox through the public service. Replaying a
+    /// mutation must have delivered exactly one reply to the original question.
+    pub async fn answer_ids(&mut self) -> Result<Vec<String>> {
+        let mut after = None;
+        let mut ids = Vec::new();
+        loop {
+            let TaskOutcome::Replies { items, next } = self
+                .task(TaskCommand::Replies {
+                    conversation_id: self.decision.command.conversation_id.clone(),
+                    after: after.clone(),
+                    limit: 10,
+                })
+                .await?
+            else {
+                return Err(ClientError::Protocol);
+            };
+            if items.is_empty() {
+                return Ok(ids);
+            }
+            ids.extend(
+                items
+                    .into_iter()
+                    .filter(|r| {
+                        r.task_id.as_ref() == Some(&self.decision.work.task_id)
+                            && r.reply_to.as_ref() == Some(&self.decision.work.question_id)
+                    })
+                    .map(|r| r.event_id),
+            );
+            if next.is_none() || next == after {
+                return Err(ClientError::Protocol);
+            }
+            after = next;
+        }
+    }
     async fn inspect(&mut self) -> Result<()> {
         let work = self.decision.work.clone();
         let TaskOutcome::Record(task) = self

@@ -207,6 +207,15 @@ fn ephemeral_artifact_sweep_preserves_references_and_unrelated_admissions() {
     assert!(f.store.sweep_expired_artifact_payloads(1001).is_err());
     assert_eq!(f.store.sweep_expired_artifact_payloads(1).unwrap(), 1);
     assert_eq!(f.stored(&attachment), (linked.0, linked.1, 0));
+    let reg = f.store.artifact_registry().unwrap();
+    assert!(reg.state.lock().unwrap().uploads[&attachment.id].retired);
+    assert_eq!(
+        reg.metadata(&attachment.conversation_id, &attachment.id)
+            .unwrap()
+            .0
+            .state,
+        "unavailable"
+    );
     assert_eq!(f.stored(&partial), uploading);
     assert_eq!(f.store.sweep_expired_artifact_payloads(1).unwrap(), 1);
     assert_eq!(f.stored(&partial), (uploading.0, uploading.1, 0));
@@ -768,4 +777,266 @@ fn backup_resumes_from_the_last_committed_range_and_rejects_substitution() {
     );
     assert!(corrupt.bind_session_writer(&replacement).is_err());
     assert!(corrupt.artifact_registry().is_err());
+}
+
+fn begin_bytes(f: &Fixture, label: &str, bytes: &[u8]) -> Artifact {
+    let Outcome::Artifact(artifact) = f
+        .store
+        .execute(
+            &f.credential,
+            &Operation::ArtifactBegin {
+                request_id: format!("begin-{label}"),
+                conversation_id: f.cid.clone(),
+                name: "pieces.bin".into(),
+                media_type: "application/octet-stream".into(),
+                size: bytes.len() as u64,
+                sha256: hex::encode(Sha256::digest(bytes)),
+                to: MessageAudience::all(),
+                expires_at: None,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected uploading Artifact")
+    };
+    artifact
+}
+
+fn append_at(f: &Fixture, artifact: &Artifact, id: &str, offset: u64, bytes: &[u8]) {
+    f.store
+        .execute(
+            &f.credential,
+            &Operation::ArtifactAppend {
+                request_id: id.into(),
+                conversation_id: f.cid.clone(),
+                artifact_id: artifact.id.clone(),
+                offset,
+                data: STANDARD.encode(bytes),
+            },
+        )
+        .unwrap();
+}
+
+fn piece_names(f: &Fixture, artifact: &Artifact) -> Vec<String> {
+    let reg = f.store.artifact_registry().unwrap();
+    let state = reg.state.lock().unwrap();
+    state.uploads[&artifact.id]
+        .pieces
+        .iter()
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+/// ALIGN-025 U3: a committed range whose bytes change on disk before finish
+/// is storage corruption, not a client digest error. Nothing is published,
+/// the upload stays open, and the same finish succeeds once the original
+/// bytes are back.
+#[test]
+fn finish_rejects_a_committed_range_changed_on_disk_as_storage_corruption() {
+    let f = Fixture::new(false);
+    let a = f.begin("changed", None);
+    append_at(&f, &a, "changed-0", 0, &BYTES[..3]);
+    append_at(&f, &a, "changed-3", 3, &BYTES[3..]);
+    let names = piece_names(&f, &a);
+    assert_eq!(names.len(), 2);
+    let piece = f.store.blob_directory().join(&names[1]);
+    std::fs::write(&piece, [9u8, 9, 9]).unwrap();
+    let finish = finish_request(&f, &a);
+    let file = f.store.blob_directory().join(format!("{}.blob", a.id));
+    assert_eq!(
+        f.store.execute(&f.credential, &finish).unwrap_err().code,
+        "storage-unavailable"
+    );
+    assert_eq!(f.stored(&a).0, "uploading");
+    assert!(!file.exists());
+    std::fs::write(&piece, &BYTES[3..]).unwrap();
+    let ready = f.store.execute(&f.credential, &finish).unwrap();
+    assert!(matches!(ready, Outcome::Artifact(ref r) if r.state == "ready"));
+    assert_eq!(std::fs::read(file).unwrap(), BYTES);
+}
+
+/// ALIGN-025 U5: finish checks that committed ranges are contiguous in
+/// order, even when reordered ranges would hash to the declared digest.
+#[test]
+fn finish_refuses_committed_ranges_out_of_order() {
+    let f = Fixture::new(false);
+    let bytes = [7u8; 6];
+    let a = begin_bytes(&f, "order", &bytes);
+    append_at(&f, &a, "order-0", 0, &bytes[..3]);
+    append_at(&f, &a, "order-3", 3, &bytes[3..]);
+    let swap = || {
+        let reg = f.store.artifact_registry().unwrap();
+        let mut state = reg.state.lock().unwrap();
+        state.uploads.get_mut(&a.id).unwrap().pieces.swap(0, 1);
+    };
+    swap();
+    let finish = finish_request(&f, &a);
+    assert_eq!(
+        f.store.execute(&f.credential, &finish).unwrap_err().code,
+        "storage-unavailable"
+    );
+    assert_eq!(f.stored(&a).0, "uploading");
+    swap();
+    let ready = f.store.execute(&f.credential, &finish).unwrap();
+    assert!(matches!(ready, Outcome::Artifact(ref r) if r.state == "ready"));
+}
+
+/// ALIGN-025 U6, U7 (ALIGN-024): a staged range is consumed only by the
+/// request that staged it: the same worker, revision, offset and bytes.
+#[test]
+fn a_staged_range_binds_its_worker_revision_offset_and_bytes() {
+    let f = Fixture::new(false);
+    let a = f.begin("staged", None);
+    let data = STANDARD.encode(&BYTES[..3]);
+    let request = Operation::ArtifactAppend {
+        request_id: "staged".into(),
+        conversation_id: f.cid.clone(),
+        artifact_id: a.id.clone(),
+        offset: 0,
+        data: data.clone(),
+    };
+    let _reservation = f
+        .store
+        .prepare_artifact_io(&request, None, |c| {
+            crate::identity::actor_from_connection(c, &f.credential).map(Some)
+        })
+        .unwrap()
+        .unwrap();
+    let (artifact, revision) = f
+        .store
+        .artifact_registry()
+        .unwrap()
+        .metadata(&f.cid, &a.id)
+        .unwrap();
+    let uploads = &f.store.uploads;
+    let (piece, _) = uploads.range(&artifact, revision, &data).unwrap();
+    assert_eq!((piece.offset, piece.size), (0, 3));
+    let other = STANDARD.encode(&BYTES[3..]);
+    assert!(
+        uploads.range(&artifact, revision, &other).is_err(),
+        "U6 bytes"
+    );
+    let mut moved = artifact.clone();
+    moved.received = 3;
+    assert!(uploads.range(&moved, revision, &data).is_err(), "U7 offset");
+    assert!(
+        uploads.range(&artifact, revision + 1, &data).is_err(),
+        "revision"
+    );
+    std::thread::scope(|scope| {
+        let foreign = scope.spawn(|| uploads.range(&artifact, revision, &data).is_err());
+        assert!(foreign.join().unwrap(), "worker");
+    });
+}
+
+/// ALIGN-025 U8, U9 (ALIGN-024): a finish proof is consumed only for the
+/// digest and revision it verified, on the worker that verified it.
+#[test]
+fn a_finish_proof_binds_its_digest_revision_and_worker() {
+    let f = Fixture::new(false);
+    let a = f.begin("proof", None);
+    f.append("proof", &a);
+    let _reservation = f
+        .store
+        .prepare_artifact_io(&finish_request(&f, &a), None, |c| {
+            crate::identity::actor_from_connection(c, &f.credential).map(Some)
+        })
+        .unwrap()
+        .unwrap();
+    let (artifact, revision) = f
+        .store
+        .artifact_registry()
+        .unwrap()
+        .metadata(&f.cid, &a.id)
+        .unwrap();
+    let uploads = &f.store.uploads;
+    assert_eq!(
+        uploads
+            .verified_blob(&artifact, revision, crate::now(), true)
+            .unwrap()
+            .1,
+        revision
+    );
+    let mut declared = artifact.clone();
+    declared.sha256 = "f".repeat(64);
+    assert!(
+        uploads
+            .verified_blob(&declared, revision, crate::now(), true)
+            .is_err(),
+        "U8 digest"
+    );
+    assert!(
+        uploads
+            .verified_blob(&artifact, revision + 1, crate::now(), true)
+            .is_err(),
+        "U9 revision"
+    );
+    std::thread::scope(|scope| {
+        let foreign = scope.spawn(|| {
+            uploads
+                .verified_blob(&artifact, revision, crate::now(), true)
+                .is_err()
+        });
+        assert!(foreign.join().unwrap(), "worker");
+    });
+}
+
+/// ALIGN-025 U1, U10: a wrong offset stages nothing, and the client gets one
+/// journaled conflict that replays, never a storage error. The upload then
+/// continues from its committed offset.
+#[test]
+fn a_wrong_offset_is_a_recorded_conflict_and_stages_no_bytes() {
+    let f = Fixture::new(false);
+    let a = f.begin("offset", None);
+    append_at(&f, &a, "offset-0", 0, &BYTES[..3]);
+    let files = || {
+        let mut names = std::fs::read_dir(f.store.blob_directory())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    let before = (files(), piece_names(&f, &a), f.stored(&a));
+    for (id, offset) in [("overlap", 0), ("inside", 2), ("gap", 4)] {
+        let wrong = Operation::ArtifactAppend {
+            request_id: id.into(),
+            conversation_id: f.cid.clone(),
+            artifact_id: a.id.clone(),
+            offset,
+            data: STANDARD.encode(&BYTES[3..5]),
+        };
+        // U10: preparation itself refuses to stage the range.
+        let prepared = f
+            .store
+            .prepare_artifact_io(&wrong, None, |c| {
+                crate::identity::actor_from_connection(c, &f.credential).map(Some)
+            })
+            .unwrap();
+        assert!(prepared.is_none(), "{id}");
+        assert_eq!(files(), before.0, "{id}");
+        // U1: the commit records the refusal under the request's own ID.
+        for _ in 0..2 {
+            assert_eq!(
+                f.store.execute(&f.credential, &wrong).unwrap_err().code,
+                "conflict",
+                "{id}"
+            );
+        }
+        let recorded: i64 = f
+            .store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE mutation_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, 1, "{id}");
+        assert_eq!((files(), piece_names(&f, &a), f.stored(&a)), before, "{id}");
+    }
+    append_at(&f, &a, "offset-3", 3, &BYTES[3..]);
+    f.finish("offset", &a);
+    assert_eq!(f.stored(&a).0, "ready");
 }

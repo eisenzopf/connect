@@ -14,6 +14,8 @@ use crate::sdk::{
 #[derive(Clone, Copy)]
 pub(in crate::canonical) enum Case {
     Mixed,
+    /// The answer to an earlier invitation overtakes each native reply.
+    AnsweredInvitation,
     Data(data::Case),
     Selection(selections::Case),
     Reconciliation(reconciliations::Case),
@@ -170,6 +172,10 @@ pub(super) async fn emit(
     let capabilities = first.original()["payload"]["capabilities"].clone();
     let answer = json!({"by_participant":"part_one","substrate":"quic","capabilities":capabilities,"streams_answered":answered,"substrate_setup":setup});
     let delayed = matches!(case, Case::ReusedPendingName).then(|| answer.clone());
+    let news = matches!(case, Case::AnsweredInvitation);
+    if news {
+        sdk_invitations::answered(writer, signer).await;
+    }
     write(writer, signer, &first, "connection.answer", answer, true).await;
     if matches!(case, Case::WrongDirection | Case::UnofferedCodec) {
         return;
@@ -198,6 +204,9 @@ pub(super) async fn emit(
     } else {
         None
     };
+    if news {
+        sdk_invitations::answered(writer, signer).await;
+    }
     let callback = write(
         writer,
         signer,
@@ -392,6 +401,19 @@ async fn native_mixed_offer_keeps_pending_status_and_confirms_exact_multistream_
     assert_eq!(negotiation.streams[1].direction, Direction::Recvonly);
     assert_eq!(negotiation.streams[0].stream_local_id, Some(7));
     assert_eq!(negotiation.streams[2].stream_local_id, None);
+    close(client, host).await;
+}
+/// The same worker serves the Rust, Node and Python SDKs.
+#[tokio::test]
+async fn an_answered_invitation_before_each_native_reply_does_not_disturb_the_offer() {
+    let (client, session, host) = client(Case::AnsweredInvitation).await;
+    let operation = session
+        .offer_connection("connection_one".parse().unwrap(), offered(), mutation())
+        .await
+        .unwrap();
+    let completed = operation.wait(options()).await.unwrap();
+    assert_eq!(completed.value.id().as_str(), "connection_one");
+    assert_eq!(completed.value.receipt_stream_revision().unwrap().get(), 1);
     close(client, host).await;
 }
 #[tokio::test]

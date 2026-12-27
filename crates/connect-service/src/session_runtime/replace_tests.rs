@@ -474,6 +474,9 @@ mod retention;
 #[path = "replace/tests/publication.rs"]
 mod publication;
 
+#[path = "replace/tests/late_success.rs"]
+mod late_success;
+
 #[path = "replace/tests/capacity.rs"]
 mod capacity;
 

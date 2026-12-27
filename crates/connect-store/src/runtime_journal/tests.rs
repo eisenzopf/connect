@@ -8,7 +8,9 @@ mod holds;
 
 fn fixture() -> (tempfile::TempDir, Store, String, String, String) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     let owner = store.create_identity("owner").unwrap().id;
     let peer = store.create_identity("peer").unwrap().id;
     let key = store
@@ -88,6 +90,7 @@ fn operation_events(store: &Store, key: &str, cid: &str, after: &str) -> Vec<ser
 #[test]
 fn a_runtime_finish_entry_is_appended_once_and_delivered() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let before = cursor(&store, &key, &cid);
     let entries = [entry("rt-7-1-0", &owner, &cid)];
     assert_eq!(store.append_runtime_journal(&entries).unwrap(), 1);
@@ -111,24 +114,32 @@ fn a_runtime_finish_entry_is_appended_once_and_delivered() {
 /// Replace ruling 3: an entry is read only by its append-time audience.
 #[test]
 fn an_operation_event_rechecks_the_action_and_both_recipient_ceilings() {
-    let (_dir, store, owner, key, cid) = fixture();
-    let before = cursor(&store, &key, &cid);
+    let (_dir, store, owner, _key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let both = ["id-initiator", "id-retained"];
-    let read = |grant: bool, ids: &[&str]| {
+    // A cursor is bound to the ceiling of the credential that obtained it.
+    let reader = |grant: bool, ids: &[&str]| {
         let mut scope = Scope::collaboration(ids.iter().map(|id| id.to_string()).collect());
         if grant {
             scope.operations.push("connection.replace".into());
         }
         let issued = store.issue(&owner, scope, crate::now() + 3600).unwrap();
-        operation_events(&store, &issued.id, &cid, &before)
+        let before = cursor(&store, &issued.id, &cid);
+        (issued.id, before)
     };
+    let refused = [
+        reader(false, &both),
+        reader(true, &both[1..]),
+        reader(true, &both[..1]),
+    ];
+    let (allowed, before) = reader(true, &both);
     store
         .append_runtime_journal(&[entry("rt-authority", &owner, &cid)])
         .unwrap();
-    assert!(read(false, &both).is_empty());
-    assert!(read(true, &both[1..]).is_empty());
-    assert!(read(true, &both[..1]).is_empty());
-    let allowed = read(true, &both);
+    for (key, before) in &refused {
+        assert!(operation_events(&store, key, &cid, before).is_empty());
+    }
+    let allowed = operation_events(&store, &allowed, &cid, &before);
     assert_eq!(allowed.len(), 1);
     assert_eq!(allowed[0]["event_id"], "rt-authority");
     for internal in ["replacement_subjects", "id-initiator", "id-retained"] {
@@ -139,6 +150,7 @@ fn an_operation_event_rechecks_the_action_and_both_recipient_ceilings() {
 #[test]
 fn a_wildcard_grant_does_not_restore_missing_original_subjects() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let before = cursor(&store, &key, &cid);
     let mut missing = entry("rt-unscoped", &owner, &cid);
     let mut body: serde_json::Value = serde_json::from_str(&missing.data_json).unwrap();
@@ -156,6 +168,7 @@ fn a_wildcard_grant_does_not_restore_missing_original_subjects() {
 #[test]
 fn a_non_recipient_member_cannot_read_a_runtime_entry() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let peer = store
         .conversation_snapshot(
             &key,
@@ -191,19 +204,62 @@ fn a_non_recipient_member_cannot_read_a_runtime_entry() {
     assert_eq!(operation_events(&store, &key, &cid, &owner_before).len(), 1);
 }
 
+/// Remove a member and add the same identity again, at its next epoch.
+fn rejoin(store: &Store, key: &str, cid: &str, member: &connect_protocol::membership::MemberView) {
+    use connect_protocol::membership::{MembershipAction, MembershipRequest};
+    for (id, change) in [
+        (
+            "rejoin-remove",
+            MembershipAction::Remove {
+                participant_id: member.participant_id.clone(),
+                reason: None,
+            },
+        ),
+        (
+            "rejoin-add",
+            MembershipAction::Add {
+                identity_id: member.identity_id.clone(),
+                kind: member.kind.clone(),
+                role: "participant".into(),
+            },
+        ),
+    ] {
+        let expected_revision = store.membership_snapshot(key, cid).unwrap().revision;
+        store
+            .execute(
+                key,
+                &Operation::Membership {
+                    request: MembershipRequest {
+                        operation_id: id.into(),
+                        conversation_id: cid.into(),
+                        expected_revision,
+                        change,
+                    },
+                },
+            )
+            .unwrap();
+    }
+}
+
 /// Replace ruling 3: a revoked recipient credential reads nothing, and a
 /// recipient whose membership changed since the append (removed and
 /// re-added: a new membership epoch) does not see the old entry.
 #[test]
 fn a_revoked_or_rejoined_recipient_cannot_read_a_runtime_entry() {
-    let (_dir, store, owner, key, cid) = fixture();
+    let (_dir, store, administrator, administrator_key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let original = store
-        .membership_snapshot(&key, &cid)
+        .membership_snapshot(&administrator_key, &cid)
         .unwrap()
         .participants
         .into_iter()
-        .find(|m| m.identity_id == owner)
+        .find(|m| m.identity_id != administrator)
         .unwrap();
+    let owner = original.identity_id.clone();
+    let key = store
+        .issue(&owner, Scope::operator(), crate::now() + 3600)
+        .unwrap()
+        .id;
     let second = store
         .issue(&owner, Scope::operator(), crate::now() + 3600)
         .unwrap()
@@ -225,26 +281,8 @@ fn a_revoked_or_rejoined_recipient_cannot_read_a_runtime_entry() {
         },
     );
     assert_eq!(read.unwrap_err().code, Error::unauthorized().code);
-    // The owner's membership epoch moves on (a removal and re-add).
-    {
-        let scopes = vec![
-            crate::AuthorityScope::conversation(&cid, crate::AuthorityMode::Write).unwrap(),
-            crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Write).unwrap(),
-        ];
-        let writer = store.try_acquire_authority(&scopes).unwrap();
-        let c = store.connection_with_authority(&writer).unwrap();
-        // Removed, then re-added with a new membership epoch.
-        c.execute(
-            "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
-            params![cid, owner],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE conversation_id=?1 AND identity_id=?2",
-            params![cid, owner],
-        )
-        .unwrap();
-    }
+    // The recipient's membership epoch moves on (a removal and re-add).
+    rejoin(&store, &administrator_key, &cid, &original);
     let seen = store
         .conversation_events(
             &key,
@@ -277,6 +315,7 @@ fn a_revoked_or_rejoined_recipient_cannot_read_a_runtime_entry() {
 #[test]
 fn a_runtime_entry_must_be_an_operation_entry_that_names_its_operation() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let before = cursor(&store, &key, &cid);
     let mut wrong_kind = entry("rt-a", &owner, &cid);
     wrong_kind.kind = "message_created".into();
@@ -309,24 +348,36 @@ fn foreign(store: &Store) -> rusqlite::Connection {
 #[test]
 fn a_runtime_entry_commits_or_rolls_back_with_the_foreign_transaction() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let before = cursor(&store, &key, &cid);
-    let mut c = foreign(&store);
-    {
+    // The other writer is the ordered journal worker, on its own connection.
+    let writer = store
+        .require_runtime_owner()
+        .unwrap()
+        .session_writer
+        .get()
+        .unwrap()
+        .durable
+        .upgrade()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let finish = |commit: bool| {
         let _unit = store.runtime_journal_unit().unwrap();
-        let tx = c.transaction().unwrap();
-        assert_eq!(
-            append_runtime_journal_in(&tx, &[entry("rt-f-0", &owner, &cid)]).unwrap(),
-            1
-        );
-        tx.rollback().unwrap();
-    }
+        let rows = [entry("rt-f-0", &owner, &cid)];
+        runtime.block_on(writer.write(move |tx| {
+            tx.append_transition_journal(&rows)?;
+            if commit {
+                Ok(())
+            } else {
+                Err(connect_durable::Error::Invalid("fixture rollback"))
+            }
+        }))
+    };
+    assert!(finish(false).is_err());
     assert!(operation_events(&store, &key, &cid, &before).is_empty());
-    {
-        let _unit = store.runtime_journal_unit().unwrap();
-        let tx = c.transaction().unwrap();
-        append_runtime_journal_in(&tx, &[entry("rt-f-0", &owner, &cid)]).unwrap();
-        tx.commit().unwrap();
-    }
+    finish(true).unwrap();
     assert_eq!(operation_events(&store, &key, &cid, &before).len(), 1);
 }
 
@@ -346,7 +397,6 @@ fn the_foreign_guard_admits_only_the_journal_append() {
         "installation",
         "journal_retention",
         "record_retention_settings",
-        "session_reconnect_policy",
     ] {
         let present: i64 = tx
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -391,6 +441,29 @@ fn a_foreign_append_to_a_missing_conversation_is_refused() {
     let (_d2, store2, _o, _k, cid2) = fixture();
     let c2 = foreign(&store2);
     assert!(append_runtime_journal_in(&c2, &[entry("rt-m-1", "idn_missing", &cid2)]).is_err());
+}
+
+/// No foreign key or trigger states these parents any more: the writer does,
+/// against the owner's directory. One unknown name refuses the whole batch.
+#[test]
+fn a_store_append_refuses_an_unknown_room_or_recipient_and_keeps_nothing() {
+    let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
+    let before = cursor(&store, &key, &cid);
+    for (room, recipient) in [("cnv_missing", owner.as_str()), (&cid, "idn_missing")] {
+        let batch = [
+            entry("rt-p-0", &owner, &cid),
+            entry("rt-p-1", recipient, room),
+        ];
+        assert!(
+            store.append_runtime_journal(&batch).is_err(),
+            "{recipient} in {room}"
+        );
+        assert!(operation_events(&store, &key, &cid, &before).is_empty());
+    }
+    let known = [entry("rt-p-0", &owner, &cid)];
+    assert_eq!(store.append_runtime_journal(&known).unwrap(), 1);
+    assert_eq!(operation_events(&store, &key, &cid, &before).len(), 1);
 }
 
 /// Coordinator ruling 1: the conversation's integer key is its rowid,

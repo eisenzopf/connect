@@ -21,8 +21,7 @@ async fn changed(
     );
     command(ws, request.clone()).await;
     let result = completed(f, &f.client, operation).await;
-    assert_eq!(result.effects.len(), 1);
-    assert_eq!(result.effects[0].attempt, 1);
+    nothing_stored(&result);
     let body = result.result.as_ref().unwrap();
     assert_eq!(body["stream_revision"], revision + 1);
     assert_eq!(body["resources_changed"], false);
@@ -33,6 +32,8 @@ async fn changed(
     assert_eq!(streams.len(), 1);
     assert_eq!(streams[0].binding.stream_id, "rtc-audio-0");
     assert_eq!(streams[0].binding.stream_generation, 1);
+    // The engine raises this for every gate it applies, also for a mute that
+    // was muted already. One step is therefore one attempt.
     assert_eq!(controller.revision(), revision + 1);
     (request, result)
 }

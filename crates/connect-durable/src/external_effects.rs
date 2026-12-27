@@ -105,6 +105,7 @@ pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
         )
         .map_err(storage)?
         .unwrap_or(0);
+    keys.legacy_effect_high = keys.effect;
     Ok(())
 }
 
@@ -200,6 +201,7 @@ impl Tx<'_> {
                 (effect.provider == Provider::DeviceSignal).then_some(EffectKey(key));
         }
         self.keys.effect = key;
+        self.keys.legacy_effect_high = key;
         self.bytes += 48 + effect.provider_ref.map_or(0, str::len);
         Ok(EffectKey(key))
     }
@@ -303,23 +305,46 @@ impl Reads<'_> {
         if let Some(row) = self.moves.ok_or(Error::Storage)?.effect(effect) {
             return Ok(Some(row.clone()));
         }
+        if self
+            .keys
+            .is_some_and(|keys| effect.0 > keys.legacy_effect_high)
+        {
+            return Ok(None);
+        }
         read(self.sql, self.installation, effect.0)
     }
 
-    /// Attempts restart recovery judges: Submitting and Unknown, from the
-    /// partial index.
+    /// Every telephone dial that may have rung a phone, answered ones
+    /// included. An unfinished move may already have a confirmed dial.
+    pub fn telephone_dials(&self) -> Result<Vec<EffectRecord>> {
+        let mut rows: Vec<_> = self
+            .moves
+            .ok_or(Error::Storage)?
+            .telephone_dials()
+            .collect();
+        rows.sort_unstable_by_key(|r| r.effect);
+        Ok(rows)
+    }
+
+    /// Recover Submitting and Unknown attempts from the ordered owner.
+    /// Only a mixed installation can also have non-journal attempts.
     pub fn unfinished_effects(&self) -> Result<Vec<EffectRecord>> {
-        let mut rows=self.sql
+        let ledger = self.moves.ok_or(Error::Storage)?;
+        let mut rows = if self.keys.is_some_and(|keys| keys.legacy_effect_high == 0) {
+            Vec::new()
+        } else {
+            self.sql
             .prepare_cached(&format!("SELECT {COLUMNS} FROM durable_external_effects WHERE state IN (1,4) ORDER BY effect_k"))
             .map_err(storage)?
             .query_map([], record(self.installation))
             .map_err(storage)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage)?;
-        rows.extend(self.moves.ok_or(Error::Storage)?.unfinished_effects());
+            .map_err(storage)?
+        };
+        rows.extend(ledger.unfinished_effects());
         rows.sort_unstable_by_key(|r| r.effect);
         Ok(rows)
     }
 }
 
-pub(crate) const MOVE_EFFECT_COLLISION:&str="EXISTS (SELECT 1 FROM durable_external_effects e WHERE e.effect_k=coalesce(json_extract(CAST(f.body AS TEXT),'$.change.Issue.effect'),json_extract(CAST(f.body AS TEXT),'$.change.Receipt.Issue.effect')))";
+pub(crate) const MOVE_EFFECT_COLLISION:&str="EXISTS (SELECT 1 FROM durable_external_effects e WHERE e.effect_k=coalesce(json_extract(CAST(f.body AS TEXT),'$.change.Issue.effect'),json_extract(CAST(f.body AS TEXT),'$.change.Dial.effect'),json_extract(CAST(f.body AS TEXT),'$.change.Receipt.Issue.effect')))";

@@ -12,37 +12,32 @@ fn reserved_sip_metadata_excludes_generic_execution_and_compensation_before_any_
         .unwrap()
         .is_none());
     assert_eq!(counts(&f), before);
-    let c = f.change_fixture();
-    assert!(c.query_row("SELECT state='accepted' AND lease_owner IS NULL AND worker_runtime IS NULL FROM operations WHERE record_id=?1",[root.record_id()],|r|r.get::<_,bool>(0)).unwrap());
-    c.execute(
-        "UPDATE operations SET state='preparing' WHERE record_id=?1",
-        [root.record_id()],
-    )
-    .unwrap();
-    c.execute(
-        "UPDATE operations SET state='unknown' WHERE record_id=?1",
-        [root.record_id()],
-    )
-    .unwrap();
-    drop(c);
+    use crate::runtime_membership::topology::attempts::control;
+    use connect_protocol::transitions::OperationState;
+    let unclaimed = |expected| {
+        let c = f.store.connection().unwrap();
+        let row = control::row(&c, root.record_id(), false).unwrap().unwrap();
+        assert_eq!(row.record.state, expected);
+        assert!(row.worker.is_none() && row.runtime.is_none() && row.lease_until.is_none());
+        let Slot::Issued(slot) = slot(&c, root.record_id()).unwrap() else {
+            panic!()
+        };
+        assert!(!slot.linked && !slot.discarded);
+    };
+    unclaimed(OperationState::Accepted);
+    // Simulate an uncertain projection without creating a child or a generic
+    // lease. Only the original signed movement may attempt reconciliation.
+    control::uncertain_projection_for_test(&f.store, root.record_id());
+    unclaimed(OperationState::Unknown);
     assert_eq!(
         f.store
             .claim_transition_cleanup(&f.admin, &root.request().operation_id, 60)
             .unwrap_err()
             .code,
-        "conflict"
+        "reconciliation-required"
     );
-    let c = f.store.connection().unwrap();
-    assert!(c.query_row("SELECT lease_owner IS NULL AND worker_runtime IS NULL FROM operations WHERE record_id=?1",[root.record_id()],|r|r.get::<_,bool>(0)).unwrap());
-    assert_eq!(
-        c.query_row(
-            "SELECT count(*) FROM initial_telephone_operations",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
+    unclaimed(OperationState::Unknown);
+    assert_eq!(counts(&f), before);
 }
 
 #[test]
@@ -57,8 +52,16 @@ fn sip_ready_hint_refuses_public_sibling_and_unobserved_ready_metadata_without_e
         .store
         .native_consultation_has_ready_leg(&f.keys[0], root.record_id())
         .unwrap());
+    let child = f
+        .store
+        .prepare_private_initial_telephone(&candidate)
+        .unwrap();
+    let _signal = initial::signaling(&f, &child);
     let before = counts(&f);
-    f.change_fixture().execute("UPDATE connections SET state='ready',observed_runtime_id=?2,readiness_json=?3 WHERE id=?1",params![candidate.connection_id(),f.store.runtime_epoch(),json!({"private_audio":true,"private_consultation_record_id":root.record_id(),"runtime_connection_id":"unobserved","call_id":"unobserved"}).to_string()]).unwrap();
+    crate::transitions::private_execution::sip::fixture::unobserved_ready(
+        &f.store,
+        root.record_id(),
+    );
     assert!(!f
         .store
         .native_consultation_has_ready_leg(&f.keys[0], root.record_id())
@@ -79,12 +82,7 @@ fn native_ready_hint_still_requires_the_original_registered_private_candidate() 
         .store
         .native_consultation_has_ready_leg(&f.keys[0], root.record_id())
         .unwrap());
-    f.change_fixture()
-        .execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [candidate.connection_id()],
-        )
-        .unwrap();
+    f.retire_offer(&candidate);
     assert!(!f
         .store
         .native_consultation_has_ready_leg(&f.keys[0], root.record_id())

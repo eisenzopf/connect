@@ -65,6 +65,7 @@ fn record(
         finished_at,
         updated_at,
         outcome: None,
+        attempts: Vec::new(),
     })
 }
 

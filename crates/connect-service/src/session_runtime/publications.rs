@@ -2,8 +2,8 @@
 //! grants and the Session's attachment generations. Readers use the exact
 //! signed live source until terminal release, then the committed outcome.
 mod history;
-mod telephone;
 mod successor;
+mod telephone;
 use super::{ConnectionId, Session, SessionRuntime, SlotRef};
 use crate::canonical_media::owner_telephone::line::Line;
 use connect_protocol::{events::ConnectionState, Error, Result};
@@ -12,17 +12,21 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) use history::install;
+pub(crate) use successor::{retained_receipt, RetainedReceiver};
 
 #[derive(Clone)]
 enum Origin {
-    Native(Weak<NativeMediaOrigin>),
+    Native(Weak<NativeMediaOrigin>, Option<Arc<RetainedReceiver>>),
+    Retired,
     Telephone(Weak<Line>),
 }
 impl Origin {
     fn refresh(&self, target: &mut ConnectionState) -> bool {
         match self {
-            Self::Native(origin) => {
-                let Some(revision) = origin.upgrade().and_then(|o| o.successor_stream_revision()) else {
+            Self::Retired => false,
+            Self::Native(origin, _) => {
+                let Some(revision) = origin.upgrade().and_then(|o| o.successor_stream_revision())
+                else {
                     return false;
                 };
                 target.stream_revision = Some(revision);
@@ -42,6 +46,25 @@ struct Observation {
     identity: Arc<str>,
     origin: Origin,
     claimed_candidate: bool,
+}
+
+impl Observation {
+    fn attached(&self, s: &Session) -> bool {
+        s.attachment(&self.runtime).is_some_and(|a| {
+            a.generation == self.generation
+                && a.membership_epoch == self.target.membership_epoch
+                && a.participant.as_str() == self.target.participant_id
+                && matches!(a.state, connect_session_runtime::AttachmentState::Active)
+        })
+    }
+}
+
+/// One committed, attached and still connected telephone.
+pub(crate) struct PublishedTelephone {
+    pub(crate) line: Arc<Line>,
+    pub(crate) conversation: String,
+    pub(crate) identity: Arc<str>,
+    pub(crate) target: ConnectionState,
 }
 
 struct Series {
@@ -143,8 +166,124 @@ impl Publications {
         let Some(series) = published.sessions.get_mut(sid) else {
             return;
         };
-        if series.pending.remove(record).is_some() && series.pending.is_empty() && series.closed {
+        if let Some(index) = series.pending.remove(record) {
+            if let Some(Observation {
+                origin: Origin::Native(_, retained),
+                ..
+            }) = series.cuts.get_mut(index)
+            {
+                *retained = None;
+            }
+            if series.pending.is_empty() && series.closed {
+                published.sessions.remove(sid);
+            }
+        }
+    }
+
+    /// The Ready attempt was rolled back under the installed port pin.
+    /// Only the pending, identical physical generation may become history.
+    pub(super) fn stopped_after_seal(
+        &self,
+        slot: SlotRef,
+        sid: &str,
+        record: &str,
+        target: &ConnectionId,
+        generation: u64,
+    ) -> bool {
+        let mut published = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(series) = published.sessions.get_mut(sid) else {
+            return false;
+        };
+        let Some(&index) = series.pending.get(record) else {
+            return false;
+        };
+        let Some(cut) = series.cuts.get_mut(index) else {
+            return false;
+        };
+        if series.slot != slot
+            || &cut.runtime != target
+            || cut.generation != generation
+            || cut.target.state != "ready"
+            || !matches!(cut.origin, Origin::Native(..))
+        {
+            return false;
+        }
+        cut.target.state = "stopped".into();
+        cut.origin = Origin::Retired;
+        true
+    }
+
+    /// A committed non-success cannot expose a speculative cut or keep
+    /// readers waiting for it. Only the matching staging record is removed.
+    /// A closed series has already dropped its observations and slot.
+    pub(super) fn discard(&self, sid: &str, record: &str) {
+        let mut published = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(series) = published.sessions.get_mut(sid) else {
+            return;
+        };
+        let Some(index) = series.pending.remove(record) else {
+            return;
+        };
+        if !series.closed {
+            series.cuts.remove(index);
+            for later in series.pending.values_mut() {
+                if *later > index {
+                    *later -= 1;
+                }
+            }
+        }
+        if series.cuts.is_empty() && series.pending.is_empty() {
+            let slot = series.slot;
+            if !series.closed {
+                published.slots.remove(&slot);
+            }
             published.sessions.remove(sid);
+        }
+    }
+
+    /// The telephones that are on this call now. A cut still being committed,
+    /// a closed Session and an attachment that has ended name nobody.
+    fn telephones(&self, owner: &SessionRuntime, sid: &str) -> Result<Vec<PublishedTelephone>> {
+        let (slot, cuts) = {
+            let published = self.0.lock().map_err(|_| Error::storage())?;
+            let Some(series) = published.sessions.get(sid).filter(|s| !s.closed) else {
+                return Ok(Vec::new());
+            };
+            let cuts = series
+                .cuts
+                .iter()
+                .enumerate()
+                .filter(|(index, cut)| {
+                    matches!(cut.origin, Origin::Telephone(_))
+                        && !series.pending.values().any(|pending| pending == index)
+                })
+                .map(|(_, cut)| (series.conversation.clone(), cut.clone()))
+                .collect::<Vec<_>>();
+            (series.slot, cuts)
+        };
+        if cuts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let found = owner.read(slot, |s| {
+            cuts.into_iter()
+                .filter_map(|(conversation, cut)| {
+                    let Origin::Telephone(line) = &cut.origin else {
+                        return None;
+                    };
+                    let line = line.upgrade().filter(|line| line.published_present())?;
+                    cut.attached(s).then(|| PublishedTelephone {
+                        line,
+                        conversation,
+                        identity: cut.identity.clone(),
+                        target: cut.target,
+                    })
+                })
+                .collect()
+        });
+        match found {
+            Ok(found) => Ok(found),
+            Err(connect_session_runtime::RuntimeError::Stale) => Ok(Vec::new()),
+            Err(_) => Err(Error::new("unavailable", "Session incarnation changed")),
         }
     }
 
@@ -158,7 +297,32 @@ impl Publications {
         let (slot, cuts) = {
             let published = self.0.lock().map_err(|_| Error::storage())?;
             let Some(series) = published.sessions.get(sid) else {
-                return Ok(None);
+                // Only trust a missing first cut for the exact locally opened
+                // incarnation. Never hold the publication lock across a read
+                // of the membership view or the Session owner.
+                drop(published);
+                let Some(slot) = owner
+                    .membership
+                    .get()
+                    .and_then(|writer| writer.views.local_opening(key, cid, sid))
+                else {
+                    return Ok(None);
+                };
+                if !owner
+                    .read(slot, |s| {
+                        s.has_membership_owner() && s.conversation() == Some(cid)
+                    })
+                    .unwrap_or(false)
+                {
+                    return Ok(None);
+                }
+                // A first cut can stage between the two observations. Let its
+                // pending/committed state win over the earlier absence.
+                let published = self.0.lock().map_err(|_| Error::storage())?;
+                if published.sessions.contains_key(sid) {
+                    return Err(Error::new("unavailable", "Session publication changed"));
+                }
+                return Ok(Some(Vec::new()));
             };
             if series.key != key || series.conversation != cid {
                 return Err(Error::forbidden());
@@ -171,36 +335,119 @@ impl Publications {
             }
             (series.slot, series.cuts.clone())
         };
-        let observations = owner
-            .read(slot, |s| {
-                cuts.into_iter()
-                    .map(|mut cut| {
-                        let current = s.attachment(&cut.runtime).is_some_and(|a| {
-                            a.generation == cut.generation
-                                && a.membership_epoch == cut.target.membership_epoch
-                                && a.participant.as_str() == cut.target.participant_id
-                                && matches!(
-                                    a.state,
-                                    connect_session_runtime::AttachmentState::Active
-                                )
-                        }) && cut.origin.refresh(&mut cut.target);
-                        RuntimePublication {
-                            topology_revision: cut.topology,
-                            target: cut.target,
-                            current_identity: current.then(|| cut.identity.to_string()),
-                            claimed_candidate: cut.claimed_candidate,
-                        }
-                    })
-                    .collect()
-            })
-            .map_err(|_| Error::new("unavailable", "Session incarnation changed"))?;
-        Ok(Some(observations))
+        let observations = owner.read(slot, |s| {
+            cuts.into_iter()
+                .map(|mut cut| {
+                    let current = cut.attached(s) && cut.origin.refresh(&mut cut.target);
+                    RuntimePublication {
+                        topology_revision: cut.topology,
+                        target: cut.target,
+                        current_identity: current.then(|| cut.identity.to_string()),
+                        claimed_candidate: cut.claimed_candidate,
+                    }
+                })
+                .collect()
+        });
+        match observations {
+            Ok(observations) => Ok(Some(observations)),
+            Err(connect_session_runtime::RuntimeError::Stale) => {
+                // Only a proven lost incarnation can retire the physical
+                // observations. A newly staged cut or pending finish still
+                // fences the historical read, including across this race.
+                self.close(slot);
+                let published = self.0.lock().map_err(|_| Error::storage())?;
+                if published.sessions.contains_key(sid) {
+                    return Err(Error::new("unavailable", "Session publication changed"));
+                }
+                Ok(None)
+            }
+            Err(_) => Err(Error::new("unavailable", "Session incarnation changed")),
+        }
     }
 }
 
 impl SessionRuntime {
+    pub(crate) fn published_telephones(&self, sid: &str) -> Result<Vec<PublishedTelephone>> {
+        self.publications.telephones(self, sid)
+    }
+
+    /// Record a historical admission and retirement without publishing a
+    /// public owner, stream reader or successor activation capability.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn project_stopped_successor(
+        &self,
+        slot: SlotRef,
+        s: &Session,
+        runtime: &ConnectionId,
+        old: &PeerConnectionProjection,
+        moved: &PeerConnectionProjection,
+        origin: &NativeMediaOrigin,
+        stream_revision: u64,
+    ) -> bool {
+        let c = &moved.connection;
+        let p = &old.connection;
+        let v = &moved.session;
+        let Some(a) = s.attachment(runtime) else {
+            return false;
+        };
+        if !matches!(a.state, connect_session_runtime::AttachmentState::Retired)
+            || a.participant.as_str() != c.participant_id
+            || a.membership_epoch != c.membership_epoch
+            || s.conversation() != Some(c.conversation_id.as_str())
+            || s.topology_revision() != v.session.topology_revision
+            || runtime.as_str() != moved.runtime_connection_id
+            || origin.runtime_connection_id() != runtime.as_str()
+            || origin.connection_id() != c.connection_id
+            || origin.session_id() != c.session_id
+            || origin.generation() != c.generation
+            || !origin.runtime_successor_endpoint(
+                &v.actor.identity_id,
+                &c.endpoint_id,
+                &moved.device_id,
+            )
+            || c.connection_id == p.connection_id
+            || c.session_id != p.session_id
+            || c.conversation_id != p.conversation_id
+            || c.participant_id != p.participant_id
+            || c.membership_epoch != p.membership_epoch
+            || p.generation.checked_add(1) != Some(c.generation)
+            || c.revision != 2
+            || !(1..=9_007_199_254_740_991).contains(&stream_revision)
+        {
+            return false;
+        }
+        self.publications.stage(
+            slot,
+            v.conversation_k,
+            &c.conversation_id,
+            origin.offer_record_id(),
+            Observation {
+                topology: s.topology_revision(),
+                target: ConnectionState {
+                    connection_id: c.connection_id.clone(),
+                    session_id: c.session_id.clone(),
+                    participant_id: c.participant_id.clone(),
+                    membership_epoch: c.membership_epoch,
+                    endpoint_id: c.endpoint_id.clone(),
+                    device_id: moved.device_id.clone(),
+                    generation: c.generation,
+                    revision: c.revision,
+                    stream_revision: Some(stream_revision),
+                    state: "stopped".into(),
+                    replaces: Some(p.connection_id.clone()),
+                },
+                runtime: runtime.clone(),
+                generation: a.generation,
+                identity: v.actor.identity_id.as_str().into(),
+                origin: Origin::Retired,
+                claimed_candidate: origin.runtime_claimed_candidate(),
+            },
+        )
+    }
+
     /// Called under the publishing shard after the observed activation has
     /// acquired this exact public ID and origin. No lookups leave memory.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn project_publication(
         &self,
         slot: SlotRef,
@@ -209,6 +456,7 @@ impl SessionRuntime {
         ready: &PeerConnectionProjection,
         origin: Arc<NativeMediaOrigin>,
         stream_revision: u64,
+        retained: Option<Arc<RetainedReceiver>>,
     ) -> bool {
         let c = &ready.connection;
         let p = &old.connection;
@@ -280,7 +528,7 @@ impl SessionRuntime {
                 runtime: bound.runtime,
                 generation: a.generation,
                 identity: bound.identity,
-                origin: Origin::Native(Arc::downgrade(&origin)),
+                origin: Origin::Native(Arc::downgrade(&origin), retained),
                 claimed_candidate: origin.runtime_claimed_candidate(),
             },
         )

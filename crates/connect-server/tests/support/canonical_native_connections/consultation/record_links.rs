@@ -45,6 +45,60 @@ async fn reference(client: &mut CanonicalHttpClient, cid: &str, uuid: &str) -> V
     assert_eq!(value["delivery"], "url");
     value
 }
+/// The ended Session is still being written when this starts. A Store write that
+/// meets another one is refused at once, so try again.
+async fn once_free<T: Send + 'static>(
+    f: &Fixture,
+    write: impl Fn(&connect_store::Store) -> connect_protocol::Result<T> + Clone + Send + 'static,
+) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (store, write) = (f.server.store.clone(), write.clone());
+        let written = tokio::task::spawn_blocking(move || write(&store))
+            .await
+            .unwrap();
+        match written {
+            Err(error)
+                if error.code == "authority-busy" && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await
+            }
+            written => return written.unwrap(),
+        }
+    }
+}
+/// Make this record too large for an inline answer.
+fn pad(
+    store: &connect_store::Store,
+    scope: &RecordScope,
+) -> connect_protocol::Result<connect_store::records::RecordMutationFact> {
+    let original = store
+        .list_records(
+            &scope.tenant_id,
+            &scope.conversation_id,
+            Some(&scope.session_id),
+        )?
+        .pop()
+        .unwrap();
+    let padded = store.mutate_record(
+        scope,
+        "private-tls-size-fixture",
+        RecordMutationKind::Redact,
+        "private-tls-size-v1",
+        &original,
+        |bytes| {
+            let mut body: Value = serde_json::from_slice(&bytes.body).unwrap();
+            body["analysis"][0]["body"]["transport_fixture_padding"] =
+                json!("p".repeat(256 * 1024));
+            Ok(Some(RecordBytes {
+                uuid: bytes.uuid.clone(),
+                body: serde_json::to_vec(&body).unwrap(),
+                manifest: bytes.manifest.clone(),
+            }))
+        },
+    )?;
+    Ok(padded.unwrap())
+}
 pub(super) async fn verify(
     f: &Fixture,
     cid: &str,
@@ -52,6 +106,18 @@ pub(super) async fn verify(
     private_key: &str,
     remote_key: &str,
 ) {
+    let owner = consultant.to_owned();
+    let credential = once_free(f, move |store| {
+        store.issue(
+            &owner,
+            Scope {
+                operations: vec!["record_get".into(), "record_redact".into()],
+                recipients: vec!["*".into()],
+            },
+            chrono::Utc::now().timestamp() + 300,
+        )
+    })
+    .await;
     let mut private = reader(f, private_key).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let uuid = loop {
@@ -78,35 +144,10 @@ pub(super) async fn verify(
         conversation_id: cid.into(),
         session_id: "native-session".into(),
     };
-    let original = f
-        .server
-        .store
-        .list_records("tnt_default", cid, Some("native-session"))
-        .unwrap()
-        .pop()
-        .unwrap();
-    let padded = f
-        .server
-        .store
-        .mutate_record(
-            &scope,
-            "private-tls-size-fixture",
-            RecordMutationKind::Redact,
-            "private-tls-size-v1",
-            &original,
-            |bytes| {
-                let mut body: Value = serde_json::from_slice(&bytes.body).unwrap();
-                body["analysis"][0]["body"]["transport_fixture_padding"] =
-                    json!("p".repeat(256 * 1024));
-                Ok(Some(RecordBytes {
-                    uuid: bytes.uuid.clone(),
-                    body: serde_json::to_vec(&body).unwrap(),
-                    manifest: bytes.manifest.clone(),
-                }))
-            },
-        )
-        .unwrap()
-        .unwrap();
+    let padded = {
+        let scope = scope.clone();
+        once_free(f, move |store| pad(store, &scope)).await
+    };
     let mut remote = reader(f, remote_key).await;
     let private_ref = reference(&mut private, cid, &uuid).await;
     let remote_ref = reference(&mut remote, cid, &uuid).await;
@@ -163,18 +204,6 @@ pub(super) async fn verify(
     let delivered = delivered.text().await.unwrap();
     assert_eq!(delivered, private_before.body);
 
-    let credential = f
-        .server
-        .store
-        .issue(
-            consultant,
-            Scope {
-                operations: vec!["record_get".into(), "record_redact".into()],
-                recipients: vec!["*".into()],
-            },
-            chrono::Utc::now().timestamp() + 300,
-        )
-        .unwrap();
     let mut writer = ApplicationClient::open(ApplicationClientConfig {
         endpoint: f.server.http_address.unwrap(),
         credential: credential.token,

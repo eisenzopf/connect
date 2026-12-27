@@ -9,6 +9,19 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    pub(crate) fn admit<'a>(
+        &self,
+        fact: &'a Fact,
+        current: bool,
+        reserved: bool,
+    ) -> Result<rule::Pending<'a>> {
+        rule::submit(fact, &self.change, current, reserved)
+    }
+
+    pub(crate) fn body_bytes(&self) -> u64 {
+        self.change.body_bytes()
+    }
+
     pub(crate) fn at(&self) -> i64 {
         self.change.at
     }
@@ -87,18 +100,12 @@ pub(crate) fn stage(
     }
     recipients.sort_by(|a, b| a.participant.cmp(&b.participant));
     let id = draft.msg_id.clone().ok_or_else(Error::storage)?;
-    // Account for historical ordinary messages in the same rank namespace.
-    let (legacy_anchor,ordinary_anchor,exists):(i64,i64,bool)=c.query_row(
-        "SELECT COALESCE(MAX(sequence),0), COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0),
-          EXISTS(SELECT 1 FROM messages WHERE id=?1) FROM messages",
-        [&id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(storage)?;
-    if exists {
-        return Err(conflict());
-    }
-    let bytes = draft.body.len() as u64;
+    let legacy_anchor = index.0.read().map_err(storage)?.historical_high;
+    let ordinary_anchor = crate::events::high_watermark(c)?;
     let change = Change {
         native_record: Some(record.into()),
         transcript: None,
+        observation: None,
         tenant: directory.tenant_k,
         tenant_name: directory.tenant.clone(),
         conversation: directory.conversation_k,
@@ -125,11 +132,10 @@ pub(crate) fn stage(
     {
         let state = index.0.read().map_err(storage)?;
         state.check(&change)?;
-        if state.bytes.saturating_add(bytes) > store.limits.message_storage_bytes
-            || state
-                .deliveries
-                .saturating_add(change.recipients.len() as u64)
-                > store.limits.journal_events
+        if state
+            .deliveries
+            .saturating_add(change.recipients.len() as u64)
+            > store.limits.journal_events
         {
             return Err(Error::new(
                 "capacity-exceeded",

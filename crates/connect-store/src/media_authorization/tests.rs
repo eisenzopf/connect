@@ -1,7 +1,9 @@
+mod assistant_writers;
 mod control_prepare;
 mod dormant_slots;
 mod lifetime_wakes;
 mod probe_metadata;
+mod waiting_writers;
 use super::*;
 use crate::authority_fences::{AuthorityMode, AuthorityWait, Manager};
 use std::sync::{atomic::AtomicUsize, mpsc};
@@ -29,7 +31,14 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("fences.sqlite3");
         std::fs::write(&database, b"snapshot fence test").unwrap();
-        let manager = Manager::open(&database, "snapshot-fence-test", false).unwrap();
+        let manager = Manager::open(
+            &database,
+            "snapshot-fence-test",
+            "test-copy",
+            ("", 0),
+            false,
+        )
+        .unwrap();
         let registry = manager.media_snapshot_registry().unwrap();
         Self {
             _dir: dir,
@@ -505,13 +514,18 @@ fn scope_probe_has_one_healthy_call_and_deduplicated_busy_fallback() {
     });
     let input = [a.clone(), b.clone(), a.clone()];
     assert!(registry
-        .blocked_external_scopes(&input)
+        .blocked_external_scopes(&input, &mut Watch::new(&registry.changed))
         .unwrap()
         .is_some_and(|scopes| scopes.is_empty()));
     assert_eq!(calls.lock().unwrap().len(), 1);
     calls.lock().unwrap().clear();
     busy_scope.store(true, Ordering::Release);
-    assert!(registry.blocked_external_scopes(&input).unwrap() == Some(vec![b]));
+    assert!(
+        registry
+            .blocked_external_scopes(&input, &mut Watch::new(&registry.changed))
+            .unwrap()
+            == Some(vec![b])
+    );
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 3); // One aggregate + exactly two unique scopes.
     assert_eq!(calls[0].len(), 2);
@@ -538,12 +552,16 @@ fn hard_external_probe_failure_still_revokes_every_scope_and_old_epoch() {
     let b = admit(&second);
     let old_a = a.stamp();
     let old_b = b.stamp();
+    // This synthetic probe has no kernel transport. Its two explicit
+    // state transitions are the test's only observation requests.
     fail.store(true, Ordering::Release);
+    f.registry.owner_changed();
     until(|| !a.current() && !b.current());
     let both_refused = first.admit().is_err() && second.admit().is_err();
     drop(a);
     drop(b);
     fail.store(false, Ordering::Release);
+    f.registry.owner_changed();
     let restored_a = admit(&first);
     let restored_b = admit(&second);
     let old_not_reused =
@@ -1194,8 +1212,7 @@ fn deferred_or_definitive_refusal_keeps_original_wait_instead_of_busy_spinning()
         let mut attempt = handle.slot.attempt.lock().unwrap();
         attempt.sequence = Some(sequence);
         attempt.transient = true;
-        // Deterministic scheduling state only, never a grant/packet deadline.
-        attempt.retry_at = Instant::now() + Duration::from_secs(1);
+        attempt.release = None;
     }
     let state = f.registry.control.lock().unwrap();
     assert!(!handle.slot.refresh_ready(&state));

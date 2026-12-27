@@ -28,14 +28,20 @@ pub(crate) use task::{
     received_answer, reply_count, reply_event, reply_list, reply_lookup, reply_receipt,
     reply_record, reply_source, Reply,
 };
+mod prefix;
+pub(crate) use prefix::{read_message, reader_epochs};
 mod read;
 mod recall;
 pub(crate) use recall::recall_page;
 mod reports;
+pub(crate) mod rule;
 pub(crate) use reports::{older_page, report_allowed};
 #[cfg(test)]
 mod tests;
-pub(crate) use read::{event, history, legacy_cursor, maximum, preference, receipt_page};
+pub(crate) use read::{
+    event, history, history_bounds, inbox_event, inbox_positions, legacy_rank, preference,
+    receipt_page, since_rank, HIDDEN_RECEIPT_SCAN,
+};
 
 type Appearance = (String, u64);
 fn storage<T>(_: T) -> Error {
@@ -73,6 +79,60 @@ struct Transcript {
     delivery: String,
     audience: Vec<Address>,
 }
+impl Transcript {
+    /// Exactly the original people, whatever their current appearances are.
+    fn same_people(&self, people: &[MemberView]) -> bool {
+        people.len() == self.audience.len()
+            && self
+                .audience
+                .iter()
+                .all(|a| people.iter().any(|m| m.identity_id == a.identity))
+    }
+}
+/// A provider leg's report about one Session. The recipients are that
+/// Session's original audience and can never widen on replay. It is not a
+/// command, so it has no receipt and starts no provider job.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    session: String,
+}
+pub(crate) const OBSERVATION_LABELS: [&str; 3] =
+    ["voice_transcript", "voice_outcome", "voice_context_status"];
+impl Observation {
+    /// A correction names its Session in full, which is longer than a journal
+    /// request ID may be. The digest still binds the exact message.
+    fn request(id: &str) -> String {
+        format!("session_voice_{}", hex::encode(Sha256::digest(id)))
+    }
+    fn valid(&self, v: &Change, message: &MessageDraft) -> Result<bool> {
+        let Some(id) = v.message.as_deref() else {
+            return Ok(false);
+        };
+        let corrected = message.label.strip_suffix("_correction");
+        let prefix = if corrected.is_some() {
+            format!("voice-correction:{}:", self.session)
+        } else {
+            format!("voice:{}:", self.session)
+        };
+        Ok(!self.session.is_empty()
+            && OBSERVATION_LABELS.contains(&corrected.unwrap_or(&message.label))
+            && id.starts_with(&prefix)
+            && v.id()? == Self::request(id)
+            && matches!(&message.to, MessageAudience::Participants(_))
+            && message.msg_id.as_deref() == Some(id)
+            && !message.body.is_empty()
+            && message.attachments.is_empty()
+            && message.in_reply_to_msg.is_none()
+            && v.native_record.is_none()
+            && v.transcript.is_none()
+            && v.jobs.is_empty()
+            && v.task.is_none()
+            && v.reply.is_none()
+            && v.incoming.is_none()
+            && v.settlement.is_none())
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
@@ -80,6 +140,8 @@ struct Change {
     native_record: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transcript: Option<Transcript>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation: Option<Observation>,
     tenant: i64,
     tenant_name: String,
     conversation: i64,
@@ -122,12 +184,22 @@ struct State {
     replies: task::Replies,
     routes: providers::Routes,
     positions: recall::Positions,
-    private_positions: HashMap<String, recall::Positions>,
-    bytes: u64,
+    // Private transcripts by each original recipient's appearance. Only a
+    // person's own view and a consultation of the same people read these.
+    private_positions: recall::Positions,
     deliveries: u64,
     originals: HashMap<(String, String), Arc<Change>>,
     public: BTreeMap<i64, Arc<Change>>,
+    // Per-recipient journal positions only. Bodies and audience epochs stay
+    // on the one signed change, both on live publication and at recovery.
+    addressed: HashMap<String, Vec<i64>>,
     messages: HashMap<String, (i64, Arc<Change>)>,
+    // At installation the retired message writer has no further authority.
+    // Imported bodies remain separate from locally signed commands.
+    historical: HashMap<String, prefix::Imported>,
+    unaddressed: std::collections::HashSet<String>,
+    historical_high: i64,
+    historical_rooms: HashMap<String, BTreeMap<i64, String>>,
     history: HashMap<String, BTreeMap<i64, Arc<Change>>>,
     last_activity: HashMap<String, i64>,
     context: HashMap<String, i64>,
@@ -163,6 +235,21 @@ impl crate::operations::application::ControlReceipt for Change {
     fn materialize(&self) -> Result<Saved> {
         self.saved()
     }
+    fn causal_event(&self) -> Result<Option<String>> {
+        let Some(message) = self.message.as_deref() else {
+            return Ok(None);
+        };
+        if !self.publish || !self.recipients.contains(&self.actor) {
+            return Ok(None);
+        }
+        event_name(
+            self.cid()?,
+            message,
+            &self.actor.participant,
+            self.actor.epoch,
+        )
+        .map(Some)
+    }
 }
 impl Change {
     fn cid(&self) -> Result<&str> {
@@ -170,6 +257,14 @@ impl Change {
     }
     fn id(&self) -> Result<&str> {
         self.operation.request_id().ok_or_else(Error::storage)
+    }
+    /// The public journal category of a message fact.
+    fn event_kind(&self) -> &str {
+        match &self.operation {
+            _ if self.transcript.is_some() => "voice_transcript",
+            Operation::Send { message, .. } if self.observation.is_some() => &message.label,
+            _ => "message",
+        }
     }
     fn kind(&self) -> i64 {
         if matches!(self.operation, Operation::Send { .. }) {
@@ -229,10 +324,15 @@ impl Change {
         let membership_epoch = self.actor.epoch;
         Ok(match &self.operation {
             Operation::Send { .. } => Outcome::Accepted {
-                receipt: Some(connect_protocol::transitions::MutationReceipt::committed(
-                    self.id()?.to_owned(),
-                    cid.clone(),
-                )),
+                // A task's send keeps its receipt inside the task facade. Its
+                // wire name is not a core operation the caller may query.
+                receipt: match self.task {
+                    Some(_) => None,
+                    None => Some(connect_protocol::transitions::MutationReceipt::committed(
+                        self.id()?.to_owned(),
+                        cid.clone(),
+                    )),
+                },
                 message_id: self.message.clone().ok_or_else(Error::storage)?,
                 request_id: self.id()?.into(),
                 conversation_id: cid,
@@ -312,12 +412,63 @@ impl Change {
     }
 }
 impl Store {
+    /// Check a row selected independently by a server fixture against the
+    /// bound writer. Rebuild its exact digest, headers and delivery set without
+    /// replaying anything into the live indexes or exposing installation keys.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn verify_sdk_original_for_test(&self, seq: i64, body: &[u8]) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let writer = owner
+            .session_writer
+            .get()
+            .and_then(|binding| binding.durable.upgrade())
+            .ok_or_else(Error::storage)?;
+        let connection = self.connection()?;
+        let after = seq.checked_sub(1).ok_or_else(Error::storage)?;
+        let entry = application_recovery(&connection, after)
+            .map_err(storage)?
+            .into_iter()
+            .next()
+            .filter(|entry| entry.seq == seq && entry.fact.body.as_slice() == body)
+            .ok_or_else(Error::storage)?;
+        match entry.fact.subject_kind {
+            SUBJECT_MESSAGE => {
+                Self::check_message_entry(&entry)?;
+                let env: Envelope = serde_json::from_slice(body).map_err(storage)?;
+                if env.change.seal(&writer)? != env.seal {
+                    return Err(Error::storage());
+                }
+            }
+            connect_durable::session_journal::SUBJECT_PROVISIONING => {
+                crate::provisioning::journal::grants(&entry, &writer)?;
+            }
+            _ => return Err(Error::storage()),
+        }
+        Ok(())
+    }
+
     pub fn check_message_entry(entry: &Entry) -> Result<()> {
         let env: Envelope = serde_json::from_slice(&entry.fact.body).map_err(storage)?;
         if env.change.fact(entry.fact.body.clone())? != entry.fact {
             return Err(Error::storage());
         }
         Ok(())
+    }
+}
+#[cfg(test)]
+impl Index {
+    /// Stored originals, and every person an original was addressed to or from.
+    pub(crate) fn stored_for_test(&self) -> (u64, u64) {
+        let state = self.0.read().unwrap();
+        let people = state.messages.values().map(|(_, change)| {
+            std::iter::once(&change.actor)
+                .chain(&change.recipients)
+                .map(|a| (a.participant.clone(), a.epoch))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len() as u64
+        });
+        (state.messages.len() as u64, people.sum())
     }
 }
 impl Index {
@@ -333,24 +484,8 @@ impl Index {
     ) -> Result<Arc<Self>> {
         let mut state = State::default();
         let mut sms = voice.take_sms_links()?;
-        let mut activity=c.prepare("SELECT conversation_id,MAX(accepted_at) FROM main.messages GROUP BY conversation_id").map_err(storage)?;
-        for row in activity
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(storage)?
-        {
-            let (cid, at) = row.map_err(storage)?;
-            state.last_activity.insert(cid, at);
-        }
-        drop(activity);
-        // Historical messages share the byte ceiling with journal history.
-        state.bytes = c
-            .query_row(
-                "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(storage)?;
-        state.routes.load_historical_rooms(c)?;
+        state.restore_history(c)?;
+        state.routes.restore_history(c)?;
         state.bootstrap_reports(c)?;
         state.replies.restore_pending(c)?;
         // An invoking task publishes its effect before the receiving task's
@@ -445,7 +580,8 @@ impl Index {
                 if let Some(source) = &env.change.external {
                     source.verify(c)?;
                 }
-                state.check(&env.change)?;
+                let report = state.check(&env.change)?;
+                rule::restore(&entry, &env.change, report)?;
                 let incoming_sms = env.change.incoming.as_ref().is_some_and(|r| r.sms_contact);
                 if let Some((digest, id, tenant)) = sms.remove(&cursor) {
                     if !incoming_sms
@@ -480,28 +616,45 @@ impl Index {
         state.routes.recover_stops(&originals.routing)?;
         Ok(Arc::new(Self(RwLock::new(state))))
     }
+
+    /// Fold the immutable bodies to restore the installation's byte budget.
+    /// Each later commit debits that budget directly.
+    pub(crate) fn body_bytes(&self) -> Result<u64> {
+        let state = self.0.read().map_err(storage)?;
+        state
+            .messages
+            .values()
+            .try_fold(0u64, |sum, (_, change)| {
+                sum.checked_add(change.body_bytes())
+            })
+            .ok_or_else(Error::storage)
+    }
+}
+impl Change {
+    /// Bytes this fact adds to message storage.
+    fn body_bytes(&self) -> u64 {
+        match &self.operation {
+            Operation::Send { message, .. } => message.body.len() as u64,
+            _ => 0,
+        }
+    }
 }
 impl State {
     fn flags(&self, key: &Appearance) -> (bool, bool) {
         self.preferences.get(key).copied().unwrap_or((true, false))
     }
-    fn decision(
-        &self,
-        id: &str,
-        key: &Appearance,
-        state: ClientReceiptState,
-    ) -> (Option<DeliveryState>, bool) {
-        let (delivery, read) = self.flags(key);
-        let receipt = match state {
-            ClientReceiptState::Read if read => Some(DeliveryState::Read),
-            _ if delivery => Some(DeliveryState::Delivered),
-            _ => None,
-        };
-        let prior = self.ranks.get(&(id.into(), key.clone())).map(|r| r.state);
-        let changed = receipt.is_some() && prior != Some(DeliveryState::Read) && prior != receipt;
-        (receipt, changed)
+    // Recovery must reproduce both the private answer and the public effect.
+    fn check(&self, v: &Change) -> Result<Option<rule::Report>> {
+        let report = self.check_candidate(v)?;
+        if report
+            .as_ref()
+            .is_some_and(|r| r.result() != (v.receipt, v.publish))
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(report)
     }
-    fn check(&self, v: &Change) -> Result<()> {
+    fn check_candidate(&self, v: &Change) -> Result<Option<rule::Report>> {
         if self.originals.contains_key(&v.key()?) {
             return Err(conflict());
         }
@@ -534,6 +687,7 @@ impl State {
         }
         if !matches!(v.operation, Operation::Send { .. })
             && (v.transcript.is_some()
+                || v.observation.is_some()
                 || v.ordinary_anchor.is_some()
                 || v.task.is_some()
                 || v.reply.is_some()
@@ -545,6 +699,11 @@ impl State {
         }
         match &v.operation {
             Operation::Send { message, .. } => {
+                if let Some(o) = &v.observation {
+                    if !o.valid(v, message)? {
+                        return Err(Error::storage());
+                    }
+                }
                 if let Some(t) = &v.transcript {
                     if t.root.is_empty()
                         || t.session.is_empty()
@@ -589,7 +748,9 @@ impl State {
                     self.replies.validate(reply, Some(v))?;
                 }
                 let id = v.message.as_ref().ok_or_else(Error::storage)?;
-                if self.messages.contains_key(id)
+                if self.historical.contains_key(id)
+                    || self.unaddressed.contains(id)
+                    || self.messages.contains_key(id)
                     || message.msg_id.as_ref().is_some_and(|s| s != id)
                     || v.legacy_anchor < self.anchors.last().copied().unwrap_or(0)
                 {
@@ -615,15 +776,7 @@ impl State {
             Operation::MessageReceipt {
                 message_id, state, ..
             } => {
-                self.check_report(v, message_id)?;
-                if self.decision(
-                    message_id,
-                    &(v.actor.participant.clone(), v.actor.epoch),
-                    *state,
-                ) != (v.receipt, v.publish)
-                {
-                    return Err(Error::forbidden());
-                }
+                return self.report(v, message_id, *state).map(Some);
             }
             Operation::ReceiptPreferencesSet { .. }
                 if !v.publish
@@ -637,7 +790,7 @@ impl State {
             }
             _ => return Err(Error::storage()),
         }
-        Ok(())
+        Ok(None)
     }
     fn install_extras(
         &mut self,
@@ -663,8 +816,7 @@ impl State {
         let key = (v.actor.participant.clone(), v.actor.epoch);
         let cid = v.cid()?.to_owned();
         match &v.operation {
-            Operation::Send { message, .. } => {
-                self.bytes += message.body.len() as u64;
+            Operation::Send { .. } => {
                 self.anchors.push(v.legacy_anchor);
                 let rank = v
                     .legacy_anchor
@@ -672,11 +824,8 @@ impl State {
                     .ok_or_else(Error::storage)?;
                 self.routes.install(seq, &v)?;
                 self.replies.address(&v)?;
-                if let Some(t) = &v.transcript {
-                    self.private_positions
-                        .entry(t.root.clone())
-                        .or_default()
-                        .install(&cid, &v, seq);
+                if v.transcript.is_some() {
+                    self.private_positions.install(&cid, &v, seq);
                 } else {
                     self.positions.install(&cid, &v, seq);
                 }
@@ -707,10 +856,17 @@ impl State {
         }
         if v.publish {
             self.deliveries += v.recipients.len() as u64;
+            for recipient in &v.recipients {
+                self.addressed
+                    .entry(recipient.identity.clone())
+                    .or_default()
+                    .push(seq);
+            }
             self.public.insert(seq, v.clone());
         }
         if v.native_record.is_none()
             && v.transcript.is_none()
+            && v.observation.is_none()
             && v.task.is_none()
             && v.reply.is_none()
             && v.settlement.is_none()
@@ -737,6 +893,84 @@ impl State {
         Ok(())
     }
 }
+/// Source authority is bound to the signed command and its addressed epochs.
+/// A user-chosen `voice_*` label does not turn an ordinary Send into a
+/// provider observation. This path never materializes the message body.
+pub(crate) fn message_source(
+    c: &Connection,
+    cid: &str,
+    id: &str,
+    kind: ContentKind,
+    member: Option<&MemberView>,
+) -> Result<Option<(String, bool)>> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    let Some((_, v)) = state.messages.get(id) else {
+        return Ok(state
+            .historical
+            .get(id)
+            .filter(|item| kind == ContentKind::Message && item.value.conversation_id == cid)
+            .map(|item| {
+                (
+                    item.value.sender.clone(),
+                    member.is_some_and(|m| item.matches(m)),
+                )
+            }));
+    };
+    if v.cid()? != cid {
+        return Ok(None);
+    }
+    let Operation::Send { message, .. } = &v.operation else {
+        return Err(Error::storage());
+    };
+    let transcript = matches!(
+        message.label.as_str(),
+        "voice_transcript" | "voice_transcript_correction"
+    );
+    let matches = match kind {
+        ContentKind::Message => true,
+        ContentKind::Transcript => v.observation.is_some() && transcript,
+        ContentKind::Observation => v.observation.is_some() && !transcript,
+        _ => false,
+    };
+    Ok(matches.then(|| {
+        (
+            v.actor.identity.clone(),
+            member.is_some_and(|m| v.recipients.iter().any(|a| a.matches(m))),
+        )
+    }))
+}
+/// A private transcript stays with the people it was recorded for. `people`
+/// is the pair of the consultation that would read it. An explicit history
+/// grant to anyone else cannot give a provider a broader export scope. The
+/// caller proves that each of these people may still read the message.
+pub(crate) fn exportable(
+    c: &Connection,
+    cid: &str,
+    id: &str,
+    people: Option<&[MemberView]>,
+) -> Result<bool> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    let Some((_, v)) = state.messages.get(id) else {
+        return Ok(false);
+    };
+    Ok(v.cid()? == cid
+        && v.transcript
+            .as_ref()
+            .is_none_or(|t| people.is_some_and(|people| t.same_people(people))))
+}
+
+/// Whether this message is one line of a private consultation.
+pub(crate) fn private_transcript(c: &Connection, id: &str) -> Result<bool> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    Ok(state
+        .messages
+        .get(id)
+        .is_some_and(|(_, v)| v.transcript.is_some()))
+}
+
 pub(crate) fn lookup(c: &Connection, cid: &str, id: &str) -> Result<Option<(i64, Message)>> {
     let Some(index) = index(c) else {
         return Ok(None);
@@ -757,7 +991,7 @@ pub(crate) fn saved(c: &Connection, owner: &str, id: &str) -> Result<Option<Save
     let s = index.0.read().map_err(storage)?;
     s.originals
         .get(&(owner.into(), id.into()))
-        .filter(|v| v.transcript.is_none())
+        .filter(|v| v.transcript.is_none() && v.observation.is_none())
         .map(|v| v.saved())
         .transpose()
 }

@@ -1,0 +1,239 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions/preroll.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions/preroll.rs
+@@ -314,6 +314,17 @@ impl GuardedMediaScene {
+             {
+                 continue;
+             }
++            // A saved choice of somebody whose role only listens has nothing
++            // to prepare. It stays saved, as in the plan of the switch.
++            control.valid()?;
++            let participant = participant_source(
++                &member.controller,
++                &member.controller.credential_snapshot(),
++                Medium::Audio,
++            );
++            if control.lease.control_listens_only(&participant)?.is_some() {
++                continue;
++            }
+             let source_port = state
+                 .active
+                 .get(&descriptor.logical_id)
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+@@ -973,16 +973,7 @@ impl GuardedMediaScene {
+                     ) {
+                         return Err(StreamControlError::NotReady);
+                     }
+-                    let descriptor = MediaParticipantSource {
+-                        conversation: source.controller.conversation.clone(),
+-                        session: source.controller.session.clone(),
+-                        connection: source.controller.connection.clone(),
+-                        participant: source.controller.origin_member.participant().clone(),
+-                        membership_epoch: source.controller.origin_member.epoch(),
+-                        identity: source.controller.origin_member.identity().clone(),
+-                        principal: source_credential.principal,
+-                        medium: Medium::Audio,
+-                    };
++                    let descriptor = participant_source(source.controller, &source_credential, Medium::Audio);
+                     match control {
+                         Some(control) => {
+                             control.valid()?;
+@@ -1009,6 +1000,24 @@ impl GuardedMediaScene {
+     }
+ }
+ 
++/// Name one admitted source for a question about its role or right alone.
++pub(super) fn participant_source(
++    source: &StreamController,
++    credential: &super::CredentialSnapshot,
++    medium: Medium,
++) -> MediaParticipantSource {
++    MediaParticipantSource {
++        conversation: source.conversation.clone(),
++        session: source.session.clone(),
++        connection: source.connection.clone(),
++        participant: source.origin_member.participant().clone(),
++        membership_epoch: source.origin_member.epoch(),
++        identity: source.origin_member.identity().clone(),
++        principal: credential.principal.clone(),
++        medium,
++    }
++}
++
+ pub(super) struct AudioPlan {
+     gate: Arc<SubscriptionGate>,
+     old: SubscriptionStamp,
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/listener_preparation_controls.rs
+@@ -0,0 +1,68 @@
++//! What a moving device prepares to hear when it had chosen somebody who may
++//! no longer speak.
++use super::*;
++
++/// The moving person has chosen the retained one and `carol`. The change is
++/// made once the new device is attached, just before its audio is prepared.
++async fn prepare(change: impl FnOnce(&World, &ConnectionId)) -> ControlResult<(Vec<ConnectionId>, [ConnectionId; 2])> {
++    let mut room = ManagedRoom::new().await;
++    let mut result = None;
++    let work = catch_original(async {
++        let alice = domain(&room.conversation, &room.session, "listener-preparation-old", "alice");
++        let old = room.initial(alice.clone()).await;
++        let retained = room.initial(domain(&room.conversation, &room.session, "listener-preparation-retained", "bob")).await;
++        let carol = room.initial(domain(&room.conversation, &room.session, "listener-preparation-third", "carol")).await;
++        room.select(&old, vec![AudioSubscription::Connection(retained.clone()), AudioSubscription::Connection(carol.clone())]).await;
++        room.select(&retained, vec![AudioSubscription::Connection(old.clone())]).await;
++        let mut next = domain(&room.conversation, &room.session, "listener-preparation-new", "alice");
++        let exact = Arc::get_mut(&mut next).unwrap();
++        exact.principal = alice.principal.clone();
++        exact.member = alice.member.clone();
++        let (root, grant, _signal, _context, _probe) = room.prepare_move(&old, &retained, next).await;
++        change(&room.world, &carol);
++        let held = Command::Prepare { root: grant.clone(), expected: room.nodes[&grant.intent.replacement].controller.revision() };
++        let prepared = loop {
++            match room.orch.prepare_staged_device_replacement_audio_with_held(&root, &held) {
++                Ok(AudioReplacementPreparationAttempt::MetadataBusy { deadline: until }) => {
++                    assert!(tokio::time::Instant::now() < until);
++                    tokio::task::yield_now().await;
++                }
++                Ok(AudioReplacementPreparationAttempt::Prepared(prepared)) => {
++                    break Ok(prepared.sources().iter().map(|source| source.connection.clone()).collect::<Vec<_>>());
++                }
++                Err(crate::orchestrator::participant_control::ParticipantControlError::Media(error)) => break Err(error),
++                Err(error) => panic!("{error:?}"),
++            }
++        };
++        result = Some(prepared.map(|sources| (sources, [retained, carol])));
++    }).await;
++    let clean = room.close_originals().await.into_iter().all(|ok| ok);
++    if let Err(error) = work { resume_unwind(error); }
++    assert!(clean);
++    result.unwrap()
++}
++
++#[tokio::test]
++async fn a_listener_the_device_had_chosen_is_not_prepared() {
++    let (sources, [retained, _]) = prepare(|world, carol| {
++        world.listeners.lock().unwrap().insert(carol.clone(), 1);
++    }).await.unwrap();
++    assert_eq!(sources, [retained], "only the person who speaks");
++}
++
++#[tokio::test]
++async fn everybody_who_speaks_is_prepared() {
++    let (mut sources, mut all) = prepare(|_, _| {}).await.unwrap();
++    sources.sort();
++    all.sort();
++    assert_eq!(sources, all);
++}
++
++/// Refused without the reason that the role only listens.
++#[tokio::test]
++async fn any_other_refusal_stops_the_preparation() {
++    let refused = prepare(|world, carol| {
++        world.refused.lock().unwrap().insert(carol.clone());
++    }).await;
++    assert!(matches!(refused, Err(StreamControlError::Authority)), "{refused:?}");
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -1460,3 +1460,6 @@ mod receive_drain_controls {
+         if let Err(error)=work {resume_unwind(error)}assert!(clean);
+     }
+ }
++
++#[path = "listener_preparation_controls.rs"]
++mod listener_preparation_controls;
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs
+@@ -71,7 +71,7 @@ async fn original_native_freeze_restore_snapshot_refuses_stale_domain_io_without
+ async fn pooled_native_two_session_managed_freezes_keep_exact_session_history_current_and_survive_foreign_retirement() {
+     let mut a=ManagedRoom::with_video(true).await;
+     let session=a.orch.start_session(a.conversation.clone(),crate::session::SessionMedium::Voice,vec![]).await.unwrap();
+-    let world=Arc::new(World {media_leases:Default::default(),warm_lease_probe:Default::default(),resources:Mutex::new(HashMap::new()),allowed:AtomicBool::new(true),warm_allowed:AtomicBool::new(false),video_mode:true});
++    let world=Arc::new(World {media_leases:Default::default(),warm_lease_probe:Default::default(),resources:Mutex::new(HashMap::new()),allowed:AtomicBool::new(true),warm_allowed:AtomicBool::new(false),video_mode:true,listeners:Default::default(),refused:Default::default()});
+     let policy=Arc::new(PolicyView(world.clone()));let mut limits=ParticipantLimits::default();limits.mix_rate_hz=8000;
+     a.orch.enable_staged_participant_control(&session,world.clone(),policy.clone(),limits).unwrap();
+     let mut b=ManagedRoom {video_mode:true,orch:a.orch.clone(),route:a.route.clone(),world,policy,session,conversation:a.conversation.clone(),nodes:BTreeMap::new(),original_owners:Arc::new(Mutex::new(Vec::new()))};
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+@@ -262,6 +262,10 @@ struct World {
+     allowed: AtomicBool,
+     warm_allowed:AtomicBool,
+     video_mode:bool,
++    /// People whose role only listens, by the generation of that role.
++    listeners:Mutex<HashMap<ConnectionId,u64>>,
++    /// Sources the policy refuses without saying why.
++    refused:Mutex<std::collections::HashSet<ConnectionId>>,
+ }
+ #[derive(Clone)]
+ struct ReplacementGrant {
+@@ -316,7 +320,8 @@ impl ParticipantReplacementLease for ReplacementLease {
+             actor: d.member.clone(),
+             target: d.member.clone(),
+             endpoint: d.endpoint.clone(),
+-            may_send_audio: s.phase!=ReplacementPhase::ReserveVideo,
++            may_send_audio: s.phase!=ReplacementPhase::ReserveVideo
++                && g.world.may_speak(&g.intent.replacement),
+             may_receive_audio: s.phase!=ReplacementPhase::ReserveVideo,
+         })
+     }
+@@ -393,7 +398,13 @@ impl World {
+             None => Ok(r.owner),
+         }
+     }
++    fn may_speak(&self, id: &ConnectionId) -> bool {
++        !self.listeners.lock().unwrap().contains_key(id) && !self.refused.lock().unwrap().contains(id)
++    }
+     fn source(&self, s: &MediaSource) -> ControlResult<()> {
++        if !self.may_speak(&s.connection) {
++            return Err(StreamControlError::Authority);
++        }
+         let o = self.owner(&s.connection)?;
+         o.connection
+             .require_current(&o.member, &o.presence)
+@@ -491,10 +502,16 @@ impl MediaAuthorityLease for WorldLease {
+         o.may_route_source = true;
+         Ok(Box::new(o))
+     }
++    fn control_listens_only(&self, s: &MediaParticipantSource) -> ControlResult<Option<u64>> {
++        Ok(self.world.listeners.lock().unwrap().get(&s.connection).copied())
++    }
+     fn control_participant_receive(
+         &self,
+         s: &MediaParticipantSource,
+     ) -> ControlResult<Box<MediaOwner>> {
++        if !self.world.may_speak(&s.connection) {
++            return Err(StreamControlError::Authority);
++        }
+         let source = self.world.owner(&s.connection)?;
+         source
+             .member
+@@ -894,7 +911,7 @@ impl ManagedRoom {
+             resources: Mutex::new(HashMap::new()),
+             allowed: AtomicBool::new(true),
+             warm_allowed:AtomicBool::new(false),
+-            video_mode,
++            video_mode,listeners:Default::default(),refused:Default::default(),
+         });
+         let policy = Arc::new(PolicyView(world.clone()));
+         let mut limits = ParticipantLimits::default();
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -301,6 +301,17 @@ pub trait MediaAuthorityLease: Send {
+     ) -> ControlResult<Box<MediaOwner>> {
+         Err(StreamControlError::Unsupported)
+     }
++    /// State that this exact admitted participant's current role may listen
++    /// but not publish `source.medium`, with the generation of that role.
++    /// Only a role is stated here. A revoked, expired, removed or incapable
++    /// source is refused by the ordinary grant and must answer `None` or an
++    /// error. `None` keeps every ordinary check.
++    fn control_listens_only(
++        &self,
++        _source: &MediaParticipantSource,
++    ) -> ControlResult<Option<u64>> {
++        Ok(None)
++    }
+     /// Initial commit only: merge a sealed engine resource observation with
+     /// this exact current grant and protocol-specific endpoint confirmation.
+     /// The default cannot promote a preparing binding from ready ports.

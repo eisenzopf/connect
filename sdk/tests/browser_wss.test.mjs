@@ -40,6 +40,14 @@ test('WSS cannot silently use insecure URLs or WebTransport-only certificate pin
   for(const bad of [{...options,url:'ws://127.0.0.1/connect'},{...options,serverCertificateHashes:[]}])await assert.rejects(()=>BrowserClient.open(bad),{code:'invalid-request'});
   assert.equal(sent.length,0);
 }));
+test('the signed notice of a returning consultation reaches the page and leaves control open',()=>fixture(async({options,socket})=>{
+  const client=await BrowserClient.open(options),seen=[];client.onEvent(frame=>seen.push(frame));
+  const watch=client.watchOperation('consult'),consultation={state:'returning',connection_id:'agent-browser',remote_continuing:true};
+  await socket().emit('operation.updated',{operation_id:'consult',record_id:'record',state:'completed',revision:7,consultation},undefined,{cid:'wss_conversation',sid:'session',operation_id:'consult'});
+  await wait(20);assert.equal(client.closed,false);assert.deepEqual(seen.map(frame=>({...frame.payload.consultation})),[consultation]);
+  assert.equal(watch.take(),false);watch.close();
+  assert.equal((await client.createConversation('after-the-notice')).receipt.operation_id,'after-the-notice');client.close();
+}));
 test('WSS server replay retires the physical client',()=>fixture(async({options,socket})=>{
   const client=await BrowserClient.open(options);const frame=await socket().emit('conversation.event',{sequence:1});socket().text(canonicalJson(frame));
   await wait(20);assert.equal(client.closed,true);

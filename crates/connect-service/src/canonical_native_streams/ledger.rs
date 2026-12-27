@@ -10,7 +10,6 @@ enum Control {
     Quality,
     Gates,
     Codecs,
-    Advertise,
     Selection,
 }
 
@@ -27,7 +26,6 @@ impl Control {
                 Ok(Self::Gates)
             }
             Command::Update => Ok(Self::Codecs),
-            Command::Advertise => Ok(Self::Advertise),
             _ => Err(Error::forbidden()),
         }
     }
@@ -224,7 +222,7 @@ impl Runtime {
             if !Arc::ptr_eq(&bound, &physical.binding) {
                 return Err(Error::forbidden());
             }
-            if matches!(kind,Control::End|Control::Quality|Control::Advertise) {
+            if matches!(kind,Control::End|Control::Quality) {
                 return Ok((id, None));
             }
             preflight_stage = "engine-plan";

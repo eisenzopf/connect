@@ -1,4 +1,4 @@
-import type { OperationWatch } from "./operation_watch.js";
+import { OperationWatch } from "./operation_watch.js";
 import { postCutRtpEligible, type WebRtcBridgeFeeding, type WebRtcBridgeReadyMarker, type WebRtcReceiverPostCut } from "./browser_webrtc_public_video_bridge.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import type { BrowserWebRtcReplacement } from "./browser_webrtc_replacement.js";
@@ -106,6 +106,11 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
     // callbacks. No pixels, decoder reset or public presentation is retained.
     private readonly preCutRtp:Readonly<ReceiverRtpOutput>[]=[];
     private bridgeFrame?: AbortController;
+    private readonly output = new OperationWatch(() => {});
+    private peerChanged = () => {
+        if (this.peer && ["closed", "failed"].includes(this.peer.connectionState))
+            this.stopFromOwner();
+    };
     private bridgePromise?:Promise<Readonly<WebRtcBridgeReadyMarker>>;
     private postCutPromise?:Promise<WebRtcPreparedPublicVideo>;
     private witness?:Readonly<WebRtcReceiverPostCut>;
@@ -190,7 +195,10 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
                         this.preCutRtp.push(this.rtpOutput);
                     }
                 }
-                if (!this.marker) this.frameCount++;
+                if (!this.marker) {
+                    this.frameCount++;
+                    this.output.notify();
+                }
                 this.bridgeFrame?.abort();
             } else if (this.presented > 0) throw new ConnectError("media", "Original B presentation counter became unavailable");
             this.callback = this.picture.requestVideoFrameCallback(this.frame);
@@ -243,6 +251,8 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
             this.check();
             if (typeof document === "undefined" || typeof MediaStream !== "function") throw unsupported();
             this.detachOwner = this.owner!.onRetire(this.stopFromOwner);
+            this.original!.track.addEventListener?.("ended", this.stopFromOwner);
+            this.peer!.addEventListener?.("connectionstatechange", this.peerChanged);
             this.signal!.addEventListener("abort", this.cancel, {once: true});
             this.picture = document.createElement("video");
             if (typeof this.picture.requestVideoFrameCallback !== "function" || typeof this.picture.cancelVideoFrameCallback !== "function") throw unsupported();
@@ -330,9 +340,13 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
             await this.attach();
             for (;;) {
                 this.check();
+                // Take the current frame before inspecting the receiver. A
+                // frame during the read is retained for another exact check.
+                this.output.take();
+                const presented = this.presented;
                 const report = await this.run(() => this.original!.receiver.getStats());
                 this.check();
-                const output = this.decoded(report);
+                const output = presented ? this.decoded(report) : undefined;
                 if (output&&(!this.witness||postCutRtpEligible(this.witness,this.rtpOutput))) {
                     this.marker = Object.freeze({profile: "connect-replacement-public-video-ready-v1",
                         operation_record_id: this.phase.operation_record_id,
@@ -343,7 +357,10 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
                     });
                     return this;
                 }
-                await this.run(() => new Promise<void>(resolve => setTimeout(resolve, Math.min(20, this.budget.remaining()))));
+                const wake = await this.output.waitForChange(this.budget.remaining(), this.signal);
+                this.check();
+                if (wake === "deadline")
+                    throw new ConnectError("timeout", "Original B receiver readiness expired");
             }
         } catch (error) {
             const track = this.trackTask;
@@ -377,6 +394,9 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
         if (this.stopped) return Promise.resolve();
         this.stopped = true;
         this.bridgeFrame?.abort();
+        this.output.close();
+        this.original?.track.removeEventListener?.("ended", this.stopFromOwner);
+        this.peer?.removeEventListener?.("connectionstatechange", this.peerChanged);
         this.detachOwner?.();this.detachOwner = undefined;
         this.signal?.removeEventListener("abort", this.cancel);
         const element = this.picture;this.picture = undefined;

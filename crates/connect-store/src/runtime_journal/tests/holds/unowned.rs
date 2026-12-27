@@ -33,14 +33,34 @@ fn every_unowned_commit_preempts_ordinary_permits_before_the_guard_is_dropped() 
         .unwrap();
     let (_dir, mut store, id, _, cid) = fixture();
     store.limits.journal_events = count(&store) + 3;
-    let db = writer(&store);
+    let (store, db) = metered(store);
     let admin = Store::open_administration(store.path(), Limits::default()).unwrap();
+    // An ownerless handle cannot see journaled rooms or identities. It may
+    // still append for rows that only an installation's own tables hold.
+    let room = "conv_unowned";
+    let person = "id-unowned";
+    {
+        let held = admin
+            .try_acquire_authority(&[
+                crate::AuthorityScope::conversation(room, crate::AuthorityMode::Write).unwrap(),
+                crate::AuthorityScope::identity(person, crate::AuthorityMode::Write).unwrap(),
+            ])
+            .unwrap();
+        let c = admin.connection_with_authority(&held).unwrap();
+        c.execute("INSERT INTO main.conversations(id) VALUES(?1)", [room])
+            .unwrap();
+        c.execute(
+            "INSERT INTO main.identities(id,alias,capabilities) VALUES(?1,?1,'[]')",
+            [person],
+        )
+        .unwrap();
+    }
     let mut c = admin.connection().unwrap();
     assert!(crate::authority_facts::active_owner(&c).is_none());
     let mut admin_append = |name| {
         let tx = c.transaction_with_behavior(Immediate).unwrap();
         assert_eq!(
-            append_runtime_journal_in(&tx, &[entry(name, &id, &cid)]).unwrap(),
+            append_runtime_journal_in(&tx, &[entry(name, person, room)]).unwrap(),
             1
         );
         tx.commit().unwrap();

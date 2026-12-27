@@ -31,7 +31,7 @@ use std::{
 
 #[path = "../../connect-server/tests/support/canonical_listener_fixture.rs"]
 mod listener;
-use listener::{signing, Fixture};
+use listener::{signing, DurableIdentity, Fixture};
 #[path = "../../connect-server/tests/support/canonical_native_connections/identities.rs"]
 mod identities;
 #[allow(dead_code)]
@@ -43,12 +43,18 @@ mod audio;
 #[path = "../../connect-server/tests/support/native_pcmu_sequence.rs"]
 mod sequence;
 use audio::{Audio, Programme};
-#[path = "orchestration_qualification/planner.rs"]
-mod planner;
-#[path = "orchestration_qualification/setup.rs"]
-mod setup;
+#[path = "orchestration_qualification/conversation_journey.rs"]
+mod conversation_journey;
 #[path = "orchestration_qualification/handoff.rs"]
 mod handoff;
+#[path = "orchestration_qualification/planner.rs"]
+mod planner;
+#[path = "../../connect-server/tests/behaviour/replace_harness.rs"]
+mod replacement;
+#[path = "orchestration_qualification/setup.rs"]
+mod setup;
+#[path = "orchestration_qualification/sibling_sessions.rs"]
+mod sibling_sessions;
 #[path = "orchestration_qualification/successive.rs"]
 mod successive;
 #[path = "orchestration_qualification/successive_cancel.rs"]
@@ -57,10 +63,10 @@ mod successive_cancel;
 mod successive_interruption;
 #[path = "orchestration_qualification/successive_reserved_stale.rs"]
 mod successive_reserved_stale;
+#[path = "orchestration_qualification/successive_reserved_withdrawn.rs"]
+mod successive_reserved_withdrawn;
 #[path = "orchestration_qualification/successive_stale.rs"]
 mod successive_stale;
-#[path = "orchestration_qualification/sibling_sessions.rs"]
-mod sibling_sessions;
 
 const SID: &str = "native-session";
 const CONSULT: &str = "qualification-consult";
@@ -81,11 +87,95 @@ async fn co_r025_legacy_scene_planner_positive_control() {
 async fn co_r026_candidate_revocation_refuses_publication() {
     signed_handoff(Cohort::RevokeCandidate).await
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r026_candidate_revocation_at_public_completion_refuses_publication() {
+    signed_handoff(Cohort::RevokeAtCompletion).await
+}
+/// The consultation is complete at its switch. While the consulted person
+/// stays silent, the Session owner has the call and the signed handoff is
+/// refused as not ready, with nothing kept. Once they are heard, the same
+/// operation ID is admitted and the handoff completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r025_signed_handoff_is_refused_until_the_consulted_person_was_heard() {
+    let f = Fixture::with_native_handoff_profile(true).await;
+    let setup::Consultation {
+        conversation,
+        control_config,
+        owner,
+        incoming_control,
+        outgoing_pid,
+        incoming_pid,
+        original,
+        offer_record,
+        mut programme,
+        ..
+    } = setup::open(&f, Instant::now()).await;
+    programme.set_candidate_silent(true);
+    let cid = &conversation;
+    let client = Client::connect(control_config.clone(), "tnt_default".parse().unwrap())
+        .await
+        .unwrap();
+    let parent=client.restore(json!({"schema":"connect-operation-reference/1","operation_id":CONSULT,"command":"session.consult","scope":{"conversation_id":cid,"session_id":SID,"connection_id":CONNECTIONS[1]},"continuation":{"kind":"consultation","retained_connection_id":CONNECTIONS[0],"record_id":original.as_str()}}),client.operation_kinds().session_consult).unwrap();
+    let session = client
+        .conversation_by_id(cid.parse().unwrap())
+        .session_by_id(SID.parse().unwrap());
+    let quiet = programme.mark();
+    let completed = programme.during(parent.wait(options())).await.unwrap();
+    let input = HandoffInput {
+        via: CONNECTIONS[1].parse().unwrap(),
+        from_participant: outgoing_pid.parse().unwrap(),
+        to: incoming_pid.parse().unwrap(),
+        retain: CONNECTIONS[0].parse().unwrap(),
+        outgoing: Outgoing::Observe,
+        role: HandoffRole::Session,
+        expected_topology_revision: completed.value.topology.topology_revision,
+        candidate: Some(CONNECTIONS[2].parse().unwrap()),
+        consultation: Some(parent.reference()),
+    };
+    let mutation = MutationOptions {
+        operation_id: HANDOFF.parse().unwrap(),
+        request: options(),
+        extensions: Some(BTreeMap::from([("policy_ref".into(), json!(offer_record))])),
+    };
+    for attempt in 0..2 {
+        let refused = programme
+            .during(session.handoff(input.clone(), mutation.clone()))
+            .await
+            .err()
+            .expect("a handoff to somebody unheard was admitted");
+        assert!(
+            handoff::waits_for_sound(&refused),
+            "{attempt}: {refused:?} {:?} observed {}",
+            refused.problem,
+            refused.observation.is_some()
+        );
+        programme.range(Duration::from_millis(100)).await;
+    }
+    let owned = f.server.store.native_session_owner(SID);
+    assert!(owned.is_ok_and(|live| !live.published()));
+    assert_eq!(
+        programme.sent_by_source(&programme.since(quiet))[2],
+        0,
+        "the consulted person was not silent"
+    );
+    programme.set_candidate_silent(false);
+    let op = programme
+        .during(handoff::admitted_once_heard(&session, input, mutation))
+        .await;
+    let done = programme.during(op.wait(options())).await.unwrap();
+    assert_eq!(done.value.topology.admitted[0].id().as_str(), CONNECTIONS[2]);
+    client.close(options()).await.unwrap();
+    owner.shutdown().await.unwrap();
+    incoming_control.shutdown().await.unwrap();
+    programme.shutdown().await;
+    f.server.shutdown().await.unwrap();
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cohort {
     Rust,
     Sqlite,
     RevokeCandidate,
+    RevokeAtCompletion,
 }
 async fn signed_handoff(cohort: Cohort) {
     let rust_owner = cohort != Cohort::Sqlite;
@@ -154,23 +244,32 @@ async fn signed_handoff(cohort: Cohort) {
         request: options(),
         extensions: Some(BTreeMap::from([("policy_ref".into(), json!(offer_record))])),
     };
-    if cohort == Cohort::RevokeCandidate {
+    let enrolled = if cohort == Cohort::RevokeCandidate {
         // This negative explicitly targets an already-installed authority. The
         // ordinary client in the positive cohort never waits for this internal fact.
-        let live = programme
-            .during(async {
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    loop {
-                        if let Ok(live) = f.server.store.native_session_owner(SID) {
-                            return live;
-                        }
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                })
-                .await
-                .expect("candidate authority must have been installed before withdrawal")
-            })
-            .await;
+        let installed = programme
+            .during(tokio::time::timeout(
+                Duration::from_secs(5),
+                planners.installed(&original),
+            ))
+            .await
+            .expect("candidate authority must have been installed before withdrawal");
+        assert!(
+            installed,
+            "the original consultation did not transfer ownership"
+        );
+        let live = f.server.store.native_session_owner(SID).unwrap();
+        assert!(!live.published());
+        let before = live.routes();
+        assert!(before.contains(&(CONNECTIONS[1].to_owned(), private.to_owned())));
+        assert!(!before.contains(&(CONNECTIONS[0].to_owned(), private.to_owned())));
+        Some((live, before))
+    } else {
+        None
+    };
+    if matches!(cohort, Cohort::RevokeCandidate | Cohort::RevokeAtCompletion) {
+        // At public completion the only prerequisites are the signed receipt
+        // and decoded private pair above. No lookup or wait for enrollment.
         let revoked = f
             .server
             .store
@@ -178,14 +277,31 @@ async fn signed_handoff(cohort: Cohort) {
             .unwrap()
             .credential_id;
         assert_ne!(revoked, credential);
+        // The revoked device keeps its connection open. Only the server ends it.
+        programme.withdraw_successor();
+        let withdrawn = Instant::now();
         f.server.store.revoke(&admin, &revoked).unwrap();
-        let refused = match session.handoff(input, mutation).await {
-            Err(e) => e,
-            Ok(op) => match op.wait(options()).await {
-                Ok(_) => panic!("revoked candidate published"),
-                Err(e) => e,
-            },
-        };
+        assert!(f.server.store.authenticate(&candidate.credential).is_err());
+        assert_eq!(
+            f.server
+                .store
+                .authenticate(&control_config.credential)
+                .unwrap()
+                .credential_id,
+            credential
+        );
+
+        let refused = programme
+            .during(async {
+                match session.handoff(input, mutation).await {
+                    Err(e) => e,
+                    Ok(op) => match op.wait(options()).await {
+                        Ok(_) => panic!("revoked candidate published"),
+                        Err(e) => e,
+                    },
+                }
+            })
+            .await;
         let reason = match refused.certainty {
             sdk::Certainty::Refused => {
                 let problem = refused.problem.expect("canonical refusal");
@@ -203,14 +319,63 @@ async fn signed_handoff(cohort: Cohort) {
                 panic!("withdrawal must cause a definite authorization refusal, observed {state:?}")
             }
         };
-        assert!(
-            !live.published(),
-            "revoked candidate must never own the public route"
-        );
-        println!(
-            "native-revocation-receipt {}",
-            json!({"session":SID,"owner_incarnation":live.incarnation(),"logical_operation":HANDOFF,"rejection":reason,"published":false})
-        );
+        if let Some((live, before)) = enrolled {
+            assert!(
+                !live.published(),
+                "revoked candidate must never own the public route"
+            );
+            assert!(live.published_handoff_members().is_none());
+            assert_eq!(
+                live.routes(),
+                before,
+                "the rejected original changed routing"
+            );
+            println!(
+                "native-revocation-receipt {}",
+                json!({"session":SID,"owner_incarnation":live.incarnation(),"logical_operation":HANDOFF,"rejection":reason,"published":false})
+            );
+        } else {
+            // ORCH-CONSULT/consultant-fenced: the consultation was private when
+            // its consultant was revoked, before any handoff reserved it. The
+            // server ends it and gives the caller back to the outgoing agent,
+            // but only after the revoked device has left.
+            if let Ok(live) = f.server.store.native_session_owner(SID) {
+                assert!(!live.published());
+                assert!(live.published_handoff_members().is_none());
+            }
+            programme
+                .during(tokio::time::sleep(Duration::from_millis(1500)))
+                .await;
+            assert_eq!(
+                programme.successor_heard(withdrawn),
+                0,
+                "the revoked device heard the call"
+            );
+            let ended = programme
+                .successor_ended()
+                .expect("the server ended the revoked device");
+            let restored = programme
+                .restored(withdrawn)
+                .expect("the caller was not given back to the agent");
+            assert!(
+                ended < restored,
+                "the call came back before the device left"
+            );
+            let held = programme.range(Duration::from_millis(500)).await;
+            programme.require_routes(
+                "restored call after candidate revocation",
+                &held,
+                &[(0, 1), (1, 0)],
+            );
+            let after = session.refresh(options()).await.unwrap();
+            assert_eq!(after.id.as_str(), SID);
+            println!(
+                "native-revocation-at-public-completion {}",
+                json!({"session":SID,"consultation":original,"logical_operation":HANDOFF,
+                    "rejection":reason,"published":false,"private":programme.receipt("private",&prepared),
+                    "restored":programme.receipt("restored",&held)})
+            );
+        }
         client.close(options()).await.unwrap();
         owner.shutdown().await.unwrap();
         incoming_control.shutdown().await.unwrap();
@@ -223,7 +388,7 @@ async fn signed_handoff(cohort: Cohort) {
         .during(async {
             tokio::join!(
                 async {
-                    let op = session.handoff(input, mutation).await.unwrap();
+                    let op = handoff::admitted_once_heard(&session, input, mutation).await;
                     let submission_reply = Instant::now();
                     let reference = op.reference_json();
                     drop(op);

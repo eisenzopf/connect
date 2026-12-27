@@ -3,7 +3,7 @@
 use super::*;
 use connect_protocol::{events::*, messages::MessageDraft, Limits};
 use connect_store::Scope;
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn event_catchup_requeries_the_journal_after_missing_or_duplicate_wake_hints() {
     for notify in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -15,6 +15,7 @@ async fn event_catchup_requeries_the_journal_after_missing_or_duplicate_wake_hin
         let expiry = chrono::Utc::now().timestamp() + 300;
         let a = store.issue(&alice, Scope::operator(), expiry).unwrap().id;
         let b = store.issue(&bob, Scope::operator(), expiry).unwrap().id;
+        let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let Outcome::Conversation(conv) = store
             .execute(
                 &a,
@@ -93,7 +94,7 @@ async fn event_catchup_requeries_the_journal_after_missing_or_duplicate_wake_hin
         );
     }
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn event_wait_reauthorizes_before_delivering_after_membership_removal() {
     let dir = tempfile::tempdir().unwrap();
     let store =
@@ -103,6 +104,7 @@ async fn event_wait_reauthorizes_before_delivering_after_membership_removal() {
     let expiry = chrono::Utc::now().timestamp() + 300;
     let a = store.issue(&alice, Scope::operator(), expiry).unwrap().id;
     let b = store.issue(&bob, Scope::operator(), expiry).unwrap().id;
+    let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Conversation(conv) = store
         .execute(
             &a,
@@ -189,7 +191,7 @@ async fn event_wait_reauthorizes_before_delivering_after_membership_removal() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn closing_a_physical_peer_cancels_both_journal_and_observation_waits() {
     use rvoip_auth_core::BearerValidator;
     let dir = tempfile::tempdir().unwrap();
@@ -200,6 +202,7 @@ async fn closing_a_physical_peer_cancels_both_journal_and_observation_waits() {
     let expiry = chrono::Utc::now().timestamp() + 300;
     let a = store.issue(&alice, Scope::operator(), expiry).unwrap();
     let b = store.issue(&bob, Scope::operator(), expiry).unwrap();
+    let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Conversation(room) = store
         .execute(
             &a.id,
@@ -251,7 +254,6 @@ async fn closing_a_physical_peer_cancels_both_journal_and_observation_waits() {
     else {
         panic!("inbox")
     };
-    let service = Service::new(store.clone());
     for operation in [
         // Canonical conversation events no longer enter the earlier profile.
         // The explicit application inbox still owns a cancellable journal wait.

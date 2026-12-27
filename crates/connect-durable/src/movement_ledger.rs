@@ -1,4 +1,4 @@
-//! Native replacement is a single-writer aggregate. The same reducer checks
+//! Connection replacement is a single-writer aggregate. The same reducer checks
 //! recovery and live jobs. Only the worker can see provisional state.
 use crate::{
     check::{self, now_ms},
@@ -19,12 +19,16 @@ mod evidence;
 mod fold;
 mod history;
 mod receipt;
+mod resident;
+pub(crate) use resident::Committed;
+pub use resident::SessionLookup;
 mod retention;
 pub(crate) use history::published;
 pub(crate) use receipt::standalone;
 mod setup;
 use setup::SetupState;
 pub use setup::{Setup, Step, Ticket};
+mod telephone;
 mod write;
 
 /// The Session opening owner rejects collisions before admitting the opening.
@@ -79,6 +83,13 @@ enum Change {
     Issue {
         effect: i64,
     },
+    Dial {
+        effect: i64,
+        call_id: String,
+    },
+    DialAnswer {
+        state: EffectState,
+    },
     Unpublished {
         effect: i64,
     },
@@ -86,6 +97,10 @@ enum Change {
         state: OperationState,
         code: Option<FailureCode>,
         payload: Option<Vec<u8>>,
+        /// Only a physically applied SIP cut whose successor could not be
+        /// certified. Never part of the operation result or frozen delivery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        withdrawn_cut: Option<i64>,
         projection: Box<Projection>,
     },
 }
@@ -94,6 +109,44 @@ enum Change {
 pub fn projection(body: &[u8]) -> Result<Option<Projection>> {
     Ok(match decode(body)? {
         Change::Finish { projection, .. } => Some(*projection),
+        _ => None,
+    })
+}
+
+/// Read only after the movement fold has authenticated the exact effect
+/// and paired dial answer. Neither a dial nor an ordinary Unknown is a cut.
+pub fn applied_cut(fact: &Fact) -> Result<bool> {
+    Ok(applied_cut_receipt(fact)?.is_some())
+}
+
+/// A verified terminal settlement already carries the successor observation.
+/// Reading its payload here also works after the operation replay window has
+/// expired. An applied, withdrawn telephone cut never supplies a successor.
+pub struct AppliedCut {
+    pub payload: Option<Vec<u8>>,
+}
+
+pub fn applied_cut_receipt(fact: &Fact) -> Result<Option<AppliedCut>> {
+    if fact.subject_kind != SUBJECT_MOVEMENT {
+        return Ok(None);
+    }
+    Ok(match fact.phase {
+        Phase::Settlement { terminal: true, .. } => match decode(&fact.body)? {
+            Change::Finish {
+                state: OperationState::Succeeded,
+                payload,
+                ..
+            } => Some(AppliedCut { payload }),
+            _ => None,
+        },
+        Phase::Unknown { .. } => match decode(&fact.body)? {
+            Change::Finish {
+                state: OperationState::Unknown,
+                withdrawn_cut: Some(_),
+                ..
+            } => Some(AppliedCut { payload: None }),
+            _ => None,
+        },
         _ => None,
     })
 }
@@ -146,14 +199,15 @@ pub(crate) struct Ledger {
     pub(crate) devices: Arc<device::Names>,
     pub(crate) ids: Option<crate::IdCodec>,
     names: HashMap<Name, OpKey>,
-    by_key: std::collections::BTreeMap<OpKey, Original>,
+    by_key: std::collections::BTreeMap<OpKey, Arc<Original>>,
     pub(crate) retention: retention::Retention,
     attempts: HashMap<EffectKey, (i64, EffectRecord)>,
 }
 
 pub(crate) struct Prior {
+    publication: Option<device::Publication>,
     op: OpKey,
-    before: Option<Original>,
+    before: Option<Arc<Original>>,
     effect: Option<(EffectKey, Option<(i64, EffectRecord)>)>,
 }
 
@@ -161,7 +215,7 @@ impl Ledger {
     pub(crate) fn undo_expiry(&mut self, op: OpKey, old: Option<Vec<u8>>) {
         self.retention.expired.remove(&op);
         if let Some(o) = self.by_key.get_mut(&op) {
-            o.row.outcome = old;
+            Arc::make_mut(o).row.outcome = old;
         }
     }
 
@@ -191,7 +245,7 @@ impl Ledger {
     }
     pub(crate) fn require_current(&self, handle: &Accepted) -> Result<()> {
         let current = self.by_key.get(&handle.op()).ok_or(Error::NotFound)?;
-        if current.active != handle.device_signal
+        if current.device_signal() != handle.device_signal
             || handle.committing != current.active.is_some()
             || current.row.revision != handle.revision
             || current.row.owner_epoch != handle.epoch as u64
@@ -206,7 +260,7 @@ impl Ledger {
         if self.retention.expired.contains(&key) {
             return None;
         }
-        self.by_key.get(&key)
+        self.by_key.get(&key).map(Arc::as_ref)
     }
     pub(crate) fn record(&self, key: OpKey) -> Option<&OperationRecord> {
         self.original(key)
@@ -228,6 +282,12 @@ impl Ledger {
             .filter(|r| r.row.state.is_open() || r.row.state == OperationState::Unknown)
             .map(|r| r.row.clone())
     }
+    pub(crate) fn telephone_dials(&self) -> impl Iterator<Item = EffectRecord> + '_ {
+        self.attempts
+            .values()
+            .filter(|(_, e)| e.provider == Provider::SipReplace && e.state != EffectState::Failed)
+            .map(|(_, e)| e.clone())
+    }
     pub(crate) fn unfinished_effects(&self) -> impl Iterator<Item = EffectRecord> + '_ {
         self.attempts
             .values()
@@ -238,6 +298,12 @@ impl Ledger {
 fn name(row: &OperationRecord) -> Name {
     Name::new(row.owner.tenant, row.owner.key, &row.operation_id)
 }
+struct Completion {
+    row: OperationRecord,
+    projection: Option<Projection>,
+    withdrawn_cut: Option<EffectKey>,
+}
+
 #[derive(Default)]
 pub(crate) struct Batch {
     private_bytes: usize,
@@ -245,7 +311,7 @@ pub(crate) struct Batch {
     page_deliveries: usize,
     device: device::Staging,
     pub(crate) facts: Vec<Fact>,
-    completed: std::collections::BTreeMap<OpKey, (OperationRecord, Option<Projection>)>,
+    completed: std::collections::BTreeMap<OpKey, Completion>,
     settlements: HashMap<EffectKey, EffectState>,
 }
 

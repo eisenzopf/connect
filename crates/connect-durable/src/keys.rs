@@ -178,11 +178,16 @@ pub(crate) struct Keys {
     /// Private handles may cross thread boundaries, never writer instances.
     pub writer: u64,
     pub effect: i64,
+    /// Highest effect key allocated outside the movement journal. Restored
+    /// with the writer's other counters on rollback and on cold activation.
+    pub legacy_effect_high: i64,
     pub seq: i64,
     /// Dense immutable Session facts, restored with every savepoint.
     pub session_seq: i64,
     /// Whether this installation also allocates ordinary Store events.
     pub shared_journal: bool,
+    /// Allocation bound for the current worker group, restored on ROLLBACK TO.
+    pub ordinary_high: Option<i64>,
     /// Highest reserved block per [`KeyKind`] (index `code - 1`).
     pub blocks: [i64; 3],
 }

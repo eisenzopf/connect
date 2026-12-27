@@ -20,6 +20,16 @@ async fn production_private_held_remote_revocation_after_core_move_captures_once
     exercise(Case::RevokedRemoteAfterCommit).await;
 }
 
+#[tokio::test]
+async fn production_private_partner_revocation_after_install_stops_before_session_projection() {
+    exercise(Case::RevokedPartnerAfterInstall).await;
+}
+
+#[tokio::test]
+async fn production_private_held_remote_revocation_after_install_stops_before_session_projection() {
+    exercise(Case::RevokedRemoteAfterInstall).await;
+}
+
 pub(super) async fn observe(
     f: &Fixture,
     runtime: &str,
@@ -27,16 +37,17 @@ pub(super) async fn observe(
     cutoff: tokio::time::Instant,
 ) -> Vec<Owner> {
     let owners = loop {
-        match f
-            .server
-            .service
-            .canonical_staged_media_weak_owners_for_test("native-session", runtime)
-        {
+        let (result, blocked) = rvoip_core::staged_streams::metadata_release::recording(|| {
+            f.server
+                .service
+                .canonical_staged_media_weak_owners_for_test("native-session", runtime)
+        });
+        match result {
             Ok(owners) => break owners,
-            Err(error)
-                if error.code == "authority-busy" && tokio::time::Instant::now() < cutoff =>
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+            Err(error) if error.code == "authority-busy" && !blocked.is_empty() => {
+                tokio::time::timeout_at(cutoff, blocked.released())
+                    .await
+                    .expect("the original Core metadata owner never released its lock");
             }
             Err(error) => panic!("exact {label} media owners were unavailable: {error:?}"),
         }
@@ -67,7 +78,8 @@ pub(super) async fn finish(
     prepared: OperationRecord,
     candidate: String,
     old_core: String,
-    target_core: String,
+    partner_core: String,
+    public_core: String,
     cutoff: tokio::time::Instant,
     pause: connect_service::canonical_media_projection_fixture::ReplacementProjectionPause,
     mut owners: Vec<Owner>,
@@ -80,79 +92,177 @@ pub(super) async fn finish(
     // Catch only to join the original owners before reporting the same panic.
     // No failure is converted to a successful verdict, retry, or wider budget.
     let verdict = AssertUnwindSafe(async {
-        let identity = f.server.durable_identity("private-retirement-control-probe").await.id;
-        let control_config = party_with_capabilities(&f, &identity, 487, false, vec!["audio".into()]);
+        let identity = f
+            .server
+            .durable_identity("private-retirement-control-probe")
+            .await
+            .id;
+        let control_config =
+            party_with_capabilities(&f, &identity, 487, false, vec!["audio".into()]);
         independent = Some(CanonicalClient::open(control_config).await.unwrap());
         alive(independent.as_mut().unwrap(), cutoff).await;
-        let frozen = decoded_readiness::confirm(
-            &mut peers[3], decoder, None, &mut controller, &command, &prepared,
-        ).await;
-        tokio::time::timeout_at(cutoff.min(tokio::time::Instant::now() + Duration::from_secs(5)), pause.entered())
-            .await.expect("actual private move never reached the post-Core boundary");
+        let frozen = decoded_readiness::confirm_private_pair(
+            &mut peers,
+            &group,
+            decoder,
+            &mut controller,
+            &command,
+            &prepared,
+        )
+        .await;
+        tokio::time::timeout_at(
+            cutoff.min(tokio::time::Instant::now() + Duration::from_secs(5)),
+            pause.entered(),
+        )
+        .await
+        .expect("actual private move never reached the post-Core boundary");
         pause_entered = true;
         let pending = status(&f, &credential, &command.operation_id).await;
         assert_eq!(pending.record_id, prepared.record_id);
-        assert_eq!(pending.state, OperationState::Preparing);
+        assert_eq!(pending.state, OperationState::Committing);
+        let (target_core, granted) = pause
+            .pending_private_pair(
+                &candidate,
+                &prepared.record_id,
+                &group.record,
+                &partner_core,
+            )
+            .unwrap();
+        assert!(granted);
         assert!(pending.result.is_none());
-        unpublished(&f, &candidate, &prepared.record_id);
+        movement(&f, &command, &group.record, &prepared.record_id, false);
         actual_routes(&f, &old_core, &target_core, true);
-        assert_private_ancestry(&f, &group.record, &peers[1].id, &peers[2].id);
-        owners.extend(observe(&f, &target_core, "target", cutoff.min(tokio::time::Instant::now() + Duration::from_secs(2))).await);
-        let roots = f.server.service.canonical_replacement_weak_owners_for_test(&prepared.record_id).unwrap();
-        assert!(roots.len() >= 2 && roots.iter().all(|owner| owner.upgrade().is_some()));
-        owners.extend(roots.into_iter().map(|owner| ("target", "replacement-root-or-policy", owner)));
-        let refused_until = cutoff.min(tokio::time::Instant::now() + Duration::from_secs(2));
-        let refusal = loop {
-            let refusal = f.server.service.canonical_replacement_continuation_refusal_for_test(&prepared.record_id).unwrap();
-            if refusal != "authority-busy" { break refusal; }
-            assert!(tokio::time::Instant::now() < refused_until, "private domain refusal stayed metadata-busy");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        };
-        assert_eq!(refusal, "forbidden", "pending private ancestry must not become a public continuation");
-        // No source or target credential changes. Only an independent private
-        // participant becomes ineligible after actual publication into Core.
-        let revoked_connection = match case {
-            Case::RevokedPartnerAfterCommit => &peers[2].id,
-            Case::RevokedRemoteAfterCommit => &peers[0].id,
+        let plan = assert_private_ancestry(&f, &group.record, &peers[1].id, &peers[2].id);
+        owners.extend(
+            observe(
+                &f,
+                &target_core,
+                "target",
+                cutoff.min(tokio::time::Instant::now() + Duration::from_secs(2)),
+            )
+            .await,
+        );
+        let roots = f
+            .server
+            .service
+            .private_replacement_owners_for_test(&pause, &prepared.record_id, &group.record)
+            .unwrap();
+        assert_eq!(roots.len(), 4);
+        assert!(roots.iter().all(|owner| owner.upgrade().is_some()));
+        owners.extend(
+            roots
+                .into_iter()
+                .map(|owner| ("target", "replacement-root-or-policy", owner)),
+        );
+        assert_eq!(
+            pause.private_directions(&prepared.record_id, &partner_core),
+            Some((true, true))
+        );
+        assert_eq!(
+            pause
+                .pending_private_pair(&candidate, &prepared.record_id, &group.record, &public_core)
+                .unwrap(),
+            (target_core.clone(), false),
+            "pending private media cannot fall back to the held public remote"
+        );
+        assert!(
+            f.server
+                .store
+                .held_origin_for_test("native-session", &candidate)
+                .is_err(),
+            "a pending private successor must not be installed for ordinary access"
+        );
+        // Revoke the exact signed physical key sealed by the original
+        // consultation. The codec sender has a distinct bootstrap key.
+        let selection: Value = serde_json::from_str(plan["selection"].as_str().unwrap()).unwrap();
+        let (index, runtime, binding) = match case {
+            Case::RevokedPartnerAfterCommit | Case::RevokedPartnerAfterInstall => (
+                2,
+                &partner_core,
+                selection["private"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["connection_id"] == peers[2].id)
+                    .unwrap(),
+            ),
+            Case::RevokedRemoteAfterCommit | Case::RevokedRemoteAfterInstall => {
+                (0, &public_core, &selection["remote"])
+            }
             _ => unreachable!(),
         };
-        // The codec fixture's original source uses its own enrolled key, not
-        // f.peer's identity bootstrap key. Resolve the actual physical owner.
-        let key: String = rusqlite::Connection::open(&f.config.database).unwrap().query_row(
-            "SELECT n.key_id FROM native_admission_sources n JOIN native_connection_lifetimes l ON l.operation_record_id=n.operation_record_id AND l.connection_id=n.connection_id AND l.runtime_epoch=n.attempt_runtime AND l.generation=n.generation WHERE n.connection_id=?1 AND n.attempt_runtime=?2 AND n.state='completed' AND l.retired=0",
-            rusqlite::params![revoked_connection, f.server.store.runtime_epoch()], |row| row.get(0),
-        ).unwrap();
-        if matches!(case, Case::RevokedPartnerAfterCommit) {
-            assert_eq!(key, peers[2].config.as_ref().unwrap().signing_key_id);
-        }
+        let enrolled = peers[index].config.as_ref().unwrap();
+        assert_eq!(binding["connection_id"], peers[index].id);
+        assert_eq!(binding["runtime_connection_id"], *runtime);
+        assert_eq!(binding["generation"], 1);
+        assert_eq!(binding["participant_id"], peers[index].participant);
+        assert_eq!(binding["device_id"], enrolled.device_id);
+        assert_eq!(binding["key_id"], enrolled.signing_key_id);
+        let key = enrolled.signing_key_id.clone();
         assert_ne!(key, f.client.signing_key_id);
         assert_ne!(key, peers[3].config.as_ref().unwrap().signing_key_id);
-        revoke_original_key(&f, key, cutoff).await;
+        revoke_original_key(
+            &f,
+            key,
+            cutoff,
+            "private-key-revoked-after-actual-core-move",
+        )
+        .await;
+        assert_eq!(
+            pause.private_directions(&prepared.record_id, &partner_core),
+            Some((false, false)),
+            "both already-issued packet epochs must refuse before projection resumes"
+        );
         alive(independent.as_mut().unwrap(), cutoff).await;
-        unpublished(&f, &candidate, &prepared.record_id);
+        movement(&f, &command, &group.record, &prepared.record_id, false);
         pause.release();
         tokio::time::timeout_at(cutoff, pause.left()).await.unwrap();
-        let stopped = tokio::time::timeout_at(cutoff, wait_state(&f, &credential, &command.operation_id, true))
-            .await.expect("the known actual private move must settle within its original cutoff");
+        let stopped = tokio::time::timeout_at(
+            cutoff,
+            wait_state(&f, &credential, &command.operation_id, true),
+        )
+        .await
+        .expect("the known actual private move must settle within its original cutoff");
         assert_eq!(stopped.record_id, prepared.record_id);
-        stopped_without_ready(&f, &candidate, &stopped);
+        stopped_snapshot(&f, &credential, &command, &candidate, cutoff).await;
         actual_routes(&f, &old_core, &target_core, false);
-        exactly_one_capture(&f, &stopped, &old_core, &target_core, &group.record);
+        exactly_one_capture(
+            &f,
+            &command,
+            &stopped,
+            &old_core,
+            &target_core,
+            &group.record,
+            [&partner_core, &public_core],
+        );
         // Original-current caller status/replay must preserve the same known
         // stopped outcome and journal effects; no second physical movement.
         let replay = controller.transition(command.clone()).await.unwrap();
-        assert_eq!(replay.record_id.as_ref().map(|id| id.as_str()), Some(stopped.record_id.as_str()));
+        assert_eq!(
+            replay.record_id.as_ref().map(|id| id.as_str()),
+            Some(stopped.record_id.as_str())
+        );
         assert_eq!(replay.result, stopped.result);
         let repeated = status(&f, &credential, &command.operation_id).await;
         assert_eq!(repeated.record_id, stopped.record_id);
         assert_eq!(repeated.revision, stopped.revision);
         assert_eq!(repeated.effects, stopped.effects);
         assert_eq!(repeated.result, stopped.result);
-        exactly_one_capture(&f, &repeated, &old_core, &target_core, &group.record);
-        stopped_without_ready(&f, &candidate, &repeated);
+        exactly_one_capture(
+            &f,
+            &command,
+            &repeated,
+            &old_core,
+            &target_core,
+            &group.record,
+            [&partner_core, &public_core],
+        );
+        stopped_snapshot(&f, &credential, &command, &candidate, cutoff).await;
         drop(frozen);
-        committed = Some(stopped);
-    }).catch_unwind().await;
+        committed = Some((stopped, target_core));
+    })
+    .catch_unwind()
+    .await;
 
     // Retain the actual pause until its original worker has left, including
     // failure paths. Never abort the movement or detach a pending join.
@@ -179,14 +289,15 @@ pub(super) async fn finish(
     // real Weak expiry now, never after server.shutdown could mask retention.
     let live_server_verdict = AssertUnwindSafe(async {
         assert!(pause_joined, "original post-Core movement pause did not join");
-        let stopped = committed.as_ref().expect("no verified same-root stopped result");
+        let (stopped,target_core) = committed.as_ref().expect("no verified same-root stopped result");
         let until = cutoff.min(tokio::time::Instant::now() + Duration::from_secs(3));
-        loop {
+        // A Weak has no change signal. Inspect once after the original joins
+        // and, only if necessary, once at their fixed release deadline.
+        if !retained(&owners).is_empty() {
+            tokio::time::sleep_until(until).await;
             let retained = retained(&owners);
-            if retained.is_empty() { break; }
-            assert!(tokio::time::Instant::now() < until,
+            assert!(retained.is_empty(),
                 "selected original owners retained by live canonical server: {retained:?}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // Keep this original independent physical connection alive while both
         // the weak proof and the original operation's authoritative status run.
@@ -196,7 +307,8 @@ pub(super) async fn finish(
         assert_eq!(repeated.effects, stopped.effects);
         assert_eq!(repeated.result, stopped.result);
         assert_eq!(repeated.state, OperationState::Completed);
-        actual_routes(&f, &old_core, &target_core, false);
+        actual_routes(&f, &old_core, target_core, false);
+        exactly_one_capture(&f, &command, &repeated, &old_core, target_core, &group.record, [&partner_core, &public_core]);
         assert!(retained(&owners).is_empty());
         eprintln!("private publication retirement: actual private duplex before move, exact private-only key revoked after Core, same commit captured once/stopped/no Ready, selected Core/Port/codec Weak owners expired while independent signed control peer and canonical server remain usable");
     }).catch_unwind().await;
@@ -270,7 +382,12 @@ async fn alive(client: &mut CanonicalClient, cutoff: tokio::time::Instant) {
     .expect("independent original signed control peer stopped responding");
 }
 
-async fn revoke_original_key(f: &Fixture, key: String, cutoff: tokio::time::Instant) {
+pub(super) async fn revoke_original_key(
+    f: &Fixture,
+    key: String,
+    cutoff: tokio::time::Instant,
+    operation: &'static str,
+) {
     let revision = f
         .server
         .store
@@ -286,7 +403,7 @@ async fn revoke_original_key(f: &Fixture, key: String, cutoff: tokio::time::Inst
         store.execute_provisioning(
             &admin.credential_id,
             connect_protocol::provisioning::ProvisioningCommand::RevokeSigningKey {
-                operation_id: "private-key-revoked-after-actual-core-move".into(),
+                operation_id: operation.into(),
                 key_id: key,
                 expected_revision: revision,
             },
@@ -326,41 +443,139 @@ fn actual_routes(f: &Fixture, old: &str, target: &str, target_live: bool) {
     );
 }
 
+async fn stopped_snapshot(
+    f: &Fixture,
+    credential: &str,
+    command: &TransitionCommand,
+    candidate: &str,
+    cutoff: tokio::time::Instant,
+) {
+    assert!(f
+        .server
+        .store
+        .held_origin_for_test(&command.session_id, candidate)
+        .is_err());
+    // Revocation can still be publishing its receipt after the movement has
+    // stopped. Arm before reading so a release during capture cannot be lost.
+    // Only a busy refusal permits another read of the same initial cursor.
+    let page = loop {
+        assert!(
+            tokio::time::Instant::now() < cutoff,
+            "snapshot cutoff elapsed"
+        );
+        let changed = f.server.service.journal_change_for_test();
+        match f.server.store.conversation_snapshot(
+            credential,
+            &command.conversation_id,
+            Default::default(),
+        ) {
+            Ok(page) => break page,
+            Err(error) if error.code == "authority-busy" => {
+                tokio::time::timeout_at(cutoff, changed)
+                    .await
+                    .expect("no publication after busy retirement snapshot");
+            }
+            Err(error) => panic!("retirement snapshot failed: {error:?}"),
+        }
+    };
+    let mut entries = page.items.into_iter().filter_map(|item| match item {
+        connect_protocol::events::SnapshotItem::Connection(c) if c.connection_id == candidate => {
+            Some(c)
+        }
+        _ => None,
+    });
+    let retired = entries
+        .next()
+        .expect("stopped movement is visible as historical retirement");
+    assert!(entries.next().is_none());
+    assert_eq!(retired.session_id, command.session_id);
+    assert_eq!(retired.replaces, command.connection_id);
+    assert_eq!(retired.generation, 3);
+    assert_eq!(retired.state, "retired");
+    assert!(retired.stream_revision.is_none());
+}
+
 fn exactly_one_capture(
     f: &Fixture,
+    command: &TransitionCommand,
     stopped: &OperationRecord,
     old: &str,
     target: &str,
     parent: &str,
+    receivers: [&str; 2],
 ) {
     assert_eq!(stopped.state, OperationState::Completed);
-    let commits: Vec<_> = stopped
-        .effects
-        .iter()
-        .filter(|effect| effect.provider == "native-replacement-commit")
-        .collect();
-    assert_eq!(commits.len(), 1);
-    assert!(stopped
-        .effects
-        .iter()
-        .all(|effect| effect.state == EffectState::Confirmed
-            && effect.attempt == 1
-            && effect.submission_generation == 1
-            && effect.compensates_effect_id.is_none()));
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let captures: Vec<(String, bool)> = db.prepare(
-        "SELECT observation_json,started FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit'",
-    ).unwrap().query_map([&stopped.record_id], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
-        .collect::<std::result::Result<_, _>>().unwrap();
-    assert_eq!(captures.len(), 1);
-    assert!(captures[0].1);
-    let capture: Value = serde_json::from_str(&captures[0].0).unwrap();
-    assert_eq!(capture["movement"]["operation_id"], stopped.record_id);
-    assert_eq!(capture["movement"]["source"], old);
-    assert_eq!(capture["movement"]["candidate"], target);
-    assert_eq!(capture["movement"]["generation"], 2);
+    let mut captured = movement(f, command, parent, &stopped.record_id, true);
     assert_eq!(
-        capture["projection"]["private_successor"]["consultation_record_id"], parent,
-        "the known captured move must retain its exact actual original private ancestry"
+        captured["native_activation"]["operation_record_id"],
+        stopped.record_id
     );
+    assert_eq!(captured["activation_state"], "stopped");
+    assert_eq!(captured.get("readiness"), Some(&Value::Null));
+    let physical = &captured["physical_readiness"];
+    assert!(physical.is_object());
+    assert_eq!(
+        physical["stream_revision"],
+        captured["native_activation"]["stream_revision"]
+    );
+    assert!(physical["participant_revision"]
+        .as_u64()
+        .is_some_and(|v| v > 0));
+    assert_eq!(
+        captured["admitted_connection_ids"],
+        json!([captured["connection_id"]])
+    );
+    assert_eq!(
+        captured["retired_connection_ids"],
+        json!([captured["replaces"], captured["connection_id"]])
+    );
+    let private = captured
+        .as_object_mut()
+        .unwrap()
+        .remove("private_successor")
+        .unwrap();
+    assert_eq!(private["consultation_record_id"], parent);
+    assert_eq!(
+        private["original_primary_connection_id"],
+        captured["replaces"]
+    );
+    assert_eq!(private["predecessor"]["runtime_connection_id"], old);
+    assert_eq!(private["target"]["runtime_connection_id"], target);
+    assert_eq!(
+        private["predecessor"]["connection_id"],
+        captured["replaces"]
+    );
+    assert_eq!(
+        private["target"]["connection_id"],
+        captured["connection_id"]
+    );
+    assert_eq!(private["predecessor"]["generation"], 1);
+    assert_eq!(private["target"]["generation"], 2);
+    for member in ["predecessor", "target"] {
+        assert_eq!(
+            private[member]["participant_id"],
+            captured["participant_id"]
+        );
+        assert_eq!(
+            private[member]["membership_epoch"],
+            captured["membership_epoch"]
+        );
+    }
+    let evidence = captured
+        .as_object_mut()
+        .unwrap()
+        .remove("private_receiver_revisions")
+        .unwrap();
+    assert_eq!(evidence.as_object().unwrap().len(), 2);
+    assert_ne!(receivers[0], receivers[1]);
+    for id in receivers {
+        let revisions = evidence[id].as_array().unwrap();
+        assert_eq!(revisions.len(), 2);
+        let before = revisions[0].as_u64().unwrap();
+        let after = revisions[1].as_u64().unwrap();
+        assert!(before > 0 && (before == after || before.checked_add(1) == Some(after)));
+    }
+    // The signed journal retains the private proof. The complete public
+    // operation must exclude both fields, even on a stopped publication.
+    assert_eq!(stopped.result.as_ref(), Some(&captured));
 }

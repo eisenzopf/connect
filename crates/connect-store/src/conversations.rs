@@ -181,6 +181,9 @@ impl Store {
         } else {
             None
         };
+        if let Operation::ConnectionPrepare { request } = operation {
+            self.make_room_for_call(&request.intent.session_id)?;
+        }
         let _authority = if let Some((_, guard)) = &creation {
             Some(guard.clone())
         } else if crate::authority_admission::operation_writes_authority(operation) {
@@ -189,6 +192,69 @@ impl Store {
             None
         };
         let mut connection = self.connection()?;
+        if matches!(
+            operation,
+            Operation::Resolve { .. }
+                | Operation::History { .. }
+                | Operation::Inbox { .. }
+                | Operation::ContactState { .. }
+        ) && self.has_session_journal()
+        {
+            // An inbox spans rooms. Contact state also reads the peer's
+            // credential. Fence both against changes through disclosure.
+            let spans_owners = matches!(
+                operation,
+                Operation::Inbox { .. } | Operation::ContactState { .. }
+            );
+            let window = if spans_owners {
+                crate::authority_facts::MountedRead::begin(&connection)?
+            } else {
+                None
+            };
+            if !spans_owners || window.is_some() {
+                let actor = actor_from_connection(&connection, credential_id)?;
+                let room = match operation {
+                    Operation::History {
+                        conversation_id, ..
+                    } => Some(conversation_id.as_str()),
+                    _ => None,
+                };
+                let _guard = self.directory_read(&connection, &actor, room, held)?;
+                if let Operation::ContactState { peer_identity_id } = operation {
+                    actor.require(operation.required_scope())?;
+                    let view = crate::contacts::state(&connection, &actor, peer_identity_id)?;
+                    crate::operations::current_reader(
+                        &connection,
+                        &actor,
+                        operation.required_scope(),
+                    )?;
+                    if peer.is_some_and(|proof| !proof.current()) {
+                        return Err(Error::forbidden());
+                    }
+                    let view = window.ok_or_else(Error::storage)?.finish(view)?;
+                    let at = crate::now();
+                    if at >= actor.expires_at {
+                        return Err(Error::forbidden());
+                    }
+                    return Ok(Outcome::Contact(view.disclose(at)));
+                }
+                let read = crate::operations::execute(
+                    &connection,
+                    &actor,
+                    operation,
+                    runtime,
+                    self,
+                    None,
+                )?;
+                if peer.is_some_and(|proof| !proof.current()) {
+                    return Err(Error::forbidden());
+                }
+                return match window {
+                    Some(window) => window.finish(read.outcome?),
+                    None => read.outcome,
+                };
+            }
+        }
         if let Some(authority) = &_authority {
             connection.bind_available_mutation_authority(self, authority)?;
         }
@@ -318,14 +384,20 @@ pub(crate) fn authorized_conversation(
     })
 }
 pub(crate) fn capacity(c: &Connection, events: u64, bytes: u64, store: &Store) -> Result<bool> {
-    let fits = crate::tasks::budget::journal(c, store.limits.journal_events, events)?;
-    let stored_bytes: u64 = crate::authority_facts::one(
-        c,
-        "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages",
-        &[],
-        |r| r.get(0),
-    )?;
-    Ok(fits && stored_bytes.saturating_add(bytes) <= store.limits.message_storage_bytes)
+    Ok(
+        crate::tasks::budget::journal(c, store.limits.journal_events, events)?
+            && crate::tasks::budget::message_bytes(c, store.limits.message_storage_bytes, bytes)?,
+    )
+}
+/// Ask as a writer does, so an unrelated test's unowned commit cannot leave
+/// the resident count awaiting a rebuild.
+#[cfg(test)]
+pub(crate) fn writer_capacity(store: &Store, events: u64) -> bool {
+    let mut c = store.connection_for_local_mutation().unwrap();
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    capacity(&tx, events, 0, store).unwrap()
 }
 #[cfg(test)]
 pub(crate) fn insert_event(

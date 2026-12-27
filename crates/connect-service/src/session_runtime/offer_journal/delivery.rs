@@ -37,13 +37,23 @@ impl Open {
             .map_err(|_| Error::forbidden())
     }
 
-    /// Retirement after Ready or Unknown is a new observation. The completed
-    /// command and its result stay immutable. Keep this pending job through
-    /// the reply even if the physical peer or original caller disappears.
+    #[cfg(test)]
     pub(crate) fn retire(
         &self,
         journal: Arc<dyn JournalWriter>,
         fact: &ConnectionFact,
+    ) -> Result<Pending<()>> {
+        self.retire_with(journal, fact, &[])
+    }
+
+    /// Retirement after Ready or Unknown is a new observation. The completed
+    /// command and its result stay immutable. Keep this pending job through
+    /// the reply even if the physical peer or original caller disappears.
+    pub(crate) fn retire_with(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+        fact: &ConnectionFact,
+        ended: &[durable::device_ledger::EndedStream],
     ) -> Result<Pending<()>> {
         let request = &self.request;
         let actor = request.source.offer().ok_or_else(Error::forbidden)?;
@@ -77,6 +87,8 @@ impl Open {
         }
         let attempt = self.attempt.clone();
         let committed = self.committed.clone();
+        // Uncertain readiness never described a stream, so it ends none.
+        let ended = ended.to_vec();
         Ok(Pending(Some(Box::pin(async move {
             let guard = journal.unit().map_err(|_| durable::Error::Storage)?;
             let done = writer
@@ -85,7 +97,13 @@ impl Open {
                     // The original, generation, public revision and exact
                     // audience must all match. A replay consumes no reservation
                     // and publishes no additional event, even after a lost ACK.
-                    match tx.retire_device(original, release.0, release.1, entries.len())? {
+                    match tx.retire_device_with(
+                        original,
+                        release.0,
+                        release.1,
+                        entries.len(),
+                        &ended,
+                    )? {
                         durable::device_ledger::Retirement::Append => {
                             journal.append_in(tx, &entries)?;
                         }

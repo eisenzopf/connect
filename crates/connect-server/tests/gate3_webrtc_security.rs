@@ -9,14 +9,14 @@ use connect_server::{
     config::{InboundMediaRoute, ServerConfig, WebRtcMediaConfig},
     runtime::RunningServer,
 };
-use connect_store::{Scope, Store, VoiceRoute};
+use connect_store::{Route, Scope, Store, VoiceRoute};
 use futures_util::{SinkExt, StreamExt};
 use gate3_support::FakeVapi;
 use rvoip_webrtc::{
     peer::session::{PeerRole, RvoipPeerConnection},
     WebRtcConfig,
 };
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{client::IntoClientRequest, http::HeaderValue, Message},
@@ -28,7 +28,7 @@ struct RunningFixture {
     signaling: String,
     token: String,
     foreign_tokens: Vec<String>,
-    database: PathBuf,
+    bindings: gate3_support::wire_audio::SocketTrace,
     fake: FakeVapi,
 }
 
@@ -41,6 +41,7 @@ async fn fixture() -> RunningFixture {
     let app = ClientConfig::load(&state.join("reviews.toml")).unwrap();
     let agent = ClientConfig::load(&state.join("agent.toml")).unwrap();
     let store = Store::open(&config.database, config.limits.clone()).unwrap();
+    connect_service::Service::mount_connector_store(&store).unwrap();
     let key = store
         .issue(
             &app.identity_id,
@@ -86,6 +87,32 @@ async fn fixture() -> RunningFixture {
             chrono::Utc::now().timestamp() + 3_600,
         )
         .unwrap();
+    // The voice destination alone does not authorize a Session acceptance.
+    // Bind this Conversation to a specific assistant credential scoped to the caller.
+    let assistant = store
+        .issue(
+            &agent.identity_id,
+            Scope::communications(vec![app.identity_id.clone()]),
+            chrono::Utc::now().timestamp() + 3_600,
+        )
+        .unwrap();
+    let assistant_id = "12345678-1234-1234-1234-123456789012";
+    store
+        .configure_route(
+            &operator.id,
+            &Route {
+                id: "webrtc-security-connector".into(),
+                identity_id: agent.identity_id.clone(),
+                credential_id: assistant.id,
+                conversation_id: conversation.id.clone(),
+                connector: "vapi".into(),
+                target: assistant_id.into(),
+                source: None,
+                enabled: true,
+                incoming_to: connect_protocol::messages::MessageAudience::all(),
+            },
+        )
+        .unwrap();
     store
         .configure_voice_route(
             &operator.id,
@@ -93,7 +120,7 @@ async fn fixture() -> RunningFixture {
                 id: "webrtc-security-route".into(),
                 conversation_id: conversation.id.clone(),
                 identity_id: agent.identity_id.clone(),
-                assistant_id: "12345678-1234-1234-1234-123456789012".into(),
+                assistant_id: assistant_id.into(),
                 phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
                 destinations: vec!["+14155550101".into()],
                 enabled: true,
@@ -110,17 +137,17 @@ async fn fixture() -> RunningFixture {
         },
     });
     drop(store);
-    let database = config.database.clone();
     let server = RunningServer::start_with_vapi_media(config, None, fake.adapter.clone())
         .await
         .unwrap();
+    let bindings = server.store.session_socket_trace_for_test().unwrap();
     RunningFixture {
         signaling: format!("ws://{}", server.webrtc_address.unwrap()),
         server,
         _directory: directory,
         token: key.token,
         foreign_tokens,
-        database,
+        bindings,
         fake,
     }
 }
@@ -178,18 +205,16 @@ async fn invalid_credential_and_oversized_offer_never_reach_media_admission() {
     running.server.shutdown().await.unwrap();
 }
 
-// Test-owned durable observations complement the public signaling boundary.
-fn media_rows(running: &RunningFixture) -> (u64, u64) {
-    let db = rusqlite::Connection::open_with_flags(
-        &running.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
+// Keep evidence of short-lived sockets as well as current ones. A rejected
+// credential must never have acquired a binding, even if it was then closed.
+fn media_rows(running: &RunningFixture) -> (usize, usize) {
     (
-        db.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
+        running
+            .server
+            .store
+            .runtime_session_count_for_test()
             .unwrap(),
-        db.query_row("SELECT count(*) FROM session_bindings", [], |r| r.get(0))
-            .unwrap(),
+        running.bindings.borrow().len(),
     )
 }
 
@@ -281,6 +306,15 @@ async fn other_valid_credentials_cannot_assume_the_configured_browser_route() {
         }
     })
     .await
+    .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        running
+            .bindings
+            .wait_for(|sockets| sockets.values().any(|(_, _, live)| *live)),
+    )
+    .await
+    .unwrap()
     .unwrap();
     assert_eq!(media_rows(&running), (1, 1));
     socket.close(None).await.unwrap();

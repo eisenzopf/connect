@@ -429,5 +429,32 @@ pub fn restore(backup: &Path, directory: &Path) -> Result<()> {
         directory.display(),
         manifest.snapshot.schema
     );
+    println!("{}", crate::restored_copy::NOTICE);
+    Ok(())
+}
+/// Record the operator's word that the original never runs again, so this
+/// restored copy takes the incoming calls of the shared provider account.
+pub fn provider_takeover(state: &Path, original_is_stopped: bool) -> Result<()> {
+    let database = if state.is_dir() {
+        state.join("state.sqlite3")
+    } else {
+        state.to_owned()
+    };
+    regular(&database)?;
+    ensure!(
+        original_is_stopped,
+        "Stop the original and disable its service for good, then repeat with --original-is-stopped. Connect cannot stop it for you. If both run, both take the same calls"
+    );
+    let lock =
+        InstallationLock::acquire(&database).context("Stop this server before the takeover")?;
+    if !Store::take_over_provider_account(lock.proof(), &database)? {
+        println!("This installation already takes the incoming calls. Nothing changed");
+        return Ok(());
+    }
+    println!(
+        "This installation takes the incoming calls from its next start.
+WARNING: never start the original again. Disable its service now, or it takes the same calls after a reboot.
+Calls that rang before this moment are not searched. End any that are still live, and any that the original dialled after the backup, at the provider."
+    );
     Ok(())
 }

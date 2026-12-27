@@ -12,6 +12,74 @@ fn identity(id: &str, alias: &str) -> ProvisioningCommand {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn identity_replay_reports_revocation_without_reissuing_or_bypassing_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(Store::initialize(&dir.path().join("replay.sqlite"), Default::default()).unwrap());
+    let admin = store.create_identity("admin").unwrap().id;
+    let until = chrono::Utc::now().timestamp() + 3600;
+    let key = store.issue(&admin, Scope::operator(), until).unwrap().id;
+    let service = Service::new(store.clone());
+    service.install_canonical_runtime().unwrap();
+    let original = identity("issue-guest", "guest");
+    let ProvisioningOutcome::Identity {
+        identity_id,
+        revision,
+        revoked: false,
+        ..
+    } = service
+        .execute_provisioning(key.clone(), original.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("expected an active identity")
+    };
+    let guest = store.issue(&identity_id, Scope::operator(), until).unwrap();
+    let restricted = store
+        .issue(
+            &admin,
+            Scope {
+                operations: vec!["admin".into()],
+                recipients: vec![admin.clone()],
+            },
+            until,
+        )
+        .unwrap();
+    let revoked = service
+        .execute_provisioning(
+            key.clone(),
+            ProvisioningCommand::RevokeIdentity {
+                operation_id: "withdraw-guest".into(),
+                identity_id: identity_id.clone(),
+                expected_revision: revision,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        &revoked,
+        ProvisioningOutcome::Identity { revoked: true, .. }
+    ));
+    let writer = &service.canonical_runtime.get().unwrap().durable;
+    let before = writer.counters();
+    assert_eq!(
+        service
+            .execute_provisioning(key, original.clone())
+            .await
+            .unwrap(),
+        revoked
+    );
+    assert!(service
+        .execute_provisioning(restricted.id, original)
+        .await
+        .is_err());
+    assert!(store.authenticate(&guest.token).is_err());
+    assert!(store.issue(&identity_id, Scope::operator(), until).is_err());
+    assert_eq!(before, writer.counters());
+    service.drain_canonical_runtime().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn service_creation_and_replay_supply_keys_to_the_original_guest() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite");
@@ -20,18 +88,32 @@ async fn service_creation_and_replay_supply_keys_to_the_original_guest() {
     let until = chrono::Utc::now().timestamp() + 3600;
     let key = store.issue(&admin, Scope::operator(), until).unwrap().id;
     let service = Service::new(store.clone());
-    // Reproduce a crash after the Store operation commits and before the
-    // second writer has supplied its keys. No fixture provisions the guest.
+    // Provisioning without an owner cannot leave a guest or a partial key.
+    let denied = store
+        .execute_provisioning(&key, identity("g1", "guest1"))
+        .unwrap_err();
+    assert_eq!(denied.code, "authority-unavailable");
+    service.install_canonical_runtime().unwrap();
     let ProvisioningOutcome::Identity {
         identity_id: guest, ..
-    } = store
-        .execute_provisioning(&key, identity("g1", "guest1"))
+    } = service
+        .execute_provisioning(key.clone(), identity("g1", "guest1"))
+        .await
         .unwrap()
     else {
-        panic!()
+        panic!("expected the original guest")
     };
-    assert!(store.identity_durable_keys(&guest).unwrap().keys.is_none());
+    let original_keys = store.identity_durable_keys(&guest).unwrap().keys.unwrap();
+    service.drain_canonical_runtime().await.unwrap();
+    drop(service);
+    drop(store);
+    let store = Arc::new(Store::open(&path, Default::default()).unwrap());
+    let service = Service::new(store.clone());
     service.install_canonical_runtime().unwrap();
+    assert_eq!(
+        store.identity_durable_keys(&guest).unwrap().keys,
+        Some(original_keys)
+    );
     for (op, alias) in [("g1", "guest1"), ("g2", "guest2")] {
         let create = || service.execute_provisioning(key.clone(), identity(op, alias));
         let ProvisioningOutcome::Identity { identity_id, .. } = create().await.unwrap() else {

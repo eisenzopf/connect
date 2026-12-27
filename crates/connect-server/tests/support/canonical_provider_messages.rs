@@ -25,6 +25,7 @@ struct Prepared {
     ai_pid: String,
     observer: String,
     endpoints: Vec<ProviderMessageEndpoint>,
+    sms_authority: Option<connect_store::SmsGrantSnapshot>,
 }
 fn endpoint(
     f: &Fixture,
@@ -200,6 +201,7 @@ async fn prepare_inner(sms: bool, overlap: bool) -> Prepared {
         account_credential_id: root.credential_id.clone(),
         secret_reference: "MESSAGE_VAPI".into(),
     }];
+    let mut sms_authority = None;
     if sms {
         store
             .configure_route(
@@ -283,31 +285,28 @@ async fn prepare_inner(sms: bool, overlap: bool) -> Prepared {
                 secret_reference: "MESSAGE_SMS".into(),
             });
         }
-        store
-            .refresh_sms_grants(
-                "fixture",
-                &connect_store::SmsGrantSnapshot {
-                    revision: 1,
-                    grants: std::iter::once(&room)
-                        .chain(other_room.iter())
-                        .enumerate()
-                        .map(|(index, room)| connect_store::SmsGrant {
-                            id: format!("reviewed-{index}"),
-                            phone: "+15555550101".into(),
-                            sender: "+15555550102".into(),
-                            conversation_id: room.id.clone(),
-                            purpose: "Requested local test".into(),
-                            consent_id: "reviewed-form".into(),
-                            disclosure_version: "v1".into(),
-                            disclosure_text: "Explicit fixture consent".into(),
-                            submitted_at: chrono::Utc::now().timestamp() - 400,
-                            approved_at: chrono::Utc::now().timestamp() - 300,
-                            expires_at: chrono::Utc::now().timestamp() + 3600,
-                        })
-                        .collect(),
-                },
-            )
-            .unwrap();
+        let snapshot = connect_store::SmsGrantSnapshot {
+            revision: 1,
+            grants: std::iter::once(&room)
+                .chain(other_room.iter())
+                .enumerate()
+                .map(|(index, room)| connect_store::SmsGrant {
+                    id: format!("reviewed-{index}"),
+                    phone: "+15555550101".into(),
+                    sender: "+15555550102".into(),
+                    conversation_id: room.id.clone(),
+                    purpose: "Requested local test".into(),
+                    consent_id: "reviewed-form".into(),
+                    disclosure_version: "v1".into(),
+                    disclosure_text: "Explicit fixture consent".into(),
+                    submitted_at: chrono::Utc::now().timestamp() - 400,
+                    approved_at: chrono::Utc::now().timestamp() - 300,
+                    expires_at: chrono::Utc::now().timestamp() + 3600,
+                })
+                .collect(),
+        };
+        store.refresh_sms_grants("fixture", &snapshot).unwrap();
+        sms_authority = Some(snapshot);
     }
     let administrator = f.admin.clone();
     let Fixture {
@@ -329,6 +328,7 @@ async fn prepare_inner(sms: bool, overlap: bool) -> Prepared {
         ai_pid,
         observer: observer.token,
         endpoints,
+        sms_authority,
     }
 }
 impl Prepared {
@@ -370,6 +370,15 @@ impl Prepared {
         )
         .await
         .unwrap();
+        // Recovery retains consent evidence but cannot resurrect a process
+        // lease. Obtain a fresh grant from this fixture's authority before
+        // accepting a callback, including on subsequent restarts.
+        if let Some(snapshot) = &self.sms_authority {
+            server
+                .store
+                .refresh_sms_grants("fixture", snapshot)
+                .unwrap();
+        }
         self.client.endpoint = server.address;
         server
     }
@@ -1150,13 +1159,16 @@ async fn signed_early_sms_final_is_scoped_and_settles_typed_delivery_after_ack()
         ))
         .mount(&mock)
         .await;
+    let sent = Arc::new(tokio::sync::Notify::new());
+    let received = sent.clone();
     Mock::given(method("POST"))
         .and(path("/messages"))
-        .respond_with(
+        .respond_with(move |_: &wiremock::Request| {
+            received.notify_one();
             ResponseTemplate::new(200)
                 .set_delay(Duration::from_secs(5))
-                .set_body_json(json!({"data":{"id":"early-sms"}})),
-        )
+                .set_body_json(json!({"data":{"id":"early-sms"}}))
+        })
         .mount(&mock)
         .await;
     let key = SigningKey::from_bytes(&[9; 32]);
@@ -1204,16 +1216,9 @@ async fn signed_early_sms_final_is_scoped_and_settles_typed_delivery_after_ack()
         204
     );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !mock
-        .received_requests()
+    tokio::time::timeout_at(deadline, sent.notified())
         .await
-        .unwrap()
-        .iter()
-        .any(|r| r.url.path() == "/messages")
-    {
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+        .expect("SMS dispatch before final callback");
     let final_event = json!({"data":{"id":"f".repeat(249),"event_type":"message.finalized","payload":{"id":"early-sms","from":{"phone_number":"+15555550102"},"to":[{"phone_number":"+15555550101","status":"delivered"}]}}});
     assert_eq!(
         callback(&webhook, &key, &final_event, stamp, false)

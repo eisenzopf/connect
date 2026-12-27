@@ -111,15 +111,10 @@ test('browser physical owner stages signed epochs, resets same-SSRC decode histo
  }
  let peer;const c=new Control();
  try{
-  const scheduleInterval = globalThis.setInterval;
-  let pollMedia;
-  const interval = t.mock.method(globalThis, 'setInterval', (callback, delay, ...args) => {
-   if (delay === 50) pollMedia = () => callback(...args);
-   return scheduleInterval(callback, delay, ...args);
-  });
+  const interval = t.mock.method(globalThis, 'setInterval');
   peer=new BrowserMediaPeer(c,{error:e=>assert.fail(e)});
+  assert.equal(interval.mock.callCount(),0,'the media peer must start idle');
   interval.mock.restore();
-  assert.equal(typeof pollMedia, 'function');
   const opening=peer.offerConnection({conversationId:'room',sessionId:'session',connectionId:'connection',operationId:'offer',video:'video',nativeVideoFeedback:true});
   void opening.catch(()=>{});
   await tick();assert.equal(peer.diagnostics.activeBindings,0,'signed notice alone cannot install prepared media');releaseStatus();const connection=await opening;
@@ -156,15 +151,43 @@ test('browser physical owner stages signed epochs, resets same-SSRC decode histo
   // The real owner's expiry callback must not treat a partial superseded by
   // an accepted newer key as a fresh loss. Advance only this fixture's clock.
   const realNow = performance.now.bind(performance);
-  let mediaNow = realNow();
+  // Keep virtual milliseconds exact. With a fractional clock origin, adding
+  // 200 and subtracting the origin can round up to a 201 ms timer.
+  let mediaNow = Math.ceil(realNow());
   Object.defineProperty(globalThis, 'performance', {
    configurable: true,
    value: {now: () => mediaNow},
   });
   const partial = packet(3, 26, 78000, 83, false);
   partial[25] &= 0x7f;
-  c.incoming.enqueue(partial);
-  await until(() => peer.routeDiagnostics[0].incompleteFrames === 1);
+  // The receive turn arms the deadline synchronously after push. Observe that
+  // turn without introducing a polling timer into the deadline trace.
+  let assembled;
+  const received = new Promise(resolve => { assembled = resolve; });
+  const push = Vp8Assembler.prototype.push;
+  const observer = t.mock.method(Vp8Assembler.prototype, 'push', function (rtp, ...args) {
+   const frame = push.call(this, rtp, ...args);
+   assembled(rtp);
+   return frame;
+  });
+  const deadlines = t.mock.method(globalThis, 'setTimeout');
+  let expiry;
+  try {
+   c.incoming.enqueue(partial);
+   const rtp = await received;
+   assert.equal(rtp.sequence, 26);
+   assert.equal(rtp.timestamp, 78000);
+   assert.equal(peer.routeDiagnostics[0].incompleteFrames, 1);
+   // A zero-delay yield in the datagram reader is not a media deadline.
+   const armed = deadlines.mock.calls.filter(call => call.arguments[1] > 0);
+   assert.deepEqual(armed.map(call => call.arguments[1]), [200],
+    'one original assembly deadline must be armed');
+   expiry = armed[0].arguments[0];
+   assert.equal(typeof expiry, 'function');
+  } finally {
+   deadlines.mock.restore();
+   observer.mock.restore();
+  }
   const completeAtPartial = peer.routeDiagnostics[0].counters.complete;
   mediaNow += 40;
   c.incoming.enqueue(packet(3, 28, 84000, 83, true));
@@ -175,7 +198,7 @@ test('browser physical owner stages signed epochs, resets same-SSRC decode histo
   const lossesAtKey = peer.routeDiagnostics[0].recovery.assemblyLosses;
   const feedbackAtKey = c.writes.filter(bytes => bytes.length === 48).length;
   mediaNow += 141;
-  pollMedia();
+  expiry(); // A stale queued callback after clearing its timer is harmless.
   assert.equal(peer.routeDiagnostics[0].recovery.assemblyLosses, lossesAtKey,
    'superseded partial rearmed key recovery after the accepted key');
   c.incoming.enqueue(packet(3, 29, 87000, 83, false));

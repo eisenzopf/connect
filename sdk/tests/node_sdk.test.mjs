@@ -64,6 +64,22 @@ test('decisions retain their own IDs and scope separately from the target refere
   assert.equal(requests[0].request.action.action.mutation.operation_id,'cancel');
  });
 });
+test('a lost call shows its custody and is released on an attestation, never on evidence',async()=>{
+ await fixture({custody:'held',state:'unknown'},async(client,dir)=>{
+  const target=client.operations.restore(saved(),client.operationKinds.message_send);
+  assert.equal((await target.status(opts)).custody,'held');
+  const release={expectedRevision:3,attestation:'The trunk console shows no call',withoutRingLimit:true},pending=target.releaseLostCall(release,{...opts,operationId:'release'});release.attestation='changed';
+  assert.equal((await pending).reference.command,'operation.reconcile');
+  const action=(await calls(dir)).at(-1).request.action.action;assert.equal(action.type,'release_lost_call');
+  assert.deepEqual(action.release,{expected_revision:3,attestation:'The trunk console shows no call',without_ring_limit:true});
+  const before=(await calls(dir)).length;
+  for(const bad of [{expectedRevision:-1},{attestation:''},{attestation:'é'.repeat(257)},{attestation:'a\nb'},{withoutRingLimit:'yes'}])assert.throws(()=>target.releaseLostCall({expectedRevision:3,attestation:'gone',...bad},{...opts,operationId:'other'}),{kind:'validation'});
+  assert.throws(()=>target.reconcile({outcome:'unresolved',evidenceId:'e'},{...opts,operationId:'other'}),{kind:'validation'});
+  assert.equal((await calls(dir)).length,before);
+ });
+ await fixture({},async client=>assert.equal(Object.hasOwn(await client.operations.restore(saved(),client.operationKinds.message_send).status(opts),'custody'),false));
+ await fixture({custody:'gone'},async client=>assert.rejects(client.operations.restore(saved(),client.operationKinds.message_send).status(opts),{kind:'protocol'}));
+});
 test('structured SDK errors retain trust, missing receipts and recorded certainty without raw diagnostics',async()=>{
  for(const [kind,certainty]of [['trust','not-submitted'],['receipt-unavailable','recorded'],['authentication','refused'],['backpressure','not-submitted']])await fixture({mode:'refuse',kind,certainty},async(client,dir)=>{
   const operation=client.operations.restore(saved(),client.operationKinds.message_send);
@@ -333,4 +349,46 @@ test('operation waits enforce the native deadline before joining the reader lane
   await operation[observe]({timeoutMs:60_000});
  }
  assert.deepEqual((await calls(dir)).map(r=>r.request.action.action.type),['wait','wait_until_ready']);
+}));
+
+test('both waits preserve the frozen recorded end and leave control usable',async()=>{
+ for(const [kind,state] of [['application','failed'],['cancelled','cancelled']])
+  await fixture({mode:'wait-error',error:{kind},snapshot:{state}},async(client,dir)=>{
+   const op=client.operations.restore(saved(),client.operationKinds.message_send);
+   for(const observe of ['wait','waitUntilReady'])await assert.rejects(op[observe](opts),e=>{
+    error(kind,'recorded')(e);
+    assert.equal(e.operation.operationId,'original');assert.equal(e.problem,undefined);
+    const s=e.observation;
+    assert.equal(s.state,state);assert.equal(s.recordId,'record-original');
+    assert.equal(s.key.scope.conversationId,'room');assert.equal(s.problem.code,'expired');
+    assert.throws(()=>s.key.scope.conversationId='other',TypeError);
+    assert.throws(()=>s.problem.code='other',TypeError);return true;
+   });
+   assert.equal((await op.status(opts)).recordId,'record-original');
+   assert.deepEqual((await calls(dir)).map(r=>r.request.action.action.type),['wait','wait_until_ready','status']);
+  });
+});
+
+test('wait errors reject foreign, malformed and contradictory embedded observations',async()=>{
+ const key={operationId:'foreign',command:'message.send',scope:{conversationId:'room',sessionId:null,connectionId:null}};
+ const cases=[{snapshot:{key}},{snapshot:{recordId:'foreign'}},{snapshot:{recordId:null}},
+  {snapshot:{revision:-1}},{snapshot:{state:'cancelled'}},{snapshot:{state:['failed']}},
+  {omit:'expiresAt'},{error:{operation:null}},{error:{observation:null}},{error:{certainty:'refused'}}];
+ for(const [i,config] of cases.entries())await fixture({mode:'wait-error',...config},async client=>{
+  const op=client.operations.restore(saved(),client.operationKinds.message_send);
+  assert.equal((await op.status(opts)).recordId,'record-original');
+  await assert.rejects(op[i%2?'wait':'waitUntilReady'](opts),e=>{
+   error('protocol','read-only')(e);assert.equal(e.observation,undefined);return true;
+  });
+  assert.throws(()=>op.status(opts),error('configuration','read-only'));
+ });
+});
+
+test('a failed completion projection retains the completed snapshot',()=>fixture({
+ mode:'wait-error',snapshot:{state:'completed',problem:null},error:{kind:'protocol',certainty:'uncertain'},
+},async client=>{
+ const op=client.operations.restore(saved(),client.operationKinds.message_send);
+ await assert.rejects(op.wait(opts),e=>{
+  error('protocol','uncertain')(e);assert.equal(e.observation.state,'completed');return true;
+ });
 }));

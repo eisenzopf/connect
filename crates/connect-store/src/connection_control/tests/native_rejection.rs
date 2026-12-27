@@ -1,6 +1,7 @@
 //! Wire failure identity survives local refusal without claiming media/Connection.
 use super::*;
 use crate::{PeerAuthorityGuard, PeerAuthorityRequest, PeerCommand};
+use connect_protocol::provisioning::EndpointTransport;
 use connect_protocol::transitions::{OperationAction, OperationState};
 fn rejected(f: &Fixture, stale: bool) -> (PeerAuthorityRequest, PeerAuthorityGuard) {
     let mut request = f.native_request(600);
@@ -16,6 +17,42 @@ fn rejected(f: &Fixture, stale: bool) -> (PeerAuthorityRequest, PeerAuthorityGua
     let proof = f.admit(&request);
     (request, proof)
 }
+/// Wire refusals the journal holds: failed offers that never had a source.
+/// The `current_native_*` views are what production reads; the plain tables
+/// keep no row for a command the Session owner signed.
+fn refusals(f: &Fixture) -> u64 {
+    f.store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM current_native_operations
+              WHERE command_type='connection.offer' AND state='failed'
+                AND record_id NOT IN (SELECT operation_record_id FROM current_native_admissions)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+/// Refuse every later signed fact of this one kind, as a failed disk would.
+fn outage(f: &Fixture, kind: i64) {
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER fixture_outage BEFORE INSERT ON durable_journal_facts
+              WHEN NEW.subject_kind={kind}
+              BEGIN SELECT RAISE(ABORT,'controlled outage'); END;"
+        ))
+        .unwrap();
+}
+fn recover(f: &Fixture) {
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER fixture_outage")
+        .unwrap();
+}
+use connect_durable::session_journal::SUBJECT_NATIVE_COMMAND as COMMAND;
 #[test]
 fn native_preparation_refusals_keep_wire_failure_and_never_bind_or_allocate_a_connection() {
     for stale in [false, true] {
@@ -68,13 +105,13 @@ fn native_preparation_refusals_keep_wire_failure_and_never_bind_or_allocate_a_co
             .begin_native_offer_with_peer(&f.keys[0], &proof)
             .unwrap()
             .is_none());
-        assert_eq!(f.count("connections"), 0);
-        assert_eq!(f.count("connection_offers"), 0);
-        assert_eq!(f.count("native_offer_operations"), 0);
-        assert_eq!(f.count("native_offer_rejections"), 1);
-        assert_eq!(f.count("operation_effects"), 0);
+        assert_eq!(f.count("current_native_connections"), 0);
+        assert_eq!(f.count("current_native_offers"), 0);
+        assert_eq!(f.count("current_native_admissions"), 0);
+        assert_eq!(refusals(&f), 1);
+        assert_eq!(f.count("current_native_effects"), 0);
         let c = f.store.connection().unwrap();
-        let (private,problem):(String,String)=c.query_row("SELECT n.preparation_record_id,o.problem_json FROM native_offer_rejections n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.record_id=?1",[&record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let (private,problem):(String,String)=c.query_row("SELECT connect_native_field_v1(record_id,'source'),problem_json FROM current_native_operations WHERE record_id=?1",[&record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_ne!(private, record.record_id);
         assert_eq!(
             serde_json::from_str::<connect_protocol::Error>(&problem)
@@ -86,12 +123,15 @@ fn native_preparation_refusals_keep_wire_failure_and_never_bind_or_allocate_a_co
                 "unsupported-media-profile"
             }
         );
-        assert!(c
-            .execute(
+        // The refusal is a signed fact. No row exists for SQL to reopen.
+        assert_eq!(
+            c.execute(
                 "UPDATE operations SET state='accepted' WHERE record_id=?1",
                 [&record.record_id]
             )
-            .is_err());
+            .unwrap(),
+            0
+        );
         assert!(c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES('forbidden-effect',?1,'native-media','prepare-native','none','submitting',1,1)",[&record.record_id]).is_err());
         drop(c);
         let mut changed = request;
@@ -111,14 +151,14 @@ fn native_preparation_refusals_keep_wire_failure_and_never_bind_or_allocate_a_co
                 .code,
             "conflict"
         );
-        assert_eq!(f.count("native_offer_rejections"), 1);
+        assert_eq!(refusals(&f), 1);
     }
 }
 #[test]
 fn native_rejection_storage_failure_rolls_back_wire_state_then_original_id_recovers() {
     let f = Fixture::new();
     let (_, proof) = rejected(&f, false);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fixture_wire_rejection_outage BEFORE INSERT ON journal WHEN EXISTS(SELECT 1 FROM native_offer_rejections n WHERE n.operation_record_id=NEW.operation_record_id) BEGIN SELECT RAISE(ABORT,'controlled wire rejection outage'); END;").unwrap();
+    outage(&f, COMMAND);
     assert_eq!(
         f.store
             .prepare_native_offer_with_peer(
@@ -130,24 +170,20 @@ fn native_rejection_storage_failure_rolls_back_wire_state_then_original_id_recov
             .code,
         "storage-unavailable"
     );
-    assert_eq!(f.count("native_offer_rejections"), 0);
-    assert_eq!(f.count("connections"), 0);
+    assert_eq!(refusals(&f), 0);
+    assert_eq!(f.count("current_native_connections"), 0);
     let count: u64 = f
         .store
         .connection()
         .unwrap()
         .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='prepare-native'",
+            "SELECT COUNT(*) FROM current_native_operations WHERE operation_id='prepare-native'",
             [],
             |r| r.get(0),
         )
         .unwrap();
     assert_eq!(count, 0);
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fixture_wire_rejection_outage")
-        .unwrap();
+    recover(&f);
     let record = f
         .store
         .prepare_native_offer_with_peer(
@@ -167,7 +203,7 @@ fn native_rejection_storage_failure_rolls_back_wire_state_then_original_id_recov
             .unwrap(),
         record
     );
-    assert_eq!(f.count("native_offer_rejections"), 1);
+    assert_eq!(refusals(&f), 1);
 }
 #[test]
 fn failed_wire_target_does_not_retarget_a_later_valid_slot_and_survives_reopen() {
@@ -218,30 +254,44 @@ fn failed_wire_target_does_not_retarget_a_later_valid_slot_and_survives_reopen()
     let credential = f.keys[0].clone();
     drop(proof);
     drop(next);
-    let Fixture { _dir, store, .. } = f;
-    drop(store);
-    let store = Store::open(&path, Limits::default()).unwrap();
-    let proof = store
-        .admit_peer_authority(
-            &request,
-            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-        )
-        .unwrap();
+    let Fixture {
+        _dir,
+        store,
+        _session_host,
+        offers,
+        signal_writer,
+        ..
+    } = f;
+    drop((offers, signal_writer, store));
+    let saved = _session_host.unwrap().stop_for_restart();
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let _host = store.restored_session_host_for_test(saved, &credential);
+    // The later offer holds the name now, so the failed one is refused before
+    // it can name that slot. Its own outcome is still the original.
     assert_eq!(
         store
-            .prepare_native_offer_with_peer(
-                &credential,
-                &proof,
-                Some(connect_protocol::provisioning::EndpointTransport::Quic)
+            .admit_peer_authority(
+                &request,
+                &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
             )
-            .unwrap(),
-        original
+            .err()
+            .unwrap()
+            .code,
+        "conflict"
     );
-    assert!(store
-        .begin_native_offer_with_peer(&credential, &proof)
-        .unwrap()
-        .is_none());
-    drop(proof);
+    let get = |operation: &str| {
+        store
+            .execute_operation_action(
+                &credential,
+                OperationAction::Get {
+                    operation_id: operation.into(),
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(get("prepare-native"), original);
+    assert_eq!(get("later-valid-offer"), accepted);
+    drop(get);
     drop(store);
     drop(_dir);
 }
@@ -260,7 +310,8 @@ fn native_failed_preparation_recovers_after_endpoint_retirement_without_expandin
         .unwrap()
         .id;
     let (request, proof) = rejected(&f, false);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fixture_rejection_outage BEFORE INSERT ON native_offer_rejections BEGIN SELECT RAISE(ABORT,'controlled outage'); END;").unwrap();
+    // The private refusal commits; only its wire projection is lost.
+    outage(&f, COMMAND);
     assert_eq!(
         f.store
             .prepare_native_offer_with_peer(
@@ -272,11 +323,7 @@ fn native_failed_preparation_recovers_after_endpoint_retirement_without_expandin
             .code,
         "storage-unavailable"
     );
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fixture_rejection_outage")
-        .unwrap();
+    recover(&f);
     drop(proof);
     f.store
         .execute_provisioning(
@@ -284,7 +331,7 @@ fn native_failed_preparation_recovers_after_endpoint_retirement_without_expandin
             ProvisioningCommand::RevokeEndpoint {
                 operation_id: "retire-rejected-endpoint".into(),
                 endpoint_id: f.endpoints[0].clone(),
-                expected_revision: 0,
+                expected_revision: 1,
             },
         )
         .unwrap();
@@ -328,8 +375,8 @@ fn native_failed_preparation_recovers_after_endpoint_retirement_without_expandin
             .code,
         "forbidden"
     );
-    assert_eq!(f.count("connections"), 0);
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("current_native_connections"), 0);
+    assert_eq!(f.count("current_native_effects"), 0);
 }
 #[test]
 fn concurrent_native_refusals_have_one_private_receipt_and_one_wire_failure() {
@@ -357,10 +404,41 @@ fn concurrent_native_refusals_have_one_private_receipt_and_one_wire_failure() {
     });
     assert_eq!(results[0], results[1]);
     assert_eq!(results[0].state, OperationState::Failed);
-    assert_eq!(f.count("native_offer_rejections"), 1);
-    assert_eq!(f.count("connections"), 0);
-    let count:u64=f.store.connection().unwrap().query_row("SELECT COUNT(*) FROM operations WHERE command_type IN ('connection.offer','connection.prepare')",[],|r|r.get(0)).unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(refusals(&f), 1);
+    assert_eq!(f.count("current_native_connections"), 0);
+    // One signed wire failure, from one committed private receipt.
+    let c = f.store.connection().unwrap();
+    let (wire, source): (u64, String) = c
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=?1),
+                    connect_native_field_v1(?2,'source')",
+            params![COMMAND, results[0].record_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(wire, 1);
+    let crate::PeerCommand::NativeConnectionOffer(intent) = request.command else {
+        panic!()
+    };
+    let private = connect_protocol::connection_control::PrepareRequest::new(intent, "x".into());
+    let owner = crate::identity::actor_from_connection(&c, &f.keys[0]).unwrap();
+    let saved =
+        crate::operations::receipts::receipt(&c, &owner.identity_id, &private.preparation_id)
+            .unwrap()
+            .unwrap();
+    assert!(saved.result.is_err());
+    drop(c);
+    let private = f
+        .store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Get {
+                operation_id: private.preparation_id,
+            },
+        )
+        .unwrap();
+    assert_eq!(private.record_id, source);
+    assert_eq!(private.state, OperationState::Failed);
 }
 #[test]
 fn conflicting_native_creation_does_not_bind_a_failure_to_another_participants_existing_slot() {
@@ -377,25 +455,41 @@ fn conflicting_native_creation_does_not_bind_a_failure_to_another_participants_e
         .unwrap();
     assert_eq!(other.state, OperationState::Accepted);
     drop(proof);
+    // The Session owner reserves one name for one slot. An ordinary offer for
+    // it is refused at admission, before any operation exists.
     let request = f.native_request(600);
+    assert_eq!(
+        f.store
+            .admit_peer_authority(
+                &request,
+                &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+            )
+            .err()
+            .unwrap()
+            .code,
+        "conflict"
+    );
+    assert_eq!(refusals(&f), 0);
+    assert_eq!(f.count("current_native_connections"), 1);
+    // A WebRTC offer still prepares in the ledger and keeps its own failure.
+    let endpoint = native_wire::extra_endpoint_for_transport(&f, EndpointTransport::Webrtc);
+    native_wire::verify_web_rtc(&f, &endpoint);
+    let mut request = request;
+    native_wire::as_web_rtc(&mut request);
     let proof = f.admit(&request);
     let failed = f
         .store
-        .prepare_native_offer_with_peer(
-            &f.keys[0],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
+        .prepare_native_offer_with_peer(&f.keys[0], &proof, Some(EndpointTransport::Webrtc))
         .unwrap();
     assert_eq!(failed.state, OperationState::Failed);
     assert!(failed.connection_id.is_none());
-    assert_eq!(f.count("connections"), 1);
+    assert_eq!(f.count("current_native_connections"), 1);
     let owner: String = f
         .store
         .connection()
         .unwrap()
         .query_row(
-            "SELECT participant_id FROM connections WHERE id='connection-native'",
+            "SELECT participant_id FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| r.get(0),
         )
@@ -408,12 +502,25 @@ fn conflicting_native_creation_does_not_bind_a_failure_to_another_participants_e
         .is_none());
 }
 
+/// Production plans a preflight refusal only for an offer the ledger still
+/// prepares: a private or handoff one. An ordinary QUIC offer is refused by
+/// the Session owner before any preparation exists.
+fn planned(f: &mut Fixture) -> (PeerAuthorityRequest, String, String) {
+    handoff_preparation::grant(f, 0);
+    let request = handoff_preparation::request(f, 0);
+    let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+        panic!()
+    };
+    let (operation, connection) = (intent.operation_id.clone(), intent.connection_id.clone());
+    (request, operation, connection)
+}
+
 #[test]
 fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_failed_fanout() {
     use crate::NativeOfferPreflightRefusal as Refusal;
     for attempted in [false, true] {
-        let f = Fixture::new();
-        let request = f.native_request(600);
+        let mut f = Fixture::new();
+        let (request, operation, connection) = planned(&mut f);
         let proof = f.admit(&request);
         f.store
             .prepare_native_offer_with_peer(
@@ -449,13 +556,13 @@ fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_fa
                 .execute_operation_action(
                     &f.keys[0],
                     OperationAction::Get {
-                        operation_id: "prepare-native".into(),
+                        operation_id: operation.clone(),
                     },
                 )
                 .unwrap()
                 .state;
             assert_eq!(state, OperationState::Preparing);
-            assert_eq!(f.count("operation_effects"), 1);
+            assert_eq!(f.count("current_native_effects"), 1);
         } else {
             let before = Store::inspect_snapshot(f.store.path()).unwrap();
             let short = crate::AuthorityWait::new(std::time::Duration::from_millis(30));
@@ -468,7 +575,7 @@ fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_fa
             );
             assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
             drop(proof);
-            f.store.connection().unwrap().execute_batch("CREATE TRIGGER fixture_planner_outage BEFORE INSERT ON journal WHEN NEW.kind='connection_retired' BEGIN SELECT RAISE(ABORT,'controlled planner outage'); END;").unwrap();
+            outage(&f, COMMAND);
             assert_eq!(
                 f.store
                     .record_native_offer_preflight_refusal(&plan, &wait())
@@ -481,7 +588,7 @@ fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_fa
                 .execute_operation_action(
                     &f.keys[0],
                     OperationAction::Get {
-                        operation_id: "prepare-native".into(),
+                        operation_id: operation.clone(),
                     },
                 )
                 .unwrap()
@@ -492,17 +599,13 @@ fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_fa
                 .connection()
                 .unwrap()
                 .query_row(
-                    "SELECT problem_json FROM operations WHERE operation_id='prepare-native'",
-                    [],
+                    "SELECT problem_json FROM current_native_operations WHERE operation_id=?1",
+                    [&operation],
                     |r| r.get(0),
                 )
                 .unwrap();
             assert!(problem.is_none());
-            f.store
-                .connection()
-                .unwrap()
-                .execute_batch("DROP TRIGGER fixture_planner_outage")
-                .unwrap();
+            recover(&f);
             let failed = f
                 .store
                 .record_native_offer_preflight_refusal(&plan, &wait())
@@ -521,14 +624,14 @@ fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_fa
                     .code,
                 "conflict"
             );
-            assert_eq!(f.count("operation_effects"), 0);
+            assert_eq!(f.count("current_native_effects"), 0);
             let state: String = f
                 .store
                 .connection()
                 .unwrap()
                 .query_row(
-                    "SELECT state FROM connections WHERE id='connection-native'",
-                    [],
+                    "SELECT state FROM current_native_connections WHERE id=?1",
+                    [&connection],
                     |r| r.get(0),
                 )
                 .unwrap();
@@ -539,8 +642,8 @@ fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_fa
 
 #[test]
 fn preflight_refusal_plan_keeps_its_original_runtime_and_cutoff() {
-    let f = Fixture::new();
-    let request = f.native_request(600);
+    let mut f = Fixture::new();
+    let (request, _, _) = planned(&mut f);
     let mut proof = f.admit(&request);
     f.store
         .prepare_native_offer_with_peer(
@@ -582,14 +685,15 @@ fn preflight_refusal_plan_keeps_its_original_runtime_and_cutoff() {
         "forbidden"
     );
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("current_native_effects"), 0);
 }
 
 #[test]
 fn preflight_refusal_plan_rechecks_cancellation_and_credential_after_read_release() {
     for change in ["cancel", "revoke"] {
-        let f = Fixture::new();
-        let proof = f.admit(&f.native_request(600));
+        let mut f = Fixture::new();
+        let (request, operation, _) = planned(&mut f);
+        let proof = f.admit(&request);
         f.store
             .prepare_native_offer_with_peer(
                 &f.keys[0],
@@ -612,7 +716,7 @@ fn preflight_refusal_plan_rechecks_cancellation_and_credential_after_read_releas
                     &f.admin,
                     OperationAction::Cancel {
                         operation_id: "cancel-planned-native-refusal".into(),
-                        target_operation_id: "prepare-native".into(),
+                        target_operation_id: operation,
                         reason: None,
                     },
                 )
@@ -632,7 +736,7 @@ fn preflight_refusal_plan_rechecks_cancellation_and_credential_after_read_releas
             "{change}: {error}"
         );
         assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), original);
-        assert_eq!(f.count("operation_effects"), 0);
+        assert_eq!(f.count("current_native_effects"), 0);
     }
 }
 
@@ -656,17 +760,17 @@ fn failed_native_rejection_member_is_original_history_under_read_never_an_existi
     assert!(f.store.authority_covers(&read, &scopes));
     let other_identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
     let c = f.store.connection().unwrap();
-    let original: (String, String, u64) = c.query_row("SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", [&record.record_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let original: (String, String, u64) = c.query_row("SELECT participant_id,identity_id,membership_epoch FROM current_native_members WHERE operation_record_id=?1", [&record.record_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(original.0, f.pids[0]);
-    // Even an identical replacement targets a retained unique victim. It is
-    // not new history, and cannot borrow this failure-only no-collision branch.
+    // The signed member is the only history. A raw row naming the same record,
+    // the original member included, is refused and adds nothing beside it.
     assert!(c.execute("INSERT OR REPLACE INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)", params![record.record_id,original.0,original.1,original.2]).is_err());
     assert!(c.execute("INSERT INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,1)", params![record.record_id,f.pids[1],other_identity]).is_err());
-    let still: (String, String, u64) = c.query_row("SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", [&record.record_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let still: (String, String, u64) = c.query_row("SELECT participant_id,identity_id,membership_epoch FROM current_native_members WHERE operation_record_id=?1", [&record.record_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(still, original);
     assert_eq!(
         c.query_row(
-            "SELECT COUNT(*) FROM operation_members WHERE operation_record_id=?1",
+            "SELECT COUNT(*) FROM current_native_members WHERE operation_record_id=?1",
             [&record.record_id],
             |r| r.get::<_, u64>(0)
         )
@@ -675,9 +779,9 @@ fn failed_native_rejection_member_is_original_history_under_read_never_an_existi
     );
     assert!(c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state) VALUES('no-rejected-io',?1,'native-media','rejected','none','submitting')", [&record.record_id]).is_err());
     drop(c);
-    assert_eq!(f.count("connections"), 0);
-    assert_eq!(f.count("native_offer_operations"), 0);
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("current_native_connections"), 0);
+    assert_eq!(f.count("current_native_admissions"), 0);
+    assert_eq!(f.count("current_native_effects"), 0);
     assert!(f
         .store
         .begin_native_offer_with_peer(&f.keys[0], &proof)

@@ -136,10 +136,16 @@ impl Store {
             )?;
             return tx.commit();
         }
+        crate::authority_facts::refuse_retired_write(&tx)?;
         tx.execute("UPDATE task_grants SET revoked=1 WHERE id=?1", [grant_id])
             .map_err(|_| Error::storage())?;
         tx.commit().map_err(|_| Error::storage())
     }
+}
+/// Registered origins and issued grants held by the installed owner.
+#[cfg(test)]
+pub(in crate::tasks) fn counts_for_test(c: &Connection) -> (u64, u64) {
+    journal::index(c).unwrap().counts().unwrap()
 }
 fn installation_id(c: &Connection) -> Result<String> {
     crate::authority_facts::one(

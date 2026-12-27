@@ -1,6 +1,8 @@
 //! Controlled durable content fences and captured media progress, no Core IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::NativeMediaOrigin;
+use connect_protocol::transitions::OperationState;
 use std::sync::Arc;
 mod credential_refresh;
 mod session_owner;
@@ -8,32 +10,31 @@ pub(super) fn candidate(
     f: &Fixture,
     origin: &crate::NativeConsultationOrigin,
 ) -> Arc<NativeMediaOrigin> {
-    candidate_profile(f, origin, true)
-}
-fn candidate_profile(
-    f: &Fixture,
-    origin: &crate::NativeConsultationOrigin,
-    qualified: bool,
-) -> Arc<NativeMediaOrigin> {
-    candidate_named(f, origin, qualified, "closed-candidate")
+    candidate_named(f, origin, "closed-candidate")
 }
 pub(super) fn candidate_named(
     f: &Fixture,
     origin: &crate::NativeConsultationOrigin,
-    qualified: bool,
     name: &str,
 ) -> Arc<NativeMediaOrigin> {
-    candidate_for_actor(f, origin, qualified, name, 2)
+    candidate_for_actor(f, origin, name, 2)
 }
 
 fn candidate_for_actor(
     f: &Fixture,
     origin: &crate::NativeConsultationOrigin,
-    qualified: bool,
     name: &str,
     actor: usize,
 ) -> Arc<NativeMediaOrigin> {
-    let parent = origin.record_id().to_owned();
+    let signed = candidate_request(f, origin, name, actor);
+    f.retained_offer(actor, &signed)
+}
+pub(super) fn candidate_request(
+    f: &Fixture,
+    origin: &crate::NativeConsultationOrigin,
+    name: &str,
+    actor: usize,
+) -> crate::PeerAuthorityRequest {
     let mut request = f.request(actor, name);
     request.intent.session_id = origin.request().session_id.clone();
     request.intent.offer["private_consultation"] =
@@ -41,7 +42,7 @@ fn candidate_for_actor(
     f.store
         .register_native_consultation_leg(origin, request.intent.clone(), &request.endpoint_id)
         .unwrap();
-    let signed = crate::PeerAuthorityRequest {
+    crate::PeerAuthorityRequest {
         credentials: vec![f.keys[actor].clone()],
         device: crate::PeerDeviceClaim {
             id: format!("device-{actor}"),
@@ -51,49 +52,20 @@ fn candidate_for_actor(
         key_id: format!("native-key-{actor}"),
         algorithm: "EdDSA".into(),
         command: crate::PeerCommand::NativeConnectionOffer(request.intent),
-    };
-    let proof = f.admit(&signed);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    drop(proof);
-    let writer = f
-        .store
-        .try_acquire_authority(&[crate::AuthorityScope::conversation(
-            &f.cid,
-            crate::AuthorityMode::Write,
-        )
-        .unwrap()])
-        .unwrap();
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let tx = c.transaction().unwrap();
-    tx.execute(
-        "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-        [lease.effect_id()],
-    )
-    .unwrap();
-    tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,readiness_json=?3 WHERE id=?1",params![lease.connection_id(),f.store.runtime_epoch(),json!({"streams":["audio"],"stream_revision":2,"participant_revision":1}).to_string()]).unwrap();
-    tx.execute(
-        "UPDATE operations SET state='completed',result_json=?2 WHERE record_id=?1",
-        params![lease.record_id(),json!({"private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":if qualified{parent.as_str()}else{"other-root"},"prepared_muted":true},"stream_revision":2}).to_string()],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,1)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch()]).unwrap();
-    tx.commit().unwrap();
-    origin
+    }
+}
+fn audience_plan(
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &NativeMediaOrigin,
+    origin: &crate::NativeConsultationOrigin,
+) -> Value {
+    let (p, r, c, outside) = (
+        sources[0].runtime_connection_id(),
+        sources[1].runtime_connection_id(),
+        candidate.runtime_connection_id(),
+        sources[2].runtime_connection_id(),
+    );
+    json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[p,c],"receivers":{p:[c],c:[p],r:[]},"activate_muted":c,"expected_receiver_revisions":{p:1,r:1,c:2,outside:1}})
 }
 pub(super) fn prepare(
     f: &Fixture,
@@ -101,13 +73,7 @@ pub(super) fn prepare(
     candidate: &Arc<NativeMediaOrigin>,
     origin: &crate::NativeConsultationOrigin,
 ) -> crate::NativeConsultationLease {
-    let (p, r, c, outside) = (
-        sources[0].runtime_connection_id(),
-        sources[1].runtime_connection_id(),
-        candidate.runtime_connection_id(),
-        sources[2].runtime_connection_id(),
-    );
-    let plan = json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[p,c],"receivers":{p:[c],c:[p],r:[]},"activate_muted":c,"expected_receiver_revisions":{p:1,r:1,c:2,outside:1}});
+    let plan = audience_plan(sources, candidate, origin);
     let read = f
         .store
         .try_native_consultation_scene_read(
@@ -165,7 +131,7 @@ fn primary_private_content_floor_precedes_submission_and_rejects_broad_or_public
     assert!(super::super::private_consultation::require_connection_context(&c, "session").is_err());
     let started: bool = c
         .query_row(
-            "SELECT started FROM native_consultation_attempts WHERE operation_record_id=?1",
+            "SELECT started FROM issued_native_consultations WHERE operation_record_id=?1",
             [origin.record_id()],
             |r| r.get(0),
         )
@@ -199,7 +165,7 @@ fn primary_private_content_floor_precedes_submission_and_rejects_broad_or_public
 #[test]
 fn unsubmitted_cancel_releases_primary_floor_but_uncertain_submission_keeps_it_closed() {
     for started in [false, true] {
-        let (f, sources, command, origin) = consultation_reads::fixture();
+        let (f, sources, command, origin) = consultation_reads::fixture_with_consultant(IdentityKind::Human, false);
         let candidate = candidate(&f, &origin);
         let lease = prepare(&f, &sources, &candidate, &origin);
         let attempt = if started {
@@ -239,17 +205,17 @@ pub(in crate::connection_control::tests) type EstablishedFixture = (
     crate::NativeConsultationApplied,
 );
 pub(super) fn established_owner_fixture() -> EstablishedFixture {
-    capture_started_fixture_in(true, true, |_, _, _, _, _| ()).0
+    capture_started_fixture_in(IdentityKind::Human, true, |_, _, _, _, _| ()).0
 }
 pub(super) fn established_fixture() -> EstablishedFixture {
-    established_fixture_with_preparation(true)
+    established_fixture_as(IdentityKind::Human)
 }
-fn established_fixture_with_preparation(qualified: bool) -> EstablishedFixture {
-    capture_started_fixture(qualified, |_, _, _, _, _| ()).0
+pub(super) fn established_fixture_as(consultant: IdentityKind) -> EstablishedFixture {
+    capture_started_fixture(consultant, |_, _, _, _, _| ()).0
 }
 
 pub(in crate::connection_control::tests) fn capture_started_fixture<T>(
-    qualified: bool,
+    consultant: IdentityKind,
     capture: impl FnOnce(
         &Fixture,
         &[Arc<NativeMediaOrigin>],
@@ -258,10 +224,10 @@ pub(in crate::connection_control::tests) fn capture_started_fixture<T>(
         &mut crate::NativeConsultationRead,
     ) -> T,
 ) -> (EstablishedFixture, T) {
-    capture_started_fixture_in(qualified, false, capture)
+    capture_started_fixture_in(consultant, false, capture)
 }
 fn capture_started_fixture_in<T>(
-    qualified: bool,
+    consultant: IdentityKind,
     observe: bool,
     capture: impl FnOnce(
         &Fixture,
@@ -271,24 +237,47 @@ fn capture_started_fixture_in<T>(
         &mut crate::NativeConsultationRead,
     ) -> T,
 ) -> (EstablishedFixture, T) {
-    let (f, sources, command, _) = consultation_reads::fixture_for_handoff(observe);
-    {
-        // This is ordinary controlled setup, not adversarial corruption. The
-        // origins above are metadata only: no packet/consultation Read survives
-        // here. Use the real actor Identity + full Conversation writer, then
-        // pin that exact proof to this SQL connection before either mutation.
-        let writer = f.controlled_conversation_writer(2);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        assert_eq!(c.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).unwrap(), 1);
-        assert_eq!(
-            c.execute(
-                "UPDATE participants SET kind='human' WHERE participant_id=?1",
-                [&f.pids[2]],
-            )
-            .unwrap(),
-            1
-        );
-    }
+    let (f, sources, candidate, origin, controller) = unprepared_fixture(consultant, observe);
+    let (receipt, captured) = establish(&f, &sources, &candidate, &origin, capture);
+    (
+        (f, sources, candidate, origin, controller, receipt),
+        captured,
+    )
+}
+/// The consultation and its candidate, before any native preparation.
+pub(super) fn unprepared_fixture(
+    consultant: IdentityKind,
+    observe: bool,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    Arc<NativeMediaOrigin>,
+    crate::NativeConsultationOrigin,
+    String,
+) {
+    let (f, sources, command, _) = consultation_reads::fixture_with_consultant(consultant, observe);
+    prepare_private_fixture(f, sources, command)
+}
+fn prepare_private_fixture(
+    f: Fixture,
+    sources: Vec<Arc<NativeMediaOrigin>>,
+    command: connect_protocol::transitions::TransitionCommand,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    Arc<NativeMediaOrigin>,
+    crate::NativeConsultationOrigin,
+    String,
+) {
+    let (origin, controller) = execution_controller(&f, command);
+    let candidate = candidate(&f, &origin);
+    (f, sources, candidate, origin, controller)
+}
+
+pub(super) fn execution_controller(
+    f: &Fixture,
+    command: connect_protocol::transitions::TransitionCommand,
+) -> (crate::NativeConsultationOrigin, String) {
     let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
@@ -305,12 +294,29 @@ fn capture_started_fixture_in<T>(
         .store
         .native_consultation_origin(&controller, command)
         .unwrap();
-    let candidate = candidate_profile(&f, &origin, qualified);
-    let lease = prepare(&f, &sources, &candidate, &origin);
+    (origin, controller)
+}
+
+/// Prepare, start and record the private audio. An AI consultant's provider
+/// context must be confirmed first; the Store refuses any other order.
+pub(super) fn establish<T>(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &crate::NativeConsultationOrigin,
+    capture: impl FnOnce(
+        &Fixture,
+        &[Arc<NativeMediaOrigin>],
+        &Arc<NativeMediaOrigin>,
+        &crate::NativeConsultationAttempt,
+        &mut crate::NativeConsultationRead,
+    ) -> T,
+) -> (crate::NativeConsultationApplied, T) {
+    let lease = prepare(f, sources, candidate, origin);
     let plan = lease.plan().unwrap();
     let read = f.store.native_consultation_attempt_read(&lease).unwrap();
     let (attempt, mut read) = f.store.begin_native_consultation(lease, read).unwrap();
-    let captured = capture(&f, &sources, &candidate, &attempt, &mut read);
+    let captured = capture(f, sources, candidate, &attempt, &mut read);
     drop(read);
     let revisions = plan["expected_receiver_revisions"]
         .as_object()
@@ -322,10 +328,69 @@ fn capture_started_fixture_in<T>(
     f.store
         .record_native_consultation_applied(&receipt)
         .unwrap();
-    (
-        (f, sources, candidate, origin, controller, receipt),
-        captured,
-    )
+    (receipt, captured)
+}
+
+/// A private audience is people and assistants. Anybody else is refused before
+/// Core is asked, and the caller stays with the agent.
+#[test]
+fn an_external_or_a_system_consultant_is_refused_before_the_switch() {
+    for kind in [IdentityKind::External, IdentityKind::System] {
+        let (f, sources, candidate, origin, _) = unprepared_fixture(kind.clone(), false);
+        let heard = || {
+            let hears = |to, from| f.store.try_native_media_read(to, Some(from)).is_ok();
+            assert!(!hears(&sources[1], &candidate));
+            [(0, 1), (1, 0)].map(|(to, from)| hears(&sources[to], &sources[from]))
+        };
+        let before = heard();
+        let lease = prepare(&f, &sources, &candidate, &origin);
+        let preparation = lease.preparation();
+        let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+        let refused = f.store.begin_native_consultation(lease, read);
+        let error = refused.map(drop).unwrap_err();
+        assert_eq!(error.code, "unsupported-consultant", "{kind:?}");
+        // It never began, so the reservation ends and the call goes on.
+        let settled = f.store.settle_native_consultation_preparation(&preparation);
+        assert!(settled.unwrap());
+        assert_eq!(heard(), before);
+    }
+}
+
+/// Once a consultation has an audience attempt, Core may act on it. The path
+/// for one that never started must leave it alone from then on.
+#[test]
+fn a_consultation_with_an_audience_attempt_is_never_ended_as_unstarted() {
+    let (f, sources, command, _) =
+        consultation_reads::fixture_with_consultant(IdentityKind::Human, false);
+    let (f, sources, candidate, origin, _) = prepare_private_fixture(f, sources, command.clone());
+    let record = origin.record_id();
+    let untouched = |when: &str| {
+        let state = || {
+            let c = f.store.connection().unwrap();
+            crate::runtime_membership::topology::attempts::control::parent(&c, record)
+                .unwrap()
+                .unwrap()
+                .progress
+                .state
+        };
+        let before = state();
+        assert!(!before.terminal());
+        let ended =
+            f.store
+                .fail_native_consultation_preflight(record, &command, "preflight-timeout");
+        assert_eq!(ended.map_err(|error| error.code), Ok(false), "{when}");
+        assert_eq!(state(), before, "{when}");
+    };
+    drop(prepare(&f, &sources, &candidate, &origin));
+    untouched("reserved");
+    let (receipt, ()) = establish(&f, &sources, &candidate, &origin, |_, _, _, _, _| {
+        untouched("started")
+    });
+    untouched("applied");
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
 }
 
 #[test]
@@ -338,131 +403,133 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
         target: formats.clone(),
         source: Some(formats),
     };
-    let ((f, sources, candidate, origin, controller, receipt), (seal, original, _watcher)) =
-        capture_started_fixture(true, |f, sources, candidate, attempt, read| {
-            let watcher = f.store.start_media_authorization_watcher().unwrap();
-            let seal = f
-                .store
-                .seal_native_private_consultation(attempt, read)
-                .unwrap();
-            // A control status reader can own the command SQL mutex after the
-            // exact Started receipt is sealed. All four private media directions
-            // must still stage before the existing publication boundary.
-            let held_sql = f.store.connection().unwrap();
-            assert_eq!(
-                f.store.try_connection().err().unwrap().code,
-                "authority-busy"
-            );
-            let publication = crate::EstablishedRtpFootprint {
-                target: footprint.target.clone(),
-                source: None,
-            };
-            let mut other_routes = Vec::new();
-            for origin in [&sources[0], candidate] {
+    let ((f, sources, candidate, _, controller, receipt), (seal, original, _watcher)) =
+        capture_started_fixture(
+            IdentityKind::Human,
+            |f, sources, candidate, attempt, read| {
+                let watcher = f.store.start_media_authorization_watcher().unwrap();
+                let seal = f
+                    .store
+                    .seal_native_private_consultation(attempt, read)
+                    .unwrap();
+                // A control status reader can own the command SQL mutex after the
+                // exact Started receipt is sealed. All four private media directions
+                // must still stage before the existing publication boundary.
+                let held_sql = f.store.connection().unwrap();
+                assert_eq!(
+                    f.store.try_connection().err().unwrap().code,
+                    "authority-busy"
+                );
+                let publication = crate::EstablishedRtpFootprint {
+                    target: footprint.target.clone(),
+                    source: None,
+                };
+                let mut other_routes = Vec::new();
+                for origin in [&sources[0], candidate] {
+                    other_routes.push(
+                        f.store
+                            .stage_native_private_audio(
+                                origin,
+                                None,
+                                read,
+                                &seal,
+                                &publication,
+                                |facts| {
+                                    assert!(facts.source().is_none());
+                                    Ok(())
+                                },
+                            )
+                            .unwrap(),
+                    );
+                }
                 other_routes.push(
                     f.store
                         .stage_native_private_audio(
-                            origin,
-                            None,
+                            &sources[0],
+                            Some(candidate),
                             read,
                             &seal,
-                            &publication,
-                            |facts| {
-                                assert!(facts.source().is_none());
-                                Ok(())
-                            },
+                            &footprint,
+                            |_| Ok(()),
                         )
                         .unwrap(),
                 );
-            }
-            other_routes.push(
-                f.store
+                let provisional = f
+                    .store
                     .stage_native_private_audio(
-                        &sources[0],
-                        Some(candidate),
+                        candidate,
+                        Some(&sources[0]),
+                        read,
+                        &seal,
+                        &footprint,
+                        |facts| {
+                            assert!(facts.permits_subscriptions());
+                            assert_eq!(
+                                facts.target().runtime_connection_id,
+                                candidate.runtime_connection_id()
+                            );
+                            assert_eq!(
+                                facts.source().unwrap().runtime_connection_id,
+                                sources[0].runtime_connection_id()
+                            );
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                assert!(provisional.expires_at() <= attempt.expires_at());
+                assert!(f
+                    .store
+                    .stage_native_private_audio(
+                        candidate,
+                        Some(&sources[1]),
                         read,
                         &seal,
                         &footprint,
                         |_| Ok(()),
                     )
-                    .unwrap(),
-            );
-            let provisional = f
-                .store
-                .stage_native_private_audio(
-                    candidate,
-                    Some(&sources[0]),
-                    read,
-                    &seal,
-                    &footprint,
-                    |facts| {
-                        assert!(facts.permits_subscriptions());
-                        assert_eq!(
-                            facts.target().runtime_connection_id,
-                            candidate.runtime_connection_id()
-                        );
-                        assert_eq!(
-                            facts.source().unwrap().runtime_connection_id,
-                            sources[0].runtime_connection_id()
-                        );
-                        Ok(())
-                    },
-                )
-                .unwrap();
-            assert!(provisional.expires_at() <= attempt.expires_at());
-            assert!(f
-                .store
-                .stage_native_private_audio(
-                    candidate,
-                    Some(&sources[1]),
-                    read,
-                    &seal,
-                    &footprint,
-                    |_| Ok(()),
-                )
-                .is_err());
-            assert!(other_routes.iter().all(|route| route.admit().is_ok()));
-            assert!(provisional.admit().is_ok());
-            let invalid_format = crate::EstablishedRtpFootprint {
-                target: [crate::EstablishedRtpFormat::new("audio", "pcma").unwrap()].into(),
-                source: footprint.source.clone(),
-            };
-            assert!(f
-                .store
-                .stage_native_private_audio(
-                    candidate,
-                    Some(&sources[0]),
-                    read,
-                    &seal,
-                    &invalid_format,
-                    |_| -> connect_protocol::Result<()> {
-                        panic!("unadmitted codec reached installation")
-                    },
-                )
-                .is_err());
-            read.limit(crate::now()).unwrap();
-            assert!(!read.current());
-            assert!(f
-                .store
-                .stage_native_private_audio(
-                    candidate,
-                    Some(&sources[0]),
-                    read,
-                    &seal,
-                    &footprint,
-                    |_| -> connect_protocol::Result<()> {
-                        panic!("expired read reached installation")
-                    },
-                )
-                .is_err());
-            drop(held_sql);
-            (seal, provisional, watcher)
-        });
+                    .is_err());
+                assert!(other_routes.iter().all(|route| route.admit().is_ok()));
+                assert!(provisional.admit().is_ok());
+                let invalid_format = crate::EstablishedRtpFootprint {
+                    target: [crate::EstablishedRtpFormat::new("audio", "pcma").unwrap()].into(),
+                    source: footprint.source.clone(),
+                };
+                assert!(f
+                    .store
+                    .stage_native_private_audio(
+                        candidate,
+                        Some(&sources[0]),
+                        read,
+                        &seal,
+                        &invalid_format,
+                        |_| -> connect_protocol::Result<()> {
+                            panic!("unadmitted codec reached installation")
+                        },
+                    )
+                    .is_err());
+                read.limit(crate::now()).unwrap();
+                assert!(!read.current());
+                assert!(f
+                    .store
+                    .stage_native_private_audio(
+                        candidate,
+                        Some(&sources[0]),
+                        read,
+                        &seal,
+                        &footprint,
+                        |_| -> connect_protocol::Result<()> {
+                            panic!("expired read reached installation")
+                        },
+                    )
+                    .is_err());
+                drop(held_sql);
+                (seal, provisional, watcher)
+            },
+        );
 
     let original_epoch = original.packet_epoch();
     {
         let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
         assert!(f
             .store
             .try_acquire_authority(&[crate::AuthorityScope::conversation(
@@ -471,20 +538,16 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
             )
             .unwrap(),])
             .is_err());
-        c.execute(
-            "UPDATE native_consultation_attempts SET applied_json=applied_json WHERE operation_record_id=?1",
-            [origin.record_id()],
-        ).unwrap();
         assert!(original_epoch.current());
+        drop(writer);
     }
 
+    // Neither does a durable write about this very consultation.
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    assert!(original_epoch.current());
+    f.store.complete_native_consultation(&receipt).unwrap();
     let established = f
         .store
         .install_confirmed_native_private_audio(
@@ -497,70 +560,82 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
         .unwrap();
     assert!(established.expires_at() > original.expires_at());
     let installed_epoch = established.packet_epoch();
-    {
-        let actor = f.store.revalidate(&controller).unwrap();
-        let scope =
-            crate::AuthorityScope::identity(&actor.identity_id, crate::AuthorityMode::Write)
-                .unwrap();
-        let writer = f.store.try_acquire_authority(&[scope]).unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&controller],
-        )
-        .unwrap();
-        assert!(installed_epoch.current());
-    }
-    {
-        let writer = f.controlled_conversation_writer(2);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[2]])
-            .unwrap();
-        assert!(!installed_epoch.current());
-        assert!(!established.is_terminal());
-        drop(c);
-        assert!(established.is_terminal());
-    }
+    f.revoke_key(&controller);
+    assert!(installed_epoch.current());
+    f.revoke_key(&f.keys[2]);
+    assert!(!installed_epoch.current());
+    assert!(established.admit().is_err());
+    assert!(established.is_terminal());
 }
 
 #[test]
-fn native_private_lifetime_requires_decoded_media_and_does_not_infer_ai_context_readiness() {
-    let (f, _, candidate, _, _, receipt) = established_fixture();
-    assert!(f.store.complete_native_consultation(&receipt).is_err());
-    assert_eq!(f.count("native_private_lifetimes"), 0);
-    f.store
-        .record_native_consultation_decoded(&receipt)
-        .unwrap();
-    {
-        let writer = f.controlled_conversation_writer(2);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM connections WHERE id=?1)",[candidate.connection_id()]).unwrap();
-    }
+fn native_private_lifetime_completes_at_the_recorded_switch_without_waiting_for_sound() {
+    let (f, sources, candidate, origin, _, receipt) = established_fixture();
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(done.state, OperationState::Completed);
+    assert_eq!(f.runtime_session().session.topology_revision, 4);
+    assert!(f.private_lifetime(origin.record_id()).is_some());
     assert!(f
         .store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .is_none());
-    assert_eq!(f.count("native_private_lifetimes"), 0);
-    let c = f.store.connection().unwrap();
+        .try_native_media_read(&candidate, Some(&sources[0]))
+        .is_ok());
+    // The first sound comes later. It is saved once, and the finished answer
+    // stays as it was.
+    let heard = || {
+        f.store.connection().unwrap().query_row(
+            "SELECT decoded_audio_observed FROM issued_native_consultations WHERE operation_record_id=?1",
+            [origin.record_id()], |row| row.get::<_, bool>(0),
+        ).unwrap()
+    };
+    assert!(!heard());
+    for _ in 0..2 {
+        f.store
+            .record_native_consultation_decoded(&receipt)
+            .unwrap();
+        assert!(heard());
+        assert_eq!(
+            f.store.complete_native_consultation(&receipt).unwrap(),
+            done
+        );
+    }
+    // Nothing that happens after the switch turns it into a failure.
+    assert!(f
+        .store
+        .record_native_consultation_interrupted(&receipt, "timeout")
+        .is_err());
     assert_eq!(
-        c.query_row(
-            "SELECT state FROM operations WHERE operation_id='native-consultation'",
-            [],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "preparing"
+        f.store.complete_native_consultation(&receipt).unwrap(),
+        done
     );
-    assert_eq!(
-        c.query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get::<_, u64>(0)
+}
+
+#[test]
+fn native_private_lifetime_does_not_infer_ai_context_readiness() {
+    let not_established = |f: &Fixture, record: &str, state: OperationState| {
+        assert!(f.private_lifetime(record).is_none());
+        assert_eq!(f.operation_state(record), state);
+        assert_eq!(f.runtime_session().session.topology_revision, 3);
+    };
+    // An AI colleague needs a confirmed provider context first. Until then no
+    // private audio is even reserved for it.
+    let (f, sources, candidate, origin, _) = unprepared_fixture(IdentityKind::Ai, false);
+    let refused = f
+        .store
+        .try_native_consultation_scene_read(
+            &origin,
+            &crate::ConsultationMediaOrigin::Native(sources[1].clone()),
+            &[&sources[0], &candidate]
+                .map(|port| crate::ConsultationMediaOrigin::Native(port.clone())),
+            &[sources[2].clone()],
+            &[],
         )
-        .unwrap(),
-        3
-    );
+        .and_then(|read| {
+            let plan = audience_plan(&sources, &candidate, &origin);
+            f.store.prepare_native_consultation(read, plan)
+        });
+    assert_eq!(refused.err().unwrap().code, "not-ready");
+    assert_eq!(f.count("issued_native_consultations"), 0);
+    not_established(&f, origin.record_id(), OperationState::Accepted);
 }
 
 #[test]
@@ -570,37 +645,21 @@ fn native_private_lifetime_outlives_execution_source_but_obeys_current_physical_
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    let done = f
-        .store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        done.state,
-        connect_protocol::transitions::OperationState::Completed
-    );
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(done.state, OperationState::Completed);
     let result: connect_protocol::transitions::TransitionCompletion =
         serde_json::from_value(done.result.clone().unwrap()).unwrap();
     assert_eq!(result.admitted_connection_ids, [candidate.connection_id()]);
     assert_eq!(result.session_revision, 4);
-    assert_eq!(f.count("native_private_lifetimes"), 1);
-    {
-        let identity = f.store.revalidate(&controller).unwrap().identity_id;
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &identity,
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-            params![controller, crate::now() - 1],
-        )
-        .unwrap();
-    }
+    let lifetime = f.private_lifetime(origin.record_id()).unwrap();
+    assert_eq!(
+        (lifetime.primary.as_str(), lifetime.candidate.as_str()),
+        (sources[0].connection_id(), candidate.connection_id())
+    );
+    assert!(!lifetime.restored);
+    // The controller's credential ends. An expiry cannot be shortened after
+    // issue, so use the revocation, which is the stricter end.
+    f.revoke_key(&controller);
     {
         let read = f
             .store
@@ -628,27 +687,15 @@ fn native_private_lifetime_outlives_execution_source_but_obeys_current_physical_
         )
         .is_err());
     assert_eq!(
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap(),
+        f.store.complete_native_consultation(&receipt).unwrap(),
         done
     );
-    {
-        let identity = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &identity,
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        assert!(c.query_row("SELECT lease_owner IS NULL AND worker_runtime IS NULL FROM operations WHERE record_id=?1",[origin.record_id()],|r|r.get::<_,bool>(0)).unwrap());
-        c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[2]])
-            .unwrap();
-    }
+    // No worker can take up the finished original again.
+    assert!(!matches!(
+        f.store.claim_transition(&f.keys[0], &done.operation_id, 30),
+        Ok(Some(_))
+    ));
+    f.revoke_key(&f.keys[2]);
     assert!(f
         .store
         .try_native_media_read(&candidate, Some(&sources[0]))
@@ -663,10 +710,7 @@ fn native_private_lifetime_outlives_execution_source_but_obeys_current_physical_
     );
     // Historical completion retries never recreate or unretire a physical slot.
     assert_eq!(
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap(),
+        f.store.complete_native_consultation(&receipt).unwrap(),
         done
     );
 }
@@ -678,84 +722,69 @@ fn native_private_lifetime_recording_failure_rolls_back_completion_revision_and_
         .record_native_consultation_decoded(&receipt)
         .unwrap();
     {
-        f.store.connection().unwrap().execute_batch("CREATE TRIGGER isolated_private_completion_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'isolated private completion storage failure'); END;").unwrap();
+        f.store.connection().unwrap().execute_batch("CREATE TRIGGER isolated_private_completion_failure BEFORE INSERT ON durable_journal_facts BEGIN SELECT RAISE(ABORT,'isolated private completion storage failure'); END;").unwrap();
     }
     assert!(f.store.complete_native_consultation(&receipt).is_err());
-    assert_eq!(f.count("native_private_lifetimes"), 0);
-    {
-        let c = f.store.connection().unwrap();
-        assert_eq!(
-            c.query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            3
-        );
-        assert_eq!(
-            c.query_row(
-                "SELECT state FROM operations WHERE record_id=?1",
-                [origin.record_id()],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "preparing"
-        );
-        c.execute_batch("DROP TRIGGER isolated_private_completion_failure;")
-            .unwrap();
-    }
-    let done = f
-        .store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    assert!(f.private_lifetime(origin.record_id()).is_none());
+    assert_eq!(f.runtime_session().session.topology_revision, 3);
     assert_eq!(
-        done.state,
-        connect_protocol::transitions::OperationState::Completed
+        f.operation_state(origin.record_id()),
+        OperationState::Preparing
     );
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER isolated_private_completion_failure;")
+        .unwrap();
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(done.state, OperationState::Completed);
     assert_eq!(done.effects.len(), 1);
     assert_eq!(done.effects[0].attempt, 1);
-    let replay = f
-        .store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    let replay = f.store.complete_native_consultation(&receipt).unwrap();
     assert_eq!(done, replay);
-    assert_eq!(f.count("native_private_lifetimes"), 1);
+    assert_eq!(f.runtime_session().session.topology_revision, 4);
+    assert!(f.private_lifetime(origin.record_id()).is_some());
 }
 
 #[test]
 fn native_private_lifetime_refuses_unqualified_preparation_or_replaced_physical_generation() {
-    for replace in [false, true] {
-        let (f, _, candidate, _, _, receipt) = established_fixture_with_preparation(replace);
-        f.store
-            .record_native_consultation_decoded(&receipt)
+    {
+        // A leg reported ready for another consultation root never completes,
+        // so no candidate exists that a later lifetime could adopt.
+        let (f, _, _, origin) = consultation_reads::fixture();
+        let signed = candidate_request(&f, &origin, "closed-candidate", 2);
+        let writer = f.offer_writer(&signed);
+        let (lease, media) = f.begin_offer(2, &writer);
+        let read = f
+            .store
+            .native_media_read_with_peer(&media, None, &writer)
             .unwrap();
-        {
-            let writer = f.controlled_conversation_writer(2);
-            let c = f.store.connection_with_authority(&writer).unwrap();
-            if replace {
-                c.execute(
-                    "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                    [candidate.connection_id()],
-                )
-                .unwrap();
-            }
-        }
-        assert!(f.store.complete_native_consultation(&receipt).is_err());
-        assert_eq!(f.count("native_private_lifetimes"), 0);
-        let c = f.store.connection().unwrap();
+        let mut ready = super::native_wire::offer_statements::runtime_ready(&lease, read.target());
         assert_eq!(
-            c.query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            3
+            ready.0.private_consultation.as_deref(),
+            Some(origin.record_id())
         );
+        ready.0.private_consultation = Some("other-root".into());
+        assert_eq!(
+            f.store
+                .complete_native_offer_with_peer(&f.keys[2], &lease, &writer, &ready)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        assert_eq!(f.count("native_private_lifetimes"), 0);
     }
+    let (f, _, candidate, _, _, receipt) = established_fixture();
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    // The engine lost this exact leg. Its slot advances to a new generation.
+    f.retire_offer(&candidate);
+    // The switch happened, so the consultation reads completed. The lost leg
+    // gets no audio from that.
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(done.state, OperationState::Completed);
+    assert!(f.store.try_native_media_read(&candidate, None).is_err());
 }
 
 #[test]
@@ -788,12 +817,7 @@ fn native_private_lifetime_graph_commit_waits_for_current_media_readers() {
     {
         let c = f.store.connection().unwrap();
         assert_eq!(
-            c.query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
+            runtime_session_on(&c, "session").session.topology_revision,
             3
         );
     }
@@ -801,12 +825,8 @@ fn native_private_lifetime_graph_commit_waits_for_current_media_readers() {
     let done = result
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap()
-        .unwrap()
         .unwrap();
-    assert_eq!(
-        done.state,
-        connect_protocol::transitions::OperationState::Completed
-    );
+    assert_eq!(done.state, OperationState::Completed);
     thread.join().unwrap();
 }
 
@@ -824,13 +844,14 @@ fn native_private_lifetime_preparation_custody_excludes_generic_workers_in_both_
             .claim_transition_cleanup(&f.admin, &command.operation_id, 60)
             .unwrap_err()
             .code,
-        "conflict"
+        "reconciliation-required",
+        "a generic worker never adopts an installed movement"
     );
-    assert_eq!(f.count("native_consultation_attempts"), 0);
+    assert_eq!(f.count("issued_native_consultations"), 0);
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT state FROM operations WHERE record_id=?1",
+            "SELECT state FROM private_execution_operations WHERE record_id=?1",
             [origin.record_id()],
             |r| r.get::<_, String>(0)
         )
@@ -839,65 +860,43 @@ fn native_private_lifetime_preparation_custody_excludes_generic_workers_in_both_
     );
     drop(c);
     let (g, _, other, source) = consultation_reads::fixture();
+    // In the other order the generic claim comes first. It is refused too, so
+    // the original custody can still register its own leg.
     assert!(g
         .store
         .claim_transition(&g.admin, &other.operation_id, 60)
         .unwrap()
-        .is_some());
-    let mut request = g.request(2, "cannot-register-after-generic-claim");
+        .is_none());
+    let mut request = g.request(2, "registers-after-refused-generic-claim");
     request.intent.offer["private_consultation"] =
         json!({"profile":"connect-private-audio-v1","operation_record_id":source.record_id()});
-    assert!(g
-        .store
+    g.store
         .register_native_consultation_leg(&source, request.intent, &request.endpoint_id)
-        .is_err());
-    assert_eq!(g.count("native_consultation_legs"), 0);
+        .unwrap();
 }
 
 #[test]
 fn native_private_lifetime_obeys_current_subscription_and_recipient_ceilings_before_and_after_completion(
 ) {
     for completed in [false, true] {
-        for permission in ["subscription", "recipient"] {
+        for permission in ["subscription", "media"] {
             let (f, sources, candidate, _, _, receipt) = established_fixture();
             f.store
                 .record_native_consultation_decoded(&receipt)
                 .unwrap();
             if completed {
-                f.store
-                    .complete_native_consultation(&receipt)
-                    .unwrap()
-                    .unwrap();
+                f.store.complete_native_consultation(&receipt).unwrap();
             }
-            let mut scope = f.store.revalidate(&f.keys[2]).unwrap().scope;
-            match permission {
-                "subscription" => scope
-                    .operations
-                    .retain(|operation| operation != "stream.subscribe"),
-                "recipient" => scope.recipients.clear(),
-                _ => unreachable!(),
-            }
-            {
-                let identity = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
-                let writer = f
-                    .store
-                    .try_acquire_authority(&[crate::AuthorityScope::identity(
-                        &identity,
-                        crate::AuthorityMode::Write,
-                    )
-                    .unwrap()])
-                    .unwrap();
-                let c = f.store.connection_with_authority(&writer).unwrap();
-                c.execute(
-                    "UPDATE credentials SET operations=?2,recipients=?3 WHERE id=?1",
-                    params![
-                        f.keys[2],
-                        serde_json::to_string(&scope.operations).unwrap(),
-                        serde_json::to_string(&scope.recipients).unwrap()
-                    ],
-                )
-                .unwrap();
-            }
+            // No command changes a credential's recipients after issue. Its
+            // media permission is the other ceiling that can fall.
+            f.drop_operation(
+                &f.keys[2],
+                if permission == "subscription" {
+                    "stream.subscribe"
+                } else {
+                    "connection.offer"
+                },
+            );
             if completed {
                 assert!(f.store.try_native_media_read(&candidate, None).is_err());
                 assert!(f
@@ -908,9 +907,8 @@ fn native_private_lifetime_obeys_current_subscription_and_recipient_ceilings_bef
                     f.store
                         .complete_native_consultation(&receipt)
                         .unwrap()
-                        .unwrap()
                         .state,
-                    connect_protocol::transitions::OperationState::Completed
+                    OperationState::Completed
                 );
             } else {
                 if permission == "subscription" {
@@ -923,8 +921,10 @@ fn native_private_lifetime_obeys_current_subscription_and_recipient_ceilings_bef
                 } else {
                     assert!(f.store.try_native_media_read(&candidate, None).is_err());
                 }
-                assert!(f.store.complete_native_consultation(&receipt).is_err());
-                assert_eq!(f.count("native_private_lifetimes"), 0);
+                // The answer to the consultation doesn't depend on what the
+                // consultant may still do, and it gives no right back.
+                f.store.complete_native_consultation(&receipt).unwrap();
+                assert!(f.store.try_native_media_read(&candidate, None).is_err());
             }
         }
     }
@@ -937,27 +937,26 @@ fn owner_transfer_fixture() -> (
     crate::NativeConsultationOrigin,
     Vec<Arc<NativeMediaOrigin>>,
 ) {
-    let ((f, sources, candidate, consultation, _, receipt), ()) =
-        capture_started_fixture_in(true, true, |_, _, _, _, _| {});
+    finish_first_consultation(established_owner_fixture())
+}
+
+fn finish_first_consultation(
+    (f, sources, candidate, consultation, _, receipt): EstablishedFixture,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    Arc<NativeMediaOrigin>,
+    crate::NativeConsultationOrigin,
+    Vec<Arc<NativeMediaOrigin>>,
+) {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     let chosen = vec![sources[0].clone(), candidate.clone(), sources[1].clone()];
-    {
-        // The general consultation fixture includes a fourth isolated leg. End that
-        // incarnation before transferring the three live endpoints to the owner.
-        let writer = f.controlled_conversation_writer(2);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [sources[2].connection_id()],
-        )
-        .unwrap();
-    }
+    // The general consultation fixture includes a fourth isolated leg. End that
+    // incarnation before transferring the three live endpoints to the owner.
+    f.retire_offer(&sources[2]);
     (f, sources, candidate, consultation, chosen)
 }
 
@@ -1007,6 +1006,11 @@ fn owner_with_committed_consultation(
         OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
     };
     let (f, sources, candidate, consultation, chosen) = owner_transfer_fixture();
+    // ORCH-HANDOFF requires active engagement. Completing the consultation
+    // records its private cut only. Publish engagement through the same host
+    // that owns the accepted Session before freezing the three endpoints.
+    f.engage_session();
+    assert_eq!(f.runtime_session().session.state, "active");
     super::handoff_reads::add_policy(&f, 0);
     let second = secondaries.then(|| second_owner_primary(&f));
     f.store
@@ -1020,16 +1024,9 @@ fn owner_with_committed_consultation(
         )
         .unwrap();
     let owner = f.store.native_session_owner("session").unwrap();
-    let rev: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let rev: u64 = runtime_session_on(&f.store.connection().unwrap(), "session")
+        .session
+        .topology_revision;
     let command = TransitionCommand {
         operation_id: "owner-cut".into(),
         conversation_id: f.cid.clone(),
@@ -1097,6 +1094,33 @@ fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_e
     assert!(!reservation.was_published());
 }
 
+// The mounted installation owns its endpoint revisions in the provisioning
+// journal. Re-verify the existing candidate through the second Store.
+fn revise_candidate(f: &Fixture, second: &crate::Store) {
+    let id = &f.endpoints[2];
+    let result = second
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::VerifyEndpoint {
+                operation_id: "reverify-owner-candidate".into(),
+                endpoint_id: id.clone(),
+                expected_revision: 1,
+                evidence_ref: "renewed-endpoint-evidence".into(),
+            },
+        )
+        .unwrap();
+    let ProvisioningOutcome::Endpoint {
+        endpoint_id,
+        revision,
+        ..
+    } = result
+    else {
+        panic!("expected a verified endpoint");
+    };
+    assert_eq!(endpoint_id, *id);
+    assert_eq!(revision, 2);
+}
+
 #[test]
 fn rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cut() {
     let (f, second, reservation) = owner_with_committed_consultation(true);
@@ -1114,23 +1138,25 @@ fn rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cu
         &later.native_session_owner("session").unwrap(),
         reservation.owner()
     ));
-    {
-        let writer = f.controlled_conversation_writer(2);
-        let mut c = second.connection_with_authority(&writer).unwrap();
-        let tx = c.transaction().unwrap();
-        let changed = tx
-            .execute(
-                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                [f.request(2, "closed-candidate").endpoint_id],
-            )
-            .unwrap();
-        assert_eq!(changed, 1);
-        assert!(
-            reservation.current(),
-            "an uncommitted write was visible publicly"
-        );
-        tx.commit().unwrap();
-    }
+    // Observe the real append on its way into SQLite. The old publication
+    // stays current up to the precommit fence and is closed before visibility.
+    let observed = Arc::new(std::sync::OnceLock::new());
+    let capture = observed.clone();
+    let pending = reservation.clone();
+    let boundary = second.authority_writer_boundary.clone();
+    second.connection().unwrap().commit_hook(Some(move || {
+        let before = pending.current();
+        let veto = boundary.before_commit();
+        let _ = capture.set((before, pending.current(), veto));
+        veto
+    }));
+    revise_candidate(&f, &second);
+    let boundary = second.authority_writer_boundary.clone();
+    second
+        .connection()
+        .unwrap()
+        .commit_hook(Some(move || boundary.before_commit()));
+    assert_eq!(observed.get(), Some(&(true, false, false)));
     assert!(
         !reservation.current(),
         "second Store writer bypassed owner generation"
@@ -1145,8 +1171,6 @@ fn rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cu
 fn rust_session_owner_changed_after_writer_release_never_activates_stale_capture() {
     let (f, sources, candidate, consultation, chosen) = owner_transfer_fixture();
     let second = second_owner_primary(&f);
-    let writer = f.controlled_conversation_writer(2);
-    let endpoint = f.request(2, "closed-candidate").endpoint_id;
     let result = f.store.install_native_session_owner_in(
         "session",
         consultation.record_id(),
@@ -1160,15 +1184,7 @@ fn rust_session_owner_changed_after_writer_release_never_activates_stale_capture
                 !pending.eligible(),
                 "pending authority became usable before activation"
             );
-            let c = second.connection_with_authority(&writer).unwrap();
-            assert_eq!(
-                c.execute(
-                    "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                    [endpoint]
-                )
-                .unwrap(),
-                1
-            );
+            revise_candidate(&f, &second);
         },
     );
     assert_eq!(result.unwrap_err().code, "forbidden");
@@ -1183,24 +1199,24 @@ fn rust_session_owner_restores_publication_after_a_vetoed_commit_and_savepoint_r
     let writer = f.controlled_conversation_writer(2);
     {
         let c = second.connection_with_authority(&writer).unwrap();
+        // A veto of an actual Durable append fences the installation.
+        // Stage its exact production dependency under a disposable SQL unit
+        // to test rollback without losing the installation for the next case.
+        c.execute_batch("CREATE TEMP TABLE owner_commit_probe(id INTEGER PRIMARY KEY); BEGIN IMMEDIATE; INSERT INTO owner_commit_probe DEFAULT VALUES;").unwrap();
         let boundary = second.authority_writer_boundary.clone();
+        boundary.stage_provisioning("endpoint", &endpoint).unwrap();
         let pending = reservation.clone();
+        let observed = Arc::new(std::sync::OnceLock::new());
+        let capture = observed.clone();
         c.commit_hook(Some(move || {
-            assert!(!boundary.before_commit());
-            assert!(
-                !pending.current(),
-                "publication remained open during precommit"
-            );
-            true // SQLite aborts and rolls this exact transaction back
+            let veto = boundary.before_commit();
+            let _ = capture.set((veto, pending.current()));
+            true
         }));
-        assert!(c
-            .execute(
-                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                [&endpoint]
-            )
-            .is_err());
+        assert!(c.execute_batch("COMMIT").is_err());
         let boundary = second.authority_writer_boundary.clone();
         c.commit_hook(Some(move || boundary.before_commit()));
+        assert_eq!(observed.get(), Some(&(false, false)));
     }
     assert!(
         reservation.current(),
@@ -1210,34 +1226,90 @@ fn rust_session_owner_restores_publication_after_a_vetoed_commit_and_savepoint_r
         let c = second.connection_with_authority(&writer).unwrap();
         c.execute_batch("BEGIN IMMEDIATE; SAVEPOINT tentative_endpoint")
             .unwrap();
+        // The savepoint protocol uses a transactional dependency token.
+        // Exercise the actual callbacks, including the proposed suspension,
+        // without creating a second copy of the endpoint directory.
+        let staged: i64 = c
+            .query_row(
+                "SELECT connect_store_established_route_change_v1('owner-endpoint',?1,NULL)",
+                [&endpoint],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(staged, 1);
         c.execute(
-            "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
+            "INSERT INTO temp.connect_owner_committed(token)
+             SELECT token FROM (SELECT connect_live_session_change_token_v1('owner-endpoint',?1,NULL) AS token)
+             WHERE token IS NOT NULL",
             [&endpoint],
-        )
-        .unwrap();
+        ).changed();
         c.execute_batch("ROLLBACK TO tentative_endpoint; RELEASE tentative_endpoint")
             .unwrap();
-        c.execute(
-            "UPDATE endpoints SET revision=revision WHERE id=?1",
-            [&endpoint],
-        )
-        .unwrap();
+        c.execute("INSERT INTO owner_commit_probe DEFAULT VALUES", [])
+            .changed();
         c.execute_batch("COMMIT").unwrap();
     }
     assert!(
         reservation.current(),
         "a rolled-back savepoint retired healthy media authority"
     );
-    {
-        let c = second.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-            [&endpoint],
-        )
-        .unwrap();
-    }
+    drop(writer);
+    revise_candidate(&f, &second);
     assert!(
         !reservation.current(),
         "actual committed withdrawal was reopened"
     );
+}
+
+#[test]
+fn installed_private_offer_requires_the_registered_peer_and_exact_pair_while_store_is_occupied() {
+    let (f, _sources, _, original) = consultation_reads::fixture();
+    let request = candidate_request(&f, &original, "signed-private", 2);
+    let mut pair = [0, 2].map(|i| f.store.revalidate(&f.keys[i]).unwrap().identity_id);
+    pair.sort();
+    f.store.endpoint_directory().unwrap();
+    let _occupied = f.store.connection().unwrap();
+    let admit = |request: &crate::PeerAuthorityRequest| {
+        f.store.admit_session_offer_peer(
+            request,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+    };
+    let proof = admit(&request).unwrap();
+    assert!(proof.admitted_session_offer());
+    let prepared = f.store.plan_session_offer(&f.keys[2], &proof).unwrap();
+    assert_eq!(prepared.audience().unwrap().recipients(), pair.as_slice());
+    assert_eq!(
+        prepared.view().private_consultation.as_deref(),
+        Some(original.record_id())
+    );
+    assert!(!prepared.view().handoff_preparation);
+    assert_eq!(prepared.view().endpoint_capabilities, ["audio"]);
+    drop(proof);
+    let mut another = f.enrolled_request(1, "signed-private");
+    another.command = request.command.clone();
+    assert!(admit(&another).is_err());
+    for tamper in ["strip", "parent", "coexist", "operation"] {
+        let mut changed = request.clone();
+        let crate::PeerCommand::NativeConnectionOffer(wire) = &mut changed.command else {
+            panic!()
+        };
+        match tamper {
+            "strip" => {
+                wire.offer
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("private_consultation");
+            }
+            "parent" => {
+                wire.offer["private_consultation"]["operation_record_id"] = "another".into()
+            }
+            "coexist" => {
+                wire.offer["handoff_preparation"] =
+                    json!({"profile":"connect-handoff-preparation-v1"})
+            }
+            _ => wire.operation_id.push('x'),
+        }
+        assert!(admit(&changed).is_err(), "{tamper}");
+    }
 }

@@ -178,3 +178,142 @@ fn already_issued_disjoint_cuts_advance_public_topology_per_publication() {
     assert_eq!(s.topology_revision(), 3);
     assert_eq!(s.work().publications, 2);
 }
+
+fn negotiated_video_cut() -> (Session, CutAttempt) {
+    let mut s = two_party();
+    let generation = prepared(&mut s, replace("move", None));
+    let negotiate = |s: &mut Session, candidate, generation| {
+        s.negotiate_video_overlap(
+            &o("move"),
+            &candidate,
+            generation,
+            t("signed-B"),
+            DrainPolicy { duration: 500 },
+        )
+    };
+    assert_eq!(
+        negotiate(&mut s, c("bob"), generation),
+        Err(MoveError::InvalidRequest)
+    );
+    assert_eq!(
+        negotiate(&mut s, c("phone"), generation + 1),
+        Err(MoveError::InvalidRequest)
+    );
+    negotiate(&mut s, c("phone"), generation).unwrap();
+    assert_eq!(
+        negotiate(&mut s, c("phone"), generation),
+        Err(MoveError::InvalidRequest)
+    );
+    let plan = s.begin_cut(&o("move"), 10).unwrap();
+    assert_eq!(plan.remove, vec![e("bob", "laptop", "video")]);
+    assert_eq!(
+        s.edges().count(),
+        4,
+        "old duplex serves until physical publication"
+    );
+    let mut stale = plan.attempt.clone();
+    stale.sequence += 1;
+    assert!(!s.bind_video_drain(&stale, 510));
+    assert!(
+        !s.bind_video_drain(&plan.attempt, 511),
+        "first bind cannot extend policy"
+    );
+    assert_eq!(
+        s.complete_cut(&plan.attempt, CutOutcome::Published, 20),
+        Err(MoveError::StaleAttempt)
+    );
+    assert!(s.bind_video_drain(&plan.attempt, 510));
+    assert!(!s.bind_video_drain(&plan.attempt, 900));
+    (s, plan.attempt)
+}
+
+#[test]
+fn negotiated_video_overlap_requires_exact_publication_and_signed_presentation() {
+    let (mut s, attempt) = negotiated_video_cut();
+    let effects = s
+        .complete_cut(&attempt, CutOutcome::Published, 309)
+        .unwrap();
+    assert!(effects.contains(&Effect::ArmDrain {
+        original: o("move"),
+        receiver: c("laptop"),
+        until: 510,
+    }));
+    let mut actual = edges(&s);
+    actual.sort();
+    assert_eq!(
+        actual,
+        vec![
+            trip("bob", "laptop", "audio"),
+            trip("bob", "phone", "audio"),
+            trip("bob", "phone", "video"),
+            trip("phone", "bob", "audio"),
+            trip("phone", "bob", "video"),
+        ]
+    );
+    assert!(!s.attachment(&c("laptop")).unwrap().sends);
+    assert!(s.presented(&o("move"), &[rx("signed-B")]).is_empty());
+    let mut stale = attempt.clone();
+    stale.sequence += 1;
+    let takeover = RetireReason::Takeover;
+    assert!(s
+        .finish_video_drain(&stale, takeover, &[rx("signed-B")], 9999)
+        .is_empty());
+    for tracks in [
+        vec![rx("video")],
+        vec![tx("signed-B")],
+        vec![rx("signed-B"), rx("signed-B")],
+        vec![rx("signed-B"), rx("audio")],
+    ] {
+        assert!(s
+            .finish_video_drain(&attempt, takeover, &tracks, 330)
+            .is_empty());
+    }
+    assert_eq!(
+        s.finish_video_drain(&attempt, takeover, &[rx("signed-B")], 331),
+        vec![Effect::RetireReceiver {
+            original: o("move"),
+            receiver: c("laptop"),
+            reason: takeover,
+            removed: vec![e("bob", "laptop", "audio")],
+        }]
+    );
+    assert!(s
+        .finish_video_drain(&attempt, takeover, &[rx("signed-B")], 332)
+        .is_empty());
+}
+
+#[test]
+fn negotiated_video_delayed_projection_does_not_renew_or_revive_a_drain() {
+    for reason in [
+        RetireReason::Revoked,
+        RetireReason::Ended,
+        RetireReason::Deadline,
+    ] {
+        let (mut s, attempt) = negotiated_video_cut();
+        let delayed = reason == RetireReason::Deadline;
+        let mut effects = s
+            .complete_cut(
+                &attempt,
+                CutOutcome::Published,
+                if delayed { 511 } else { 20 },
+            )
+            .unwrap();
+        if !delayed {
+            effects.extend(s.finish_video_drain(&attempt, reason, &[], 21));
+        }
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|e| matches!(e, Effect::RetireReceiver { reason: r, .. } if *r == reason))
+                .count(),
+            1
+        );
+        assert!(
+            matches!(s.phase(&o("move")), Some(MovePhase::Alone { retired, .. }) if *retired == reason)
+        );
+        assert!(!edges(&s).contains(&trip("bob", "laptop", "audio")));
+        assert!(s
+            .finish_video_drain(&attempt, RetireReason::Takeover, &[rx("signed-B")], 512)
+            .is_empty());
+    }
+}

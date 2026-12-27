@@ -51,7 +51,7 @@ mod tests {
         assert!(command(&Envelope::from_value(v).unwrap()).is_err());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn legacy_application_profile_cannot_dispatch_new_invitation_decisions() {
         use connect_protocol::{
             session_decisions::{Decision, Request as DecisionRequest},
@@ -80,6 +80,7 @@ mod tests {
                 chrono::Utc::now().timestamp() + 600,
             )
             .unwrap();
+        let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let Outcome::Conversation(conversation) = store
             .execute(
                 &key.id,

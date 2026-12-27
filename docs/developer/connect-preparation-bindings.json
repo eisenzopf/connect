@@ -126,7 +126,7 @@
       ],
       [
         "sdk/tests/browser_webrtc_replacement.test.mjs",
-        "RTC replacement cannot change SDP or logical ports after allocation"
+        "RTC replacement cannot change ${field} after allocation"
       ],
       [
         "crates/connect-client/src/canonical/native.rs",

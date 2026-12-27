@@ -81,7 +81,7 @@ fn ordinary_signed_offer_accepts_one_immutable_flow_and_keeps_the_committed_deli
         .record_native_connection_flow(origin, &read, &Observation(|| fact.clone()))
         .is_err());
     drop(read);
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }
 
 #[tokio::test]
@@ -117,7 +117,7 @@ async fn stale_or_changed_flow_cannot_poison_a_new_observation() {
     .is_err());
     assert!(record(&Observation(|| fact.clone())).unwrap() == fact);
     drop(read);
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }
 
 #[tokio::test]
@@ -142,5 +142,5 @@ async fn even_a_second_matching_observation_cannot_commit_after_retirement() {
     assert!(outcome.is_err());
     assert!(!read.current());
     drop(read);
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }

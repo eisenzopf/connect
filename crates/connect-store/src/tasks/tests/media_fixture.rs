@@ -49,7 +49,7 @@ pub(super) fn call_end(f: &Fixture, id: &str, call: &str) -> Operation {
 }
 pub(super) fn call_setup() -> (Fixture, TaskRecord) {
     let f = Fixture::new();
-    f.store.telephone_fixture().unwrap();
+    assert!(f.store.test_writer().is_some());
     f.store
         .configure_voice_route(
             &f.key.id,
@@ -97,7 +97,7 @@ pub(super) fn sip_setup() -> (Fixture, TaskRecord, String) {
     // SIP control receipts still require the bootstrapped task parent.
     // Use the installed Rust Session owner for both participants.
     let task = task(&f, &human, "task");
-    f.store.telephone_fixture().unwrap();
+    assert!(f.store.test_writer().is_some());
     let _host = f.store.task_media_host_for_test();
     let Outcome::Session(session) = f
         .store

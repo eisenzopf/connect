@@ -7,16 +7,19 @@ use connect_store::{AuthorityWait, PeerAuthorityRequest, PeerCommand, PeerDevice
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::time::{Duration, UNIX_EPOCH};
 
-#[test]
-fn signed_principal_requires_the_admitted_bearer_floor_assurance_and_lifetime() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_principal_requires_the_admitted_bearer_floor_assurance_and_lifetime() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+    let store = std::sync::Arc::new(
+        Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap(),
+    );
     let identity = store.create_identity("principal").unwrap().id;
     let now = chrono::Utc::now().timestamp();
     let id = store
         .issue(&identity, Scope::operator(), now + 600)
         .unwrap()
         .id;
+    let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
     let device = DeviceSpec {

@@ -32,15 +32,18 @@ impl Index {
                     .get(id)
                     .filter(|m| m.active && m.present_role.is_some())
                     .ok_or_else(|| Error::new("not-found", "Subscription source is unavailable"))?;
-                let index = audience
-                    .recipients()
-                    .binary_search(&member.identity)
-                    .map_err(|_| Error::forbidden())?;
-                if !actor.permits_recipient(&member.identity)
-                    || !original
+                // Somebody the original offer names must be the same member
+                // still. Somebody it doesn't name joined later: the selection
+                // is allowed, and gets a source once that member's own offer
+                // addresses this receiver.
+                let named = audience.recipients().binary_search(&member.identity);
+                let current = match named {
+                    Ok(index) => original
                         .get(index)
-                        .is_some_and(|(pid, epoch)| pid == id && *epoch == member.epoch)
-                {
+                        .is_some_and(|(pid, epoch)| pid == id && *epoch == member.epoch),
+                    Err(_) => original.iter().all(|(pid, _)| pid != id),
+                };
+                if !actor.permits_recipient(&member.identity) || !current {
                     return Err(Error::forbidden());
                 }
                 let (Some(offer), Some(answer)) = (&view.capabilities_offer, &member.accepted)

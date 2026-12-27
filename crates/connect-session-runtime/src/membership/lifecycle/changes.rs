@@ -1,7 +1,177 @@
 //! Role changes, explicit departure, membership removal and Session end.
 use super::*;
+use connect_orchestration::{
+    typed::{
+        connection_selection::{
+            step, Event, GuardValues, SessionEngagement as Engagement, SessionUpdate, State,
+        },
+        Refusal as ChartRefusal,
+    },
+    Effect as ChartEffect,
+};
+
+/// One reversible authority delta. Only the roster changes before the
+/// applied row. A preview never uses physical routes as an applied witness.
+struct Update<'a> {
+    state: State,
+    routes: std::sync::Weak<crate::RouteView>,
+    base: u64,
+    command: Command<'a>,
+    target: &'a ParticipantId,
+    epoch: u64,
+    role: Option<&'a Role>,
+}
+
+impl Update<'_> {
+    fn applied(
+        &self,
+        roster: &SessionMembership,
+        session: &Session,
+        command: Command<'_>,
+        fact: &Fact,
+    ) -> Result<(), Refusal> {
+        let correlated = self.routes.ptr_eq(&roster.routes)
+            && session.has_membership(&self.routes)
+            && self.base == session.topology_revision()
+            && self.command.original == command.original
+            && self.command.actor == command.actor
+            && self.command.verb == command.verb;
+        let applied = roster.presence(self.target).is_some_and(|p| {
+            p.registered
+                && p.epoch == self.epoch
+                && p.epoch > roster.closed_epoch(self.target)
+                && match (self.role, fact) {
+                    (
+                        None,
+                        Fact::ParticipantLeft {
+                            participant,
+                            epoch,
+                            by,
+                            ending: None,
+                        },
+                    ) => {
+                        participant == self.target
+                            && *epoch == self.epoch
+                            && by.as_ref() == roster.actor(command.actor)
+                            && p.state == PresenceState::Left
+                    }
+                    (
+                        Some(requested),
+                        Fact::SessionRoleChanged {
+                            participant,
+                            epoch,
+                            role,
+                        },
+                    ) => {
+                        participant == self.target
+                            && *epoch == self.epoch
+                            && p.state.live()
+                            && role == requested
+                            && p.role == *requested
+                    }
+                    _ => false,
+                }
+        });
+        let (next, row) = step(
+            self.state,
+            Event::SessionUpdateApplied,
+            &GuardValues {
+                event_custody_matches_fact_custody: correlated,
+                event_applied_witness: applied,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| Refusal::WrongState)?;
+        if next.session_update != SessionUpdate::Idle
+            || row.effects != [ChartEffect::JournalRecordSessionUpdate]
+        {
+            return Err(Refusal::WrongState);
+        }
+        Ok(())
+    }
+}
 
 impl SessionMembership {
+    /// The roster owns this projection. Preview and replay do not infer
+    /// a committed start from the existence of an accepted grant.
+    pub(super) fn chart_engagement(&self) -> Engagement {
+        match self.phase {
+            _ if self.joining.is_some() && !matches!(self.phase, Phase::Ended(_)) => {
+                Engagement::Ending
+            }
+            Phase::Reserved => Engagement::Absent,
+            Phase::Invited => Engagement::Inviting,
+            Phase::Accepted if self.grace.is_some() => Engagement::Grace,
+            Phase::Accepted if self.started => Engagement::Active,
+            Phase::Accepted => Engagement::Negotiating,
+            Phase::Ended(_) => Engagement::Ended,
+        }
+    }
+
+    fn select_update<'a>(
+        &self,
+        command: Command<'a>,
+        expected: Option<u64>,
+        target: &'a ParticipantId,
+        role: Option<&'a Role>,
+    ) -> Result<Update<'a>, Refusal> {
+        let authorized = if command.requires_manager {
+            self.is_manager(command.actor)
+        } else {
+            self.actor(command.actor) == Some(target)
+        };
+        if !authorized {
+            return Err(Refusal::Forbidden);
+        }
+        let p = self.presence(target).ok_or(Refusal::WrongState)?;
+        let (event, effect, compatible) = match (command.verb, role) {
+            (Verb::Leave, None) => (
+                Event::SessionUpdateLeave,
+                ChartEffect::AuthorityWithdrawAppearance,
+                p.state == PresenceState::Accepted,
+            ),
+            (Verb::SetRole, Some(role)) => (
+                Event::SessionUpdateRole,
+                ChartEffect::AuthorityInstallRoleDelta,
+                p.state.live() && p.role != *role,
+            ),
+            _ => return Err(Refusal::WrongState),
+        };
+        let engagement = self.chart_engagement();
+        let base = self.revision();
+        let (state, row) = step(
+            State {
+                session_engagement: engagement,
+                ..Default::default()
+            },
+            event,
+            &GuardValues {
+                fact_current_authority: authorized,
+                event_revision: expected,
+                fact_revision: Some(base),
+                fact_compatible: compatible && p.registered && p.epoch > self.closed_epoch(target),
+                ..Default::default()
+            },
+        )
+        .map_err(|error| match error {
+            ChartRefusal::GuardRejected("currentAuthority") => Refusal::Forbidden,
+            ChartRefusal::GuardRejected("currentRevision") => Refusal::StaleRevision,
+            _ => Refusal::WrongState,
+        })?;
+        if state.session_update != SessionUpdate::Preparing || row.effects != [effect] {
+            return Err(Refusal::WrongState);
+        }
+        Ok(Update {
+            state,
+            routes: self.routes.clone(),
+            base,
+            command,
+            target,
+            epoch: p.epoch,
+            role,
+        })
+    }
+
     /// `target` leaves: the actor itself, or anyone when a manager asks. The
     /// leaver's routes stop in this turn. Last loss starts the rejoin grace period.
     pub fn leave(
@@ -19,34 +189,25 @@ impl SessionMembership {
         }
         let by = self.actor(actor).cloned();
         command.requires_manager = by.as_ref() != Some(target);
-        if command.requires_manager && !self.is_manager(actor) {
-            return Err(Refusal::Forbidden);
-        }
-        if self.state_of(target) != Some(PresenceState::Accepted) {
-            return Err(Refusal::WrongState);
-        }
+        let update = self.select_update(command, expected, target, None)?;
+        let fact = Fact::ParticipantLeft {
+            participant: target.clone(),
+            epoch: update.epoch,
+            by,
+            ending: None,
+        };
         self.set_state(target, PresenceState::Left);
+        if let Err(error) = update.applied(self, session, command, &fact) {
+            self.set_state(target, PresenceState::Accepted);
+            return Err(error);
+        }
         let had_public_flow = session.public_participants() > 0;
         let effects = self.fence(session, target);
         let releases = self.release_of(target).into_iter().collect();
         if self.live == 0 || (had_public_flow && session.public_participants() == 0) {
-            self.lost_last(session);
+            self.lost_last(session, had_public_flow || self.started);
         }
-        let ending = None;
-        let epoch = self.presence[target].epoch;
-        Ok(self.commit(
-            session,
-            command,
-            Some(target),
-            Fact::ParticipantLeft {
-                participant: target.clone(),
-                epoch,
-                by,
-                ending,
-            },
-            effects,
-            releases,
-        ))
+        Ok(self.commit(session, command, Some(target), fact, effects, releases))
     }
 
     /// A manager changes `target`'s Session role. Becoming an Observer
@@ -66,33 +227,23 @@ impl SessionMembership {
         if let Some(revision) = self.begin(command, expected, false)? {
             return Ok(Answer::Replay { revision });
         }
-        if !self.is_manager(actor) {
-            return Err(Refusal::Forbidden);
+        let update = self.select_update(command, expected, target, Some(&role))?;
+        let fact = Fact::SessionRoleChanged {
+            participant: target.clone(),
+            epoch: update.epoch,
+            role: role.clone(),
+        };
+        let p = self.presence.get_mut(target).ok_or(Refusal::WrongState)?;
+        let prior = std::mem::replace(&mut p.role, role.clone());
+        if let Err(error) = update.applied(self, session, command, &fact) {
+            self.presence
+                .get_mut(target)
+                .ok_or(Refusal::WrongState)?
+                .role = prior;
+            return Err(error);
         }
-        let p = self
-            .presence
-            .get_mut(target)
-            .filter(|p| p.state.live())
-            .ok_or(Refusal::WrongState)?;
-        if p.role == role {
-            return Err(Refusal::WrongState);
-        }
-        p.role = role.clone();
-        let epoch = p.epoch;
-        // Demotion fences sending now; promotion reopens it now.
         let effects = self.publish(session, target);
-        Ok(self.commit(
-            session,
-            command,
-            None,
-            Fact::SessionRoleChanged {
-                participant: target.clone(),
-                epoch,
-                role,
-            },
-            effects,
-            Vec::new(),
-        ))
+        Ok(self.commit(session, command, None, fact, effects, Vec::new()))
     }
 
     /// The conversation closed `revocation.epoch`. The participant's
@@ -142,7 +293,7 @@ impl SessionMembership {
         let had_public_flow = session.public_participants() > 0;
         let mut effects = self.fence(session, participant);
         if self.live == 0 || (had_public_flow && session.public_participants() == 0) {
-            self.lost_last(session);
+            self.lost_last(session, had_public_flow || self.started);
         }
         let ending = None;
         let releases = Vec::new();
@@ -164,5 +315,59 @@ impl SessionMembership {
             revocations: Vec::new(),
             releases,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::membership::tests::{a, cid, grant, orig, p, sid};
+
+    #[test]
+    fn applied_role_requires_the_selected_owner_original_epoch_and_delta() {
+        let mut roster = SessionMembership::new(cid("c1"), sid("s1"), SessionLimits::default());
+        let mut routes = Session::new(4);
+        let _ = roster
+            .open(&mut routes, &orig("open"), grant("host", 1), vec![])
+            .unwrap();
+        let actor = a("host");
+        let original = orig("demote");
+        let command = Command::new(&original, &actor, Verb::SetRole);
+        let target = p("host");
+        let role = Role::observer();
+        let update = roster
+            .select_update(command, Some(0), &target, Some(&role))
+            .unwrap();
+        assert_eq!(update.state.session_engagement, Engagement::Negotiating);
+        let fact = |epoch| Fact::SessionRoleChanged {
+            participant: target.clone(),
+            epoch,
+            role: role.clone(),
+        };
+        assert_eq!(
+            update.applied(&roster, &routes, command, &fact(1)),
+            Err(Refusal::WrongState)
+        );
+        roster.presence.get_mut(&target).unwrap().role = role.clone();
+        assert_eq!(update.applied(&roster, &routes, command, &fact(1)), Ok(()));
+        assert_eq!(
+            update.applied(&roster, &routes, command, &fact(2)),
+            Err(Refusal::WrongState)
+        );
+        let other = orig("crossed");
+        assert_eq!(
+            update.applied(
+                &roster,
+                &routes,
+                Command::new(&other, &actor, Verb::SetRole),
+                &fact(1)
+            ),
+            Err(Refusal::WrongState)
+        );
+        assert_eq!(
+            update.applied(&roster, &Session::new(4), command, &fact(1)),
+            Err(Refusal::WrongState)
+        );
+        assert_eq!(roster.revision(), 0);
     }
 }

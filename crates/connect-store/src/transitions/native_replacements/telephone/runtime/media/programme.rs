@@ -491,7 +491,7 @@ impl Store {
         let snapshot = attempt.snapshot();
         let route = self.telephone_route_projection(
             c,
-            snapshot,
+            &snapshot.route(),
             i64::MAX,
             lifetime::ProjectionPurpose::Media,
         )?;

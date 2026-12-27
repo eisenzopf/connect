@@ -1,0 +1,199 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+index 0b911a0..9e49ab9 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+@@ -896,7 +896,7 @@ impl Orchestrator {
+         let authority = control.current(&request)?;
+         check_authority(&request, &authority)?;
+         if state.ended
+-            || state.controller.revision() != p.intent.expected_revision
++            || !state.controller.only_departures_since(p.intent.expected_revision)
+             || !state
+                 .pending
+                 .get(&p.intent.replacement)
+@@ -1410,7 +1410,7 @@ impl ManagedReplacementContext {
+         let pending = p.state.lock().unwrap_or_else(|v| v.into_inner());
+         self.check(plan)?;
+         if state.ended
+-            || state.controller.revision() != p.intent.expected_revision
++            || !state.controller.only_departures_since(p.intent.expected_revision)
+             || conversation.state != ConversationState::Open
+             || matches!(
+                 session.state,
+@@ -2317,7 +2317,7 @@ impl ReplacementCutSeed {
+             || session.connections.contains_key(&p.intent.replacement)
+             || !session.connections.contains_key(&p.intent.source)
+             || !session.connections.contains_key(&p.intent.retained)
+-            || state.ended || state.controller.revision() != p.intent.expected_revision
++            || state.ended || !state.controller.only_departures_since(p.intent.expected_revision)
+             || p.phase.load(Ordering::Acquire) != ATTACHED
+             || !state.pending.get(&p.intent.replacement).is_some_and(|value|value.replacement_nonce == Some(p.nonce))
+             || pending.context.is_none() || pending.slot.is_none()
+@@ -2400,7 +2400,7 @@ impl PreparedReplacementCut {
+         let conversation=try_write(conversation)?;
+         let session=try_write(session)?;
+         let pending=try_mutex(&p.state)?;
+-        if state.ended || state.controller.revision()!=p.intent.expected_revision
++        if state.ended || !state.controller.only_departures_since(p.intent.expected_revision)
+             || conversation.state!=ConversationState::Open
+             || matches!(session.state,SessionState::Ending|SessionState::Ended|SessionState::Failed)
+             || p.phase.load(Ordering::Acquire)!=ATTACHED
+diff --git a/crates/foundation/rvoip-core/src/participant_transitions/handoff.rs b/crates/foundation/rvoip-core/src/participant_transitions/handoff.rs
+index 7cc80ae..6597973 100644
+--- a/crates/foundation/rvoip-core/src/participant_transitions/handoff.rs
++++ b/crates/foundation/rvoip-core/src/participant_transitions/handoff.rs
+@@ -253,6 +253,7 @@ impl ParticipantSession {
+                 conversation: self.conversation.clone(),
+                 session: self.session.clone(),
+                 revision: self.revision + 1,
++                departures: self.departures,
+                 ended: false,
+                 max_participants: self.max_participants,
+                 max_connections: self.max_connections,
+diff --git a/crates/foundation/rvoip-core/src/participant_transitions/replacement.rs b/crates/foundation/rvoip-core/src/participant_transitions/replacement.rs
+index 7b1f264..d5706c4 100644
+--- a/crates/foundation/rvoip-core/src/participant_transitions/replacement.rs
++++ b/crates/foundation/rvoip-core/src/participant_transitions/replacement.rs
+@@ -327,7 +327,9 @@ impl ParticipantSession {
+         if self.ended {
+             return Err(ParticipantTransitionError::Ended);
+         }
+-        if self.revision != intent.expected_revision
++        // Somebody else hanging up leaves this move as it was prepared. The
++        // source, the retained person and the target are checked below.
++        if !self.only_departures_since(intent.expected_revision)
+             || self.revision >= MAX_REVISION
+             || prepared.intent != *intent
+             || prepared.membership_revision != target.revision()
+@@ -453,6 +455,7 @@ impl ParticipantSession {
+                 conversation: self.conversation.clone(),
+                 session: self.session.clone(),
+                 revision: self.revision + 1,
++                departures: self.departures,
+                 ended: false,
+                 max_participants: self.max_participants,
+                 max_connections: self.max_connections,
+diff --git a/crates/foundation/rvoip-core/src/participant_transitions/tests/replacement.rs b/crates/foundation/rvoip-core/src/participant_transitions/tests/replacement.rs
+index 732f229..3dd9a21 100644
+--- a/crates/foundation/rvoip-core/src/participant_transitions/tests/replacement.rs
++++ b/crates/foundation/rvoip-core/src/participant_transitions/tests/replacement.rs
+@@ -328,3 +328,70 @@ fn replacement_model_staged_admission_preserves_actual_media_incarnation_and_ref
+     assert_eq!(s.connection_count(), 2);
+     assert!(s.connections(a.participant()).contains(actual.connection()));
+ }
++
++#[test]
++fn replacement_model_survives_others_hanging_up_but_no_other_change() {
++    let third = |s: &mut ParticipantSession| {
++        let (c, cb) = member("tenant_test", "carol");
++        join(s, &c, &endpoint(&cb, "tablet"), "conn_third");
++        join(s, &c, &endpoint(&cb, "watch"), "conn_fourth");
++        c
++    };
++    let gone = |s: &mut ParticipantSession, id: &str| {
++        s.connection_ended(&ConnectionId::from_string(id)).unwrap();
++    };
++    let prepared = || {
++        let (mut s, a, ep, mut i) = setup(EndpointConfirmationPolicy::MediaOnly);
++        let c = third(&mut s);
++        i.expected_revision = s.revision();
++        let t = ready(&s, &a, &ep, &i);
++        (s, a, ep, i, t, c)
++    };
++    // Two others hang up. The move is still the one that was prepared.
++    let (mut s, a, ep, i, t, _) = prepared();
++    gone(&mut s, "conn_third");
++    gone(&mut s, "conn_fourth");
++    let now = s.revision();
++    let staged = s.stage_replacement(&a, &a, i.clone(), &t, &ep).unwrap();
++    // One more departure between staging and publishing needs a new plan.
++    let mut later = i.expected_revision;
++    gone(&mut s, "conn_other");
++    assert!(s.validate_prepared_replacement(&a, &a, &i, &t, &ep, &staged).is_err());
++    let staged = s.stage_replacement(&a, &a, i.clone(), &t, &ep).unwrap();
++    let done = s.commit_replacement(staged);
++    assert_eq!(done.revision, now + 2);
++    assert_eq!(s.connections(a.participant()), vec![i.replacement.clone()]);
++    assert!(!s.only_departures_since(later));
++    later = s.revision();
++    assert!(s.only_departures_since(later) && !s.only_departures_since(later + 1));
++
++    // The people the move is about must still be there.
++    for lost in ["conn_old", "conn_remote"] {
++        let (mut s, a, ep, i, t, _) = prepared();
++        gone(&mut s, lost);
++        assert!(s.stage_replacement(&a, &a, i, &t, &ep).is_err(), "{lost}");
++    }
++
++    // Any other change still refuses, wherever it falls among departures.
++    for first in [false, true] {
++        let (mut s, a, ep, i, t, c) = prepared();
++        if first {
++            gone(&mut s, "conn_third");
++        }
++        let role = ParticipantMutation {
++            operation_id: "role".into(),
++            correlation_id: "role".into(),
++            expected_revision: s.revision(),
++            participant: c.participant().clone(),
++            change: ParticipantChange::SetSessionRole {
++                role: ParticipantRole::Agent,
++            },
++        };
++        s.apply(&a, &c, role, None, None).unwrap();
++        gone(&mut s, "conn_fourth");
++        assert!(matches!(
++            s.stage_replacement(&a, &a, i, &t, &ep),
++            Err(ParticipantTransitionError::Conflict)
++        ));
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/participant_transitions.rs b/crates/foundation/rvoip-core/src/participant_transitions.rs
+index 61a6faa..7c06422 100644
+--- a/crates/foundation/rvoip-core/src/participant_transitions.rs
++++ b/crates/foundation/rvoip-core/src/participant_transitions.rs
+@@ -192,6 +192,9 @@ pub struct ParticipantSession {
+     conversation: ConversationId,
+     session: SessionId,
+     revision: u64,
++    /// The latest unbroken run of revisions in which only connections ended:
++    /// the revision before it and the revision after it.
++    departures: (u64, u64),
+     ended: bool,
+     max_participants: usize,
+     max_connections: usize,
+@@ -235,6 +238,7 @@ impl ParticipantSession {
+             conversation,
+             session,
+             revision: 1,
++            departures: (1, 1),
+             ended: false,
+             max_participants,
+             max_connections,
+@@ -250,6 +254,14 @@ impl ParticipantSession {
+     pub fn revision(&self) -> u64 {
+         self.revision
+     }
++    /// Whether nothing but the end of connections happened after `expected`.
++    /// This says nothing about which ones ended. A caller must still find the
++    /// exact connections that its own prepared change needs.
++    pub(crate) fn only_departures_since(&self, expected: u64) -> bool {
++        self.revision == expected
++            || (self.departures.1 == self.revision
++                && (self.departures.0..self.revision).contains(&expected))
++    }
+     pub fn participant_count(&self) -> usize {
+         self.participants.len()
+     }
+@@ -435,7 +447,11 @@ impl ParticipantSession {
+                 .expect("found presence")
+                 .connections
+                 .remove(connection);
++            if self.departures.1 != self.revision {
++                self.departures.0 = self.revision;
++            }
+             self.revision += 1;
++            self.departures.1 = self.revision;
+             return Ok(Some(owner));
+         }
+         Ok(None)

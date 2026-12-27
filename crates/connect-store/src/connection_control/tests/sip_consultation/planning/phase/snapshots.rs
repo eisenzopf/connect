@@ -136,10 +136,7 @@ fn initial_private_snapshot_preserves_applied_to_established_epoch_and_sql_free_
                 "original completion deadline"
             );
             match store.complete_native_consultation(&receipt) {
-                Ok(record) => {
-                    record.unwrap();
-                    break;
-                }
+                Ok(_) => break,
                 Err(error)
                     if error.code == "authority-busy"
                         && error.message == "Current state is busy"

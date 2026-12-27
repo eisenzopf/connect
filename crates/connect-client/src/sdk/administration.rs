@@ -193,34 +193,14 @@ pub(super) fn application_error(error: crate::ClientError, key: Option<&Operatio
             },
             _ => connect_protocol::canonical_http::Problem::from_error(&problem),
         };
-        let kind = match problem.code {
-            401 | 403 => ErrorKind::Authentication,
-            409 => ErrorKind::Conflict,
-            404 | 410 => ErrorKind::ReceiptUnavailable,
-            400 | 413 => ErrorKind::Validation,
-            501 => ErrorKind::Unsupported,
-            _ => ErrorKind::Application,
-        };
-        let certainty = if problem.code >= 500 && problem.code != 501 {
-            if key.is_some() {
-                Certainty::Uncertain
-            } else {
-                Certainty::ReadOnly
-            }
-        } else {
-            Certainty::Refused
-        };
-        Error {
-            kind,
-            certainty,
-            operation: key.cloned(),
-            problem: Some(CanonicalProblem {
+        super::problem_error(
+            CanonicalProblem {
                 code: problem.code.into(),
                 category: problem.category,
                 reason: problem.reason,
-            }),
-            observation: None,
-        }
+            },
+            key,
+        )
     } else {
         Error::transport(error, key)
     }
@@ -239,7 +219,7 @@ struct OwnedApplication {
     stop: CancellationToken,
     closed: AtomicBool,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    native_closed: Arc<AtomicBool>,
+    native_closed: Arc<lifetime::Lifetime>,
 }
 impl Drop for OwnedApplication {
     fn drop(&mut self) {
@@ -247,7 +227,10 @@ impl Drop for OwnedApplication {
     }
 }
 impl OwnedApplication {
-    fn start(mut application: ApplicationClient, native_closed: Arc<AtomicBool>) -> Arc<Self> {
+    fn start(
+        mut application: ApplicationClient,
+        native_closed: Arc<lifetime::Lifetime>,
+    ) -> Arc<Self> {
         let (requests, mut receive) = mpsc::channel::<Submission>(16);
         let stop = CancellationToken::new();
         let stopping = stop.clone();
@@ -259,8 +242,14 @@ impl OwnedApplication {
                 if request.reply.is_closed()
                     || request.signal.is_cancelled()
                     || tokio::time::Instant::now() >= request.expires
-                    || native.load(Ordering::Acquire)
+                    || native.is_closed()
                 {
+                    if native.is_closed() && !request.signal.is_cancelled() {
+                        let _ = request
+                            .reply
+                            .send(Err(native.error(Some(&request.key), false)));
+                        continue;
+                    }
                     let kind = if tokio::time::Instant::now() >= request.expires {
                         ErrorKind::Deadline
                     } else {
@@ -305,11 +294,11 @@ impl OwnedApplication {
         options: RequestOptions,
     ) -> Result<ProvisioningOutcome> {
         options.validate()?;
-        if self.closed.load(Ordering::Acquire)
-            || self.native_closed.load(Ordering::Acquire)
-            || options.signal.is_cancelled()
-        {
+        if self.closed.load(Ordering::Acquire) || options.signal.is_cancelled() {
             return Err(Error::request(ErrorKind::Cancelled, Some(key), false));
+        }
+        if self.native_closed.is_closed() {
+            return Err(self.native_closed.error(Some(key), false));
         }
         let expires = tokio::time::Instant::now() + options.timeout;
         let slot = tokio::select! {biased;_=options.signal.cancelled()=>return Err(Error::request(ErrorKind::Cancelled,Some(key),false)),result=tokio::time::timeout_at(expires,self.slots.clone().acquire_owned())=>result.map_err(|_|Error::request(ErrorKind::Deadline,Some(key),false))?.map_err(|_|Error::request(ErrorKind::Cancelled,Some(key),false))?};

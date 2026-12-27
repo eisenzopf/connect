@@ -2,7 +2,49 @@
 //! A registry cannot publish a permit or a new topology over an owned roster.
 use super::*;
 
+impl SessionMembership {
+    /// Apply a verified, committed SessionStarted receipt to the matching
+    /// roster. A partially ready public set does not establish activation.
+    pub fn confirm_start(
+        &mut self,
+        routes: &Session,
+        conversation: &str,
+        session: &str,
+        revision: u64,
+    ) -> Result<(), Refusal> {
+        self.require_routes(routes)?;
+        if self.conversation.as_str() != conversation || self.session.as_str() != session {
+            return Err(Refusal::WrongScope);
+        }
+        if self.revision() != revision {
+            return Err(Refusal::StaleRevision);
+        }
+        if self.started || self.phase != Phase::Accepted || self.joining.is_some() {
+            return Err(Refusal::WrongState);
+        }
+        self.started = true;
+        Ok(())
+    }
+}
+
 impl Session {
+    /// Fold the confirmed SessionStarted receipt in source order. A roster
+    /// acceptance or a device attachment cannot supply this observation.
+    pub fn confirm_member_start(
+        &mut self,
+        conversation: &str,
+        session: &str,
+        revision: u64,
+    ) -> Result<(), Refusal> {
+        self.with_membership(|owner, routes| {
+            owner.current()?;
+            owner
+                .live
+                .confirm_start(routes, conversation, session, revision)?;
+            Ok(())
+        })
+    }
+
     /// Fold the confirmed lifecycle receipt in source order on publication
     /// and recovery. A disconnected participant can still reconnect under
     /// its original grant until a fresh invitation actually commits.
@@ -91,13 +133,7 @@ impl Session {
                 return Err(Refusal::Unavailable);
             }
             let live = owner.current()?;
-            let from = match live.phase {
-                Phase::Invited => EndFrom::Inviting,
-                Phase::Accepted if live.grace.is_some() => EndFrom::Grace,
-                Phase::Accepted if s.public_participants() == 0 => EndFrom::Negotiating,
-                Phase::Accepted => EndFrom::Active,
-                _ => return Err(Refusal::WrongState),
-            };
+            let from = live.end_from()?;
             let authorized = live.actor(actor).is_some_and(|id| {
                 live.state_of(id) == Some(PresenceState::Accepted) || live.is_manager(actor)
             });
@@ -137,6 +173,15 @@ impl Session {
             s.terminal_commit = Some(token);
             Ok(effects)
         })
+    }
+
+    /// Once an end is reserved, no new device may attach: the attachments
+    /// read in the reserving turn are the complete set the end must release.
+    pub fn end_reserved(&self) -> bool {
+        self.roster
+            .as_ref()
+            .and_then(|o| o.pending.as_ref())
+            .is_some_and(|p| p.issuing_end || p.end_fence.is_some())
     }
 
     pub fn staged_end_confirmed(&self, stamp: &MembershipStamp) -> bool {
@@ -211,12 +256,13 @@ impl Session {
         })
     }
 
-    /// Restored active Sessions have no recovered physical devices.
+    /// Recovery may only supply a committed start, joined appearance or
+    /// an existing grace receipt. No lost physical device is resurrected.
     pub fn recover_public_loss(&mut self, remaining_ms: Option<u64>) -> Result<(), Refusal> {
         self.with_membership(|owner, s| {
             owner.current()?;
             if s.public_participants() == 0 {
-                owner.live.lost_last(s);
+                owner.live.lost_last(s, true);
                 if let (Some(timer), Some(remaining)) = (&mut owner.live.grace, remaining_ms) {
                     timer.at = timer.at.min(s.owner_tick().saturating_add(remaining));
                 }
@@ -238,6 +284,34 @@ impl Session {
             owner.live.grace_expiry(s, timer, authorized_pending)
         })
     }
+    /// The server ends this Session itself. The fence never waits. A decision
+    /// that the journal is writing now still settles inside the ended Session.
+    pub fn interrupt_member_session(&mut self) -> Result<(Interruption, Vec<Effect>), Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            owner.live.interrupt(s)
+        })
+    }
+    /// False once this roster must be recovered. No end can be recorded then.
+    pub fn member_roster_current(&mut self) -> bool {
+        self.with_membership(|owner, _| owner.current().map(|_| ()))
+            .is_ok()
+    }
+    pub fn member_interruption_joined(
+        &mut self,
+        interruption: &Interruption,
+        original: &OriginalId,
+    ) -> Result<Decision, Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            if owner.awaiting_write() {
+                return Err(Refusal::Unavailable);
+            }
+            owner
+                .live
+                .interruption_joined(s, interruption, original, s.can_release())
+        })
+    }
     pub fn member_grace_joined(
         &mut self,
         timer: &GraceTimer,
@@ -247,6 +321,35 @@ impl Session {
             owner.current()?;
             owner.live.grace_joined(s, timer, original, s.can_release())
         })
+    }
+
+    /// End this Session because the server could not give its call back.
+    /// Everyone is cut off in this turn, even while a roster change is being
+    /// written: that change keeps its own receipt.
+    pub fn fail_member_session(&mut self) -> Result<Vec<Effect>, Refusal> {
+        self.with_membership(|owner, s| owner.live.fail(s))
+    }
+    /// Whether that end still has to be recorded.
+    pub fn member_session_failing(&self) -> bool {
+        self.roster
+            .as_ref()
+            .is_some_and(|owner| owner.live.failing(self))
+    }
+    pub fn member_failure_joined(&mut self, reason: &OriginalId) -> Result<Decision, Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            if owner.awaiting_write() {
+                return Err(Refusal::Unavailable);
+            }
+            owner.live.failure_joined(s, reason)
+        })
+    }
+    /// How far this Session's own life has got, for the chart.
+    pub fn member_engagement(&self) -> crate::SessionEngagement {
+        match &self.roster {
+            Some(owner) => owner.live.chart_engagement(),
+            None => crate::SessionEngagement::Absent,
+        }
     }
 }
 

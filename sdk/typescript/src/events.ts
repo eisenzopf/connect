@@ -46,6 +46,8 @@ export interface SessionAppearance {
     membership_epoch: number;
     role: string;
     state: "invited" | "joining" | "present" | "left" | "removed";
+    /** Nobody else is connected to this Session in public. Absent means false. */
+    alone?: boolean;
 }
 export interface ConnectionState {
     connection_id: string;

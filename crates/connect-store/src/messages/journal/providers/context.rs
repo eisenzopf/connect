@@ -22,6 +22,19 @@ pub(crate) fn selection(
     )
 }
 
+/// Which private transcripts one context may read beside the public messages.
+#[derive(Clone, Copy)]
+pub(crate) enum PrivateSource {
+    /// A provider or task view, or a reader that is not a person.
+    Excluded,
+    /// The provider context of a private consultation. The listeners are its
+    /// two people. It reads this consultation and every earlier one of exactly
+    /// these two, while each of them may still read it.
+    Consultation,
+    /// A person reads what was addressed to their own current appearance.
+    Own,
+}
+
 // Return only source IDs while holding the message index. Projecting
 // attachments or checking a grant may itself need the same index.
 pub(crate) fn context_messages(
@@ -30,17 +43,30 @@ pub(crate) fn context_messages(
     delegate: Option<&Actor>,
     owner: &MemberView,
     listeners: &[MemberView],
-    private: Option<&str>,
+    private: PrivateSource,
     first: i64,
     last: i64,
     limit: usize,
-) -> Result<(u64, Vec<(u64, String)>)> {
+) -> Result<(u64, Vec<(u64, String, String)>)> {
     let i = index(c).ok_or_else(Error::storage)?;
+    let grants = crate::membership::journal::index(c)
+        .ok_or_else(Error::storage)?
+        .message_grants(&owner.conversation_id, listeners)?;
     let s = i.0.read().map_err(storage)?;
     let (mut total, mut seqs) = s
         .positions
         .context(actor, delegate, owner, listeners, first, last, limit)?;
-    if let Some(index) = private.and_then(|id| s.private_positions.get(id)) {
+    let voice = match private {
+        PrivateSource::Excluded => None,
+        // An entry is addressed to its original two appearances only, so one
+        // that both listeners share names no third person.
+        PrivateSource::Consultation if listeners.len() == 2 => Some(&s.private_positions),
+        PrivateSource::Own if delegate.is_none() && listeners.is_empty() => {
+            Some(&s.private_positions)
+        }
+        PrivateSource::Consultation | PrivateSource::Own => return Err(Error::forbidden()),
+    };
+    if let Some(index) = voice {
         let (count, voice) =
             index.context(actor, delegate, owner, listeners, first, last, limit)?;
         total = total.checked_add(count).ok_or_else(Error::storage)?;
@@ -48,13 +74,54 @@ pub(crate) fn context_messages(
         seqs.sort_unstable_by(|a, b| b.cmp(a));
         seqs.truncate(limit);
     }
+    // The actor already received the original. A listener may instead
+    // receive a later explicit history grant, which has no notice addressed
+    // to the actor. Re-evaluate that grant on every memory read so a revoke
+    // invalidates derived model content without retiring the live source.
     let mut candidates = Vec::with_capacity(seqs.len());
+    for (id, viewers) in grants {
+        let Some((_, source)) = s.messages.get(&id) else {
+            continue;
+        };
+        if source.cid()? != owner.conversation_id
+            || source.transcript.as_ref().is_some_and(|t| {
+                !(matches!(private, PrivateSource::Consultation) && t.same_people(listeners))
+            })
+            || source.observation.is_some()
+            || !source.recipients.iter().any(|a| a.matches(owner))
+            || !actor.permits_recipient(&source.actor.identity)
+            || delegate.is_some_and(|d| !d.permits_recipient(&source.actor.identity))
+        {
+            continue;
+        }
+        let mut needed = false;
+        let all_visible = listeners.iter().all(|listener| {
+            if source.recipients.iter().any(|a| a.matches(listener)) {
+                return true;
+            }
+            needed = true;
+            viewers.contains(&appearance(listener))
+        });
+        if !needed || !all_visible {
+            continue;
+        }
+        let rank = *s.context.get(&id).ok_or_else(Error::storage)?;
+        let seq = rank
+            .checked_sub(source.ordinary_anchor.unwrap_or(0))
+            .ok_or_else(Error::storage)?;
+        if (first..=last).contains(&seq) {
+            total = total.checked_add(1).ok_or_else(Error::storage)?;
+            candidates.push((rank as u64, id, source.event_kind().to_owned()));
+        }
+    }
     for seq in seqs {
         let v = s.public.get(&seq).ok_or_else(Error::storage)?;
         let id = v.message.clone().ok_or_else(Error::storage)?;
         let rank = *s.context.get(&id).ok_or_else(Error::storage)?;
-        candidates.push((rank as u64, id));
+        candidates.push((rank as u64, id, v.event_kind().to_owned()));
     }
+    candidates.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
+    candidates.truncate(limit);
     Ok((total, candidates))
 }
 
@@ -101,19 +168,7 @@ pub(crate) fn contexts(
     let s = i.0.read().map_err(storage)?;
     let scope = (cid.to_owned(), owner.participant_id, owner.membership_epoch);
     let mut list = Vec::new();
-    let mut boundary = before;
-    if before > 0 {
-        let (mut lo, mut hi) = (0, s.routes.anchors.len());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if s.routes.anchors[mid] + (mid as i64) + 1 < before {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        boundary = before - lo as i64;
-    }
+    let boundary = before - s.routes.anchors.before(before);
     let Some(entries) = s.routes.contexts.get(&scope) else {
         return Ok((0, boundary, list));
     };
@@ -158,8 +213,7 @@ pub(crate) fn merge_contexts(
     let Some(i) = index(c) else { return Ok(()) };
     let s = i.0.read().map_err(storage)?;
     for (rank, _) in rows.iter_mut() {
-        let count = s.routes.anchors.partition_point(|v| *v < *rank);
-        *rank = rank.checked_add(count as i64).ok_or_else(Error::storage)?;
+        *rank = s.routes.anchors.lift(*rank).ok_or_else(Error::storage)?;
     }
     rows.extend(new);
     rows.sort_by_key(|item| std::cmp::Reverse(item.0));
@@ -169,5 +223,17 @@ pub(crate) fn merge_contexts(
 pub(crate) fn context_count(c: &Connection) -> Result<i64> {
     let Some(i) = index(c) else { return Ok(0) };
     let s = i.0.read().map_err(storage)?;
-    s.routes.anchors.len().try_into().map_err(storage)
+    Ok(s.routes.anchors.len())
+}
+/// How many provider contexts one journal entry follows.
+pub(crate) fn contexts_before(c: &Connection, sequence: i64) -> Result<i64> {
+    let i = index(c).ok_or_else(Error::storage)?;
+    let s = i.0.read().map_err(storage)?;
+    Ok(s.routes.anchors.before_entry(sequence))
+}
+/// The journal entry that claimed the provider context at this rank.
+pub(crate) fn context_entry(c: &Connection, rank: i64) -> Result<Option<i64>> {
+    let i = index(c).ok_or_else(Error::storage)?;
+    let s = i.0.read().map_err(storage)?;
+    Ok(s.routes.anchors.entry(rank))
 }

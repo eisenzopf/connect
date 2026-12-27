@@ -13,17 +13,8 @@ impl Groups {
     fn new() -> Self {
         let old = Scene::with_controller(Some("old-private-group"));
         let receipt = old.captured();
-        old.f
-            .store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
-        old.change_fixture()
-            .execute(
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                [&old.root.credential],
-            )
-            .unwrap();
+        old.f.store.complete_native_consultation(&receipt).unwrap();
+        old.f.revoke_key(&old.root.credential);
         let remote = consultation_reads::ready(&old.f, 3);
         let identity = old.f.store.revalidate(&old.f.keys[2]).unwrap().identity_id;
         let key = old
@@ -32,17 +23,7 @@ impl Groups {
             .issue(&identity, Scope::operator(), crate::now() + 600)
             .unwrap()
             .id;
-        let revision = old
-            .f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let revision = old.f.runtime_session().session.topology_revision;
         let command = TransitionCommand {
             operation_id: "new-private-group".into(),
             conversation_id: old.f.cid.clone(),
@@ -128,6 +109,7 @@ impl Groups {
             route_reference: "second-private-route".into(),
             sip_authority: "127.0.0.1:5099".into(),
             timeout_seconds: 30,
+            release_unanswered: false,
         };
         let reserved = old
             .f
@@ -223,7 +205,7 @@ impl Groups {
     fn establish(&self) {
         let c = self.old.f.store.connection().unwrap();
         let revisions=self.natives().into_iter().map(|p|(p.connection_id().to_owned(),p.runtime_connection_id().to_owned())).chain(self.phones().into_iter().map(|p|(p.connection_id().to_owned(),p.runtime_connection_id().to_owned()))).map(|(id,core)| {
-            let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",[id],|r|r.get(0)).unwrap();(core,json!(revision))
+            let revision:u64=c.query_row("SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1",[id],|r|r.get(0)).unwrap();(core,json!(revision))
         }).collect::<serde_json::Map<_,_>>();
         drop(c);
         let primary = self.old.native[2].runtime_connection_id();
@@ -269,7 +251,6 @@ impl Groups {
             .f
             .store
             .complete_native_consultation(&receipt)
-            .unwrap()
             .unwrap();
     }
 }
@@ -346,13 +327,7 @@ fn another_root_cannot_lend_execution_or_route_to_a_private_sip_outsider() {
         .sip_consultation_candidate_matches(&s.root, &old)
         .unwrap());
     assert!(s.read().unwrap().current());
-    s.old
-        .change_fixture()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&s.old.policy.route_credential_id],
-        )
-        .unwrap();
+    s.old.f.revoke_key(&s.old.policy.route_credential_id);
     assert!(s
         .old
         .f
@@ -366,18 +341,7 @@ fn another_root_cannot_lend_execution_or_route_to_a_private_sip_outsider() {
 fn returning_one_sip_group_keeps_other_sealed_sip_group_without_role_or_recipient_loan() {
     let s = Groups::new();
     s.establish();
-    let revision = s
-        .old
-        .f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let revision = s.old.f.runtime_session().session.topology_revision;
     let command = TransitionCommand {
         operation_id: "return-second-sip-group".into(),
         conversation_id: s.old.f.cid.clone(),
@@ -440,7 +404,8 @@ fn sip_candidate_match_keeps_immutable_binding_and_rechecks_original_incarnation
         "primary_connection_id",
         "connection_id",
     ] {
-        let sql = format!("UPDATE sip_consultation_reservations SET {field}='another-binding'");
+        let sql =
+            format!("UPDATE issued_sip_consultation_reservations SET {field}='another-binding'");
         assert!(s.f.store.connection().unwrap().execute(&sql, []).is_err());
     }
     assert!(s
@@ -461,13 +426,12 @@ fn sip_candidate_match_keeps_immutable_binding_and_rechecks_original_incarnation
             .store
             .sip_consultation_candidate_matches(&s.root, &candidate)
             .unwrap());
-        let sql = match fault {
-            0 => "UPDATE connections SET generation=generation+1 WHERE id=(SELECT connection_id FROM consultation_candidate_bindings)",
-            1 => "UPDATE devices SET revoked=1 WHERE id='private-sip-device'",
-            2 => "UPDATE credentials SET revoked=1 WHERE id=(SELECT credential_id FROM consultation_candidate_bindings)",
-            _ => "UPDATE credentials SET revoked=1 WHERE id=(SELECT json_extract(policy_json,'$.route_credential_id') FROM sip_consultation_reservations)",
-        };
-        s.change_fixture().execute(sql, []).unwrap();
+        match fault {
+            0 => s.invalidate_phone("generation"),
+            1 => s.revoke_device(),
+            2 => s.f.revoke_key(&s.root.credential),
+            _ => s.f.revoke_key(&s.policy.route_credential_id),
+        }
         assert!(
             s.f.store
                 .sip_consultation_candidate_matches(&s.root, &candidate)
@@ -475,4 +439,54 @@ fn sip_candidate_match_keeps_immutable_binding_and_rechecks_original_incarnation
             "physical/execution fault {fault}"
         );
     }
+}
+
+#[test]
+fn mounted_private_origins_keep_live_calls_and_reclaim_only_stale_slots_without_sql() {
+    use crate::transitions::private_execution::sip;
+    thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    fn trace(sql: &str) {
+        if sql.contains("SELECT id FROM current_native_connections WHERE observed_runtime_id")
+            || sql.contains("SELECT connected_json FROM issued_initial_telephone_answers")
+        {
+            READS.set(READS.get() + 1);
+        }
+    }
+    let mut groups = Groups::new();
+    let phone = groups.phone.clone();
+    let observation = Observed(crate::InitialTelephoneReadyObservation {
+        runtime_connection_id: phone.runtime_connection_id().into(),
+        call_id: phone.sip_call_id().into(),
+        participant_id: phone.source().target.participant_id.clone(),
+        membership_epoch: phone.source().target.membership_epoch,
+        generation: 1,
+        stream_revision: 2,
+        participant_revision: 2,
+        streams: vec!["telephone-audio".into()],
+    });
+    groups.old.f.store.limits.connections = 1;
+    let store = &groups.old.f.store;
+    let origins = || store.private_initial_telephone_origins.lock().unwrap();
+    // Replay after losing one process-local reference. The other original
+    // is still physically ready even though its controller was revoked.
+    assert!(origins().remove(phone.connection_id()).is_some());
+    {
+        let mut c = store.connection().unwrap();
+        c.trace(Some(|_| READS.set(READS.get() + 1)));
+        assert_eq!(sip::ready_replay(&c, &phone, "{}").unwrap(), Some(false));
+        assert!(sip::retain_ready_origins(&c, &mut origins()).unwrap());
+        c.trace(None);
+        assert_eq!(READS.get(), 0);
+    }
+    store.connection().unwrap().trace(Some(trace));
+    let replay = || store.record_private_initial_telephone_connected(phone.clone(), &observation);
+    assert_eq!(replay().unwrap_err().code, "capacity-exceeded");
+    assert!(origins().contains_key(groups.old.phone.connection_id()));
+    groups.old.invalidate_phone("runtime");
+    replay().unwrap();
+    store.connection().unwrap().trace(None);
+    assert_eq!(READS.get(), 0);
+    let registered = origins();
+    assert_eq!(registered.len(), 1);
+    assert!(Arc::ptr_eq(&registered[phone.connection_id()], &phone));
 }

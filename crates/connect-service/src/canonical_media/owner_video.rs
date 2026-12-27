@@ -220,3 +220,23 @@ impl NativeMove {
 
 #[cfg(test)]
 mod tests;
+
+/// The reserved profile freezes audio plus distinct preview and public
+/// video streams. Both live Get and cold replay must prove the same set
+/// before using the historical observation. This never grants media access.
+pub(crate) fn matches_reserved_streams(intent: &Intent, physical: &serde_json::Value) -> bool {
+    let Some([a, b, c]) = physical["streams"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    let (Some(a), Some(b), Some(c)) = (a.as_str(), b.as_str(), c.as_str()) else {
+        return false;
+    };
+    a != b
+        && b != c
+        && a != c
+        && [a, b, c]
+            .iter()
+            .all(|id| connect_protocol::transitions::id(id).is_ok())
+        && [a, b, c].contains(&intent.preview_stream_id.as_str())
+        && [a, b, c].contains(&intent.public_stream_id.as_str())
+}

@@ -341,27 +341,17 @@ fn original_memory_interval_publishes_without_reentering_behind_a_waiting_writer
         "new message append must not invalidate or queue behind original memory"
     );
     assert!(read.current());
+    // Each original is a signed fact. No row exists for SQL to change.
+    assert!(f.count("messages") > 0);
     {
         let c = f.store.connection().unwrap();
-        let original: String = c
-            .query_row(
-                "SELECT id FROM messages WHERE conversation_id=?1 ORDER BY sequence LIMIT 1",
-                [&f.cid],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(c
-            .execute(
-                "UPDATE messages SET body='changed captured body' WHERE id=?1",
-                [&original]
-            )
-            .is_err());
-        assert!(c
-            .execute(
-                "DELETE FROM message_audiences WHERE message_id=?1",
-                [&original]
-            )
-            .is_err());
+        for sql in [
+            "UPDATE messages SET body='changed captured body' WHERE conversation_id=?1",
+            "DELETE FROM message_audiences WHERE message_id IN
+                (SELECT id FROM messages WHERE conversation_id=?1)",
+        ] {
+            assert_eq!(c.execute(sql, [&f.cid]).unwrap(), 0, "{sql}");
+        }
     }
     let write = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap();
     std::thread::scope(|threads| {
@@ -426,6 +416,56 @@ fn source_requires_committed_exact_ack_and_cannot_borrow_another_instance_receip
             ObservationCapabilities::default(),
         )
         .is_err());
+}
+
+#[test]
+fn joined_handles_share_observation_restrictions_without_sql_writes() {
+    struct Live;
+    impl crate::SessionObservationActivity for Live {
+        fn check(&self) -> connect_protocol::Result<()> {
+            Ok(())
+        }
+    }
+    let (f, target, endpoint, _) = setup(true);
+    let (context, applied, _) = provider(&f, &target, &endpoint);
+    let publisher = publisher(&f);
+    let owner = f.store.require_runtime_owner().unwrap();
+    let other = Store::open_with_ownership(f.store.path(), f.store.limits.clone(), &owner).unwrap();
+    let changes = |store: &Store| store.connection().unwrap().total_changes();
+    let before = (changes(&f.store), changes(&other));
+    let weak = source(&f, &publisher, &context, applied.clone());
+    f.store
+        .publish_session_observation(&weak, "visible", transcript())
+        .unwrap();
+    assert_eq!(page(&f).observations.len(), 1);
+    let caps = ObservationCapabilities {
+        transcript: true,
+        ..Default::default()
+    };
+    other
+        .bind_native_assistant_observation_source_with_activity(
+            &publisher,
+            &context,
+            applied.clone(),
+            caps.clone(),
+            Arc::new(Live),
+        )
+        .unwrap();
+    assert_eq!(before, (changes(&f.store), changes(&other)));
+    drop(other);
+    assert!(page(&f).observations.is_empty());
+    assert!(f
+        .store
+        .publish_session_observation(&weak, "late", transcript())
+        .is_err());
+    assert_eq!(
+        f.store
+            .bind_native_assistant_observation_source(&publisher, &context, applied, caps,)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    assert_eq!(changes(&f.store), before.0);
 }
 
 #[test]

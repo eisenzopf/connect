@@ -137,7 +137,7 @@ impl Waiting {
 }
 
 pub(super) async fn store_worker(
-    owner: std::sync::Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     mut rx: UnboundedReceiver<StoreWork>,
     carriers: Arc<dyn Carriers>,
     depths: Arc<Depths>,

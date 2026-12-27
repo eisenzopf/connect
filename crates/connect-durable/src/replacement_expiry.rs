@@ -61,6 +61,7 @@ impl Scope {
             connection_id: Some(self.source.clone()),
             expected_revision: None,
             authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+                private_consultation: None,
                 transport: None,
                 actor_participant_id: self.participant,
                 actor_epoch: self.epoch,

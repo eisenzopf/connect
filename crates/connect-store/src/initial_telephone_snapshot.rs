@@ -38,6 +38,11 @@ pub enum InitialTelephonePacketPhase {
     PrivateEstablished,
 }
 impl SnapshotFacts for Facts {
+    fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        if let Read::Pair(pair) = &self.read {
+            pair.native().watch(watch);
+        }
+    }
     fn current(&self) -> bool {
         self.read.current()
     }
@@ -60,8 +65,9 @@ impl InitialTelephoneMediaSnapshotEpoch {
     }
 }
 impl InitialTelephoneMediaSnapshot {
-    #[cfg(test)]
-    pub(crate) fn changes(&self) -> event_listener::EventListener {
+    /// The next publication, refusal or revocation of this one route. Listen
+    /// before reading, or a change in between is missed.
+    pub fn changes(&self) -> event_listener::EventListener {
         self.handle.changes()
     }
 

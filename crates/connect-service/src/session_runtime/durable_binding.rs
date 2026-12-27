@@ -77,8 +77,8 @@ pub(crate) trait JournalWriter: Send + Sync + 'static {
     /// Held from before the job is queued until its commit or rollback is
     /// reported, so the Store's in-process facts see the append.
     fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError>;
-    /// The conversation ID a stored key names, read in `tx` (start-up
-    /// close-outs only).
+    /// Resolve a conversation key in the installed Rust directory for
+    /// fresh admission or restart close-out. This performs no SQL read.
     fn conversation_in(
         &self,
         tx: &mut durable::Tx<'_>,
@@ -135,10 +135,11 @@ impl JournalWriter for connect_store::Store {
     }
     fn conversation_in(
         &self,
-        tx: &mut durable::Tx<'_>,
+        _tx: &mut durable::Tx<'_>,
         key: i64,
     ) -> durable::Result<Option<String>> {
-        tx.transition_conversation(key)
+        self.recovery_conversation(key)
+            .map_err(|_| durable::Error::Storage)
     }
 }
 
@@ -161,6 +162,11 @@ pub(crate) struct DurableBinding {
     journal: Arc<dyn JournalWriter>,
     runtime: tokio::runtime::Handle,
     open: Mutex<HashMap<OperationKey, Open>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) sip_readers:
+        Mutex<Option<Arc<crate::canonical_media::continuation_fixture::SipReaders>>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) stop_probe: Mutex<std::sync::Weak<super::replace::stop_probe::NativeStopProbe>>,
     spent: Mutex<durable::Cost>,
 }
 
@@ -176,6 +182,10 @@ impl DurableBinding {
             journal,
             runtime,
             open: Mutex::new(HashMap::new()),
+            #[cfg(feature = "test-support")]
+            sip_readers: Default::default(),
+            #[cfg(feature = "test-support")]
+            stop_probe: Default::default(),
             spent: Mutex::new(durable::Cost::default()),
         }
     }
@@ -229,7 +239,7 @@ impl DurableBinding {
         accepted: &AcceptedRef,
         outcome: &Finish,
     ) -> Result<DurableRecord, DurableError> {
-        let (row, pending_setup) = self
+        let (row, pending_setup, withdrawn_cut) = self
             .read_with_setup(&accepted.key)?
             .ok_or(DurableError::NotOpen)?;
         // The first send advances the row exactly once. Further attempts
@@ -240,12 +250,23 @@ impl DurableBinding {
             Some(2) => true,
             _ => return Err(DurableError::NotOpen),
         };
-        let stored = record_of(&row, &accepted.key, &self.record_id(row.op)).map_err(error)?;
+        let mut stored = record_of(
+            &row,
+            &accepted.key,
+            &self.record_id(row.op),
+            self.durable.ids(),
+        )
+        .map_err(error)?;
+        if withdrawn_cut {
+            stored.outcome = Some(Finish::UnknownAfterCut);
+        }
         // A committed setup attempt with no confirmation precedes the
         // device cut. Its journal owner converts a negative answer to
         // Unknown without advancing through Committing. Only this exact
         // original's pending attempt can supply that proof.
-        let normalized = if pending_setup && !begun && !matches!(outcome, Finish::Completed { .. })
+        let normalized = if pending_setup
+            && !begun
+            && !matches!(outcome, Finish::Completed { .. } | Finish::UnknownAfterCut)
         {
             Some(Finish::Unknown)
         } else {
@@ -267,20 +288,39 @@ impl DurableBinding {
         key: &OperationKey,
     ) -> Result<Option<durable::OperationRecord>, DurableError> {
         self.read_with_setup(key)
-            .map(|found| found.map(|(row, _)| row))
+            .map(|found| found.map(|(row, _, _)| row))
     }
 
     fn read_with_setup(
         &self,
         key: &OperationKey,
-    ) -> Result<Option<(durable::OperationRecord, bool)>, DurableError> {
-        let (owner, operation) = (owner_key(key), key.operation.clone());
+    ) -> Result<Option<(durable::OperationRecord, bool, bool)>, DurableError> {
+        use durable::movement_ledger::SessionLookup;
+        let owner = owner_key(key);
+        match self
+            .durable
+            .committed_session_operation(owner, key.operation.as_bytes())
+            .map_err(error)?
+        {
+            SessionLookup::Absent => return Ok(None),
+            SessionLookup::Found {
+                row,
+                pending_setup,
+                withdrawn_cut,
+            } => return Ok(Some((row, pending_setup, withdrawn_cut))),
+            SessionLookup::OtherOwner => {}
+        }
+        // Only an exact name outside the Session ledger can enter its
+        // separate reader. A miss never probes a physical table.
+        let operation = key.operation.clone();
         self.runtime
             .block_on(self.durable.read(move |r| {
                 Ok(r.operation(owner, operation.as_bytes())?.map(|row| {
                     let pending = row.state == durable::OperationState::Unknown
                         && r.movement_setup_pending(row.op);
-                    (row, pending)
+                    let withdrawn = row.state == durable::OperationState::Unknown
+                        && r.movement_withdrawn_cut(row.op);
+                    (row, pending, withdrawn)
                 }))
             }))
             .map(|done| self.charge(done))
@@ -321,7 +361,7 @@ impl DurableSink for DurableBinding {
     fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
         self.read_operation(key)?
             .filter(|record| record.command == durable::Command::ConnectionReplace)
-            .map(|record| record_of(&record, key, &self.record_id(record.op)))
+            .map(|record| record_of(&record, key, &self.record_id(record.op), self.durable.ids()))
             .transpose()
             .map_err(error)
     }
@@ -370,6 +410,16 @@ impl DurableSink for DurableBinding {
     ) -> Result<DurableRecord, DurableError> {
         self.commit_finish(accepted, outcome, journal)
             .map(|(record, _)| record)
+    }
+
+    fn finish_installed(
+        &self,
+        accepted: &AcceptedRef,
+        outcome: &Finish,
+        journal: &[JournalNote],
+        pin: super::durable_sink::PublicationPin,
+    ) -> Result<super::durable_sink::Finished, DurableError> {
+        self.commit_pinned_finish(accepted, outcome, journal, Some(pin))
     }
 
     fn finish_published(

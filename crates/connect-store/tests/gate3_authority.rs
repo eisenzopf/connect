@@ -21,7 +21,7 @@ fn session(outcome: Outcome) -> connect_protocol::Session {
 fn gate_three_authority_and_provider_outcomes_fail_closed() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("state.sqlite3");
-    let store = Store::initialize(&database, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&database, Limits::default()).unwrap();
     let app = store.create_identity("app").unwrap();
     let agent = store.create_identity("agent").unwrap();
     let stranger = store.create_identity("stranger").unwrap();
@@ -294,7 +294,7 @@ fn gate_three_authority_and_provider_outcomes_fail_closed() {
     );
 
     drop(store);
-    let store = Store::open(&database, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&database, Limits::default()).unwrap();
     let context = match store
         .execute(
             &app_key.id,

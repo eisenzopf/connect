@@ -90,6 +90,14 @@ class EventStream(_Reader[JournalEvent]):
     def _close_action(self) -> dict:
         return {"type":"events_close", "reader_id":self._reader, "conversation_id":self._cid}
 
+    def _cancel_action(self) -> dict:
+        return {"type":"events_cancel", "reader_id":self._reader, "conversation_id":self._cid}
+
+    def _decode_cancel(self, value: Any) -> None:
+        if (not _object(value, ("reader_id", "conversation_id", "cancelled")) or value["reader_id"] != self._reader
+                or value["conversation_id"] != self._cid or type(value["cancelled"]) is not bool):
+            _bad()
+
     def _decode(self, value: Any) -> _Reply[JournalEvent]:
         if (not _object(value, ("reader_id", "conversation_id", "ready", "cursor", "event", "done"))
                 or value["reader_id"] != self._reader or value["conversation_id"] != self._cid

@@ -338,8 +338,16 @@ impl Conversation {
             .unwrap_or(0)
     }
 
+    /// Who may add, invite and change roles (Jonathan's decision,
+    /// 2026-12-23): the owner, administrators and members with the manager
+    /// role.
     fn is_manager(&self, actor: &Actor) -> bool {
-        actor.admin || actor.identity == self.owner
+        actor.admin
+            || actor.identity == self.owner
+            || self
+                .active_participant(&actor.identity)
+                .and_then(|p| self.members.get(p))
+                .is_some_and(|m| m.role.is_manager())
     }
 
     /// The removal rule (Jonathan's decision, 2026-12-13): anyone may leave
@@ -356,12 +364,7 @@ impl Conversation {
         if member.identity == self.owner {
             return actor.admin;
         }
-        actor.admin
-            || actor.identity == self.owner
-            || self
-                .active_participant(&actor.identity)
-                .and_then(|p| self.members.get(p))
-                .is_some_and(|m| m.role.is_manager())
+        self.is_manager(actor)
     }
 
     fn active_participant(&self, identity: &IdentityId) -> Option<&ParticipantId> {

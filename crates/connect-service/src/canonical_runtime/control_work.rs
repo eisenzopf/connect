@@ -145,12 +145,14 @@ type OriginalControl = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// synchronous Store/Core metadata; Pending releases that thread immediately.
 /// Only the future's real waker permits another poll. No effect, attempt or
 /// timeout is recreated, and no pool thread is parked across an async wait.
-async fn drive(runtime: Arc<Runtime>, worker: OriginalControl) -> Result<()> {
+async fn drive(runtime: Arc<Runtime>, worker: OriginalControl, admitted: bool) -> Result<()> {
     let original = Arc::new(Mutex::new(Some(worker)));
     let ready = Arc::new(Notify::new());
     let waker = Waker::from(Arc::new(WakeControl(ready.clone())));
     let limit = runtime.media.store.limits().connections.saturating_mul(2);
-    let mut resumed = false;
+    // An admitted worker already holds its place in the bounded work set.
+    // Wait for a poll slot rather than drop it before its first poll.
+    let mut resumed = admitted;
     loop {
         let state = original.clone();
         let waker = waker.clone();
@@ -198,6 +200,7 @@ impl Runtime {
             Box::pin(async move {
                 drop(sent.send(worker.await));
             }),
+            false,
         )
         .await?;
         result.await.map_err(|_| Error::storage())?
@@ -251,14 +254,23 @@ impl Runtime {
         {
             return Err(Error::new("busy", "Native control workers are at capacity"));
         }
+        work.spawn(self.drive_admitted(worker));
+        Ok(())
+    }
+    /// Keep the synchronous Store and Core work of an admitted worker off the
+    /// async executor. Its SQL waits would otherwise stall every other task
+    /// on that thread, live media and signaling included.
+    pub(crate) fn drive_admitted(
+        self: &Arc<Self>,
+        worker: impl Future<Output = ()> + Send + 'static,
+    ) -> impl Future<Output = ()> + Send + 'static {
         let runtime = self.clone();
-        work.spawn(async move {
-            if let Err(error) = drive(runtime.clone(), Box::pin(worker)).await {
+        async move {
+            if let Err(error) = drive(runtime.clone(), Box::pin(worker), true).await {
                 runtime.retirement_failed.store(true, Ordering::Release);
                 tracing::error!(code=%error.code, "Original native control execution did not settle");
             }
-        });
-        Ok(())
+        }
     }
     /// Call after original async control owners have joined or been cancelled.
     /// A timeout is a failed drain, not permission to abandon a running poll.

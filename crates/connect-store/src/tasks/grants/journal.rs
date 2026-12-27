@@ -30,6 +30,7 @@ struct State {
     setups: HashMap<String, Setup>,
     nonces: std::collections::HashSet<String>,
     by_id: HashMap<String, GrantRow>,
+    media: HashMap<String, crate::runtime_membership::Generation>,
     issued: HashMap<(String, String), String>,
 }
 struct Setup {
@@ -303,7 +304,32 @@ impl Index {
         }
         self.install(env.decision)
     }
+    /// Register under the grant writer before returning the bound task ID.
+    /// A generation carries no authority to issue an operation.
+    pub(crate) fn media_lifetime(
+        &self,
+        id: &str,
+    ) -> Result<(String, String, i64, crate::runtime_membership::Generation)> {
+        let mut state = self.0.write().map_err(err)?;
+        let row = state.by_id.get(id).ok_or_else(Error::forbidden)?;
+        let until = row.grant.expires_at;
+        if row.grant.revoked
+            || until <= crate::now()
+            || row.grant.binding.kind != connect_protocol::tasks::InvocationKind::Native
+        {
+            return Err(Error::forbidden());
+        }
+        let task = row.grant.task_id.clone();
+        let issuer = row.credential_id.clone();
+        Ok((
+            task,
+            issuer,
+            until,
+            state.media.entry(id.to_owned()).or_default().clone(),
+        ))
+    }
     fn install(&self, d: Decision) -> Result<()> {
+        let mut retired = crate::runtime_membership::Withdrawals::default();
         let mut s = self.0.write().map_err(err)?;
         let origin = (d.task.clone(), d.credential);
         match d.change {
@@ -368,6 +394,9 @@ impl Index {
                     return Err(Error::storage());
                 }
                 row.grant.revoked = true;
+                if let Some(lifetime) = s.media.remove(&id) {
+                    retired.invalidate(&lifetime);
+                }
             }
         }
         Ok(())

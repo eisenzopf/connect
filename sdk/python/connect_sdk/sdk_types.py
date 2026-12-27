@@ -186,6 +186,8 @@ class OperationSnapshot:
     cancel_requested: bool | None
     expires_at: int | None
     problem: Json
+    # Present only for a telephone call that the server lost in a restart.
+    custody: Literal["held", "released"] | None = None
 
 
 @dataclass(frozen=True, repr=False)

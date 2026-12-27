@@ -27,6 +27,8 @@ async fn a_signed_owner_cancels_after_old_video_seal_and_resumes_the_same_receiv
 #[cfg(feature = "test-support")]
 #[path = "owner/cancellation.rs"]
 mod cancellation;
+#[path = "owner/commands.rs"]
+mod commands;
 #[path = "owner/end.rs"]
 mod end;
 #[cfg(feature = "test-support")]
@@ -38,6 +40,8 @@ mod offer;
 mod pre_cut;
 #[path = "owner/receipt.rs"]
 mod receipt;
+#[path = "owner/restart.rs"]
+mod restart;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
@@ -58,6 +62,7 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
         host,
         cid,
         initiator,
+        recipient,
         mut first,
         mut second,
         peers,
@@ -70,7 +75,7 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
         mut b,
         retained_marker,
         ..
-    } = pair::connected("EdDSA", true, false).await;
+    } = pair::connected("EdDSA", true, false, bridge).await;
     eprintln!("before replacement: OLD received 880Hz/blue, retained received 440Hz/red; verified actual Opus samples and VP8 RGB24 frames");
     #[cfg(feature = "test-support")]
     let original = generations::Original::capture(&f);
@@ -285,7 +290,33 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
         )
         .await;
         eprintln!("after replacement: retained decoded 660Hz/red, B decoded fresh 1230Hz/green from the same original source, 2 live routes and 3 total allocations");
-        if let Some(control) = control {
+        if let Some(mut control) = control {
+            control.revision = commands::run(
+                &f,
+                &target_config,
+                &mut target_peer,
+                &cid,
+                &candidate,
+                &initiator,
+                &recipient,
+                control.revision,
+                &mut b,
+                &mut c,
+            )
+            .await;
+            restart::run(
+                &f,
+                &host,
+                &target_config,
+                &mut target_peer,
+                &replacement,
+                &cid,
+                &candidate,
+                control.revision,
+                &mut b,
+                &mut c,
+            )
+            .await;
             control
                 .issue(&f, &host, &mut target_peer, &mut second, &initiator)
                 .await;

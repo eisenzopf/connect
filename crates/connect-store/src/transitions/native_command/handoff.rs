@@ -23,6 +23,15 @@ pub(in crate::transitions) fn confirms_handoff_leg(
     source: &Value,
     leaving: bool,
 ) -> Result<bool> {
+    // Core confirmed the switch, so every leg was there for it. One that ended
+    // since, by leaving, a revocation or a lost connection, can't undo it.
+    if crate::peer_authority::is_phone(source) {
+        return Ok(basis.runtime == runtime
+            && basis.expected == request.expected_revision
+            && !leaving
+            && (Store::recorded_sip_live(c, source, runtime)?
+                || Store::recorded_sip_departure(c, source, runtime)?));
+    }
     let leg = Leg::deserialize(source).map_err(err)?;
     let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
     if !owner.current()
@@ -39,6 +48,27 @@ pub(in crate::transitions) fn confirms_handoff_leg(
         )?
     {
         return Ok(false);
+    }
+    // The Session owner holds an ordinary public leg, which was never prepared.
+    if let Some(live) = crate::peer_authority::held_port_live(
+        c,
+        &request.session_id,
+        leg.connection_id,
+        leg.runtime_connection_id,
+        leg.generation,
+        (leg.participant_id, leg.membership_epoch),
+    )? {
+        let member = basis
+            .members
+            .get(leg.participant_id)
+            .is_none_or(|(_, epoch)| *epoch == leg.membership_epoch);
+        let ended = crate::peer_authority::held_port_ended(
+            c,
+            &request.session_id,
+            leg.connection_id,
+            leg.runtime_connection_id,
+        )?;
+        return Ok(owner.current() && member && (live || ended));
     }
     let Some(prepared) = crate::connection_control::preparation::get(c, leg.connection_id)? else {
         return Ok(false);
@@ -84,7 +114,93 @@ pub(in crate::transitions) fn confirms_handoff_leg(
     }
     let rotations = index.rotations.read().map_err(err)?;
     let binding = rotations.settled(&media.parent)?;
-    Ok(owner.current() && leg.confirms(cmd, media, binding, runtime, leaving))
+    Ok(owner.current() && leg.confirms(cmd, media, binding, runtime, true))
+}
+
+pub(crate) struct VerifiedLeg {
+    pub identity: String,
+    pub credential: String,
+    pub offer: String,
+    pub expires: i64,
+}
+
+/// Resolve the captured incarnation before applying current authority.
+/// A superseded credential may identify the original but cannot grant access.
+pub(crate) fn consultation_leg(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    conversation: &str,
+    connection: &str,
+    core: &str,
+    appearance: (&str, u64),
+    generation: u64,
+    endpoint: &str,
+    device: &str,
+    key: &str,
+    original: &str,
+) -> Result<VerifiedLeg> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let prepared =
+        crate::connection_control::preparation::get(c, connection)?.ok_or_else(Error::forbidden)?;
+    let v = &prepared.value;
+    if prepared.runtime_connection_id != core
+        || prepared.endpoint != endpoint
+        || v.connection_id != connection
+        || v.session_id != session
+        || v.conversation_id != conversation
+        || v.participant_id != appearance.0
+        || v.membership_epoch != appearance.1
+        || v.generation != generation
+        || v.endpoint_id != endpoint
+        || crate::runtime_membership::topology::withdrawn(&owner, connection, generation)?
+    {
+        return Err(Error::forbidden());
+    }
+    let index = commands(&owner).ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let entries = index.entries.read().map_err(err)?;
+    let media = entries.media.get(connection).ok_or_else(Error::forbidden)?;
+    let command = entries
+        .records
+        .get(&media.parent)
+        .ok_or_else(Error::forbidden)?;
+    let a = &command.base;
+    if a.issuer != prepared.owner
+        || a.tenant != prepared.tenant
+        || a.operation != prepared.operation_id
+        || a.session != session
+        || a.conversation != conversation
+        || !matches!(&a.source,Source::Offer{preparation,..} if preparation==&prepared.record)
+    {
+        return Err(Error::forbidden());
+    }
+    let rotations = index.rotations.read().map_err(err)?;
+    let binding = rotations.settled(&media.parent)?;
+    if original != a.credential && !rotations.attributed(&media.parent, original) {
+        return Err(Error::forbidden());
+    }
+    let credential = binding.map_or(a.credential.as_str(), |v| v.credential_id.as_str());
+    let leg = Leg {
+        connection_id: connection,
+        runtime_connection_id: core,
+        participant_id: appearance.0,
+        membership_epoch: appearance.1,
+        generation,
+        endpoint_id: endpoint,
+        credential_id: credential,
+        key_id: key,
+        device_id: device,
+    };
+    if !owner.current() || !leg.confirms(command, media, binding, runtime, false) {
+        return Err(Error::forbidden());
+    }
+    Ok(VerifiedLeg {
+        identity: a.issuer.clone(),
+        credential: credential.into(),
+        offer: media.parent.clone(),
+        expires: binding.map_or(a.source_expires, |current| current.source_expires_at),
+    })
 }
 
 impl Leg<'_> {
@@ -94,7 +210,7 @@ impl Leg<'_> {
         media: &Media,
         binding: Option<&epochs::Epoch>,
         runtime: &str,
-        leaving: bool,
+        may_have_ended: bool,
     ) -> bool {
         let a = &cmd.base;
         let Source::Offer { endpoint, core, .. } = &a.source else {
@@ -137,9 +253,9 @@ impl Leg<'_> {
             return false;
         }
         if cmd.retired {
-            // Leave can physically retire the port before the role receipt.
-            // Only its own one-step tombstone can witness that race.
-            return leaving
+            // The port can end between the switch and its receipt. Only its
+            // own one-step tombstone can witness that race.
+            return may_have_ended
                 && self.generation.checked_add(1) == Some(media.generation)
                 && media.state == "retired"
                 && media.runtime.is_none()

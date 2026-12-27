@@ -1,4 +1,5 @@
 //! Preserve canonical public context through manifest admission and the real Vapi SDK.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 use connect_client::{
     application::{ApplicationClient, ApplicationClientConfig, ApplicationOperation},

@@ -47,6 +47,12 @@ immutable complete RTP bytes and validates version/header, CSRC, extensions,
 padding and the 16 KiB + 12-byte RTP limit. Its `header` and `payload` are views
 of those exact captured bytes; debug output omits media contents.
 
+Stamp audio by counting samples, not from the clock: every 20 ms frame of PCMU
+adds 160 to the RTP timestamp, however early or late it is sent. A stamp taken
+from the send time makes continuous audio look cut, and the server's mixer then
+drops waiting frames. Send silence frames during short pauses. If you stop
+sending instead, add the whole frames you did not send to the next timestamp.
+
 `await audio.receive_packet(options)` returns one of:
 
 - `RtpPacket`: the complete negotiated RTP packet, with its transport sequence.

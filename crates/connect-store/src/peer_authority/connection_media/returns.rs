@@ -2,6 +2,7 @@
 //! No view here permits private-candidate content to enter a public receiver.
 use super::consultation_sip;
 use super::*;
+use crate::transitions::native_command;
 use crate::{NativeConsultationReturnOrigin, SipAudienceOrigin, SipAudienceRead};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,8 +33,17 @@ pub struct NativeReturnRead {
     candidate: String,
     interval: Arc<AuthorityGuardSet>,
     mutation_routing: Vec<AuthorityScope>,
+    pub(crate) drain_readers: bool,
 }
 impl NativeReturnRead {
+    /// The owned control worker can wait for other readers to leave after
+    /// consuming this view. Its original AuthorityWait and expiry still apply.
+    /// This choice grants no scope and never follows the resulting media read.
+    pub fn drain_readers_on_contention(mut self) -> Self {
+        self.drain_readers = true;
+        self
+    }
+
     pub(crate) fn limit(&mut self, deadline: i64) -> Result<()> {
         self.expires_at = self.expires_at.min(deadline);
         if !self.current() {
@@ -54,6 +64,15 @@ impl NativeReturnRead {
     pub fn is_primary_sip(&self, id: &str) -> bool {
         self.selection.origin.request.connection_id.as_deref() == Some(id)
             && self.sip_reads.contains_key(id)
+    }
+    /// Bind a retirement listener to the exact native transport selected
+    /// for this return. SIP and previously departed candidates have none.
+    pub fn native_candidate_runtime_id(&self) -> Option<&str> {
+        self.selection
+            .sources
+            .iter()
+            .find(|source| source.connection_id() == self.candidate)
+            .map(|source| source.runtime_connection_id())
     }
     pub fn is_candidate_sip(&self, id: &str) -> bool {
         self.candidate == id && self.sip_reads.contains_key(id)
@@ -152,7 +171,7 @@ impl NativeReturnSelection {
             let selected = store
                 .native_return_selection_in(&c, &self.origin, &self.sources, &self.sips)
                 .map_err(|e| control_read_refused("control-selection", e))?;
-            let (_, scopes, expires) = resolve(store, &c, &selected)
+            let (_, scopes, expires, _) = resolve(store, &c, &selected)
                 .map_err(|e| control_read_refused("control-facts", e))?;
             // Preserve first facts' cutoff even if a later admission refuses.
             *original_until = (*original_until).min(expires);
@@ -184,6 +203,10 @@ impl NativeReturnSelection {
     pub(crate) fn read(&self, store: &Store) -> Result<NativeReturnRead> {
         store.try_native_return_read(&self.origin, &self.sources, &self.sips)
     }
+    pub(crate) fn selects(&self, connection: &str) -> bool {
+        self.sources.iter().any(|s| s.connection_id() == connection)
+            || self.sips.iter().any(|s| s.connection_id() == connection)
+    }
     pub(crate) fn snapshot(&self) -> serde_json::Value {
         let mut sources = self.sources.iter().collect::<Vec<_>>();
         sources.sort_by_key(|s| s.connection_id());
@@ -197,17 +220,18 @@ impl NativeReturnSelection {
         c: &Connection,
         write: bool,
     ) -> Result<Vec<AuthorityScope>> {
-        let (_, mut scopes, _) = resolve(store, c, self)?;
+        let (_, mut scopes, _, _) = resolve(store, c, self)?;
         if write {
-            scopes.extend(store.native_return_mutation_scopes(
-                c,
-                self.origin.record_id(),
-                false,
-            )?);
+            scopes.extend(store.restoration_scopes(c, &self.origin)?);
         }
         AuthorityScope::merged(&scopes)
     }
-    pub(crate) fn validate_plan(&self, c: &Connection, plan: &serde_json::Value) -> Result<()> {
+    pub(crate) fn validate_plan(
+        &self,
+        store: &Store,
+        c: &Connection,
+        plan: &serde_json::Value,
+    ) -> Result<()> {
         if plan["operation_id"] != self.origin.record
             || plan["consultation_record_id"] != self.origin.consultation_record_id()
             || plan["restore"] != true
@@ -219,7 +243,7 @@ impl NativeReturnSelection {
         {
             return Err(Error::forbidden());
         }
-        let context:serde_json::Value=c.query_row("SELECT context_selection_json FROM issued_native_returns WHERE operation_record_id=?1",[&self.origin.record],|r|r.get::<_,String>(0)).map_err(|_|Error::storage()).and_then(|s|serde_json::from_str(&s).map_err(|_|Error::storage()))?;
+        let (_, context) = self.origin.captured(store, c)?;
         let selected_ids = self
             .sources
             .iter()
@@ -237,10 +261,37 @@ impl NativeReturnSelection {
             if selected_ids.contains(id) {
                 continue;
             }
-            let ended = if port.get("source_kind").is_some() {
+            let ended = if self.origin.server() {
+                // Core's plan, compared below, names everyone it still
+                // connects, so this one can't hear or speak. The call doesn't
+                // wait until its release is recorded.
+                true
+            } else if port.get("source_kind").is_some() {
                 Store::recorded_sip_departure(c, port, &self.origin.runtime)?
+            } else if let Some(state) =
+                native_command::captured_port(c, &self.origin.request, &self.origin.runtime, port)?
+            {
+                matches!(state, native_command::CapturedPort::Retired)
+            } else if let Some(retired) = SessionOffers::private_departure(
+                c,
+                &self.origin.request.session_id,
+                self.origin.consultation_record_id(),
+                port,
+            )? {
+                retired
             } else {
-                c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_connections v ON v.id=l.connection_id JOIN current_native_offers m ON m.connection_id=v.id WHERE l.connection_id=?1 AND l.generation=?2 AND l.runtime_epoch=?3 AND l.retired=1 AND v.state IN ('retired','failed') AND v.participant_id=?4 AND v.membership_epoch=?5 AND m.runtime_connection_id=?6)",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,self.origin.runtime,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?
+                let historical = crate::operations::application::history::installed(c)?
+                    .is_none_or(|names| names.prior_connection(id));
+                let recorded: bool = historical && c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_connections v ON v.id=l.connection_id JOIN current_native_offers m ON m.connection_id=v.id WHERE l.connection_id=?1 AND l.generation=?2 AND l.runtime_epoch=?3 AND l.retired=1 AND v.state IN ('retired','failed') AND v.participant_id=?4 AND v.membership_epoch=?5 AND m.runtime_connection_id=?6)",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,self.origin.runtime,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?;
+                recorded
+                    || held_port_ended(
+                        c,
+                        &self.origin.request.session_id,
+                        id,
+                        port["runtime_connection_id"]
+                            .as_str()
+                            .ok_or_else(Error::storage)?,
+                    )?
             };
             if !ended {
                 return Err(Error::new(
@@ -300,7 +351,7 @@ impl NativeReturnSelection {
             ));
         }
         for source in &self.sources {
-            let revision:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
+            let revision = receiver_revision(c, source)?;
             if revision >= 9_007_199_254_740_990 {
                 return Err(Error::forbidden());
             }
@@ -331,24 +382,24 @@ fn resolve(
     store: &Store,
     c: &Connection,
     selection: &NativeReturnSelection,
-) -> Result<(Views, Vec<AuthorityScope>, i64)> {
+) -> Result<(Views, Vec<AuthorityScope>, i64, String)> {
     let actor = selection
         .origin
         .require(store, c)
         .map_err(|e| phase_error("origin", e))?;
-    let mut scopes = vec![
-        AuthorityScope::identity(&actor.identity_id, AuthorityMode::Read)?,
-        AuthorityScope::conversation(
-            &selection.origin.request.conversation_id,
+    let mut scopes = vec![AuthorityScope::conversation(
+        &selection.origin.request.conversation_id,
+        AuthorityMode::Read,
+    )?];
+    let mut expires_at = (crate::now() + 5).min(selection.origin.request.expires_at);
+    if let Some(actor) = &actor {
+        scopes.push(AuthorityScope::identity(
+            &actor.identity_id,
             AuthorityMode::Read,
-        )?,
-    ];
-    let mut expires_at = (crate::now() + 5)
-        .min(actor.expires_at)
-        .min(selection.origin.request.expires_at);
-    let (_original_primary,candidate,context):(String,String,String)=c.query_row("SELECT l.primary_connection_id,l.connection_id,n.context_selection_json FROM issued_native_returns n JOIN consultation_candidate_bindings l ON l.operation_record_id=n.consultation_record_id WHERE n.operation_record_id=?1",[&selection.origin.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
-    let context: serde_json::Value =
-        serde_json::from_str(&context).map_err(|_| Error::storage())?;
+        )?);
+        expires_at = expires_at.min(actor.expires_at);
+    }
+    let (candidate, context) = selection.origin.captured(store, c)?;
     let primary =
         crate::connection_control::private_consultation::replacement_lineage::primary_for_return(
             c,
@@ -376,18 +427,16 @@ fn resolve(
     {
         return Err(Error::forbidden());
     }
-    let mut statement = c
-        .prepare_cached(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
-        .map_err(|_| Error::storage())?;
-    let expected = statement
-        .query_map(
-            params![selection.origin.request.session_id, store.runtime_epoch()],
-            |r| r.get::<_, String>(0),
-        )
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<BTreeSet<_>>>()
-        .map_err(|_| Error::storage())?;
-    if actual != expected {
+    let expected = installed_roster(store, c, &selection.origin.request.session_id)?;
+    // Someone who has left Core can stay on this list until their release is
+    // recorded. The server doesn't wait for that: its plan names exactly the
+    // people whom Core still connects.
+    let complete = if selection.origin.server() {
+        actual.is_subset(&expected)
+    } else {
+        actual == expected
+    };
+    if !complete {
         return Err(Error::new("forbidden", "Native return source set changed"));
     }
     for source in &selection.sips {
@@ -414,6 +463,7 @@ fn resolve(
             .iter()
             .map(|s| s.connection_id().to_owned()),
         Some(&candidate),
+        selection.origin.server(),
     )?;
     scopes.extend(sip_scopes);
     expires_at = expires_at.min(sip_expiry);
@@ -431,9 +481,29 @@ fn resolve(
             .iter()
             .chain(std::iter::once(&context["remote"]))
         {
-            if original["connection_id"] == source.connection_id() && original != &describe(source)
-            {
-                return Err(Error::forbidden());
+            if original["connection_id"] == source.connection_id() {
+                let deadline = captured_deadline(
+                    original,
+                    describe(source),
+                    source.credential_epoch(),
+                    || {
+                        // An RTP-only projection precedes Applied. It cannot authorize a return.
+                        if source.rtp_credential_projection.is_some() {
+                            return Err(Error::forbidden());
+                        }
+                        let (offer, signer, expiry) = store.current_return_signer(
+                            c,
+                            &selection.origin.request,
+                            original,
+                            source.session_active().is_some(),
+                        )?;
+                        if offer != source.offer_record_id() {
+                            return Err(Error::forbidden());
+                        }
+                        Ok((signer, expiry))
+                    },
+                )?;
+                expires_at = expires_at.min(deadline);
             }
         }
         let (view, required, expiry) =
@@ -445,7 +515,10 @@ fn resolve(
             } else {
                 facts(store, c, source).map_err(|e| phase_error("native programme", e))?
             };
-        if !actor.permits_recipient(&view.session.actor.identity_id) {
+        if actor
+            .as_ref()
+            .is_some_and(|a| !a.permits_recipient(&view.session.actor.identity_id))
+        {
             return Err(Error::forbidden());
         }
         scopes.extend(required);
@@ -477,7 +550,7 @@ fn resolve(
             for (private, other) in [(target, source), (source, target)] {
                 if private.connection_id() != primary {
                     if let Some(partner) =
-                        crate::connection_control::private_consultation::private_partner(
+                        crate::connection_control::private_consultation::open_partner(
                             c,
                             private.connection_id(),
                         )?
@@ -531,7 +604,12 @@ fn resolve(
             }
         }
     }
-    Ok((views, AuthorityScope::merged(&scopes)?, expires_at))
+    Ok((
+        views,
+        AuthorityScope::merged(&scopes)?,
+        expires_at,
+        candidate,
+    ))
 }
 impl Store {
     /// Original CONTROL planning only. The seed carries no SIP facts/grant:
@@ -580,9 +658,16 @@ impl Store {
         sources: &[Arc<NativeMediaOrigin>],
         sips: &[SipAudienceOrigin],
     ) -> Result<NativeReturnSelection> {
-        let candidate: String = c.query_row("SELECT connection_id FROM consultation_candidate_bindings WHERE operation_record_id=?1", [origin.consultation_record_id()], |r|r.get(0)).map_err(|_|Error::storage())?;
-        let sip_snapshots = consultation_sip::return_snapshot(self, c, sips, &candidate)
-            .map_err(|e| phase_error("SIP snapshot", e))?;
+        // Native-only returns have no SIP snapshot to construct. resolve()
+        // still checks the signed candidate, the full roster and the current
+        // primary under the acquired scopes.
+        let sip_snapshots = if sips.is_empty() {
+            Vec::new()
+        } else {
+            let (candidate, _) = origin.captured(self, c)?;
+            consultation_sip::return_snapshot(self, c, sips, &candidate)
+                .map_err(|e| phase_error("SIP snapshot", e))?
+        };
         Ok(NativeReturnSelection {
             origin: origin.clone(),
             sources: sources.to_vec(),
@@ -600,18 +685,14 @@ impl Store {
         let origin = &selection.origin;
         let sources = &selection.sources;
         let sips = &selection.sips;
-        let (views, current, expires_at) =
+        let (views, current, expires_at, candidate) =
             resolve(self, c, &selection).map_err(|e| phase_error("current views", e))?;
         let expires_at = expires_at.min(until);
         if !self.authority_covers(&held, &current) || crate::now() >= expires_at {
             return Err(Error::forbidden());
         }
         let mut mutation_routing = current.clone();
-        mutation_routing.extend(self.native_return_mutation_scopes(
-            c,
-            origin.record_id(),
-            false,
-        )?);
+        mutation_routing.extend(self.restoration_scopes(c, origin)?);
         let mutation_routing = AuthorityScope::merged(&mutation_routing)?;
         let owner = self.require_runtime_owner()?;
         let mut reads = views
@@ -636,11 +717,9 @@ impl Store {
         let sip_reads =
             consultation_sip::return_reads(self, &c, sips, origin, held.clone(), expires_at)
                 .map_err(|e| phase_error("SIP control", e))?;
-        let (_original_primary, candidate): (String, String) = c.query_row(
-            "SELECT primary_connection_id,connection_id FROM consultation_candidate_bindings WHERE operation_record_id=?1",
-            [origin.consultation_record_id()], |r| Ok((r.get(0)?,r.get(1)?)),
-        ).map_err(|_|Error::storage())?;
-        let primary=crate::connection_control::private_consultation::replacement_lineage::primary_for_return(&c,origin.consultation_record_id(),self.runtime_epoch())?;
+        let primary = crate::connection_control::private_consultation::replacement_lineage::primary_for_return(
+            c, origin.consultation_record_id(), self.runtime_epoch(),
+        )?;
         let sip_send = consultation_sip::return_edges(
             self, &c, sources, &sip_reads, &mut reads, &primary, &candidate,
         )
@@ -654,7 +733,104 @@ impl Store {
             sip_reads,
             interval: held,
             mutation_routing,
+            drain_readers: false,
         })
+    }
+}
+
+/// A return still names the immutable consultation slot. Only the owner
+/// of that same physical leg may attest a later signer and its new cutoff.
+/// The original private lifetime remains an upper bound on the admission.
+fn captured_deadline(
+    original: &serde_json::Value,
+    mut current: serde_json::Value,
+    epoch: u64,
+    rotation: impl FnOnce() -> Result<(String, i64)>,
+) -> Result<i64> {
+    let until = original["physical_expires_at"]
+        .as_i64()
+        .ok_or_else(Error::forbidden)?;
+    if original == &current {
+        return Ok(until);
+    }
+    if epoch == 0 {
+        return Err(Error::forbidden());
+    }
+    let (signer, expires) = rotation()?;
+    if current["credential_id"] != signer || current["physical_expires_at"] != expires {
+        return Err(Error::forbidden());
+    }
+    current["credential_id"] = original["credential_id"].clone();
+    current["physical_expires_at"] = original["physical_expires_at"].clone();
+    if current != *original {
+        return Err(Error::forbidden());
+    }
+    Ok(until.min(expires))
+}
+
+impl Store {
+    /// Read the signer from the same owner used to prove the port live.
+    /// This is identity evidence only. The caller must verify current rights.
+    pub(crate) fn current_return_signer(
+        &self,
+        c: &Connection,
+        request: &connect_protocol::transitions::TransitionRequest,
+        port: &serde_json::Value,
+        session_owned: bool,
+    ) -> Result<(String, String, i64)> {
+        let text = |key: &str| {
+            port[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(Error::forbidden)
+        };
+        let connection = text("connection_id")?;
+        let runtime = text("runtime_connection_id")?;
+        let participant = (
+            text("participant_id")?,
+            port["membership_epoch"]
+                .as_u64()
+                .ok_or_else(Error::forbidden)?,
+        );
+        let generation = port["generation"].as_u64().ok_or_else(Error::forbidden)?;
+        let endpoint = text("endpoint_id")?;
+        let device = text("device_id")?;
+        let key = text("key_id")?;
+        let original = text("credential_id")?;
+        if session_owned {
+            let live = held_connection(c, &request.session_id, connection)?
+                .ok_or_else(Error::forbidden)?;
+            if !live.is_incarnation(
+                &request.conversation_id,
+                runtime,
+                participant,
+                generation,
+                (endpoint, device, key),
+                original,
+            ) {
+                return Err(Error::forbidden());
+            }
+            return Ok((
+                live.origin().offer_record_id().to_owned(),
+                live.credential()?.to_owned(),
+                live.origin().expires_at,
+            ));
+        }
+        let leg = native_command::consultation_leg(
+            c,
+            self.runtime_epoch(),
+            &request.session_id,
+            &request.conversation_id,
+            connection,
+            runtime,
+            participant,
+            generation,
+            endpoint,
+            device,
+            key,
+            original,
+        )?;
+        Ok((leg.offer, leg.credential, leg.expires))
     }
 }
 
@@ -694,6 +870,13 @@ fn physical_facts(
     require_media: bool,
 ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
     current_owner(store, origin)?;
+    if let Some(active) = origin.session_active() {
+        crate::authority_facts::used_process_state();
+        if !origin.credential_matches() {
+            return Err(Error::forbidden());
+        }
+        return active.facts();
+    }
     super::credential_refresh::require_epoch(store, c, origin)?;
     let attempt_expiry = origin.attempt.current(c, store)?;
     let (meta, key, mut scopes, expires_at) = checked(store, c, &origin.binding)?;
@@ -745,4 +928,44 @@ fn physical_facts(
             .min(origin.expires_at)
             .min(attempt_expiry.unwrap_or(i64::MAX)),
     ))
+}
+
+#[cfg(test)]
+#[test]
+fn return_rotation_requires_an_observed_signer_on_the_identical_physical_leg() {
+    use serde_json::json;
+    let original = json!({
+        "connection_id":"first", "runtime_connection_id":"core", "participant_id":"p",
+        "membership_epoch":1, "generation":2, "credential_id":"previous", "key_id":"k",
+        "key_algorithm":"EdDSA", "public_key_sha256":"hash", "device_id":"d",
+        "device_kind":"desktop", "device_platform":"platform", "endpoint_id":"ep",
+        "physical_expires_at":300
+    });
+    let mut now = original.clone();
+    now["credential_id"] = json!("successor");
+    now["physical_expires_at"] = json!(400);
+    let proof = || Ok(("successor".to_owned(), 400));
+    assert_eq!(
+        captured_deadline(&original, original.clone(), 0, || unreachable!()).unwrap(),
+        300
+    );
+    assert_eq!(
+        captured_deadline(&original, now.clone(), 1, proof).unwrap(),
+        300
+    );
+    assert!(captured_deadline(&original, now.clone(), 0, || unreachable!()).is_err());
+    assert!(captured_deadline(&original, now.clone(), 1, || Err(Error::forbidden())).is_err());
+    for key in now.as_object().unwrap().keys() {
+        let mut changed = now.clone();
+        changed[key] = json!("other");
+        assert!(
+            captured_deadline(&original, changed, 1, proof).is_err(),
+            "{key}"
+        );
+    }
+    now["physical_expires_at"] = json!(200);
+    assert_eq!(
+        captured_deadline(&original, now, 1, || Ok(("successor".to_owned(), 200))).unwrap(),
+        200
+    );
 }

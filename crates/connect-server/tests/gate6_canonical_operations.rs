@@ -1,5 +1,6 @@
 //! Actual canonical TLS/QUIC, HTTP and current public SDK share one Store ledger.
 //! Session/connection rows below are trusted control fixtures, not media qualification.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 #[path = "support/agent_mcp_fixture.rs"]
 mod agent;
@@ -471,6 +472,7 @@ async fn actual_canonical_quic_operation_get_cancel_reconcile_share_http_and_sdk
         target_operation_id: request.operation_id.clone(),
         outcome: ReconcileOutcome::Cancelled,
         evidence_id: evidence.clone(),
+        release: None,
     };
     let command = env(
         "operation.reconcile",

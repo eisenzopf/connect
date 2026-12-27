@@ -86,8 +86,13 @@ impl RuntimeController {
             return Err(Error::forbidden());
         }
         let generation = self.check(store, &meta.actor, command)?.generation;
+        Ok((self.scopes()?, meta.actor.expires_at, Some(generation)))
+    }
+
+    fn scopes(&self) -> Result<Vec<AuthorityScope>> {
         let mode = AuthorityMode::Read;
         let mut scopes = vec![
+            AuthorityScope::identity(&self.target.identity, mode)?,
             AuthorityScope::conversation(self.source.conversation_id(), mode)?,
             AuthorityScope::identity(&self.initiator, mode)?,
             AuthorityScope::identity(&self.retained_owner, mode)?,
@@ -101,7 +106,7 @@ impl RuntimeController {
                 mode,
             )?);
         }
-        Ok((scopes, meta.actor.expires_at, Some(generation)))
+        Ok(scopes)
     }
 }
 
@@ -117,36 +122,69 @@ pub(in crate::peer_authority) enum Subject<'a> {
 }
 
 impl<'a> Subject<'a> {
-    /// Only the original's status, cancellation or exact replacement retry
-    /// can use this path. Target offers and physical controls have additional
-    /// dependencies and keep their own admissions.
+    /// Capture names before taking the readers. A mounted operation must
+    /// still prove the exact identities and generations under those readers.
     pub(in crate::peer_authority) fn receipt_scopes(
         self,
         command: &PeerCommand,
     ) -> Result<Option<Vec<AuthorityScope>>> {
         match (self, command) {
+            (Self::Controller(pair), PeerCommand::Transition(_)) => pair.scopes().map(Some),
+            (Self::Controller(_), _) => Err(Error::forbidden()),
+            (Self::Control(origin), PeerCommand::NativeStream(_)) => {
+                origin.control_scopes().map(Some)
+            }
+            (Self::Control(_), _) => Err(Error::forbidden()),
+            (Self::Original(r), PeerCommand::NativeConnectionOffer(_)) => r
+                .target
+                .as_ref()
+                .ok_or_else(Error::forbidden)?
+                .scopes(r)
+                .map(Some),
+            (Self::Original(r), _) if r.target.is_some() => Err(Error::forbidden()),
             (Self::SessionEnd(r), PeerCommand::Operation(_) | PeerCommand::SessionControl(_)) => {
                 r.scopes().map(Some)
             }
-            (Self::Original(r), PeerCommand::Operation(claim)) if r.target.is_none() => r
-                .scopes(r.operation(claim)? == "operation.cancel")
-                .map(Some),
+            (Self::Original(r), PeerCommand::Operation(claim)) if r.target.is_none() => {
+                r.scopes(r.operation(claim)? != "operation.get").map(Some)
+            }
             (Self::Original(r), PeerCommand::Transition(_)) if r.target.is_none() => {
                 r.scopes(false).map(Some)
             }
             (Self::Offer(r), PeerCommand::Operation(claim)) if r.audience.is_some() => {
                 r.scopes(claim).map(Some)
             }
+            (Self::Offer(r), PeerCommand::NativeStream(_)) if r.audience.is_some() => {
+                r.control_scopes().map(Some)
+            }
+            (Self::ControlConflict(r), PeerCommand::NativeStream(_)) if r.audience.is_some() => {
+                r.scopes_in(AuthorityMode::Read).map(Some)
+            }
             _ => Ok(None),
         }
     }
-    pub(in crate::peer_authority) fn receipt_generation(
+    pub(in crate::peer_authority) fn resident_grant(
         self,
         store: &Store,
-        command: &PeerCommand,
+        request: &PeerAuthorityRequest,
         meta: &CredentialMetadata,
-    ) -> Result<Generation> {
+        sources: &mut credential_witness::Sources,
+    ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
+        let command = &request.command;
         let generation = match (self, command) {
+            (Self::Controller(pair), PeerCommand::Transition(_)) => {
+                return pair.peer(store, meta, request);
+            }
+            (Self::Control(origin), PeerCommand::NativeStream(_)) => {
+                return origin.control_grant(store, meta, request);
+            }
+            (Self::Original(r), PeerCommand::NativeConnectionOffer(_)) => {
+                return r
+                    .target
+                    .as_ref()
+                    .ok_or_else(Error::forbidden)?
+                    .check(store, None, meta, request, r, sources);
+            }
             (Self::SessionEnd(r), _) => Some(r.authorize(store, meta, command)?),
             (Self::Original(r), PeerCommand::Operation(claim)) if r.target.is_none() => {
                 r.check_operation(store, meta, claim)?
@@ -154,12 +192,15 @@ impl<'a> Subject<'a> {
             (Self::Original(r), PeerCommand::Transition(command)) if r.target.is_none() => {
                 r.check_replay(store, meta, command)?
             }
-            (Self::Offer(r), PeerCommand::Operation(claim)) if r.audience.is_some() => {
-                r.check(store, AudienceRead::Resident, meta, claim)?
+            (Self::Offer(r), _) if r.audience.is_some() => {
+                return r.peer(store, AudienceRead::Resident, meta, request);
+            }
+            (Self::ControlConflict(r), _) if r.audience.is_some() => {
+                return r.conflict(store, AudienceRead::Resident, meta, request);
             }
             _ => return Err(Error::forbidden()),
         };
-        generation.ok_or_else(Error::forbidden)
+        Ok((Vec::new(), meta.actor.expires_at, generation))
     }
 
     pub(in crate::peer_authority) fn original(self) -> Option<&'a RuntimeReplacement> {
@@ -185,8 +226,8 @@ impl<'a> Subject<'a> {
             Self::Original(original) => original.peer(store, c, meta, req, sources),
             Self::SessionEnd(original) => original.peer(store, meta, req),
             Self::EndConflict(original) => original.conflict(store, meta, req),
-            Self::Offer(offer) => offer.peer(store, c, meta, req),
-            Self::ControlConflict(offer) => offer.conflict(store, c, meta, req),
+            Self::Offer(offer) => offer.peer(store, AudienceRead::Held(c), meta, req),
+            Self::ControlConflict(offer) => offer.conflict(store, AudienceRead::Held(c), meta, req),
             Self::Control(origin) => origin.control_grant(store, meta, req),
             Self::Controller(controller) => controller.peer(store, meta, req),
         }

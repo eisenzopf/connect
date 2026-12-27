@@ -9,15 +9,9 @@ fn count(db: &rusqlite::Connection) -> u64 {
     )
     .unwrap()
 }
-fn credential(db: &rusqlite::Connection, key: &str) -> (String, Vec<String>) {
-    let (identity, operations): (String, String) = db
-        .query_row(
-            "SELECT identity_id,operations FROM credentials WHERE id=?1",
-            [key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    (identity, serde_json::from_str(&operations).unwrap())
+fn credential(f: &Fixture, key: &str) -> (String, Vec<String>) {
+    let actor = f.server.store.revalidate(key).unwrap();
+    (actor.identity_id, actor.scope.operations)
 }
 fn without(operations: &[String], denied: &str) -> Vec<String> {
     let explicit = [
@@ -96,6 +90,7 @@ async fn observed_sip_audio(peer: &PeerSip) -> (usize, Value) {
     )
 }
 async fn recovered(
+    f: &Fixture,
     peer: &PeerSip,
     peers: &mut [Peer],
     http: &mut CanonicalHttpClient,
@@ -107,7 +102,7 @@ async fn recovered(
         .await
         .unwrap()
         .unwrap();
-    let status = settled(http, frame.scope(WireScope::Operation).unwrap(), cid).await;
+    let status = settled(f, http, frame.scope(WireScope::Operation).unwrap(), cid).await;
     assert_eq!(status["state"], "completed");
     assert_eq!(status["result"]["recipients"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -141,7 +136,7 @@ pub(in super::super) async fn exercise(
         .authenticate(&peers[1].config.as_ref().unwrap().credential)
         .unwrap()
         .credential_id;
-    let (native_identity, native_operations) = credential(&db, &key);
+    let (native_identity, native_operations) = credential(f, &key);
     assert!(
         native_operations.iter().any(|p| p == "dtmf.receive")
             && !native_operations.iter().any(|p| p == "*")
@@ -236,7 +231,7 @@ pub(in super::super) async fn exercise(
         after_duplicate, before,
         "old input revived after restoring rights"
     );
-    let (receive_recovered_frame, receive_recovered) = recovered(peer, peers, http, cid).await;
+    let (receive_recovered_frame, receive_recovered) = recovered(f, peer, peers, http, cid).await;
     assert_eq!(count(&db), before + 1);
 
     let source_key = phone
@@ -244,7 +239,7 @@ pub(in super::super) async fn exercise(
         .unwrap_or(&phone["route_credential_id"])
         .as_str()
         .unwrap();
-    let (source_identity, source_operations) = credential(&db, source_key);
+    let (source_identity, source_operations) = credential(f, source_key);
     let narrowed = without(&source_operations, "dtmf.send");
     set_credential_operations(f, &source_identity, source_key, narrowed).await;
     let (refused, refused_address) = send_info(peer).await;
@@ -267,7 +262,7 @@ pub(in super::super) async fn exercise(
         before + 1,
         "old refused source input replayed after restoring permission"
     );
-    let (source_recovered_frame, source_recovered) = recovered(peer, peers, http, cid).await;
+    let (source_recovered_frame, source_recovered) = recovered(f, peer, peers, http, cid).await;
     assert_ne!(
         source_recovered_frame["operation_id"],
         receive_recovered_frame["operation_id"]
@@ -289,11 +284,15 @@ pub(in super::super) async fn exercise(
         operation_id: Some("private-phone-receive-denied".into()),
         ..Default::default()
     };
-    let phone_receive_denied = peers[1]
-        .client
-        .send_native_dtmf(receive_scope.clone(), "9", 100, "info")
-        .await
-        .unwrap();
+    let phone_receive_denied = super::super::tone(
+        &mut peers[1].client,
+        receive_scope.clone(),
+        "9",
+        100,
+        "info",
+    )
+    .await
+    .unwrap();
     assert_eq!(
         phone_receive_denied.state,
         rvoip_uctp::v2::payloads::OperationState::Failed
@@ -307,11 +306,10 @@ pub(in super::super) async fn exercise(
     assert_eq!(receive_denied_info, 0);
     assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_targets d JOIN signals o ON o.record_id=d.operation_record_id WHERE o.operation_id='private-phone-receive-denied'"),[],|r|r.get::<_,u64>(0)).unwrap(),0);
     set_credential_operations(f, &source_identity, source_key, source_operations).await;
-    let phone_receive_replay = peers[1]
-        .client
-        .send_native_dtmf(receive_scope, "9", 100, "info")
-        .await
-        .unwrap();
+    let phone_receive_replay =
+        super::super::tone(&mut peers[1].client, receive_scope, "9", 100, "info")
+            .await
+            .unwrap();
     assert_eq!(
         phone_receive_replay.state,
         rvoip_uctp::v2::payloads::OperationState::Failed
@@ -336,21 +334,20 @@ pub(in super::super) async fn exercise(
     )
     .await;
     let native_id = peers[1].id.clone();
-    let refused = peers[1]
-        .client
-        .send_native_dtmf(
-            CommandScope {
-                conversation_id: Some(cid.into()),
-                session_id: Some("native-session".into()),
-                connection_id: Some(native_id),
-                operation_id: Some("private-consultant-send-denied".into()),
-                ..Default::default()
-            },
-            "9",
-            100,
-            "info",
-        )
-        .await;
+    let refused = super::super::tone(
+        &mut peers[1].client,
+        CommandScope {
+            conversation_id: Some(cid.into()),
+            session_id: Some("native-session".into()),
+            connection_id: Some(native_id),
+            operation_id: Some("private-consultant-send-denied".into()),
+            ..Default::default()
+        },
+        "9",
+        100,
+        "info",
+    )
+    .await;
     assert!(
         matches!(refused,Err(connect_client::ClientError::Application(ref e)) if e.code=="forbidden"),
         "native private sender refusal was not typed forbidden: {refused:?}"

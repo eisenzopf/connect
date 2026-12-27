@@ -1,0 +1,333 @@
+diff --git a/crates/foundation/rvoip-core-traits/src/metadata_release.rs b/crates/foundation/rvoip-core-traits/src/metadata_release.rs
+index 281d43b..d8577f1 100644
+--- a/crates/foundation/rvoip-core-traits/src/metadata_release.rs
++++ b/crates/foundation/rvoip-core-traits/src/metadata_release.rs
+@@ -398,6 +398,33 @@ impl<T> Drop for ReleaseWriteGuard<'_, T> {
+     }
+ }
+ 
++// ----------------------------------------------------------- ReleaseSignal --
++
++/// Release events for locks this module does not wrap, such as the shards
++/// of a `DashMap`. Every holder takes [`release_after`](Self::release_after)
++/// before the lock, so that it drops once the lock is free.
++#[derive(Default)]
++pub struct ReleaseSignal(OnceLock<Arc<Signal>>);
++
++/// Announces the release of a lock taken after it.
++#[must_use]
++pub struct ReleaseAfter<'a>(&'a OnceLock<Arc<Signal>>);
++impl Drop for ReleaseAfter<'_> {
++    fn drop(&mut self) {
++        released(self.0);
++    }
++}
++
++impl ReleaseSignal {
++    pub fn release_after(&self) -> ReleaseAfter<'_> {
++        ReleaseAfter(&self.0)
++    }
++    /// `attempt` returns `None` while the lock is held elsewhere.
++    pub fn try_observed<T>(&self, attempt: impl FnMut() -> Option<T>) -> Option<T> {
++        observed(&self.0, attempt, |held| held.is_none())
++    }
++}
++
+ // --------------------------------------------------------------- SignalMap --
+ 
+ /// A `DashMap` whose `try_get` refusals can be waited for: every write
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+index c88dcfb..62988d5 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -4869,8 +4869,7 @@ impl Orchestrator {
+ 
+         let existing_session = self
+             .sessions_by_connection
+-            .get(&lifecycle.connection_id)
+-            .map(|entry| entry.value().clone());
++            .get(&lifecycle.connection_id);
+         if existing_session
+             .as_ref()
+             .is_some_and(|existing| existing != session_id)
+@@ -4966,8 +4965,7 @@ impl Orchestrator {
+         }
+         let current_session = self
+             .sessions_by_connection
+-            .get(&binding.connection_id)
+-            .map(|entry| entry.value().clone());
++            .get(&binding.connection_id);
+         if current_session.as_ref() != Some(&binding.session_id) {
+             return;
+         }
+@@ -7035,7 +7033,6 @@ impl Orchestrator {
+     pub fn session_of(&self, connection_id: &ConnectionId) -> Option<SessionId> {
+         self.sessions_by_connection
+             .get(connection_id)
+-            .map(|e| e.value().clone())
+     }
+ 
+     /// Read-only handle to a live Conversation. Holds the inner Arc
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs
+index db05979..0b5591b 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs
+@@ -12,10 +12,22 @@ mod compound;
+ mod retirement_tests;
+ /// All supported binding mutations invalidate registered source epochs, even
+ /// if a connection later returns to the same Session/Participant (ABA).
+-#[derive(Default)]
+ pub(in crate::orchestrator) struct DtmfBindingIndex {
+     map: DashMap<ConnectionId, SessionId>,
+-    epochs: Mutex<bindings::Bindings>,
++    epochs: crate::staged_streams::metadata_release::ReleaseMutex<bindings::Bindings>,
++    /// One per shard of `map`. Whoever held a shard announces its release
++    /// here; a cut refused by that shard waits for it and tries again.
++    shards: Box<[crate::staged_streams::metadata_release::ReleaseSignal]>,
++}
++impl Default for DtmfBindingIndex {
++    fn default() -> Self {
++        let map = DashMap::default();
++        Self {
++            shards: map.shards().iter().map(|_| Default::default()).collect(),
++            map,
++            epochs: Default::default(),
++        }
++    }
+ }
+ /// One exact logical index transition. Repeated keys describe a sequential
+ /// transition (including remove+insert of the SAME key), not a second guard.
+@@ -577,6 +589,45 @@ mod managed_binding_commit_tests {
+         assert_eq!(index.get(&old).map(|value|value.clone()),Some(sid));assert!(!index.contains_key(&new));assert_eq!(epoch.load(Ordering::Acquire),before);
+         index.try_compound_change(&change).unwrap().commit();assert!(!index.contains_key(&old));assert!(index.contains_key(&new));assert_eq!(epoch.load(Ordering::Acquire),before+1);
+     }
++    /// A cut that meets another holder must know what to wait for. Without
++    /// a recorded release its owner has to refuse a move that was ready.
++    #[tokio::test]
++    async fn a_refused_binding_change_waits_for_the_holder_that_refused_it() {
++        use crate::staged_streams::metadata_release::recording;
++        for holder in ["epochs", "shard", "commit", "abandoned"] {
++            let index=std::sync::Arc::new(DtmfBindingIndex::default());let(old,new)=pair(&index,true);let sid=SessionId::from_string("waiting-session");
++            index.insert(old.clone(),sid.clone());let change=changes(&old,&new,&sid);
++            let(held,release)=std::sync::mpsc::channel();let(taken,ready)=std::sync::mpsc::channel();
++            let other={let(index,old,sid)=(index.clone(),old.clone(),sid.clone());std::thread::spawn(move|| {
++                // The actual holders: a token read, and a conditional
++                // removal that is still deciding under its shard.
++                if holder=="epochs" {
++                    let state=index.epochs.lock().unwrap();taken.send(()).unwrap();release.recv().unwrap();drop(state);
++                } else if holder!="shard" {
++                    // Another move's own cut, published or given up. Its
++                    // epochs are free again only after its shards are.
++                    let far=(1..4096).map(id).find(|other|index.map.determine_map(other)!=index.map.determine_map(&old)).unwrap();
++                    let same=vec![BindingChange {connection:old.clone(),before:Some(sid.clone()),after:Some(sid.clone())},BindingChange {connection:far,before:None,after:None}];
++                    let cut=index.try_compound_change(&same).unwrap();taken.send(()).unwrap();release.recv().unwrap();
++                    if holder=="commit" {cut.commit();} else {drop(cut);}
++                } else {
++                    let removed=index.remove_if(&old,|_,current| {taken.send(()).unwrap();release.recv().unwrap();current!=&sid});
++                    assert!(removed.is_none());
++                }
++            })};
++            ready.recv().unwrap();
++            let(result,refused)=recording(||index.try_compound_change(&change).map(drop));
++            assert!(matches!(result,Err(StreamControlError::MetadataBusy)),"{holder}");
++            assert!(!refused.is_empty(),"{holder}: nothing to wait for");
++            let wait=refused.released();tokio::pin!(wait);
++            assert!(tokio::time::timeout(std::time::Duration::from_millis(20),wait.as_mut()).await.is_err(),"{holder}: still held");
++            held.send(()).unwrap();
++            tokio::time::timeout(std::time::Duration::from_secs(10),wait).await.expect("the release is announced");
++            other.join().unwrap();
++            index.try_compound_change(&change).unwrap().commit();
++            assert_eq!(index.get(&new),Some(sid));
++        }
++    }
+     #[test]
+     fn managed_binding_commit_abandoned_before_effect_and_wrong_original_leave_index_and_epoch_current() {
+         let index=DtmfBindingIndex::default();let(old,new)=pair(&index,false);let sid=SessionId::from_string("cancel-session");index.insert(old.clone(),sid.clone());let epoch=index.token(&old).unwrap();let before=epoch.load(Ordering::Acquire);let change=changes(&old,&new,&sid);
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/bindings.rs b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/bindings.rs
+index 0b43f8b..bc89991 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/bindings.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/bindings.rs
+@@ -37,16 +37,26 @@ impl Bindings {
+ }
+ 
+ impl DtmfBindingIndex {
+-    // Expose only reads. A Deref to the raw DashMap permits mutations that
+-    // bypass both epoch invalidation and the Session reverse memberships.
+-    pub(in crate::orchestrator) fn get(
++    /// Taken before the shard of `id` is locked, so that it announces the
++    /// release only once that shard is free.
++    fn release_after(
+         &self,
+         id: &ConnectionId,
+-    ) -> Option<dashmap::mapref::one::Ref<'_, ConnectionId, SessionId>> {
+-        self.map.get(id)
++    ) -> crate::staged_streams::metadata_release::ReleaseAfter<'_> {
++        self.shards[self.map.determine_map(id)].release_after()
++    }
++
++    // Expose only reads. A Deref to the raw DashMap permits mutations that
++    // bypass both epoch invalidation and the Session reverse memberships.
++    pub(in crate::orchestrator) fn get(&self, id: &ConnectionId) -> Option<SessionId> {
++        // Copied out, so that no caller keeps a shard from a waiting cut.
++        let _released = self.release_after(id);
++        let bound = self.map.get(id).map(|session| session.clone());
++        bound
+     }
+ 
+     pub(in crate::orchestrator) fn contains_key(&self, id: &ConnectionId) -> bool {
++        let _released = self.release_after(id);
+         self.map.contains_key(id)
+     }
+ 
+@@ -74,6 +84,7 @@ impl DtmfBindingIndex {
+         id: ConnectionId,
+         sid: SessionId,
+     ) -> Option<SessionId> {
++        let _released = self.release_after(&id);
+         let entry = self.map.entry(id.clone());
+         let mut state = self.epochs.lock().unwrap_or_else(|p| p.into_inner());
+         state.invalidate(&id, 1);
+@@ -96,6 +107,7 @@ impl DtmfBindingIndex {
+         &self,
+         id: &ConnectionId,
+     ) -> Option<(ConnectionId, SessionId)> {
++        let _released = self.release_after(id);
+         let entry = self.map.entry(id.clone());
+         let mut state = self.epochs.lock().unwrap_or_else(|p| p.into_inner());
+         // Explicit removal always invalidates, even for an unbound source.
+@@ -114,6 +126,7 @@ impl DtmfBindingIndex {
+         id: &ConnectionId,
+         predicate: impl FnOnce(&ConnectionId, &SessionId) -> bool,
+     ) -> Option<(ConnectionId, SessionId)> {
++        let _released = self.release_after(id);
+         self.map.remove_if(id, |k, v| {
+             if !predicate(k, v) {
+                 return false;
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/compound.rs b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/compound.rs
+index 0ac64ba..09c25a8 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/compound.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/compound.rs
+@@ -5,6 +5,15 @@ use super::{
+     *,
+ };
+ 
++/// A held shard, then its announced release, in this drop order. A second
++/// cut may be waiting for this one, committed or abandoned. A refused shard
++/// was never held: announcing it would only wake the refused cut itself.
++struct HeldShard<'a, G> {
++    index: usize,
++    guard: G,
++    _released: crate::staged_streams::metadata_release::ReleaseAfter<'a>,
++}
++
+ #[derive(Default)]
+ struct Delta {
+     additions: Sessions,
+@@ -97,25 +106,30 @@ impl DtmfBindingIndex {
+             .keys()
+             .map(|id| self.map.determine_map(id))
+             .collect::<BTreeSet<_>>();
+-        let mut guards = Vec::with_capacity(indices.len());
++        let mut held = Vec::with_capacity(indices.len());
+         for index in indices {
+-            let guard = self.map.shards()[index]
+-                .try_write()
++            let signal = &self.shards[index];
++            let guard = signal
++                .try_observed(|| self.map.shards()[index].try_write())
+                 .ok_or(StreamControlError::MetadataBusy)?;
+-            guards.push((index, guard));
++            held.push(HeldShard {
++                index,
++                guard,
++                _released: signal.release_after(),
++            });
+         }
+         let hasher = self.map.hasher().clone();
+         let mut prepared = Vec::with_capacity(combined.len());
+         let mut delta = Delta::default();
+-        let mut reserve = vec![0usize; guards.len()];
++        let mut reserve = vec![0usize; held.len()];
+         for (id, (before, after, invalidations)) in combined {
+             let hash = hasher.hash_one(&id);
+             let shard = self.map.determine_map(&id);
+-            let position = guards
+-                .binary_search_by_key(&shard, |(index, _)| *index)
++            let position = held
++                .binary_search_by_key(&shard, |held| held.index)
+                 .expect("exact deduplicated shard");
+-            let actual = guards[position]
+-                .1
++            let actual = held[position]
++                .guard
+                 .get(hash, |(key, _)| key == &id)
+                 .map(|(_, value)| value.get().clone());
+             if actual != before {
+@@ -129,8 +143,9 @@ impl DtmfBindingIndex {
+         }
+         // Any allocation is before the first model/index/route publication.
+         // The already-held mutation closure below performs no lock acquisition.
+-        for ((_, shard), additional) in guards.iter_mut().zip(reserve) {
++        for (shard, additional) in held.iter_mut().zip(reserve) {
+             shard
++                .guard
+                 .try_reserve(additional, |(key, _)| hasher.hash_one(key))
+                 .map_err(|_| {
+                     StreamControlError::Model(
+@@ -146,7 +161,7 @@ impl DtmfBindingIndex {
+                 delta.apply(&mut epochs);
+                 for (id, after, invalidations, hash, position) in prepared {
+                     epochs.invalidate(&id, invalidations);
+-                    let shard = &mut guards[position].1;
++                    let shard = &mut held[position].guard;
+                     match after {
+                         Some(value) => match shard.get_mut(hash, |(key, _)| key == &id) {
+                             Some((_, original)) => *original = dashmap::SharedValue::new(value),
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/retirement_tests.rs b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/retirement_tests.rs
+index 7a8886c..77d6604 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/retirement_tests.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/retirement_tests.rs
+@@ -122,7 +122,7 @@ fn cancelled_and_committed_compound_rebindings_retire_only_the_current_epochs()
+             assert_eq!(replacement.load(Ordering::Acquire), 1);
+             assert_eq!(changed.load(Ordering::Acquire), 2);
+         } else {
+-            assert_eq!(index.get(&moved).unwrap().value(), &next);
++            assert_eq!(index.get(&moved).as_ref(), Some(&next));
+             assert_eq!(replacement.load(Ordering::Acquire), 3);
+             assert_eq!(changed.load(Ordering::Acquire), 3);
+             index.retire_session(&next);
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+index c520642..ee70e33 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+@@ -252,7 +252,7 @@ struct GateState {
+     started: Instant,
+ }
+ pub(super) struct SubscriptionGate {
+-    preparation: Mutex<Option<Arc<AudioPrerollBinding>>>,
++    preparation: crate::staged_streams::metadata_release::ReleaseMutex<Option<Arc<AudioPrerollBinding>>>,
+     state: crate::staged_streams::metadata_release::ReleaseMutex<GateState>,
+     published: arc_swap::ArcSwap<GateState>,
+     private_audio: arc_swap::ArcSwapOption<AudioPrerollBinding>,
+@@ -268,7 +268,7 @@ impl SubscriptionGate {
+         };
+ 
+         Arc::new(Self {
+-            preparation: Mutex::new(None),
++            preparation: crate::staged_streams::metadata_release::ReleaseMutex::new(None),
+             published: arc_swap::ArcSwap::from_pointee(state.clone()),
+             state: crate::staged_streams::metadata_release::ReleaseMutex::new(state),
+             private_audio: arc_swap::ArcSwapOption::empty(),
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions/preroll.rs b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions/preroll.rs
+index 74bc378..46f8d51 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions/preroll.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions/preroll.rs
+@@ -414,7 +414,7 @@ impl AudioAdoption {
+     }
+ }
+ pub(in crate::staged_streams) struct AudioAdoptionSlotGuard<'a> {
+-    gate:&'a Arc<SubscriptionGate>,binding:std::sync::MutexGuard<'a,Option<Arc<AudioPrerollBinding>>>,
++    gate:&'a Arc<SubscriptionGate>,binding:crate::staged_streams::metadata_release::ReleaseGuard<'a,Option<Arc<AudioPrerollBinding>>>,
+ }
+ impl SubscriptionGate {
+ 

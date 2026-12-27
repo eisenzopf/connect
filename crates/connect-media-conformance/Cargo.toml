@@ -14,6 +14,7 @@ rvoip-core-traits = { path = "../../.deps/rvoip/crates/foundation/rvoip-core-tra
 codec-core = { package = "rvoip-codec-core", path = "../../.deps/rvoip/crates/media/codec-core" }
 async-trait.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bytes = "1"

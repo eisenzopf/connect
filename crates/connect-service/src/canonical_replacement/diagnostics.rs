@@ -142,7 +142,6 @@ pub(super) enum PrivateSceneBusy {
     AuthorityCurrentBusy,
     AuthorityOriginalWaitCutoff,
     RefusedSnapshotChanged,
-    ObservationMetadataChanged,
     BeforeProjectionChanged,
     DuringProjectionChanged,
     ProjectionClockChanged,
@@ -194,10 +193,6 @@ const PRIVATE_SCENE_BUSY_DETAILS: &[(&str, PrivateSceneBusy)] = &[
         PrivateSceneBusy::RefusedSnapshotChanged,
     ),
     (
-        "Observation metadata changed",
-        PrivateSceneBusy::ObservationMetadataChanged,
-    ),
-    (
         "Current packet state changed before projection",
         PrivateSceneBusy::BeforeProjectionChanged,
     ),
@@ -246,7 +241,6 @@ impl PrivateSceneBusy {
             Self::AuthorityCurrentBusy => "authority-current-busy-file-or-identity-registry",
             Self::AuthorityOriginalWaitCutoff => "authority-original-wait-cutoff",
             Self::RefusedSnapshotChanged => "refused-snapshot-changed",
-            Self::ObservationMetadataChanged => "observation-metadata-changed",
             Self::BeforeProjectionChanged => "snapshot-before-projection-changed",
             Self::DuringProjectionChanged => "snapshot-during-projection-changed",
             Self::ProjectionClockChanged => "snapshot-projection-clock-changed",
@@ -396,7 +390,7 @@ impl PrivateReceive {
     }
 }
 
-const PRIVATE_BUSY_CLASSES: [PrivateSceneBusy; 19] = [
+const PRIVATE_BUSY_CLASSES: [PrivateSceneBusy; 18] = [
     PrivateSceneBusy::NotAuthorityBusy,
     PrivateSceneBusy::UnknownAuthorityBusy,
     PrivateSceneBusy::ObserverOwnership,
@@ -409,7 +403,6 @@ const PRIVATE_BUSY_CLASSES: [PrivateSceneBusy; 19] = [
     PrivateSceneBusy::AuthorityCurrentBusy,
     PrivateSceneBusy::AuthorityOriginalWaitCutoff,
     PrivateSceneBusy::RefusedSnapshotChanged,
-    PrivateSceneBusy::ObservationMetadataChanged,
     PrivateSceneBusy::BeforeProjectionChanged,
     PrivateSceneBusy::DuringProjectionChanged,
     PrivateSceneBusy::ProjectionClockChanged,
@@ -434,7 +427,7 @@ struct ReceiveCounters {
     completed_by_entry: [AtomicU64; 2],
     authorized: AtomicU64,
     refused_by_leaf: [AtomicU64; 14],
-    store_busy: [AtomicU64; 19],
+    store_busy: [AtomicU64; 18],
 }
 #[derive(Default)]
 struct PreparationCounters {
@@ -448,7 +441,7 @@ struct ReceiveObservation {
     completed_by_entry: [u64; 2],
     authorized: u64,
     refused_by_leaf: [u64; 14],
-    store_busy: [u64; 19],
+    store_busy: [u64; 18],
 }
 #[derive(Debug)]
 struct PreparationObservation {
@@ -465,7 +458,7 @@ struct DeliveryObservation {
     started_by_entry: [u64; 2],
     in_flight_sample: u64,
     leaf_names: [&'static str; 14],
-    busy_names: [&'static str; 19],
+    busy_names: [&'static str; 18],
     receive: [ReceiveObservation; 4],
     preparation_error_codes: [&'static str; 10],
     preparation: [PreparationObservation; 2],
@@ -837,7 +830,7 @@ mod delivery_counter_tests {
         let snapshot = counters.snapshot();
         assert_eq!(snapshot.leaf_names, PRIVATE_RECEIVE_LEAVES);
         assert_eq!(snapshot.receive[2].refused_by_leaf, [1; 14]);
-        assert_eq!(snapshot.receive[1].store_busy, [1; 19]);
+        assert_eq!(snapshot.receive[1].store_busy, [1; 18]);
         assert_eq!(
             snapshot.busy_names,
             PRIVATE_BUSY_CLASSES.map(PrivateSceneBusy::name)

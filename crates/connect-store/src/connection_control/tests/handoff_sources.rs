@@ -1,5 +1,6 @@
 //! Controlled source custody only: no handoff engine/media execution occurs here.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::transitions::{
     OperationAction, OperationState, OutgoingDisposition, RoleScope, TransitionCommand,
     TransitionIntent,
@@ -62,6 +63,7 @@ fn fixture() -> (
         )
         .unwrap();
     let key = handoff_key(&f);
+    f.engage_session();
     let command = command(&f, &sources, 3);
     (f, sources, key, command)
 }
@@ -207,7 +209,10 @@ fn handoff_preflight_refusal_cannot_settle_prepared_or_uncertain_native_io() {
         }
         let before = f.count("journal");
         for reason in ["forbidden", "preflight-timeout"] {
-            assert!(!f.store.fail_native_handoff_preflight(&f.keys[0], command.clone(), reason).unwrap());
+            assert!(!f
+                .store
+                .fail_native_handoff_preflight(&f.keys[0], command.clone(), reason)
+                .unwrap());
         }
         let record = f
             .store
@@ -334,20 +339,10 @@ fn handoff_source_replay_rechecks_generation_membership_cancellation_and_worker_
             .unwrap();
         match change {
             "generation" => {
-                f.change_fixture()
-                    .execute(
-                        "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                        [sources[2].connection_id()],
-                    )
-                    .unwrap();
+                f.retire_offer(&sources[2]);
             }
             "membership" => {
-                f.change_fixture()
-                    .execute(
-                        "UPDATE participants SET active=0 WHERE participant_id=?1",
-                        [&f.pids[2]],
-                    )
-                    .unwrap();
+                drop(f.remove_member(2));
             }
             "cancel" => {
                 f.store
@@ -361,12 +356,18 @@ fn handoff_source_replay_rechecks_generation_membership_cancellation_and_worker_
                     )
                     .unwrap();
             }
+            // The Session owner carries out its own handoffs. No other worker
+            // can take one, and trying does not disturb the original.
             "worker" => {
                 assert!(f
                     .store
                     .claim_transition(&key, &command.operation_id, 30)
                     .unwrap()
-                    .is_some());
+                    .is_none());
+                assert!(f.store.native_handoff_context(&origin).is_ok());
+                let again = f.store.native_handoff_origin(&key, command).unwrap();
+                assert_eq!(again.record_id(), origin.record_id());
+                continue;
             }
             _ => unreachable!(),
         }
@@ -396,13 +397,10 @@ fn handoff_source_has_no_idle_authority_and_cannot_cross_installation_or_restart
     let other = Store::open_administration(f.store.path(), Limits::default()).unwrap();
     assert!(other.native_handoff_context(&origin).is_err());
     drop(other);
-    let path = f.store.path().to_path_buf();
-    let Fixture { _dir, store, .. } = f;
-    drop(store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
-    assert!(successor.native_handoff_context(&origin).is_err());
-    drop(successor);
-    drop(_dir);
+    let epoch = f.store.runtime_epoch().to_owned();
+    let successor = f.restart();
+    assert_ne!(successor.store.runtime_epoch(), epoch);
+    assert!(successor.store.native_handoff_context(&origin).is_err());
 }
 #[test]
 fn handoff_source_resolves_its_original_private_pair_without_borrowing_old_execution_authority() {
@@ -411,14 +409,12 @@ fn handoff_source_resolves_its_original_private_pair_without_borrowing_old_execu
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     let operator = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&operator, &execution).unwrap();
     sources[2] = candidate;
     let key = handoff_key(&f);
+    f.engage_session();
     let mut command = command(&f, &sources, 4);
     command.connection_id = None;
     if let TransitionIntent::Handoff {
@@ -448,11 +444,6 @@ fn handoff_source_resolves_its_original_private_pair_without_borrowing_old_execu
         context.consultation_record_id.as_deref(),
         Some(private.record_id())
     );
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET generation=generation+1 WHERE id=?1",
-            [sources[2].connection_id()],
-        )
-        .unwrap();
+    f.retire_offer(&sources[2]);
     assert!(f.store.native_handoff_context(&origin).is_err());
 }

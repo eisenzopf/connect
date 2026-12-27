@@ -1,17 +1,23 @@
 //! One current native audience application and observed native human completion.
 //! AI provider context readiness remains a separate initialization boundary.
+mod ending;
+pub(crate) mod live;
+#[cfg(test)]
+mod movement_wait_tests;
+mod returning;
 #[cfg(test)]
 mod scheduling_tests;
 mod session_owner;
 
 use crate::{
-    canonical_media::consultation::{AudienceInvocation, AudienceRead},
+    canonical_media::consultation::{changes_nothing_on_error, AudienceInvocation, AudienceRead},
     canonical_runtime::Runtime,
 };
 use connect_protocol::{transitions::TransitionCommand, Error, Result};
+use connect_session_runtime::ConsultationReport as Report;
 use connect_store::ConsultationMediaOrigin;
 use rvoip_core::{
-    ids::SessionId,
+    ids::{ConnectionId, SessionId},
     staged_streams::{
         audio_subscriptions::AudioSubscription,
         consultation::{PrivateConsultationHandle, PrivateConsultationRequest},
@@ -23,16 +29,31 @@ pub(crate) struct AppliedAudience {
     pub session: String,
     pub handle: PrivateConsultationHandle,
     pub receipt: Arc<connect_store::NativeConsultationApplied>,
+    /// The server gave this call back itself. Only its record may be missing.
+    ended: Option<Arc<connect_store::ConsultationEndApplied>>,
+    /// The notice to the agent that the call returns.
+    told: Option<returning::Told>,
     confirmation_carried: bool,
-    source_expires_at: i64,
+    /// The consultant's first private sound is recorded.
+    heard: bool,
     session_owner: Option<Arc<session_owner::Enrollment>>,
     pub original_receivers: std::collections::BTreeSet<String>,
+    pub retirements: ReceiverRetirements,
 }
+
+/// Only the original worker can signal that its physical release has
+/// settled. Keep neither its media reader nor its credentials alive.
+pub(crate) type ReceiverRetirements = Vec<(
+    String,
+    crate::back_reference::BackRef<crate::canonical_media::PhysicalRetirement>,
+)>;
+/// Longer than any call. The end of the private audience ends the wait.
+const UNTIL_ENDED: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 fn denied<T>(_: T) -> Error {
     Error::forbidden()
 }
 struct Job {
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     record: Option<String>,
 }
 impl Job {
@@ -43,7 +64,7 @@ impl Job {
             .ok()?
             .start_consultation_check(record, runtime.media.store.limits().connections);
         started.then(|| Self {
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             record: Some(record.to_owned()),
         })
     }
@@ -57,7 +78,7 @@ impl Job {
     ) -> Result<Option<T>> {
         loop {
             let candidate = retry_metadata(&runtime.media.store, &runtime.stop, || {
-                std::future::ready(plan())
+                std::future::ready(plan().map_err(scene_moved))
             })
             .await?;
             if candidate.is_some() {
@@ -92,6 +113,15 @@ impl Drop for Job {
 }
 
 impl Runtime {
+    /// What Core did is a fact. The Session may only have left the step that
+    /// waited for it.
+    pub(crate) fn tell_session(&self, session: &str, consultation: &str, report: Report) {
+        if let Err(error) = self.report_consultation(session, consultation, report) {
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %consultation, code = %error.code,
+                "The Session did not wait for this answer");
+        }
+    }
     pub(crate) fn carry_audio_audience_commit(
         &self,
         commit: &rvoip_core::staged_streams::audience::AudioAudienceCommit,
@@ -127,22 +157,33 @@ impl Runtime {
         let Ok(mut work) = self.work.lock() else {
             return;
         };
-        work.spawn(async move {
-            let result = runtime
-                .apply_consultation(credential.clone(), command.clone(), record, &mut job)
-                .await;
-            if let Err(error)=result {
-                if error.code=="unsupported-media-profile" {
-                    let recorded=retry_metadata(&runtime.media.store, &runtime.stop,|| {
-                        let store=runtime.media.store.clone();
-                        let credential=credential.clone();let command=command.clone();
-                        store_call(move||store.fail_native_consultation_preflight(&credential,command))
-                    }).await;
-                    if let Err(refusal)=recorded {tracing::debug!(target:"connect_service::canonical_consultation",code=%refusal.code,"Native consultation refusal recording stopped");}
-                }
-                tracing::debug!(target:"connect_service::canonical_consultation",code=%error.code,detail=%error.message,"Native consultation did not apply");
+        work.spawn(self.drive_admitted(async move {
+            let Err(error) = runtime
+                .apply_consultation(credential, command.clone(), record.clone(), &mut job)
+                .await
+            else {
+                return;
+            };
+            tracing::debug!(target: "connect_service::canonical_consultation", %record,
+                code = %error.code, detail = %error.message, "Native consultation did not apply");
+            // A stopping server refuses work that the next one may still judge.
+            if runtime.stop.is_cancelled() {
+                return;
             }
-        });
+            // The Store keeps an attempt that may have reached the engine. Any
+            // other original ends here, so its issuer never waits for nothing.
+            let code = refusal_code(&error);
+            let recorded = retry_metadata(&runtime.media.store, &runtime.stop, || {
+                let store = runtime.media.store.clone();
+                let (record, command, code) = (record.clone(), command.clone(), code.clone());
+                store_call(move || store.fail_native_consultation_preflight(&record, &command, &code))
+            })
+            .await;
+            if let Err(refusal) = recorded {
+                tracing::warn!(target: "connect_service::canonical_consultation", %record,
+                    code = %refusal.code, "Consultation refusal unavailable; recover by original operation ID");
+            }
+        }));
     }
     fn plan_consultation(
         &self,
@@ -151,6 +192,7 @@ impl Runtime {
         Option<(
             connect_store::NativeConsultationRead,
             rvoip_core::staged_streams::consultation::PrivateConsultationPlan,
+            connect_session_runtime::ConsultationLeg,
         )>,
     > {
         let all = self
@@ -215,6 +257,7 @@ impl Runtime {
         let primary = take(primary_id)?;
         let remote = take(retained)?;
         let consultant = take(candidate.connection_id())?;
+        let leg = live::leg(&consultant)?;
         let selected = vec![primary.clone(), consultant];
         let mut outside = vec![];
         let mut outside_sip = vec![];
@@ -285,7 +328,7 @@ impl Runtime {
                 .plan_private_consultation(&sid, request)
                 .map_err(crate::canonical_runtime::participant_observation_error)?
         };
-        Ok(Some((read, plan)))
+        Ok(Some((read, plan, leg)))
     }
     async fn apply_consultation(
         self: &Arc<Self>,
@@ -325,7 +368,7 @@ impl Runtime {
         let sip_candidate = if let Some(host) = self
             .initial_telephone_host
             .get()
-            .and_then(std::sync::Weak::upgrade)
+            .and_then(crate::back_reference::BackRef::upgrade)
         {
             host.prepare_private(origin.clone()).await?.is_some()
         } else {
@@ -361,7 +404,7 @@ impl Runtime {
                 return Err(error);
             }
         }
-        let Some((read, plan)) = job
+        let Some((read, plan, leg)) = job
             .plan_candidate(self, || self.plan_consultation(&origin))
             .await?
         else {
@@ -372,12 +415,22 @@ impl Runtime {
         tracing::debug!(target: "connect_service::canonical_consultation",
             original = %record, phase = "classify-session-owner", eligible = session_owner.is_some(),
             "Classified the physical receivers for native Session ownership");
+        let preparing = std::time::Instant::now();
+        changes_nothing_on_error(plan.audience())?;
         let descriptor = descriptor(plan.audience())?;
         // Consumes/drops planning readers before its metadata writer. The
         // private primary content floor is installed in this transaction.
         let store = self.media.store.clone();
-        let Some(lease) =
-            store_call(move || store.prepare_native_consultation(read, descriptor)).await?
+        let until = read.expires_at();
+        let Some(lease) = store_call(move || store.prepare_native_consultation(read, descriptor))
+            .await
+            .map_err(|error| {
+                if chrono::Utc::now().timestamp() < until {
+                    error
+                } else {
+                    preflight_timeout()
+                }
+            })?
         else {
             return Ok(());
         };
@@ -390,6 +443,8 @@ impl Runtime {
                 std::future::ready(self.media.store.native_consultation_attempt_read(&lease))
             })
             .await?;
+            // The Session agrees before the record can say that it began.
+            self.consultation_prepared(sid.as_str(), &record, leg)?;
             let store = self.media.store.clone();
             store_call(move || store.begin_native_consultation(lease, read)).await
         }
@@ -407,38 +462,62 @@ impl Runtime {
                     store_call(move || store.settle_native_consultation_preparation(&proof))
                 })
                 .await;
+                let settled = match settled {
+                    // It did begin, although the answer was lost. No attempt
+                    // exists that could have entered Core.
+                    Ok(false) => {
+                        self.keep_recording(&record, || {
+                            let proof = preparation.clone();
+                            move |store| store.settle_unentered_native_consultation(&proof)
+                        })
+                        .await
+                    }
+                    settled => settled,
+                };
                 if let Err(refusal) = settled {
                     tracing::debug!(target:"connect_service::canonical_consultation",code=%refusal.code,"Unstarted native consultation settlement deferred");
                 }
+                // Core was never asked.
+                self.tell_session(sid.as_str(), &record, Report::Refused);
                 return Err(error);
             }
         };
-        let private_seal = if read.private_selection_is_native() {
-            let seal = retry_metadata(&self.media.store, &self.stop, || {
-                std::future::ready(if read.current() {
-                    self.media
-                        .store
-                        .seal_native_private_consultation(&attempt, &read)
-                } else {
-                    Err(Error::forbidden())
-                })
+        let seal = retry_metadata(&self.media.store, &self.stop, || {
+            std::future::ready(if read.current() {
+                self.media
+                    .store
+                    .seal_native_private_consultation(&attempt, &read)
+            } else {
+                Err(Error::forbidden())
             })
-            .await;
-            match seal {
-                Ok(seal) => Some(seal),
-                Err(error) => {
-                    tracing::debug!(target: "connect_service::canonical_consultation",
+        })
+        .await;
+        let private_seal = match seal {
+            Ok(seal) => seal,
+            Err(error) => {
+                tracing::debug!(target: "connect_service::canonical_consultation",
                         original = %record, phase = "store-private-seal", reason = %error.code,
+                        elapsed_ms = preparing.elapsed().as_millis() as u64,
+                        current = read.current(),
+                        remaining_seconds = read.expires_at().saturating_sub(chrono::Utc::now().timestamp()),
                         "Started private consultation could not confirm its audience");
-                    drop(read);
-                    let store = self.media.store.clone();
-                    store_call(move || store.native_consultation_uncertain(attempt)).await?;
-                    return Err(error);
-                }
+                drop(read);
+                self.tell_session(sid.as_str(), &record, Report::Refused);
+                // Core was never entered for this attempt.
+                self.settle_unchanged_consultation(attempt).await?;
+                return Err(error);
             }
-        } else {
-            None
         };
+        // The begin is confirmed. It may have come too late, or for people who
+        // changed while it was written.
+        if !self.consultation_may_switch(sid.as_str(), &record) {
+            drop(read);
+            drop(private_seal);
+            // Core was never asked.
+            self.tell_session(sid.as_str(), &record, Report::Refused);
+            self.settle_unchanged_consultation(attempt).await?;
+            return Err(preflight_timeout());
+        }
         let remaining = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
         let invocation = AudienceInvocation {
             policy: self.media.clone(),
@@ -446,13 +525,28 @@ impl Runtime {
             read: AudienceRead::Consult(Arc::new(read), private_seal),
             cancel: self.stop.child_token(),
         };
-        let original_receivers = plan
-            .audience()
-            .request()
-            .receivers
+        let receivers = &plan.audience().request().receivers;
+        let original_receivers = receivers.keys().map(|id| id.as_str().to_owned()).collect();
+        // A peer can depart as soon as the private graph is published.
+        // Capture its exact transport before crossing that boundary.
+        let retirements = receivers
             .keys()
-            .map(|id| id.as_str().to_owned())
+            .filter_map(|id| {
+                let entry = self.media.entry(id).ok()?;
+                // Replacement owners have their own settlement path.
+                entry.origin.runtime_successor_current().is_none().then(|| {
+                    (
+                        id.as_str().to_owned(),
+                        Arc::downgrade(&entry.physical_retirement).into(),
+                    )
+                })
+            })
             .collect();
+        // Await Core here and nowhere else. Its call has one publication, with
+        // every check before it and no wait after it, so an ordinary error or
+        // a dropped wait means that nothing changed. In a task of its own a
+        // dropped waiter would prove nothing. A panic records nothing, and
+        // the original then ends `unknown`.
         let applied = self
             .core
             .start_private_consultation_with_held(
@@ -476,32 +570,63 @@ impl Runtime {
                     original = %record, phase = "core-private-audience", ?reason,
                     "Started private consultation could not confirm its audience");
                 drop(invocation);
-                let store = self.media.store.clone();
-                store_call(move || store.native_consultation_uncertain(attempt)).await?;
+                // An ordinary error of Core means that nothing changed.
+                self.tell_session(sid.as_str(), &record, Report::Refused);
+                self.settle_unchanged_consultation(attempt).await?;
                 return Err(denied(error));
             }
         };
         let (outcome, handle) = applied;
-        let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
-        let receipt = Arc::new(attempt.applied(
-            observation,
-            crate::canonical_runtime::capture_audience_metadata(handle.audience().commit())?,
-        )?);
-        self.consultation_audiences
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
+        #[cfg(feature = "test-support")]
+        self.media.switch_faults.answered();
+        let observation = outcome_record(&outcome);
+        let receipt =
+            crate::canonical_runtime::capture_audience_metadata(handle.audience().commit())
+                .and_then(|metadata| attempt.applied(observation, metadata));
+        let receipt = match receipt {
+            Ok(receipt) => Arc::new(receipt),
+            Err(error) => {
+                // Core has switched, and nothing can restore the call later.
+                // The Session refuses a return and ends if somebody is lost.
+                self.tell_session(sid.as_str(), &record, Report::Applied);
+                return Err(error);
+            }
+        };
+        {
+            let mut audiences = self
+                .consultation_audiences
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let agent = origin.request().connection_id.as_deref();
+            for earlier in audiences.values_mut() {
+                earlier.told.take_if(|told| told.concerns(agent));
+            }
+            audiences.insert(
                 origin.record_id().into(),
                 AppliedAudience {
                     session: sid.as_str().into(),
                     handle: handle.clone(),
                     receipt: receipt.clone(),
+                    ended: None,
+                    told: None,
                     original_receivers,
-                    source_expires_at: origin.request().expires_at,
+                    retirements,
+                    heard: false,
                     session_owner,
                     confirmation_carried: false,
                 },
             );
+        }
+        // Core has switched. A failed record cannot undo that. The Session may
+        // answer at once that somebody was lost, so what a restore needs is
+        // kept first.
+        #[cfg(feature = "test-support")]
+        let told = !self.media.switch_faults.untold();
+        #[cfg(not(feature = "test-support"))]
+        let told = true;
+        if told {
+            self.tell_session(sid.as_str(), &record, Report::Applied);
+        }
 
         // The sealed Core commit pins the exact unchanged native ports. This
         // carries confirmation; it is not another negotiation/readiness claim.
@@ -518,128 +643,223 @@ impl Runtime {
         drop(invocation);
         self.settle_consultation(origin.record_id()).await
     }
-    async fn settle_consultation(&self, record: &str) -> Result<()> {
-        let (session, handle, receipt, carried, expires, session_owner) = {
+    /// Core changed nothing for this attempt. The caller is heard again and the
+    /// consultant's leg ends with the original.
+    async fn settle_unchanged_consultation(
+        &self,
+        attempt: connect_store::NativeConsultationAttempt,
+    ) -> Result<()> {
+        let attempt = Arc::new(attempt);
+        self.keep_recording(attempt.record_id(), || {
+            let attempt = attempt.clone();
+            move |store| store.record_native_consultation_not_applied(&attempt)
+        })
+        .await
+    }
+    async fn settle_consultation(self: &Arc<Self>, record: &str) -> Result<()> {
+        let (session, receipt, receivers, carried, session_owner) = {
             let saved = self
                 .consultation_audiences
                 .lock()
                 .map_err(|_| Error::storage())?;
             let a = saved.get(record).ok_or_else(Error::storage)?;
             (
-                SessionId::from_string(a.session.clone()),
-                a.handle.clone(),
+                a.session.clone(),
                 a.receipt.clone(),
+                a.original_receivers.clone(),
                 a.confirmation_carried,
-                a.source_expires_at,
                 a.session_owner.clone(),
             )
         };
         // A recording retry never performs another Core call or reacquires an
         // obsolete command grant. Readers were dropped above.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let mut events = MovementWait::new(&self.media.store);
-        loop {
-            events.arm()?;
-            let store = self.media.store.clone();
+        self.keep_recording(record, || {
             let proof = receipt.clone();
-            match store_call(move || store.record_native_consultation_applied(&proof)).await {
-                Ok(_) => break,
-                Err(e)
-                    if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
-                        && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::select! {biased;_=tokio::time::sleep_until(deadline)=>return Err(e),_=events.changed(true)=>()}
-                }
-                Err(e) => return Err(e),
-            }
-        }
+            move |store| store.record_native_consultation_applied(&proof)
+        })
+        .await?;
+        self.media.keep_private_lineage(&receivers);
         if !carried {
-            let store = self.media.store.clone();
-            let proof = receipt.clone();
-            store_call(move || {
-                store.record_native_consultation_interrupted(&proof, "native-confirmation-lost")
+            self.keep_recording(record, || {
+                let proof = receipt.clone();
+                move |store| {
+                    store.record_native_consultation_interrupted(&proof, "native-confirmation-lost")
+                }
             })
             .await?;
+            self.complete_consultation(record, &receipt).await?;
             return Err(Error::new(
                 "native-confirmation-lost",
                 "Native route confirmation could not follow the actual audience commit",
             ));
         }
-        let remaining = (expires - chrono::Utc::now().timestamp()).clamp(0, 30) as u64;
-        let outcome = self
-            .core
-            .wait_private_consultation_audio(
-                &session,
-                &handle,
-                tokio::time::Instant::now() + Duration::from_secs(remaining),
-                self.stop.child_token(),
-            )
-            .await
-            .map_err(denied)?;
-        use rvoip_core::staged_streams::consultation::PrivateConsultationMediaOutcome as Media;
-        let failure = match outcome {
-            Media::DecodedAudioObserved => None,
-            Media::MediaTimeout => Some("timeout"),
-            Media::Cancelled => Some("cancelled"),
-            Media::PrimaryEnded => Some("primary-ended"),
-            Media::RemoteEnded => Some("remote-ended"),
-            Media::ConsultantEnded => Some("consultant-ended"),
-            Media::AlreadyRestored => Some("already-restored"),
-        };
-        let enrollment = session_owner.as_ref().filter(|_| failure.is_none());
-        let installing = enrollment.and_then(|owner| owner.begin());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let mut events = MovementWait::new(&self.media.store);
-        loop {
-            events.arm()?;
-            let store = self.media.store.clone();
-            let proof = receipt.clone();
-            let result = store_call(move || match failure {
-                Some(reason) => store.record_native_consultation_interrupted(&proof, reason),
-                None => {
-                    store.record_native_consultation_decoded(&proof)?;
-                    store.complete_native_consultation(&proof).map(|_| ())
-                }
-            })
-            .await;
-            match result {
-                Ok(()) => break,
-                Err(e)
-                    if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
-                        && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::select! {biased;_=tokio::time::sleep_until(deadline)=>return Err(e),_=events.changed(true)=>()}
-                }
-                Err(e) => return Err(e),
-            }
+        // The pair's right to its audio comes from the switch recorded above.
+        // It doesn't wait for a first sound. If the agent or the consultant is
+        // gone, this refuses, and the Session gives the call back.
+        // A handoff sent from here on waits until the Session owner has the
+        // call, or is known not to get it.
+        let mut installing = session_owner.as_deref().and_then(|owner| owner.begin());
+        let renewed = self.renew_private_routes(record, installing.as_mut()).await;
+        // The switch is what was asked for. Silence, or a loss right after it,
+        // doesn't make it undone.
+        self.complete_consultation(record, &receipt).await?;
+        // The Session owner keeps the revision it finds, and the completion has
+        // just moved the Session to the one the agent now reads. So it gets the
+        // call only afterwards, or it would refuse the agent's handoff.
+        if let (Ok(()), Some(owner), Some(installing)) = (renewed, &session_owner, installing) {
+            let _logged = self
+                .give_to_session_owner(&session, record, owner, installing)
+                .await;
         }
-        if failure.is_none() {
-            retry_metadata(&self.media.store, &self.stop, || {
-                let media = self.media.clone();
-                let record = record.to_owned();
-                store_call(move || media.promote_active_private_routes(&record))
-            })
-            .await
-            .inspect_err(|error| {
-                tracing::debug!(target: "connect_service::canonical_consultation",
-                    original = %record, phase = "promote-confirmed-rtp", code = %error.code,
-                    "Could not renew the decoded consultation's private RTP routes");
-            })?;
-            if let (Some(enrollment), Some(installing)) = (enrollment, installing) {
-                retry_metadata(&self.media.store, &self.stop, || {
-                    self.install_consultation_owner(session.as_str(), record, enrollment)
-                })
-                .await
-                .inspect_err(|error| {
-                    tracing::debug!(target: "connect_service::canonical_consultation",
-                        original = %record, phase = "install-session-owner", code = %error.code,
-                        "Could not transfer the decoded native consultation to its Session owner");
-                })?;
-                installing.finish();
-            }
-        }
+        self.listen_for_private_sound(record);
         Ok(())
     }
+    async fn complete_consultation(
+        &self,
+        record: &str,
+        receipt: &Arc<connect_store::NativeConsultationApplied>,
+    ) -> Result<()> {
+        let completed = self
+            .keep_recording(record, || {
+                let proof = receipt.clone();
+                move |store| store.complete_native_consultation(&proof)
+            })
+            .await;
+        let Err(refused) = completed else {
+            return Ok(());
+        };
+        if self.stop.is_cancelled() {
+            return Err(refused);
+        }
+        tracing::debug!(target:"connect_service::canonical_consultation",original=%record,code=%refused.code,"The completion was refused; the recorded switch completes the consultation");
+        self.keep_recording(record, || {
+            let proof = receipt.clone();
+            move |store| store.settle_switched_consultation(&proof)
+        })
+        .await
+        .map(drop)
+    }
+
+    /// Record once that the consultant was heard after the switch. A handoff to
+    /// them needs that. Silence is no failure, so this waits as long as this
+    /// private audience lasts. After the agent's move to another device it is
+    /// called again for the audience that followed.
+    pub(crate) fn listen_for_private_sound(self: &Arc<Self>, record: &str) {
+        let (session, handle, receipt) = {
+            let audiences = self
+                .consultation_audiences
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let Some(a) = audiences.get(record).filter(|a| !a.heard) else {
+                return;
+            };
+            (
+                SessionId::from_string(a.session.clone()),
+                a.handle.clone(),
+                a.receipt.clone(),
+            )
+        };
+        // The wait can last as long as the call, so it must not keep the runtime.
+        let (core, stop) = (self.core.clone(), self.stop.child_token());
+        let runtime = Arc::downgrade(self);
+        let record = record.to_owned();
+        let work = async move {
+            use rvoip_core::staged_streams::consultation::PrivateConsultationMediaOutcome as Media;
+            let heard = core
+                .wait_private_consultation_audio(
+                    &session,
+                    &handle,
+                    tokio::time::Instant::now() + UNTIL_ENDED,
+                    stop,
+                )
+                .await;
+            // Any other answer means that this audience is over. Whoever ended
+            // it has recorded that.
+            if !matches!(heard, Ok(Media::DecodedAudioObserved)) {
+                return;
+            }
+            let Some(runtime) = runtime.upgrade() else {
+                return;
+            };
+            let recorded = runtime
+                .keep_recording(&record, || {
+                    let proof = receipt.clone();
+                    move |store| store.record_native_consultation_decoded(&proof)
+                })
+                .await;
+            match recorded {
+                Ok(()) => {
+                    if let Some(a) = runtime
+                        .consultation_audiences
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get_mut(&record)
+                    {
+                        a.heard = true;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(target: "connect_service::canonical_consultation",
+                        original = %record, code = %error.code,
+                        "The first private sound can't be recorded")
+                }
+            }
+        };
+        if let Ok(mut running) = self.work.lock() {
+            running.spawn(work);
+        }
+    }
+
+    /// Renew the pair's private routes. They need the recorded switch, and
+    /// not the customer.
+    async fn renew_private_routes(
+        &self,
+        record: &str,
+        mut installing: Option<&mut session_owner::Installing<'_>>,
+    ) -> Result<()> {
+        retry_metadata(&self.media.store, &self.stop, || {
+            let media = self.media.clone();
+            let record = record.to_owned();
+            store_call(move || media.promote_active_private_routes(&record))
+        })
+        .await
+        .inspect_err(|error| {
+            if let Some(attempt) = installing.as_mut() {
+                attempt.failed_after_switch(error);
+            }
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %record, phase = "promote-switched-rtp", code = %error.code,
+                "Could not renew the consultation's private RTP routes");
+        })
+    }
+
+    /// Give the call to its Session owner, once the consultation is completed.
+    async fn give_to_session_owner(
+        &self,
+        session: &str,
+        record: &str,
+        enrollment: &session_owner::Enrollment,
+        mut installing: session_owner::Installing<'_>,
+    ) -> Result<()> {
+        retry_metadata(&self.media.store, &self.stop, || {
+            self.install_consultation_owner(session, record, enrollment)
+        })
+        .await
+        .inspect_err(|error| {
+            installing.failed_after_switch(error);
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %record, phase = "install-session-owner", code = %error.code,
+                "Could not transfer the native consultation to its Session owner");
+        })?;
+        installing.finish();
+        Ok(())
+    }
+}
+/// What Core reports about one change of who hears whom.
+pub(super) fn outcome_record(
+    outcome: &rvoip_core::staged_streams::audience::AudioAudienceOutcome,
+) -> serde_json::Value {
+    serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null})
 }
 pub(super) fn descriptor(
     plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,
@@ -676,24 +896,65 @@ pub(super) fn store_call<T: Send + 'static>(
         move || scope(caller, f)
     };
     async move {
-        crate::runtime_retention::spawn_blocking(crate::runtime_retention::Kind::ControlStore, f)
+        crate::Service::spawn_application_worker(crate::runtime_retention::Kind::ControlStore, f)
             .await
             .map_err(|_| Error::storage())?
     }
 }
 
-/// Sample before looking at readiness. Allow one fresh lookup for a
-/// contention race. Further reads require a new event or a guard release.
-/// Subscribe to guard releases only after dropping our own guards.
+/// Run one attempt's blocking Store work inside its release capture.
+pub(super) fn in_scope<T>(scope: Option<connect_store::ReleaseScope>, f: impl FnOnce() -> T) -> T {
+    match scope {
+        Some(scope) => scope.enter(f),
+        None => f(),
+    }
+}
+
+/// Sample before looking at readiness. An attempt run through `turn`,
+/// `turn_sync` or inside `release_scope` captures the Store release
+/// generation first and counts its own guard releases, so contention parks
+/// until another holder releases, including a release between the busy
+/// refusal and the park. A refusal by none of the Store's own locks (SQLite
+/// busy has no in-process release signal), or an untracked attempt, keeps one
+/// fresh lookup first and then waits for a new event or a guard release.
 pub(super) enum MovementWait<'a> {
     Store {
         store: &'a connect_store::Store,
         cursor: Option<connect_store::NativeWorkCursor>,
         rechecked: bool,
         refused: rvoip_core::staged_streams::metadata_release::Refused,
+        release: Option<connect_store::ReleaseScope>,
+        /// The scopes of the last two attempts. What a refused writer asked
+        /// of audio readers lives in its scope and must stay asked until the
+        /// next attempt has ended. Nothing else is kept alive by them.
+        asked: [Option<Asked>; 2],
     },
     #[cfg(test)]
     Inject(bool),
+}
+/// One attempt's scope, kept for what its refused writer asked of audio
+/// readers. Says how long they stayed asked when the request ends.
+pub(super) struct Asked {
+    scope: connect_store::ReleaseScope,
+    since: tokio::time::Instant,
+}
+impl Asked {
+    fn new(scope: connect_store::ReleaseScope) -> Self {
+        Self {
+            scope,
+            since: tokio::time::Instant::now(),
+        }
+    }
+}
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if self.scope.asking() {
+            tracing::debug!(
+                asked_us = self.since.elapsed().as_micros() as u64,
+                "Audio readers were asked to let go until the waiting writer's next try ended"
+            );
+        }
+    }
 }
 impl<'a> MovementWait<'a> {
     pub(super) fn new(store: &'a connect_store::Store) -> Self {
@@ -702,6 +963,51 @@ impl<'a> MovementWait<'a> {
             cursor: None,
             rechecked: false,
             refused: Default::default(),
+            release: None,
+            asked: Default::default(),
+        }
+    }
+    /// Capture immediately before one attempt. Run each part of the attempt
+    /// that touches the Store, on any thread, inside the returned scope.
+    pub(super) fn release_scope(&mut self) -> Option<connect_store::ReleaseScope> {
+        match self {
+            Self::Store {
+                store,
+                release,
+                asked,
+                ..
+            } => {
+                let scope = store.release_scope();
+                *release = Some(scope.clone());
+                // The attempt before the last one is over for good.
+                *asked = [asked[1].take(), Some(Asked::new(scope.clone()))];
+                Some(scope)
+            }
+            #[cfg(test)]
+            Self::Inject(_) => None,
+        }
+    }
+    /// The attempt taken with `release_scope` has ended, so what the attempt
+    /// before it asked of audio readers is withdrawn, except what this
+    /// attempt did not get to ask for itself (`Store::keep_asked`).
+    fn attempt_ended(&mut self) {
+        match self {
+            Self::Store { store, asked, .. } => {
+                if let [Some(earlier), Some(ended)] = &*asked {
+                    store.keep_asked(&ended.scope, &earlier.scope);
+                }
+                asked[0] = None
+            }
+            #[cfg(test)]
+            Self::Inject(_) => (),
+        }
+    }
+    /// Wait for the refusal of this attempt, whose scope was taken elsewhere.
+    pub(super) fn refused_in(&mut self, scope: connect_store::ReleaseScope) {
+        match self {
+            Self::Store { release, .. } => *release = Some(scope),
+            #[cfg(test)]
+            Self::Inject(_) => (),
         }
     }
     pub(super) fn arm(&mut self) -> Result<()> {
@@ -721,22 +1027,32 @@ impl<'a> MovementWait<'a> {
     /// Record only locks refused by this turn. A release before the future
     /// yields remains visible through the lock's generation.
     pub(super) fn turn_sync<T>(&mut self, call: impl FnOnce() -> T) -> T {
-        let (value, held) = rvoip_core::staged_streams::metadata_release::recording(call);
+        let scope = self.release_scope();
+        let record = || rvoip_core::staged_streams::metadata_release::recording(call);
+        let (value, held) = match scope {
+            Some(scope) => scope.enter(record),
+            None => record(),
+        };
         match self {
             Self::Store { refused, .. } => *refused = held,
             #[cfg(test)]
             Self::Inject(_) => (),
         }
+        self.attempt_ended();
         value
     }
     pub(super) async fn turn<F: std::future::Future>(&mut self, call: F) -> F::Output {
-        let (value, held) =
-            rvoip_core::staged_streams::metadata_release::recording_async(call).await;
+        let record = rvoip_core::staged_streams::metadata_release::recording_async(call);
+        let (value, held) = match self.release_scope() {
+            Some(scope) => scope.scoped(record).await,
+            None => record.await,
+        };
         match self {
             Self::Store { refused, .. } => *refused = held,
             #[cfg(test)]
             Self::Inject(_) => (),
         }
+        self.attempt_ended();
         value
     }
     pub(super) async fn changed(&mut self, contention: bool) {
@@ -746,7 +1062,14 @@ impl<'a> MovementWait<'a> {
                 cursor,
                 rechecked,
                 refused,
+                release,
+                ..
             } => {
+                // One capture serves exactly one attempt. It is used only when
+                // a Store lock refused that attempt: such an attempt holds no
+                // guard, while an admitted read dropped after its turn would
+                // otherwise count as another holder's release and spin.
+                let release = release.take().filter(|scope| scope.refused());
                 if !refused.is_empty() {
                     std::mem::take(refused).released().await;
                     *rechecked = false;
@@ -757,6 +1080,15 @@ impl<'a> MovementWait<'a> {
                 };
                 if !contention {
                     changes.changed().await;
+                    return;
+                }
+                if let Some(scope) = release {
+                    // The attempt has returned and dropped its guards. Arm
+                    // now; a release by another holder since the capture,
+                    // including one after the busy refusal, resolves at once.
+                    let released = scope.busy();
+                    *rechecked = false;
+                    tokio::select! {_=changes.changed()=>(),_=released=>()}
                     return;
                 }
                 if !*rechecked {
@@ -776,6 +1108,29 @@ impl<'a> MovementWait<'a> {
                 }
             }
         }
+    }
+}
+
+fn preflight_timeout() -> Error {
+    Error::new(
+        "preflight-timeout",
+        "The consultation scene could not be confirmed in time",
+    )
+}
+/// Someone joined or left while the scene was read. Read it again.
+fn scene_moved(error: Error) -> Error {
+    if error.code == "authority-unavailable" {
+        Error::new("authority-busy", &error.message)
+    } else {
+        error
+    }
+}
+/// What the issuer reads on a consultation that never started. A wait that ran
+/// out is one public reason, whichever reader was busy last.
+fn refusal_code(error: &Error) -> String {
+    match error.code.as_str() {
+        "authority-busy" | "storage-unavailable" => preflight_timeout().code,
+        code => code.to_owned(),
     }
 }
 
@@ -812,6 +1167,51 @@ where
     }
 }
 
+/// Repeat a read that others already wait for until it is answered or refused.
+/// Slow storage is neither. A busy lock waits for its holder. A failed read
+/// names no holder, so it repeats once and then waits for a commit, which
+/// shows that storage works again. Two failing readers cannot wake each other.
+/// Neither may ever come, so `until` ends the wait with the last failure.
+pub(super) async fn answered<T, F, Fut>(
+    store: &connect_store::Store,
+    stop: &tokio_util::sync::CancellationToken,
+    until: tokio::time::Instant,
+    mut read: F,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut events = MovementWait::new(store);
+    let mut repeated = false;
+    loop {
+        events.arm()?;
+        let error = match events.turn(read()).await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        if stop.is_cancelled() || tokio::time::Instant::now() >= until {
+            return Err(error);
+        }
+        let contention = error.code == "authority-busy";
+        if !contention {
+            if error.code != "storage-unavailable" {
+                return Err(error);
+            }
+            if !std::mem::replace(&mut repeated, true) {
+                tokio::task::yield_now().await;
+                continue;
+            }
+        }
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Err(error),
+            _ = tokio::time::sleep_until(until) => return Err(error),
+            _ = events.changed(contention) => {}
+        }
+    }
+}
+
 impl crate::Service {
     /// Server-owned provider composition over this runtime's actual native scene.
     /// Both named credentials are independently checked by the Store. This is
@@ -828,7 +1228,7 @@ impl crate::Service {
             .get()
             .ok_or_else(|| Error::new("not-ready", "Canonical native runtime is not installed"))?;
         let origin = self.store.native_consultation_origin(credential, command)?;
-        let (read, _) = runtime.plan_consultation(&origin)?.ok_or_else(|| {
+        let (read, _, _) = runtime.plan_consultation(&origin)?.ok_or_else(|| {
             Error::new("not-ready", "Fresh private native candidate is not ready")
         })?;
         self.store

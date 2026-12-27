@@ -33,8 +33,10 @@ impl Job {
             Self::Participant(helper::Request {
                 action: helper::Action::EventsWait { .. }
                     | helper::Action::EventsClose { .. }
+                    | helper::Action::EventsCancel { .. }
                     | helper::Action::IncomingWait { .. }
                     | helper::Action::IncomingClose { .. }
+                    | helper::Action::IncomingCancel { .. }
                     | helper::Action::Operation {
                         action: helper::OperationAction::Wait
                             | helper::OperationAction::WaitUntilReady,
@@ -320,6 +322,14 @@ mod tests {
             ),
             (
                 serde_json::json!({"type":"incoming_close","reader_id":"r","acknowledged":null}),
+                true,
+            ),
+            (
+                serde_json::json!({"type":"events_cancel","reader_id":"r","conversation_id":"c"}),
+                true,
+            ),
+            (
+                serde_json::json!({"type":"incoming_cancel","reader_id":"r"}),
                 true,
             ),
             (

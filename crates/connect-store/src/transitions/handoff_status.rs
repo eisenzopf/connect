@@ -1,6 +1,6 @@
-//! A read-only SQL lane for the exact original handoff. Routing selects a
-//! connection only; the caller still verifies the current actor, scope and
-//! operation sources under the file authority in its own SQL snapshot.
+//! Get routes metadata only. The caller verifies the current actor, scope
+//! and exact operation sources under file authority. Any recovery that
+//! needs a write still goes through the separately guarded command path.
 use super::*;
 use crate::installation_ownership::ConnectionGuard;
 use crate::{AuthorityWait, InstallationOwnership};
@@ -58,10 +58,26 @@ impl<'a> OperationSql<'a> {
             // A generic Get can use its normal path when the shared reader pool
             // is busy. Refuse promptly if the command connection is busy too.
             Err(error) if error.code == "authority-busy" => {
-                return store.try_connection().map(Self::Command);
+                let fallback = store.try_connection().map(Self::Command);
+                #[cfg(test)]
+                if fallback.as_ref().is_err_and(|e| e.code == "authority-busy") {
+                    if let Some(probe) = READERS_BUSY.take() {
+                        probe();
+                    }
+                }
+                return fallback;
             }
             Err(error) => return Err(error),
         };
+        // A mounted reader is bound to the same published Rust owner as
+        // the command handle. Keep it even on a fresh name. The caller
+        // resolves the exact issuer and any sealed historical reference
+        // under that owner's generation. A speculative lookup here would
+        // race publication and repeat the credential check.
+        if crate::operations::application::history::installed(&reader)?.is_some() {
+            wait.check()?;
+            return Ok(reader);
+        }
         // A private Session signal has no operations row. A same-name
         // receipt in another tenant may influence the reader pool only.
         // The caller still checks exact credential, original and roster.
@@ -82,3 +98,11 @@ impl<'a> OperationSql<'a> {
         store.try_connection_with_wait(wait).map(Self::Command)
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static READERS_BUSY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+mod tests;

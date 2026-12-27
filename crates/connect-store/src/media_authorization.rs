@@ -7,15 +7,19 @@
 use crate::{AuthorityGuardSet, AuthorityScope};
 use arc_swap::ArcSwapOption;
 use connect_protocol::{Error, Result};
+use event_listener::{Event, Listener};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
-    Arc, Condvar, Mutex, Weak,
+    Arc, Mutex, Weak,
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub(crate) mod assistant_reads;
 pub(crate) mod established;
+pub(crate) mod installed_audio;
+mod watch;
+pub(crate) use watch::Watch;
 
 #[cfg(feature = "test-support")]
 mod watcher_pause;
@@ -42,6 +46,10 @@ type Refresh<T> = dyn Fn() -> Result<Prepared<T>> + Send + Sync;
 /// registry lookup, contended mutex acquisition, or mutable authorization work.
 pub(crate) trait SnapshotFacts: Send + Sync + 'static {
     fn current(&self) -> bool;
+
+    /// Worker-only negative lifetime dependencies beyond the writer scopes,
+    /// owner retirement and absolute publication deadline.
+    fn watch(&self, _watch: &mut Watch) {}
 
     /// Called only during opt-in control-plane publication tracing.
     fn diagnostic_route(&self) -> Option<(&str, Option<&str>)> {
@@ -349,17 +357,38 @@ struct RefreshAttempt {
     sequence: Option<u64>,
     transient: bool,
     definitive: bool,
-    retry_at: Instant,
-    backoff: Duration,
+    owner_epoch: u64,
+    release: Option<Watch>,
 }
+impl RefreshAttempt {
+    // Only actual control activity can re-arm a refusal without a
+    // release source. In particular, worker wakes and elapsed time do not.
+    fn ready(&self, state: &Control, requested: bool) -> bool {
+        if (self.definitive || (self.transient && self.release.is_none()))
+            && (!state.writers.is_empty() || state.external_busy())
+        {
+            return false;
+        }
+        self.sequence != Some(state.sequence)
+            || (self.transient
+                && match &self.release {
+                    Some(watch) => watch.fired(),
+                    None => requested || self.owner_epoch != state.owner_epoch,
+                })
+    }
+}
+
 struct Slot<T: SnapshotFacts> {
     id: u64,
+    // Only a successfully registered slot can return registry capacity.
+    vacancy: std::sync::OnceLock<crate::wake::Released>,
     // Allocated only when a control-plane custodian subscribes.
     changed: std::sync::OnceLock<event_listener::Event>,
     handles: AtomicUsize,
     generation: AtomicU64,
     refresh_enabled: AtomicBool,
     publication: ArcSwapOption<Generation<T>>,
+    events: Mutex<Option<Watch>>,
     refusal: ArcSwapOption<Refusal>,
     scope_hint: ArcSwapOption<Vec<AuthorityScope>>,
     attempt: Mutex<RefreshAttempt>,
@@ -463,18 +492,38 @@ trait ErasedSlot: Send + Sync {
     fn revoke_refusal(&self);
     fn revoke_for(&self, scopes: &[AuthorityScope], reason: &'static str);
     fn published_scopes(&self) -> Option<Arc<Vec<AuthorityScope>>>;
+    fn arm_lifetimes(&self, changed: &Arc<Event>) -> Option<Instant>;
     fn still_registered(&self) -> bool;
-    fn refresh_if_missing(&self, registry: &Registry);
+    fn refresh_if_missing(&self, registry: &Registry) {
+        self.refresh_for(registry, false);
+    }
+    fn refresh_for(&self, registry: &Registry, requested: bool);
     // Off-media scheduling metadata only. The caller owns registry.control;
     // this never admits media, acquires SQL/files or retains a positive grant.
-    fn refresh_ready(&self, state: &Control) -> bool;
+    fn publication_until(&self) -> Option<Instant>;
+    fn refresh_at(&self, state: &Control, now: Instant) -> Option<Instant>;
+    #[cfg(test)]
+    fn refresh_ready(&self, state: &Control) -> bool {
+        let now = Instant::now();
+        self.refresh_at(state, now).is_some_and(|at| at <= now)
+    }
 }
 impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
+    fn arm_lifetimes(&self, changed: &Arc<Event>) -> Option<Instant> {
+        self.arm(changed)
+    }
     fn still_registered(&self) -> bool {
         self.refresh_enabled.load(Ordering::Acquire) || self.publication.load().is_some()
     }
 
     fn revoke(&self, reason: &'static str, scope: Option<&'static str>) {
+        if self.availability.stopped() {
+            // The Handle may outlive its Registry. Never leave an old
+            // unhinted attempt subscribed across watcher replacement.
+            if let Ok(mut attempt) = self.attempt.lock() {
+                attempt.release = None;
+            }
+        }
         let refused = self.refusal.swap(None);
         if let Some(refused) = &refused {
             refused.active.store(false, Ordering::Release);
@@ -522,6 +571,15 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         }
     }
     fn published_scopes(&self) -> Option<Arc<Vec<AuthorityScope>>> {
+        // A dormant descriptor has neither a factory result nor a retained
+        // Reader. Activation signals the watcher before any new projection.
+        if self
+            .activation
+            .as_ref()
+            .is_some_and(|armed| !armed.load(Ordering::Acquire))
+        {
+            return None;
+        }
         if let Some(current) = self.publication.load_full() {
             if !current.current() {
                 let reason = if Instant::now() >= current.epoch.until {
@@ -543,14 +601,17 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         // exactly one fresh projection of an otherwise unchanged route.
         self.scope_hint.load_full()
     }
-    fn refresh_ready(&self, state: &Control) -> bool {
+    fn publication_until(&self) -> Option<Instant> {
+        self.publication.load().as_ref().map(|g| g.epoch.until)
+    }
+    fn refresh_at(&self, state: &Control, now: Instant) -> Option<Instant> {
         if !self.refresh_enabled.load(Ordering::Acquire)
             || self
                 .activation
                 .as_ref()
                 .is_some_and(|armed| !armed.load(Ordering::Acquire))
         {
-            return false;
+            return None;
         }
         if self.handles.load(Ordering::Acquire) == 0
             || self.publication.load().is_some()
@@ -561,20 +622,12 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
                 .load_full()
                 .is_some_and(|hint| state.blocks(&hint))
         {
-            return false;
+            return None;
         }
-        // Same control -> attempt ordering and eligibility as the factory
-        // path below. No eligible work means the original idle wait is kept.
-        let Ok(attempt) = self.attempt.lock() else {
-            return false;
-        };
-        if attempt.definitive && (!state.writers.is_empty() || state.external_busy()) {
-            return false;
-        }
-        attempt.sequence != Some(state.sequence)
-            || attempt.transient && Instant::now() >= attempt.retry_at
+        // Same control -> attempt order and predicate as the factory.
+        self.attempt.lock().ok()?.ready(state, false).then_some(now)
     }
-    fn refresh_if_missing(&self, registry: &Registry) {
+    fn refresh_for(&self, registry: &Registry, requested: bool) {
         if !self.refresh_enabled.load(Ordering::Acquire)
             || self
                 .activation
@@ -589,7 +642,7 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         if !registry.availability.current() {
             return;
         }
-        let sequence = {
+        let (sequence, owner_epoch) = {
             let Ok(state) = registry.control.lock() else {
                 return;
             };
@@ -606,41 +659,76 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
             let Ok(mut attempt) = self.attempt.lock() else {
                 return;
             };
-            // A previous definitive error proved no complete footprint. Wait
-            // for ALL announced mutations to settle before redoing that failed
-            // projection. A genuinely new route can still prove exact success.
-            if attempt.definitive && (!state.writers.is_empty() || state.external_busy()) {
+            if !attempt.ready(&state, requested) {
                 return;
             }
-            let sequence = state.sequence;
-            if attempt.sequence == Some(sequence)
-                && (!attempt.transient || Instant::now() < attempt.retry_at)
-            {
-                return;
-            }
-            if attempt.sequence != Some(sequence) {
-                attempt.backoff = Duration::from_millis(1);
-            }
-            attempt.sequence = Some(sequence);
+            attempt.sequence = Some(state.sequence);
+            attempt.owner_epoch = state.owner_epoch;
             attempt.transient = false;
-            sequence
+            attempt.release = None;
+            (state.sequence, state.owner_epoch)
         };
         // This closure must capture Weak<Store>, use the existing slow guarded
         // projection, and be bounded. Never capture its OwnedWatcher/runtime.
-        let prepared = match (self.refresh)() {
+        // A worker can also lose a local Store lock or a membership
+        // settlement. Arm that exact release while the attempt runs. An
+        // explicit control caller retains its own recording scope.
+        let refresh = || {
+            if requested {
+                ((self.refresh)(), crate::NativeRecoveryWait::default())
+            } else {
+                crate::Store::contended_attempt(|| (self.refresh)())
+            }
+        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let ((result, mut blocked), reason) =
+            crate::authority_fences::media_unlock::observe(refresh);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let (result, mut blocked) = refresh();
+        let prepared = match result {
             Ok(prepared) => prepared,
             Err(error) => {
                 let transient = matches!(
                     error.code.as_str(),
                     "authority-busy" | "storage-unavailable"
                 );
-                if let Ok(mut attempt) = self.attempt.lock() {
-                    attempt.definitive = !transient;
-                    if transient {
-                        attempt.transient = true;
-                        attempt.retry_at = Instant::now() + attempt.backoff;
-                        attempt.backoff = (attempt.backoff * 2).min(Duration::from_millis(250));
+                // Capture refused admission even when no successful
+                // projection has published a scope hint yet.
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                let release = if let Some(reason) =
+                    reason.filter(|_| transient && registry.manager.is_some())
+                {
+                    let mut watch = Watch::new(&registry.changed);
+                    if let Err(error) = watch.arm_refusal(registry, reason) {
+                        tracing::warn!(code = %error.code, "Media authority release observer unavailable");
+                        registry.availability.stop();
+                        registry.invalidate_all();
+                        return;
                     }
+                    Some(watch)
+                } else {
+                    None
+                };
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                let release: Option<Watch> = None;
+                let release = release.or_else(|| {
+                    if !transient || !blocked.blocked() {
+                        return None;
+                    }
+                    let mut watch = Watch::new(&registry.changed);
+                    watch.listen(async move { blocked.released().await });
+                    Some(watch)
+                });
+                if let Ok(mut attempt) = self.attempt.lock() {
+                    if registry.stopped()
+                        || attempt.sequence != Some(sequence)
+                        || attempt.owner_epoch != owner_epoch
+                    {
+                        return;
+                    }
+                    attempt.definitive = !transient;
+                    attempt.transient = transient;
+                    attempt.release = release;
                 }
                 if !transient {
                     if let Ok(state) = registry.control.lock() {
@@ -773,6 +861,9 @@ fn snapshot_tracing_enabled() -> bool {
 struct Pending {
     id: u64,
     scopes: Vec<AuthorityScope>,
+    // Only present when an assistant metadata wait keeps publication
+    // suspended after dropping the admission file.
+    retry: Option<crate::runtime_membership::Generation>,
 }
 struct Control {
     assistants: assistant_reads::Readers,
@@ -780,6 +871,7 @@ struct Control {
     writers: Vec<Pending>,
     next_writer: u64,
     sequence: u64,
+    owner_epoch: u64,
     refresh_cursor: usize,
     external_scopes: Vec<AuthorityScope>,
     external_failed: bool,
@@ -797,21 +889,28 @@ impl Control {
                 .any(|writer| intersects(&writer.scopes, scopes))
     }
 }
+mod registration;
 mod session_owners;
 
 pub(crate) struct Registry {
     pub(crate) endpoints: crate::endpoint_directory::Index,
     pub(crate) session_owners: session_owners::Index,
     pub(crate) established: established::Index,
-    control: Mutex<Control>,
-    changed: Condvar,
+    control: registration::Lock,
+    changed: Arc<Event>,
     probe: Box<Probe>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    manager: Option<Weak<crate::authority_fences::Manager>>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    unlocks: Arc<crate::authority_fences::media_unlock::Unlocks>,
     availability: Arc<Availability>,
     watcher_started: AtomicBool,
     #[cfg(feature = "test-support")]
     worker_pause: Mutex<Option<Arc<watcher_pause::State>>>,
     #[cfg(test)]
     original_idle_waits: AtomicUsize,
+    #[cfg(test)]
+    wait_started: Event,
 }
 impl Registry {
     // Existing synthetic kernel-probe controls retain their explicit Busy
@@ -820,37 +919,56 @@ impl Registry {
     pub(crate) fn new(
         probe: impl Fn(&[AuthorityScope]) -> Result<()> + Send + Sync + 'static,
     ) -> Arc<Self> {
-        Self::new_with_probe(move |scopes| match probe(scopes) {
+        Self::new_with_probe(None, Arc::default(), move |scopes| match probe(scopes) {
             Ok(()) => Ok(ProbeObservation::Clear),
             Err(error) if error.code == "authority-busy" => Ok(ProbeObservation::Blocked),
             Err(error) => Err(error),
         })
     }
     pub(crate) fn new_with_probe(
+        manager: Option<Weak<crate::authority_fences::Manager>>,
+        changed: Arc<Event>,
         probe: impl Fn(&[AuthorityScope]) -> Result<ProbeObservation> + Send + Sync + 'static,
     ) -> Arc<Self> {
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let _ = manager;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let unlocks = manager
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .map(|owner| owner.media_unlocks.clone())
+            .unwrap_or_default();
+        let mut session_owners = session_owners::Index::default();
+        session_owners.changed = changed;
         Arc::new(Self {
             endpoints: Default::default(),
-            session_owners: Default::default(),
+            changed: session_owners.changed.clone(),
+            session_owners,
             established: Default::default(),
-            control: Mutex::new(Control {
+            control: registration::Lock::new(Control {
                 assistants: Default::default(),
                 slots: Vec::new(),
                 writers: Vec::new(),
                 next_writer: 0,
                 sequence: 0,
+                owner_epoch: 0,
                 refresh_cursor: 0,
                 external_scopes: Vec::new(),
                 external_failed: false,
             }),
-            changed: Condvar::new(),
             probe: Box::new(probe),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            manager,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            unlocks,
             availability: Arc::new(Availability(AtomicU8::new(DISABLED))),
             watcher_started: AtomicBool::new(false),
             #[cfg(feature = "test-support")]
             worker_pause: Mutex::new(None),
             #[cfg(test)]
             original_idle_waits: AtomicUsize::new(0),
+            #[cfg(test)]
+            wait_started: Event::new(),
         })
     }
     pub(crate) fn established_epoch(
@@ -879,8 +997,12 @@ impl Registry {
             return Err(Error::forbidden());
         }
         self.availability.enable()?;
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
         Ok(())
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn watching(&self) -> bool {
+        self.watcher_started.load(Ordering::Acquire) && !self.stopped()
     }
     pub(crate) fn stopped(&self) -> bool {
         self.availability.stopped()
@@ -930,12 +1052,12 @@ impl Registry {
             std::sync::TryLockError::Poisoned(_) => Error::storage(),
         })?;
         self.availability.check()?;
-        // Same mutex as the worker work predicate/Condvar wait. One-way state
+        // Same mutex as the worker work predicate. One-way state
         // never clears a refusal, changes generation, or renews a queued stamp.
         let first = !armed.swap(true, Ordering::AcqRel);
         drop(state);
         if first {
-            self.changed.notify_all();
+            self.changed.notify(usize::MAX);
         }
         Ok(())
     }
@@ -976,19 +1098,21 @@ impl Registry {
             .map_err(|_| Error::storage())?;
         let slot = Arc::new(Slot {
             id,
+            vacancy: Default::default(),
             changed: std::sync::OnceLock::new(),
             handles: AtomicUsize::new(1),
             generation: AtomicU64::new(0),
             refresh_enabled: AtomicBool::new(true),
             publication: ArcSwapOption::empty(),
+            events: Mutex::new(None),
             refusal: ArcSwapOption::empty(),
             scope_hint: ArcSwapOption::new((!hints.is_empty()).then(|| Arc::new(hints))),
             attempt: Mutex::new(RefreshAttempt {
                 sequence: None,
                 transient: false,
                 definitive: false,
-                retry_at: Instant::now(),
-                backoff: Duration::from_millis(1),
+                owner_epoch: 0,
+                release: None,
             }),
             availability: self.availability.clone(),
             activation: dormant.then(|| AtomicBool::new(false)),
@@ -1003,16 +1127,20 @@ impl Registry {
         } else {
             self.control.lock().map_err(|_| Error::storage())?
         };
+        let seen = self.control.vacated.seen();
         state.slots.retain(|s| s.strong_count() > 0);
         if state.slots.len() >= MAX_PUBLICATIONS {
+            crate::release_wait::note_expired(&self.control.vacated, seen);
             return Err(Error::new(
                 "capacity-exceeded",
                 "Media snapshot publication capacity exceeded",
             ));
         }
         state.slots.push(Arc::downgrade(&erased));
+        slot.vacancy
+            .get_or_init(|| crate::wake::Released(self.control.vacated.clone()));
         drop(state);
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
         Ok(Handle { slot })
     }
     /// One control-plane refresh, never called by packet admission. The
@@ -1029,7 +1157,12 @@ impl Registry {
         if handle.admit().is_ok() {
             return Ok(());
         }
-        handle.slot.refresh_if_missing(self);
+        // A new control request may try an unattributed transient once.
+        // Packet admission and stale original stamps never take this path.
+        handle.slot.refresh_for(self, true);
+        // An off-worker attempt can install a new scope or release latch
+        // while the watcher is parked without any probe deadline.
+        self.changed.notify(usize::MAX);
         drop(handle.observe()?);
         Ok(())
     }
@@ -1048,7 +1181,7 @@ impl Registry {
         self.availability.check()?;
         handle.slot.refresh_enabled.store(false, Ordering::Release);
         drop(state);
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
         Ok(())
     }
 
@@ -1085,14 +1218,30 @@ impl Registry {
         }
         let mut assistant_wake = crate::runtime_membership::Withdrawals::default();
         state.assistants.yield_to(&scopes, &mut assistant_wake);
-        state.writers.push(Pending { id, scopes });
+        state.writers.push(Pending {
+            id,
+            scopes,
+            retry: None,
+        });
         drop(state);
         drop(assistant_wake);
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
         Ok(WriterNotice {
             registry: Arc::downgrade(self),
             id,
         })
+    }
+    /// Promotion from a standalone owner changes the eligibility predicate
+    /// for already published standalone replacement preparations.
+    pub(crate) fn owner_changed(&self) {
+        // Record a promotion even if it raced an in-flight factory. Healthy
+        // publications and attributed blockers retain their exact lifetimes.
+        if let Ok(mut state) = self.control.lock() {
+            state.owner_epoch = state.owner_epoch.saturating_add(1);
+        } else {
+            self.availability.disable();
+        }
+        self.changed.notify(usize::MAX);
     }
     pub(crate) fn invalidate_all(&self) {
         self.availability.disable();
@@ -1104,26 +1253,62 @@ impl Registry {
                 slot.revoke("registry-invalidated", None);
             }
         }
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
     }
+    // Observe the original lock, even when the aggregate probe failed
+    // half-way through admission. Failed metadata lookups already carry
+    // the release event. Reader publication collisions have already seen a
+    // newer shard and need one fresh turn without waiting for a future event.
+    fn probe_scopes(
+        &self,
+        scopes: &[AuthorityScope],
+        _pending: &mut Watch,
+    ) -> Result<ProbeObservation> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.manager.is_some() {
+            let (result, reason) =
+                crate::authority_fences::media_unlock::observe(|| (self.probe)(scopes));
+            let observation = result?;
+            match observation {
+                ProbeObservation::Clear => {}
+                ProbeObservation::Deferred => {
+                    if let Some(reason) = reason {
+                        _pending.arm_refusal(self, reason)?;
+                    } else {
+                        // A newer Reader shard warrants a probe turn only.
+                        self.changed.notify(usize::MAX);
+                    }
+                }
+                ProbeObservation::Blocked if scopes.len() == 1 => {
+                    _pending.arm_refusal(self, reason.ok_or_else(Error::storage)?)?;
+                }
+                ProbeObservation::Blocked => {} // identify each blocked file below
+            }
+            return Ok(observation);
+        }
+        (self.probe)(scopes)
+    }
+
     // None means this whole observation is inconclusive. Preserve previous
     // blocked scopes/failure knowledge; never clear them from partial evidence.
     fn blocked_external_scopes(
         &self,
         scopes: &[AuthorityScope],
+        pending: &mut Watch,
     ) -> Result<Option<Vec<AuthorityScope>>> {
         let scopes = AuthorityScope::merged(scopes)?;
         if scopes.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        match (self.probe)(&scopes)? {
+        match self.probe_scopes(&scopes, pending)? {
             ProbeObservation::Clear => return Ok(Some(Vec::new())),
             ProbeObservation::Deferred => return Ok(None),
+            ProbeObservation::Blocked if scopes.len() == 1 => return Ok(Some(scopes)),
             ProbeObservation::Blocked => {}
         }
         let mut blocked = Vec::new();
         for scope in scopes {
-            match (self.probe)(std::slice::from_ref(&scope))? {
+            match self.probe_scopes(std::slice::from_ref(&scope), pending)? {
                 ProbeObservation::Clear => {}
                 ProbeObservation::Blocked => blocked.push(scope),
                 ProbeObservation::Deferred => return Ok(None),
@@ -1140,26 +1325,54 @@ impl Registry {
         {
             return Err(Error::forbidden());
         }
+        // Arm before the first live publication. A missing or unusable
+        // transport on a qualified platform cannot safely be bypassed.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let waiter = match &self.manager {
+            Some(manager) => {
+                let armed = manager
+                    .upgrade()
+                    .ok_or_else(Error::storage)
+                    .and_then(|manager| {
+                        crate::authority_fences::media_wake::Waiter::new(&manager).map_err(
+                            |error| {
+                                tracing::warn!(?error, "Media wake transport unavailable");
+                                Error::storage()
+                            },
+                        )
+                    });
+                match armed {
+                    Ok(waiter) => Some(waiter),
+                    Err(error) => {
+                        self.availability.stop();
+                        self.invalidate_all();
+                        return Err(error);
+                    }
+                }
+            }
+            None => None, // synthetic probes only
+        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let _ = interval;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let interval = interval.clamp(Duration::from_millis(1), Duration::from_millis(20));
         let registry = self.clone();
         let thread = match std::thread::Builder::new()
             .name("connect-media-auth".into())
             .spawn(move || {
                 let _exit = WatcherExit(registry.clone());
-                let mut last_owner_reclaim = std::time::Instant::now();
                 while !registry.stopped() {
-                    if last_owner_reclaim.elapsed() >= Duration::from_secs(1) {
-                        if registry
-                            .session_owners
-                            .reclaim_expired(crate::now())
-                            .is_err()
-                        {
-                            registry.availability.stop();
-                            registry.invalidate_all();
-                            return;
-                        }
-                        last_owner_reclaim = std::time::Instant::now();
+                    // Listen before sampling either index. Registration, writer
+                    // release, shutdown and an earlier expiry all survive a race
+                    // with the probe or any of the bounded refresh factories.
+                    let changed = registry.changed.listen();
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    if registry.unlocks.failed() {
+                        return;
                     }
+                    let Ok(owner_due) = registry.session_owners.reclaim_and_next() else {
+                        return; // WatcherExit invalidates every existing epoch.
+                    };
                     #[cfg(feature = "test-support")]
                     let worker_pause = registry.take_worker_pause_for_test();
                     let slots = match registry.control.lock() {
@@ -1190,7 +1403,8 @@ impl Registry {
                         .filter_map(|slot| slot.published_scopes())
                         .flat_map(|scopes| scopes.to_vec())
                         .collect::<Vec<_>>();
-                    let blocked = registry.blocked_external_scopes(&scopes);
+                    let mut pending = Watch::new(&registry.changed);
+                    let blocked = registry.blocked_external_scopes(&scopes, &mut pending);
                     let deferred = matches!(&blocked, Ok(None));
                     if !deferred {
                         let mut assistant_wake = crate::runtime_membership::Withdrawals::default();
@@ -1247,6 +1461,11 @@ impl Registry {
                             && matches!(&blocked, Ok(Some(scopes)) if scopes.is_empty()),
                         blocked.is_err(),
                     );
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    if let (Err(error), Some(_)) = (&blocked, &waiter) {
+                        tracing::warn!(code = %error.code, "Media authority probe failed");
+                        return; // a lost installed observer cannot authorize recovery
+                    }
                     let cursor = match registry.control.lock() {
                         Ok(mut state) => {
                             let cursor = state.refresh_cursor;
@@ -1267,6 +1486,10 @@ impl Registry {
                                 .refresh_if_missing(&registry);
                         }
                     }
+                    let lifetime_due = slots
+                        .iter()
+                        .filter_map(|slot| slot.arm_lifetimes(&registry.changed))
+                        .min();
                     let Ok(state) = registry.control.lock() else {
                         registry.availability.stop();
                         registry.invalidate_all();
@@ -1275,28 +1498,55 @@ impl Registry {
                     if registry.stopped() {
                         break;
                     }
-                    // A registration/withdrawal can happen while the bounded
-                    // factories run, before this worker begins waiting. Test
-                    // the actual work predicate while holding the same mutex
-                    // used by producers, including registrations that do not
-                    // advance the writer sequence. Keep the original eight-
-                    // factory limit and probe before every following turn.
-                    if !deferred
-                        && state
-                            .slots
-                            .iter()
-                            .filter_map(Weak::upgrade)
-                            .any(|slot| slot.refresh_ready(&state))
-                    {
-                        drop(state);
+                    // In installed macOS and Linux profiles, both a deferred
+                    // observation and a blocked writer have release events.
+                    // No independent deadline can renew their authority.
+                    let now = Instant::now();
+                    let mut due = owner_due.into_iter().chain(lifetime_due).min();
+                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                    if !scopes.is_empty() {
+                        let retry = now + interval;
+                        due = Some(due.map_or(retry, |at| at.min(retry)));
+                    }
+                    for slot in state.slots.iter().filter_map(Weak::upgrade) {
+                        let wake = match slot.publication_until() {
+                            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                            Some(expiry) => Some(expiry.min(now + interval)),
+                            #[cfg(any(target_os = "macos", target_os = "linux"))]
+                            Some(expiry) => Some(expiry),
+                            None if deferred => None,
+                            None => slot.refresh_at(&state, now),
+                        };
+                        if let Some(at) = wake {
+                            due = Some(due.map_or(at, |prior| prior.min(at)));
+                            if at <= now {
+                                break;
+                            }
+                        }
+                    }
+                    drop(state);
+                    // Never extend an erased Slot's lifetime across a wait.
+                    drop(slots);
+                    if due.is_some_and(|at| at <= now) {
                         continue;
                     }
                     #[cfg(test)]
-                    registry.original_idle_waits.fetch_add(1, Ordering::Relaxed);
-                    if registry.changed.wait_timeout(state, interval).is_err() {
-                        registry.availability.stop();
-                        registry.invalidate_all();
-                        return;
+                    {
+                        registry.original_idle_waits.fetch_add(1, Ordering::Relaxed);
+                        registry.wait_started.notify(usize::MAX);
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    if let Some(waiter) = &waiter {
+                        if waiter.wait(changed, due).is_err() {
+                            return; // invalidate all epochs on observer loss
+                        }
+                        continue;
+                    }
+                    match due {
+                        Some(at) => {
+                            let _ = changed.wait_deadline(at);
+                        }
+                        None => changed.wait(),
                     }
                 }
             }) {
@@ -1347,7 +1597,7 @@ impl OwnedWatcher {
     pub fn shutdown(&mut self) -> Result<()> {
         self.registry.availability.stop();
         self.registry.invalidate_all();
-        self.registry.changed.notify_all();
+        self.registry.changed.notify(usize::MAX);
         if let Some(thread) = self.thread.take() {
             thread.join().map_err(|_| Error::storage())?;
         }
@@ -1363,16 +1613,55 @@ pub(crate) struct WriterNotice {
     registry: Weak<Registry>,
     id: u64,
 }
+impl WriterNotice {
+    /// The locks whose readers this request asks to let go.
+    pub(crate) fn scopes(&self) -> Vec<AuthorityScope> {
+        let Some(registry) = self.registry.upgrade() else {
+            return Vec::new();
+        };
+        let Ok(state) = registry.control.lock() else {
+            return Vec::new();
+        };
+        state
+            .writers
+            .iter()
+            .find(|pending| pending.id == self.id)
+            .map(|pending| pending.scopes.clone())
+            .unwrap_or_default()
+    }
+    /// Called while the writer still owns admission. A late reader must
+    /// await this notice once instead of repeatedly yielding to it.
+    pub(crate) fn defer_for_retry(self) -> Self {
+        if let Some(registry) = self.registry.upgrade() {
+            if let Ok(mut state) = registry.control.lock() {
+                if let Some(pending) = state.writers.iter_mut().find(|p| p.id == self.id) {
+                    pending.retry = Some(crate::runtime_membership::Generation::default());
+                }
+            }
+        }
+        self
+    }
+}
 impl Drop for WriterNotice {
     fn drop(&mut self) {
         if let Some(registry) = self.registry.upgrade() {
+            let mut wake = crate::runtime_membership::Withdrawals::default();
             if let Ok(mut state) = registry.control.lock() {
-                state.writers.retain(|p| p.id != self.id);
+                state.writers.retain(|p| {
+                    if p.id == self.id {
+                        if let Some(retry) = &p.retry {
+                            wake.invalidate(retry);
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                });
                 state.sequence = state.sequence.saturating_add(1);
             } else {
                 registry.availability.disable();
             }
-            registry.changed.notify_all();
+            registry.changed.notify(usize::MAX);
         }
     }
 }

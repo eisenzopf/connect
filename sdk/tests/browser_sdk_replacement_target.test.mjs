@@ -37,10 +37,12 @@ async function scenario(run,{path='webtransport',mode}={}) {
         if(frame.type!=='operation.get')return false;reads++;
         if(mode==='transient-completed-status'&&complete&&!refusedCompletedRead){
             refusedCompletedRead=true;
+            await peer.emit('operation.updated',{operation_id:'original',state:complete?'completed':'preparing',revision:reads},undefined,{operation_id:'original'});
             await peer.emit('error',{code:503,category:'storage',reason:'storage_unavailable'},frame.id,frame);return true;
         }
         if(['transient-initial-status','transient-terminal-status','transient-foreign-scope'].includes(mode)&&reads===1){
             assert.equal(captured,undefined,'503 before current preparation cannot construct a target');
+            await peer.emit('operation.updated',{operation_id:'original',state:complete?'completed':'preparing',revision:reads},undefined,{operation_id:'original'});
             await peer.emit('error',{code:503,category:'authorization',reason:'authority_unavailable'},frame.id,frame);return true;
         }
 

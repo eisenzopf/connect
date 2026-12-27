@@ -4,13 +4,9 @@ use connect_durable::{Config, Durable};
 use connect_protocol::{
     conversations::CreateRequest,
     events::{EventQuery, SnapshotQuery},
-    session_control::SessionView,
     Limits, Operation, Outcome,
 };
-use connect_store::{
-    runtime_transition_journal, RuntimeJournalEntry, RuntimeRoster, RuntimeRosterMember, Scope,
-    Store,
-};
+use connect_store::{runtime_transition_journal, RuntimeJournalEntry, Scope, Store};
 use serde_json::json;
 
 fn writer(store: &Store) -> Durable {
@@ -33,53 +29,9 @@ fn try_writer(store: &Store) -> connect_durable::Result<Durable> {
     )
 }
 
-fn roster(store: &Store, key: &str, cid: &str, owner: &str) -> RuntimeRoster {
-    let room = store.membership_snapshot(key, cid).unwrap();
-    let peer = room
-        .participants
-        .iter()
-        .find(|m| m.identity_id != owner)
-        .unwrap();
-    RuntimeRoster {
-        closed: false,
-        codec_policy: None,
-        record_retention: None,
-        terminal_reason_code: None,
-        record_connections: Vec::new(),
-        counterpart_identity: peer.identity_id.clone(),
-        session: SessionView {
-            id: "session".into(),
-            conversation_id: cid.into(),
-            state: "active".into(),
-            media: vec!["audio".into()],
-            intent: None,
-            capabilities_offer: None,
-            codec_preferences: Vec::new(),
-            is_main: true,
-            revision: 1,
-            topology_revision: 1,
-            created_at: 1,
-            updated_at: 1,
-            ended_reason: None,
-        },
-        reconnect_deadline: None,
-        initiator_identity: owner.into(),
-        conversation_k: store.conversation_key(cid).unwrap().unwrap(),
-        conversation_revision: room.revision,
-        tenant: store.identity_durable_keys(owner).unwrap().tenant_id,
-        members: room
-            .participants
-            .into_iter()
-            .map(|member| RuntimeRosterMember {
-                invitation: None,
-                role: member.role.clone(),
-                member,
-                state: "present".into(),
-                accepted: None,
-            })
-            .collect(),
-    }
-}
+#[path = "common/roster.rs"]
+mod roster;
+use roster::roster;
 
 #[tokio::test]
 async fn fresh_store_and_restart_preserve_session_audience_checks() {
@@ -224,20 +176,16 @@ async fn store_and_session_reject_colliding_ids_in_both_directions_across_restar
     let store = Store::initialize(&path, Limits::default()).unwrap();
     let owner = store.create_identity("owner").unwrap().id;
     let peer = store.create_identity("peer").unwrap().id;
-    let mut db = writer(&store);
-    let tenant = store.identity_durable_keys(&owner).unwrap().tenant_id;
-    let principal = owner.clone();
-    let who = db
-        .write(move |tx| {
-            let tenant = tx.provision_tenant(&tenant)?;
-            tx.provision_principal(tenant, &principal)
-        })
-        .await
-        .unwrap()
-        .value;
-    store
-        .record_identity_durable_keys(&owner, who.tenant().get(), who.get())
-        .unwrap();
+    // Bind the real installation before creating a live room. Activation
+    // assigns keys to both principals, including imported bootstrap users.
+    let mount = |installation: &Store| {
+        let db = std::sync::Arc::new(writer(installation));
+        installation.bind_session_writer(&db).unwrap();
+        installation.load_runtime_memberships().unwrap();
+        db
+    };
+    let mut db = mount(&store);
+    let (tenant_k, actor_k) = store.identity_durable_keys(&owner).unwrap().keys.unwrap();
     let key = store
         .issue(
             &owner,
@@ -246,7 +194,7 @@ async fn store_and_session_reject_colliding_ids_in_both_directions_across_restar
         )
         .unwrap()
         .id;
-    let create = |id: &str| {
+    let create = |store: &Store, id: &str| {
         store.execute(
             &key,
             &Operation::Create {
@@ -256,8 +204,8 @@ async fn store_and_session_reject_colliding_ids_in_both_directions_across_restar
         )
     };
     let private = move |id: &str| Fact {
-        tenant_k: who.tenant().get(),
-        actor_k: who.get(),
+        tenant_k,
+        actor_k,
         subject_kind: 7,
         subject_k: 91,
         conversation_k: Some(3),
@@ -271,27 +219,27 @@ async fn store_and_session_reject_colliding_ids_in_both_directions_across_restar
         body: vec![1],
         deliveries: vec![],
     };
-    let Outcome::Conversation(first) = create("first").unwrap() else {
+    let Outcome::Conversation(first) = create(&store, "first").unwrap() else {
         panic!("expected room")
     };
     db.write(move |tx| tx.append_session_facts(&[private("second")]))
         .await
         .unwrap();
+    let mut store = store;
     for restart in [false, true] {
         if restart {
-            db.close();
-            db = writer(&store);
+            drop(store);
+            drop(db);
+            store = Store::open(&path, Limits::default()).unwrap();
+            db = mount(&store);
         }
         assert!(matches!(
             db.write(move |tx| tx.append_session_facts(&[private("third"), private("first")]))
                 .await,
             Err(connect_durable::Error::Conflict(_))
         ));
-        assert_eq!(create("second").unwrap_err().code, "conflict");
-        for (tenant, actor) in [
-            (who.tenant().get() + 1, who.get()),
-            (who.tenant().get(), who.get() + 1),
-        ] {
+        assert_eq!(create(&store, "second").unwrap_err().code, "conflict");
+        for (tenant, actor) in [(tenant_k + 100, actor_k), (tenant_k, actor_k + 100)] {
             let mut forged = private("orphan");
             forged.tenant_k = tenant;
             forged.actor_k = actor;
@@ -300,18 +248,18 @@ async fn store_and_session_reject_colliding_ids_in_both_directions_across_restar
                 Err(connect_durable::Error::Conflict(_))
             ));
         }
-        let Outcome::Conversation(replayed) = create("first").unwrap() else {
+        let Outcome::Conversation(replayed) = create(&store, "first").unwrap() else {
             panic!("expected original room")
         };
         assert_eq!(replayed.id, first.id);
         assert!(db
-            .read(move |r| r.session_original(who.tenant().get(), who.get(), "third"))
+            .read(move |r| r.session_original(tenant_k, actor_k, "third"))
             .await
             .unwrap()
             .value
             .is_none());
     }
-    create("third").unwrap();
+    create(&store, "third").unwrap();
     let successor = store
         .issue(
             &owner,
@@ -320,7 +268,7 @@ async fn store_and_session_reject_colliding_ids_in_both_directions_across_restar
         )
         .unwrap()
         .id;
-    let other = || {
+    let other = |store: &Store| {
         store.execute(
             &successor,
             &Operation::Create {
@@ -343,33 +291,42 @@ async fn store_and_session_reject_colliding_ids_in_both_directions_across_restar
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
     assert!(matches!(
-        other().unwrap_err().code.as_str(),
+        other(&store).unwrap_err().code.as_str(),
         "conflict" | "busy" | "authority-busy"
     ));
     pending.wait().await.unwrap();
-    assert_eq!(other().unwrap_err().code, "conflict");
-    assert_eq!(create("simultaneous").unwrap_err().code, "conflict");
-    db.close();
-    let reopened = writer(&store);
-    assert_eq!(other().unwrap_err().code, "conflict");
-    reopened.close();
+    assert_eq!(other(&store).unwrap_err().code, "conflict");
+    assert_eq!(create(&store, "simultaneous").unwrap_err().code, "conflict");
+    drop(store);
+    drop(db);
+    let store = Store::open(&path, Limits::default()).unwrap();
+    let reopened = mount(&store);
+    assert_eq!(other(&store).unwrap_err().code, "conflict");
+    drop(store);
+    drop(reopened);
+    let store = Store::open(&path, Limits::default()).unwrap();
 
-    // Recreate a historical, crossed owner independently of admission.
-    // Startup must refuse both duplicate business IDs and unissued owners.
+    // The shared namespace enforces uniqueness on the append itself.
+    // Force a crossed owner independently and verify startup also refuses it.
     let c = rusqlite::Connection::open(&path).unwrap();
+    let duplicate = c
+        .execute(
+            "UPDATE durable_journal_facts SET mutation_id='first' WHERE mutation_id='second'",
+            [],
+        )
+        .unwrap_err();
+    assert_eq!(
+        duplicate.sqlite_error().unwrap().extended_code,
+        rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+    );
     assert_eq!(
         c.execute(
-            "UPDATE durable_journal_facts SET mutation_id='first' WHERE mutation_id='second'",
+            "UPDATE durable_journal_facts SET actor_k=actor_k+100 WHERE mutation_id='second'",
             []
         )
         .unwrap(),
         1
     );
-    assert!(matches!(
-        try_writer(&store),
-        Err(connect_durable::Error::Conflict(_))
-    ));
-    assert_eq!(c.execute("UPDATE durable_journal_facts SET mutation_id='second',actor_k=actor_k+100 WHERE mutation_id='first'",[]).unwrap(),1);
     assert!(matches!(
         try_writer(&store),
         Err(connect_durable::Error::Conflict(_))

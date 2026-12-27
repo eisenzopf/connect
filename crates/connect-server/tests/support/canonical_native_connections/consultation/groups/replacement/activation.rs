@@ -38,24 +38,71 @@ pub(super) async fn exercise() {
     .await;
 }
 
-pub(super) fn unpublished(f: &Fixture, candidate: &str, record: &str) {
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let ready: u64 = c
-        .query_row(
-            "SELECT count(*) FROM journal WHERE kind='connection_ready' AND operation_record_id=?1",
-            [record],
-            |r| r.get(0),
+fn absent(f: &Fixture, candidate: &str) {
+    assert!(
+        f.server
+            .store
+            .held_origin_for_test("native-session", candidate)
+            .is_err_and(|e| e.code == "forbidden"),
+        "unexpected live Session grant for {candidate}"
+    );
+}
+
+// The signed Finish establishes Ready lineage. A subsequent disconnect
+// must retire that generation even without another packet. A stopped
+// movement must never publish Ready, including transiently before retirement.
+fn publication_history(f: &Fixture, candidate: &str, record: &str) -> Vec<(i64, Value)> {
+    let db = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut q = db
+        .prepare(
+            "SELECT seq,subject_kind,body FROM durable_journal_facts
+        WHERE subject_kind=8 OR (subject_kind=12 AND terminal=1 AND kind=5)
+        ORDER BY seq",
         )
         .unwrap();
-    assert_eq!(ready, 0);
-    let published: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 AND state IN ('ready','active')) OR EXISTS(SELECT 1 FROM native_replacement_lifetimes WHERE operation_record_id=?2)",
-        rusqlite::params![candidate,record], |r| r.get(0),
-    ).unwrap();
-    assert!(
-        !published,
-        "blocked final publication must not expose Ready or a durable ordinary lifetime"
-    );
+    let mut rows = q.query([]).unwrap();
+    let mut history = Vec::new();
+    while let Some(row) = rows.next().unwrap() {
+        let seq: i64 = row.get(0).unwrap();
+        let body: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(2).unwrap()).unwrap();
+        if row.get::<_, i64>(1).unwrap() == 8 {
+            if let Some(lineage) = body["lineage"].as_array() {
+                for entry in lineage.iter().filter(|l| l["connection_id"] == candidate) {
+                    history.push((seq, entry.clone()));
+                }
+            }
+        } else {
+            let finish = &body["change"]["Finish"];
+            if finish["state"] != "Succeeded" {
+                continue;
+            }
+            let bytes: Vec<u8> = serde_json::from_value(finish["payload"].clone()).unwrap();
+            let mut receipt: Value = serde_json::from_slice(&bytes).unwrap();
+            if receipt["connection_id"] == candidate
+                || receipt["native_activation"]["operation_record_id"] == record
+            {
+                assert_eq!(receipt["native_activation"]["operation_record_id"], record);
+                assert_eq!(receipt["connection_id"], candidate);
+                // completed_movement verifies the exact internal tuple.
+                // History compares only the public operation payload.
+                receipt
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("retained_receiver_revision");
+                history.push((seq, receipt));
+            }
+        }
+    }
+    history
+}
+
+pub(super) fn unpublished(f: &Fixture, candidate: &str, record: &str) {
+    absent(f, candidate);
+    assert!(publication_history(f, candidate, record).is_empty());
 }
 
 pub(super) fn stopped_without_ready(f: &Fixture, candidate: &str, record: &OperationRecord) {
@@ -64,30 +111,36 @@ pub(super) fn stopped_without_ready(f: &Fixture, candidate: &str, record: &Opera
     assert!(result["readiness"].is_null());
     assert!(result["physical_readiness"].is_object());
     assert_eq!(result["generation"], 2);
-    for field in ["admitted_connection_ids", "retired_connection_ids"] {
-        assert!(result[field]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == candidate));
-    }
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let exact: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM connections c JOIN native_connection_lifetimes l ON l.connection_id=c.id WHERE l.operation_record_id=?1 AND c.id=?2 AND l.retired=1 AND l.generation=2 AND c.generation=3 AND c.state='retired' AND c.observed_runtime_id IS NULL AND c.readiness_json IS NULL)",
-        rusqlite::params![record.record_id,candidate], |r| r.get(0),
-    ).unwrap();
-    assert!(exact);
-    let ready: u64 = c
-        .query_row(
-            "SELECT count(*) FROM journal WHERE kind='connection_ready' AND operation_record_id=?1",
-            [&record.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    assert_eq!(result["connection_id"], candidate);
+    assert_eq!(result["replaces"], "codec-target");
+    assert_eq!(result["retained_connection_ids"], json!(["codec-source"]));
+    assert_eq!(result["admitted_connection_ids"], json!([candidate]));
     assert_eq!(
-        ready, 0,
-        "a stopped-before-activation route never emitted Ready"
+        result["retired_connection_ids"],
+        json!(["codec-target", candidate])
     );
+    absent(f, candidate);
+    let history = publication_history(f, candidate, &record.record_id);
+    assert_eq!(
+        history.len(),
+        1,
+        "only the signed stopped receipt is permitted: {history:?}"
+    );
+    assert_eq!(&history[0].1, result);
+}
+
+#[cfg(feature = "test-support")]
+async fn settled(f: &Fixture, operation: &str, slots: usize) {
+    operation_watch::checkpoint(
+        f,
+        operation,
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        || {
+            let snapshot = f.server.service.canonical_runtime_snapshot().unwrap();
+            (snapshot.connections == slots && snapshot.replacement_preparations == 0).then_some(())
+        },
+    )
+    .await;
 }
 
 #[cfg(feature = "test-support")]

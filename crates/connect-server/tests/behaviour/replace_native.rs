@@ -9,6 +9,7 @@
 use super::replace_support::*;
 use super::*;
 use connect_client::canonical::CanonicalClient;
+use connect_protocol::replacement_activation::{NativeActivationAudience, SequenceMembership};
 use tokio::time::Instant;
 
 fn shared_runtime_snapshot(f: &Fixture) -> connect_service::CanonicalRuntimeSnapshot {
@@ -80,7 +81,7 @@ async fn replace_to_completion(
     let speaking = Instant::now();
     let (done, prepared) = while_speaking(call, async {
         let (_root, mut prepared) = prepare(&call.f, &mut controller, device, &command).await;
-        confirm(&mut prepared, call.audio_epoch).await;
+        let highest_private = confirm(&mut prepared, call.audio_epoch).await;
         let done = wait_state(
             (&call.f, &call.f.client.identity_id),
             &mut controller,
@@ -91,10 +92,19 @@ async fn replace_to_completion(
             Duration::from_secs(15),
         )
         .await;
+        assert_eq!(done["state"], "completed", "{done}");
+        let boundary = prepared.readiness.activation_from_completed(&done).unwrap();
+        let NativeActivationAudience::Public { streams } = boundary.audience else {
+            panic!("native public device move omitted its activation cut");
+        };
+        assert_eq!(streams.len(), 1);
+        assert_eq!(
+            streams[0].membership(highest_private).unwrap(),
+            SequenceMembership::Private
+        );
         (done, prepared)
     })
     .await;
-    assert_eq!(done["state"], "completed", "{done}");
     // Exclude the signed activation exchange from the switch window.
     let old = heard.of(OLD_SSRC);
     let during = &old[old.partition_point(|arrival| *arrival < speaking)..];

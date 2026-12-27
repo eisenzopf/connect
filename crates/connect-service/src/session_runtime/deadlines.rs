@@ -1,7 +1,7 @@
 //! One sleeper per shard. An empty queue has no timer. The runtime keeps
 //! the authoritative deadlines under the same lock as the owning Sessions.
 use super::{route, SessionRuntime};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use tokio::{sync::Notify, task::JoinHandle, time::Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -15,7 +15,7 @@ impl Deadlines {
     pub(super) fn spawn(&self, owner: &Arc<SessionRuntime>, handles: &mut Vec<JoinHandle<()>>) {
         for (shard, wake) in self.0.iter().enumerate() {
             handles.push(tokio::spawn(run(
-                Arc::downgrade(owner),
+                Arc::downgrade(owner).into(),
                 owner.stop.clone(),
                 shard,
                 wake.clone(),
@@ -30,7 +30,7 @@ impl Deadlines {
 }
 
 async fn run(
-    owner: Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     stop: CancellationToken,
     shard: usize,
     wake: Arc<Notify>,

@@ -137,7 +137,11 @@ mod synchronization_tests {
         let remote = MockServer::start().await;
         let temp = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&temp.path().join("state.sqlite3"), Default::default()).unwrap(),
+            Store::initialize_owned_for_test(
+                &temp.path().join("state.sqlite3"),
+                Default::default(),
+            )
+            .unwrap(),
         );
         let authority = Authority::new(&format!("{}/feed", remote.uri()), "x".repeat(32)).unwrap();
         let accepted = Mock::given(method("GET"))

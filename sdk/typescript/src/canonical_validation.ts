@@ -94,23 +94,44 @@ export function problem(value: unknown): CanonicalProblem {
         throw new Error();
     return { code: Number(p.code), category: p.category, reason: p.reason };
 }
+/** The kind of a public problem: by reason first, then status, the same in
+ * every SDK (contracts/fixtures/problem-status-kinds.json). */
+export function problemKind(p: CanonicalProblem): CanonicalErrorKind {
+    return p.code === 401 || p.code === 403
+        ? "authentication"
+        : p.reason === "resync_required"
+          ? "resync-required"
+          : p.reason === "operation_gone"
+            ? "receipt-unavailable"
+            : p.code === 409
+              ? "conflict"
+              : p.code === 501 || p.code === 488
+                ? "unsupported"
+                : p.code === 400 || p.code === 413
+                  ? "validation"
+                  : p.code === 504
+                    ? "deadline"
+                    : "application";
+}
+/** A server failure on a keyed mutation may have taken effect: only 501 says
+ * the command was not installed, and reconciliation_required says the server
+ * cannot tell. Every SDK decides the same way. */
+export function problemUncertain(p: CanonicalProblem): boolean {
+    return (
+        (p.code >= 500 && p.code !== 501) ||
+        p.reason === "reconciliation_required"
+    );
+}
 export function refused(
     p: CanonicalProblem,
     key?: OperationKey,
 ): CanonicalError {
-    const kind: CanonicalErrorKind =
-        p.code === 401 || p.code === 403
-            ? "authentication"
-            : p.reason === "resync_required"
-              ? "resync-required"
-              : p.code === 409
-                ? "conflict"
-                : p.code === 501 || p.code === 488
-                  ? "unsupported"
-                  : p.code === 400 || p.code === 413
-                    ? "validation"
-                    : "application";
-    return new CanonicalError(kind, key ? "refused" : "read-only", key, p);
+    const certainty = !key
+        ? "read-only"
+        : problemUncertain(p)
+          ? "uncertain"
+          : "refused";
+    return new CanonicalError(problemKind(p), certainty, key, p);
 }
 export function checkScope(
     frame: Envelope,

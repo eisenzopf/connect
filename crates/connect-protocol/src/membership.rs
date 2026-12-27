@@ -2,6 +2,9 @@
 use crate::{provisioning::IdentityKind, Error, Result};
 use serde::{Deserialize, Serialize};
 
+/// The conversation role that may change roles, add, invite and remove.
+pub const MANAGER_ROLE: &str = "manager";
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]

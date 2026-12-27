@@ -203,3 +203,19 @@ test('named application HTTP receipt errors preserve actual status independently
   assert.equal(calls.length,4);
  } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
+
+test('problem statuses map to the shared kind and certainty table', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const {refused} = await import('../typescript/dist/canonical_validation.js');
+  const table = JSON.parse(await readFile(new URL('../../contracts/fixtures/problem-status-kinds.json', import.meta.url), 'utf8'));
+  assert.ok(table.rows.length >= 10);
+  const key = {operationId: 'original', command: 'message.send', scope: {conversationId: 'room'}};
+  for (const row of table.rows) {
+    const error = refused({code: row.code, category: row.category, reason: row.reason}, key);
+    assert.equal(error.kind, row.kind, JSON.stringify(row));
+    assert.equal(error.certainty, row.keyed, JSON.stringify(row));
+    const read = refused({code: row.code, category: row.category, reason: row.reason});
+    assert.equal(read.kind, row.kind, JSON.stringify(row));
+    assert.equal(read.certainty, row.unkeyed, JSON.stringify(row));
+  }
+});

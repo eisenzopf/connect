@@ -273,7 +273,18 @@ process.stdout.write(JSON.stringify(paths));
     assert completion == ['retained_connection_ids','admitted_connection_ids','retired_connection_ids','session_revision','conversation_revision']
     native_consult = (ROOT/'crates/connect-store/src/transitions/native_consultations.rs').read_text()
     join = (ROOT/'crates/connect-store/src/transitions/consultation_source/join.rs').read_text()
-    assert 'live.session.topology_revision != effective' in join
+    # Both child receipts and the parent now publish as one group. Check
+    # the two consecutive revisions and the original on each edge.
+    pair = (ROOT/'crates/connect-store/src/transitions/private_execution/links/replay.rs').read_text()
+    commit = (ROOT/'crates/connect-service/src/session_runtime/membership_journal/consultation.rs').read_text()
+    assert 'effective: base.checked_add(2).ok_or_else(conflict)?' in join
+    assert 'opening.request.expected_revision != Some(*base)' in pair
+    assert 'consent.request.expected_revision != base.checked_add(1)' in pair
+    assert 'second.revision != Some((*effective).try_into().map_err(err)?)' in pair
+    assert 'base.checked_add(2) != Some(*effective)' in pair
+    assert all(name+'.consultation_parent != self.origin.id' in pair for name in ('opening', 'consent'))
+    assert 'intent.revision.checked_add(1) != Some(next.revision)' in commit
+    assert '.group(&self.journal, [fact, accepted])' in commit and 'receipt::submit_group(' in commit
     assert 'effective_revision(&tx, &row)?' in native_consult and 'let session_revision = base_revision' in native_consult
     assert 'self.stage_confirmed_topology(' in native_consult and 'session_revision,' in native_consult
     controls = ['accept','reject','cancel_invitation','update','end','invite_participants']

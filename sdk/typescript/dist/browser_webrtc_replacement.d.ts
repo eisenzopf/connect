@@ -4,7 +4,7 @@ import { BrowserDeadline } from "./browser_deadline.js";
 import { type BrowserReplacementReceipt, type BrowserReplacementRoot } from "./browser_replacement.js";
 import { type JsonObject } from "./uctp_json.js";
 import { type Scope } from "./uctp_wire.js";
-import { type OperationWatch } from "./operation_watch.js";
+import type { OperationWatch } from "./operation_watch.js";
 import type { OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import type { WebRtcPublicVideoReadyMarker } from "./browser_webrtc_public_video_readiness.js";
 import type { WebRtcPublicVideoPhase } from "./browser_webrtc_public_video_phase.js";
@@ -58,6 +58,7 @@ export declare class BrowserWebRtcReplacement {
     allocate(payload: JsonObject, scope: Scope, options: RequestOptions, attempted?: () => void, originalBudget?: BrowserDeadline): Promise<void>;
     mediaOffer(payload: JsonObject): JsonObject;
     answer(payload: JsonObject): void;
+    private checkPreparedTarget;
     private completedReceipt;
     /** Internal reserved-profile context. The caller still owns the exact native
      * peer/roles; no plain option or caller boolean enables the workflow. */

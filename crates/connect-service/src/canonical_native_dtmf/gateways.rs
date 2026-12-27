@@ -1,7 +1,7 @@
 //! One frozen native-source SIP schedule; no queued permission readers.
 use super::*;
 use crate::canonical_sip_signal::SipLeg;
-use connect_store::{NativeDtmfGatewayRead, NativeDtmfGatewayTarget, SipSignalOrigin};
+use connect_store::{NativeDtmfGatewayRead, NativeDtmfGatewayTarget};
 type WriteResult<T> = std::result::Result<T, DtmfWriteError>;
 
 struct Policy {
@@ -42,21 +42,9 @@ impl Policy {
             || route.source.conversation().as_str() != source.conversation_id()
             || route.source.participant().as_str() != source.participant_id()
             || route.recipient.connection().as_str() != phone.runtime_connection_id()
-            || route.recipient.session().as_str()
-                != match phone {
-                    SipSignalOrigin::Initial(o) => &o.source().session_id,
-                    SipSignalOrigin::Established(o) => &o.snapshot().session_id,
-                }
-            || route.recipient.conversation().as_str()
-                != match phone {
-                    SipSignalOrigin::Initial(o) => &o.source().conversation_id,
-                    SipSignalOrigin::Established(o) => &o.snapshot().conversation_id,
-                }
-            || route.recipient.participant().as_str()
-                != match phone {
-                    SipSignalOrigin::Initial(o) => &o.source().target.participant_id,
-                    SipSignalOrigin::Established(o) => &o.snapshot().participant_id,
-                }
+            || route.recipient.session().as_str() != phone.session_id()
+            || route.recipient.conversation().as_str() != phone.conversation_id()
+            || route.recipient.participant().as_str() != phone.participant_id()
             || route.recipient.transport() != rvoip_core::Transport::Sip
             || route.intent.operation_id() != self.target.intent().operation_id
             || route.intent.digits() != self.observed.digits()
@@ -88,13 +76,24 @@ impl Policy {
         // Prepare engine metadata before acquiring any Store readers. The
         // exact source/route physical guards will surround each actual poll.
         let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-        let fence = runtime
-            .core
-            .native_sip_dtmf_audience_fence(disclosure, &connection, &controller, &principal)
-            .map_err(|_| DtmfWriteError::Refused)?;
+        let fence = wait::metadata(&runtime.stop, &runtime.stop, self.deadline, || {
+            if self.leg.cancelled() {
+                return Err(DtmfWriteError::Refused);
+            }
+            runtime
+                .core
+                .native_sip_dtmf_audience_fence(disclosure, &connection, &controller, &principal)
+                .map_err(wait::audience_refused)
+        })
+        .await?;
+        // The existing frame lease includes writer admission. A lock wake
+        // must not restart it or extend the original route deadline.
+        let mut deadline = self
+            .deadline
+            .min(Instant::now() + connect_store::session_signal::SignalReservation::FRAME_LEASE);
         loop {
             if self.leg.cancelled()
-                || Instant::now() >= self.deadline
+                || Instant::now() >= deadline
                 || runtime.stop.is_cancelled()
                 || self
                     .flight
@@ -111,9 +110,9 @@ impl Policy {
                 .store
                 .try_native_dtmf_gateway_read_waiting(&self.target, &mut wake)
             {
-                Ok(read) => Arc::new(read),
+                Ok(read) => read,
                 Err(e) if e.code == "authority-busy" => {
-                    if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                    if !wait::released(&mut wake, &runtime.stop, deadline).await {
                         return Err(DtmfWriteError::Refused);
                     }
                     continue;
@@ -126,20 +125,37 @@ impl Policy {
             if !read.current() {
                 return Err(DtmfWriteError::Refused);
             }
+            deadline = deadline.min(wait::expiry(read.expires_at()));
+            let physical = match &self.leg {
+                SipLeg::Initial(leg) => &leg.cancel,
+                SipLeg::Established(_) | SipLeg::Installed(_) => &runtime.stop,
+            };
             let reservation = read.clone();
             let store = runtime.media.store.clone();
             let frame_id = self.attempt.clone();
             let reserved = self
                 .flight
-                .reserve(&mut wake, move |wake| {
-                    store.try_start_native_dtmf_gateway_write_waiting(&reservation, &frame_id, wake)
-                })
+                .reserve(
+                    &mut wake,
+                    deadline,
+                    &runtime.stop,
+                    physical,
+                    Some(&self.leg),
+                    move |wake, admission| {
+                        store.try_start_native_dtmf_gateway_write_waiting(
+                            &reservation,
+                            &frame_id,
+                            wake,
+                            admission,
+                        )
+                    },
+                )
                 .await?;
             match reserved {
                 Ok(()) => (),
                 Err(e) if e.code == "authority-busy" => {
                     drop(read);
-                    if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                    if !wait::released(&mut wake, &runtime.stop, deadline).await {
                         return Err(DtmfWriteError::Refused);
                     }
                     continue;
@@ -149,10 +165,6 @@ impl Policy {
             // Only these exact named-signal readers survive into IO. No media
             // owner or RTP permission is constructed from a signal read.
             let current = Arc::downgrade(&read);
-            let remaining = chrono::DateTime::from_timestamp(read.expires_at(), 0)
-                .map(|at| at - chrono::Utc::now())
-                .and_then(|v| v.to_std().ok())
-                .unwrap_or(Duration::ZERO);
             let stop = runtime.stop.clone();
             let leg = self.leg.clone();
             return DtmfWriteLease::new(
@@ -160,7 +172,7 @@ impl Policy {
                     read: Some(read),
                     flight: self.flight.clone(),
                 },
-                Instant::now() + remaining.min(Duration::from_millis(200)),
+                deadline,
                 move || {
                     current.upgrade().is_some_and(|r| r.current())
                         && !stop.is_cancelled()
@@ -232,11 +244,16 @@ pub(super) async fn deliver(
         touched: Arc::new(AtomicBool::new(false)),
     });
     let cancel = runtime.stop.child_token();
-    let result = match runtime.prepare_original_dtmf_route(
-        &observed,
-        ConnectionId::from_string(policy.target.origin().runtime_connection_id()),
-        deadline,
-    ) {
+    let route = runtime
+        .prepare_original_dtmf_route(
+            &observed,
+            ConnectionId::from_string(policy.target.origin().runtime_connection_id()),
+            &cancel,
+            deadline,
+            || policy.leg.cancelled(),
+        )
+        .await;
+    let result = match route {
         Ok(route) => {
             runtime
                 .core

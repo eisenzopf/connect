@@ -1,0 +1,30 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -2536,6 +2536,26 @@
+             });
+         drop(permit);
+     }
++    /// Take a connection out of its Session's audio at once, before its adapter
++    /// has closed it. From here on nobody hears it, it hears nobody, and no plan
++    /// over the Session's audio waits for it. The caller still ends the
++    /// connection, which may take as long as an unreachable far side needs.
++    /// Returns whether the connection was in the Session.
++    pub fn detach_session_connection(
++        &self,
++        session: &SessionId,
++        connection: &ConnectionId,
++    ) -> bool {
++        let attached = self
++            .managed_participant_connections
++            .get(connection)
++            .and_then(|runtime| runtime.upgrade())
++            .is_some_and(|runtime| &runtime.session == session);
++        if attached {
++            self.participant_connection_retired(connection);
++        }
++        attached
++    }
+     pub(super) fn participant_connection_retired(&self, connection: &ConnectionId) {
+         let runtime = self
+             .managed_participant_connections

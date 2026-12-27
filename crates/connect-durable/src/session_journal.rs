@@ -100,6 +100,10 @@ pub(crate) fn seed(c: &Connection, keys: &mut crate::keys::Keys) -> Result<()> {
 /// Explicit Conversation close. The subject key is the Conversation, never
 /// one of its owned Sessions (7) or a Session lifecycle observation (8).
 pub const SUBJECT_CONVERSATION_CLOSE: i64 = 6;
+/// A Session's own membership fact: invite, answer, departure or end.
+pub const SUBJECT_SESSION: i64 = 7;
+/// A Session lifecycle observation. Replayed alongside completed movements.
+pub const SUBJECT_LIFECYCLE: i64 = 8;
 
 /// Decision evidence keeps the target operation key until a complete
 /// current-authority replay can be reconstructed independently.
@@ -188,6 +192,71 @@ pub const SUBJECT_TOPOLOGY_PROGRESS: i64 = 17;
 pub const SUBJECT_ICE: i64 = 18;
 pub const SUBJECT_ARTIFACT: i64 = 23;
 pub const SUBJECT_ARTIFACT_RANGE: i64 = 24;
+
+/// Whether a saved fact can take away content that a model was already given,
+/// such as a message or record in its context. Live audio to and from the model
+/// is rechecked around such a commit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GivenContent {
+    /// Adds something, or concerns no model context.
+    Kept,
+    /// Some facts of this kind can. Their own writer announces those.
+    Announced,
+    /// Always recheck. A kind that is not listed here is one of these.
+    MayBeLost,
+}
+
+pub fn given_content(subject_kind: i64) -> GivenContent {
+    use GivenContent::*;
+    match subject_kind {
+        // Sessions, their devices and their results.
+        7
+        | SUBJECT_LIFECYCLE
+        | SUBJECT_DECISION
+        | SUBJECT_EXPIRY
+        | SUBJECT_CODEC
+        | SUBJECT_MOVEMENT
+        | SUBJECT_DEVICE
+        | SUBJECT_RETENTION
+        | SUBJECT_SIGNAL
+        | SUBJECT_RECEIPT
+        | SUBJECT_TOPOLOGY_PROGRESS
+        | SUBJECT_ICE
+        | SUBJECT_DIRECTORY
+        | SUBJECT_INVITATION
+        | SUBJECT_NATIVE_ATTEMPT
+        | SUBJECT_PROTECTED_PARENT
+        | SUBJECT_NATIVE_CONTROL
+        | SUBJECT_NATIVE_COMMAND
+        | SUBJECT_CONNECTION_PREPARATION
+        | SUBJECT_RELEASE_CUSTODY
+        | SUBJECT_ASSISTANT_LIFECYCLE
+        | SUBJECT_NATIVE_DATA_WRITE
+        | SUBJECT_INCOMING_CONTACT
+        | SUBJECT_ROUTING
+        | SUBJECT_TELEPHONE => Kept,
+        // A message is never changed or removed. Tasks add to a context.
+        SUBJECT_MESSAGE
+        | SUBJECT_RECEIPT_STATE
+        | SUBJECT_WORK
+        | SUBJECT_TASK_EFFECT
+        | SUBJECT_PROVIDER_JOB
+        | SUBJECT_TASK_REPLY
+        | SUBJECT_TASK_GRANT
+        | SUBJECT_ARTIFACT_RANGE => Kept,
+        SUBJECT_ARTIFACT
+        | SUBJECT_MEMBERSHIP
+        | SUBJECT_ROLE_CHANGE
+        | SUBJECT_HISTORY_SOURCE
+        | SUBJECT_PROVISIONING
+        | SUBJECT_CREDENTIAL_GRANT
+        | SUBJECT_PRIVATE_CONSULTATION
+        | SUBJECT_PROVIDER_EFFECT => Announced,
+        // Redacted and deleted records, a new retention policy and a close.
+        _ => MayBeLost,
+    }
+}
+
 pub(crate) const PINNED_OPERATIONS: &str =
     "SELECT 1 FROM durable_journal_facts WHERE tenant_k=durable_operations.tenant_k
       AND subject_kind<>16 AND subject_kind=9 AND subject_k=durable_operations.op_k";
@@ -479,7 +548,7 @@ fn mutation(id: &str) -> Result<()> {
 impl Fact {
     /// Installation policy has no user principal or room. Its reserved
     /// singleton address cannot claim a user's operation or a delivery.
-    fn is_system_route(&self) -> bool {
+    pub(crate) fn is_system_route(&self) -> bool {
         self.subject_kind == SUBJECT_ROUTING
             && self.actor_k == 0
             && self.conversation_k.is_none()
@@ -517,6 +586,31 @@ impl Fact {
                     && matches!(&self.phase, Phase::Immediate { mutation_id, .. }
                     if mutation_id == &format!("record_policy_{rev}"))
             })
+    }
+
+    /// A late cancel of a finished command outside any conversation, such as
+    /// provisioning. It keeps its public logical ID and has no inbox.
+    pub fn is_private_decision(&self) -> bool {
+        self.subject_kind == SUBJECT_NATIVE_CONTROL
+            && self.conversation_k.is_none()
+            && self.session_k.is_none()
+            && self.deliveries.is_empty()
+            && self.revision == Some(1)
+            && self.body.starts_with(b"{\"finished\":")
+    }
+
+    /// An attributed observation is private to the control reducer. It does
+    /// not allocate a public decision or send a duplicate terminal event.
+    pub(crate) fn is_terminal_evidence(&self) -> bool {
+        self.subject_kind == SUBJECT_NATIVE_CONTROL
+            && self.conversation_k.is_some()
+            && self.session_k.is_none()
+            && self.deliveries.is_empty()
+            && self.revision == Some(1)
+            && matches!(&self.phase,Phase::Immediate{mutation_id,..}
+                if mutation_id.starts_with("obs_") &&
+                serde_json::from_slice::<serde_json::Value>(&self.body).is_ok_and(|v|
+                    v["data"]["change"]["evidence"]["id"].as_str()==Some(mutation_id.as_str())))
     }
 
     /// Grant revision two closes an existing grant. There is no new user
@@ -747,12 +841,34 @@ b.original_seq > ? OR (
            AND NOT EXISTS (SELECT 1 FROM b s WHERE s.attempt_seq=a.seq AND s.kind=5 AND s.seq<=b.seq)))
  )";
 
-fn execute(c: &Connection, sql: &str, args: impl Params, expected: usize) -> Result<()> {
+fn execute(
+    c: &Connection,
+    sql: &str,
+    args: impl Params,
+    expected: usize,
+    #[cfg(feature = "test-support")] facts: &[Encoded<'_>],
+) -> Result<()> {
     let changed = c
         .prepare_cached(sql)
         .map_err(storage)?
         .execute(args)
         .map_err(|e| {
+            // Only an unambiguous failed movement fact may wake the
+            // post-publication fixture. Never trace SQL or the sealed body.
+            #[cfg(feature = "test-support")]
+            if let ([row], rusqlite::Error::SqliteFailure(code, _)) = (facts, &e) {
+                if row.fact.subject_kind == SUBJECT_MOVEMENT && row.terminal {
+                    if let Some(attempt) = row.attempt {
+                        tracing::debug!(
+                            target: "connect_durable::movement_terminal_sql",
+                            original_seq = row.original,
+                            attempt_seq = attempt,
+                            sqlite_extended_code = code.extended_code,
+                            "Movement terminal append failed"
+                        );
+                    }
+                }
+            }
             if check::is_unique_violation(&e) {
                 Error::Conflict("duplicate Session fact")
             } else {
@@ -764,6 +880,12 @@ fn execute(c: &Connection, sql: &str, args: impl Params, expected: usize) -> Res
     }
     Ok(())
 }
+
+mod consultation;
+pub use consultation::{
+    consultation_child, consultation_children, consultation_children_digest,
+    consultation_join_input,
+};
 
 /// A Session task and its private receipt are one mutation. This is the
 /// only exception to the reserved task subject on the Session worker.
@@ -797,9 +919,53 @@ fn task_session_charge(tx: &Tx<'_>, facts: &[Fact]) -> Result<u64> {
         wire_request_id: String,
     }
     let invalid = || Error::Invalid("unmatched Session task receipt");
-    let [parent, effect] = facts else {
+    let [departures @ .., parent, effect] = facts else {
         return Err(invalid());
     };
+    // Explicit End alone may close appearances in front of the signed
+    // pair. The Session owner also checks the signed issue against every
+    // exact row at restore. No other auxiliary subject can use this path.
+    if !departures.is_empty() {
+        if !matches!(parent.phase, Phase::Settlement { terminal: true, .. }) {
+            return Err(invalid());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for row in departures {
+            let event: serde_json::Value =
+                serde_json::from_slice(&row.body).map_err(|_| invalid())?;
+            let left = &event["data"]["data"];
+            let calculated: [u8; 32] = Sha256::digest(&row.body).into();
+            let mut name = String::from("life_");
+            use std::fmt::Write as _;
+            for byte in calculated {
+                write!(name, "{byte:02x}").map_err(|_| invalid())?;
+            }
+            if row.subject_kind != 8
+                || row.subject_k != parent.subject_k
+                || row.tenant_k != parent.tenant_k
+                || row.actor_k != parent.actor_k
+                || row.session_k != parent.session_k
+                || row.conversation_k != parent.conversation_k
+                || row.occurred_ms != parent.occurred_ms
+                || row
+                    .deliveries
+                    .iter()
+                    .any(|d| !parent.deliveries.contains(d))
+                || event["data"]["kind"] != "session_participant_left"
+                || event["terminal"] != false
+                || !seen.insert(
+                    left["participant_id"]
+                        .as_str()
+                        .ok_or_else(invalid)?
+                        .to_owned(),
+                )
+                || !matches!(&row.phase, Phase::Immediate { mutation_id, digest }
+                    if mutation_id == &name && *digest == calculated)
+            {
+                return Err(invalid());
+            }
+        }
+    }
     if parent.subject_kind != 7
         || parent.session_k != Some(parent.subject_k)
         || parent.conversation_k.is_none()
@@ -857,7 +1023,8 @@ impl Tx<'_> {
         if std::mem::replace(&mut self.session_appended, true) {
             return self.poison(Error::Conflict("one Session journal batch per job"));
         }
-        match task_session_charge(self, facts)
+        match consultation::standalone(facts)
+            .and_then(|()| task_session_charge(self, facts))
             .and_then(|count| self.charge_task_events(count))
             .and_then(|()| self.append_session_batch(facts))
         {
@@ -917,7 +1084,7 @@ impl Tx<'_> {
         }) {
             return self.poison(Error::Invalid("reserved journal subject"));
         }
-        match self.append_session_batch(facts) {
+        match consultation::standalone(facts).and_then(|()| self.append_session_batch(facts)) {
             Ok(sequences) => Ok(sequences),
             Err(error) => self.poison(error),
         }
@@ -973,29 +1140,46 @@ impl Tx<'_> {
     }
 
     pub(crate) fn write_batch(&mut self, facts: &[Fact]) -> Result<Vec<i64>> {
+        // Every Session append, including a deferred movement or device
+        // batch, must expose the same pre-COMMIT rollback point to tests.
+        #[cfg(feature = "fault-injection")]
+        self.arm_commit_fault(facts)?;
         // Large recovery jobs can flush a page inside the job closure,
         // before the worker reaches its final transaction check.
         if self.sql.is_autocommit() {
             return self.poison(Error::Storage);
         }
-        let deliveries = facts
-            .iter()
-            .filter(|f| {
-                matches!(
-                    f.subject_kind,
-                    SUBJECT_MOVEMENT | SUBJECT_DEVICE | SUBJECT_INVITATION
-                )
-            })
-            .map(|f| f.deliveries.len() as u64)
-            .sum();
-        self.record_deliveries(deliveries)?;
+        let rows = |kinds: &[i64]| -> u64 {
+            facts
+                .iter()
+                .filter(|f| kinds.contains(&f.subject_kind))
+                .map(|f| f.deliveries.len() as u64)
+                .sum()
+        };
+        self.record_deliveries(rows(&[
+            SUBJECT_MOVEMENT,
+            SUBJECT_DEVICE,
+            SUBJECT_INVITATION,
+        ]))?;
+        // No permit paid for a call's own rows, so what was worked out
+        // before they arrived no longer holds.
+        self.record_session_deliveries(rows(&[SUBJECT_SESSION, SUBJECT_LIFECYCLE]))?;
+        if let Some(store) = &self.live.originals.store {
+            store.lock().map_err(|_| Error::Storage)?.check(
+                facts,
+                None,
+                &self.live.originals.pending,
+            )?;
+        }
         let (sequences, bytes) = append(
             self.sql,
             self.keys.session_seq,
             facts,
-            self.keys.shared_operations,
+            self.keys.shared_operations && self.live.originals.store.is_none(),
             self.keys.shared_journal,
+            self.keys.ordinary_high,
         )?;
+        self.session_run = self.keys.ordinary_high.map(|anchor| (sequences[0], anchor));
         self.bytes += bytes;
         self.keys.session_seq = *sequences.last().ok_or(Error::Storage)?;
         Ok(sequences)
@@ -1008,6 +1192,7 @@ pub(crate) fn append(
     facts: &[Fact],
     shared_operations: bool,
     shared_journal: bool,
+    mounted_anchor: Option<i64>,
 ) -> Result<(Vec<i64>, usize)> {
     if facts.is_empty() || facts.len() > MAX_FACTS {
         return Err(Error::Invalid("Session batch size"));
@@ -1088,9 +1273,9 @@ pub(crate) fn append(
                 && !matches!(row.fact.subject_kind, SUBJECT_RETENTION | SUBJECT_DIRECTORY)
         });
     if shared_journal || linked || check_name {
-        // Sample the allocator once inside this INSERT. The same SQLite
-        // writer fence orders ordinary events even in a mixed transaction.
-        // AUTOINCREMENT retains the prefix after pruning and conflict gaps.
+        // The installed allocator belongs to the same writer fence, even
+        // after ordinary writes in this job. Before mount only, obtain the
+        // AUTOINCREMENT prefix in the INSERT itself.
         if shared_journal {
             sql.pop();
             sql.push_str(",ordinary_anchor)");
@@ -1099,7 +1284,9 @@ pub(crate) fn append(
         sql.push_str(&format!(
             " WITH b{COLUMNS} AS {materialize}(VALUES {values}) SELECT b.*"
         ));
-        if shared_journal {
+        if mounted_anchor.is_some() {
+            sql.push_str(",?");
+        } else if shared_journal {
             sql.push_str(
                 ",coalesce((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0)",
             );
@@ -1121,8 +1308,16 @@ pub(crate) fn append(
         .iter()
         .flat_map(Encoded::fields)
         .skip(usize::from(implicit_key))
+        .chain(mounted_anchor.as_ref().map(|n| n as &dyn ToSql))
         .chain(linked.then_some(&high as &dyn ToSql));
-    execute(sqlite, &sql, params_from_iter(fields), rows.len())?;
+    execute(
+        sqlite,
+        &sql,
+        params_from_iter(fields),
+        rows.len(),
+        #[cfg(feature = "test-support")]
+        &rows,
+    )?;
     if implicit_key && sqlite.last_insert_rowid() != rows[0].seq {
         return Err(Error::Storage);
     }
@@ -1139,7 +1334,14 @@ pub(crate) fn append(
                 ]
             })
         });
-        execute(sqlite, &sql, params_from_iter(fields), deliveries)?;
+        execute(
+            sqlite,
+            &sql,
+            params_from_iter(fields),
+            deliveries,
+            #[cfg(feature = "test-support")]
+            &[],
+        )?;
     }
     Ok((rows.iter().map(|row| row.seq).collect(), bytes))
 }
@@ -1252,6 +1454,27 @@ fn page(after: i64, limit: usize) -> Result<()> {
 }
 
 impl Reads<'_> {
+    /// A proven absence on the ordered writer allows retry after a rollback.
+    /// Presence alone can never establish the contents of a receipt. A fenced
+    /// installation must first be restored from its journal.
+    pub fn session_mutation_absent(
+        &self,
+        tenant_k: i64,
+        actor_k: i64,
+        mutation_id: &str,
+    ) -> Result<bool> {
+        mutation(mutation_id)?;
+        if tenant_k <= 0 || actor_k <= 0 {
+            return Err(Error::Invalid("Session mutation namespace"));
+        }
+        let originals = self.originals.ok_or(Error::Closed)?;
+        Ok(!originals.occupied(crate::originals::Name::new(
+            tenant_k,
+            actor_k,
+            mutation_id.as_bytes(),
+        )))
+    }
+
     /// The first authenticated operation, with the digest needed to compare
     /// a retry. Reading it is not permission to disclose a receipt.
     pub fn session_original(
@@ -1335,6 +1558,40 @@ impl Reads<'_> {
         self.session_page(
             "WHERE f.tenant_k=?1 AND f.conversation_k=?2 AND f.seq>?3 ORDER BY f.seq LIMIT ?4",
             params![tenant_k, conversation_k, after, limit],
+            None,
+        )
+    }
+
+    /// Cold activation only. Lifecycle rows are keyed by Session but replacement
+    /// settlements are keyed by operation. Read both in journal order from the
+    /// membership replay snapshot, including settlements since this boot.
+    /// A paired SIP Unknown can carry a physical cut. The typed reader
+    /// distinguishes that finish from a dial answer or unresolved attempt.
+    pub fn session_observations(
+        &self,
+        tenant_k: i64,
+        conversation_k: i64,
+        session_k: i64,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<Entry>> {
+        page(after, limit)?;
+        if tenant_k <= 0 || conversation_k <= 0 || session_k <= 0 {
+            return Err(Error::Invalid("Session observation scope"));
+        }
+        self.session_page(
+            "WHERE f.tenant_k=?1 AND f.conversation_k=?2 AND f.session_k=?3 AND f.seq>?4
+             AND (f.subject_kind=?5 OR (f.subject_kind=?6 AND ((f.kind=5 AND f.terminal=1) OR f.kind=6)))
+             ORDER BY f.seq LIMIT ?7",
+            params![
+                tenant_k,
+                conversation_k,
+                session_k,
+                after,
+                SUBJECT_LIFECYCLE,
+                SUBJECT_MOVEMENT,
+                limit
+            ],
             None,
         )
     }
@@ -1538,10 +1795,13 @@ pub fn record_snapshot_page(sql: &Connection, after: i64) -> Result<Vec<Entry>> 
 
 /// Every physical receiver has one ordered stream revision, including
 /// changes that alternate between private consultation and handoff.
+/// Read configured Session child candidates too. A truncated private
+/// binding must be detectable even if its own fact has disappeared.
 pub fn native_attempts(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
     page_in(
         sql,
-        "WHERE f.seq>?1 AND f.subject_kind IN (?2,?3,?4,?5,?6) ORDER BY f.seq LIMIT 64",
+        "WHERE f.seq>?1 AND (f.subject_kind IN (?2,?3,?4,?5,?6)
+            OR (f.subject_kind=7 AND f.mutation_id GLOB 'pvj_*')) ORDER BY f.seq LIMIT 64",
         [
             after,
             SUBJECT_NATIVE_COMMAND,
@@ -1554,15 +1814,52 @@ pub fn native_attempts(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
     )
 }
 
+/// The first membership fact at one conversation address, whichever tenant
+/// owns it. Start-up close-outs know only the address in their durable row.
+/// A journaled tenant may have no parent row, so seek each one in the index.
+pub fn room_opening_at(sql: &Connection, conversation_k: i64) -> Result<Option<Entry>> {
+    Ok(page_in(
+        sql,
+        "WHERE f.tenant_k IN (WITH RECURSIVE owner(k) AS (
+            SELECT min(tenant_k) FROM durable_journal_facts
+            UNION ALL SELECT (SELECT min(tenant_k) FROM durable_journal_facts WHERE tenant_k>owner.k)
+            FROM owner WHERE owner.k IS NOT NULL) SELECT k FROM owner WHERE k IS NOT NULL)
+        AND f.conversation_k=?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 1",
+        [conversation_k, SUBJECT_MEMBERSHIP],
+        None,
+    )?
+    .pop())
+}
+
+/// The first membership fact of one room before a journal cut. A room opened
+/// by the mounted writer has its signed opening here and no parent row.
+pub fn room_opening(
+    sql: &Connection,
+    tenant_k: i64,
+    conversation_k: i64,
+    before: i64,
+) -> Result<Option<Entry>> {
+    Ok(page_in(
+        sql,
+        "WHERE f.tenant_k=?1 AND f.conversation_k=?2 AND f.seq<?3 AND f.subject_kind=?4
+        ORDER BY f.seq LIMIT 1",
+        [tenant_k, conversation_k, before, SUBJECT_MEMBERSHIP],
+        None,
+    )?
+    .pop())
+}
+
 /// A role transfer is one sealed topology change followed by issuer
-/// progress and its two addressed default role notices.
+/// progress and its two addressed default role notices. Include terminal
+/// explicit closures in order so later withdrawals see their real revision.
 pub fn membership_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
     page_in(
         sql,
         "WHERE f.seq>?1 AND (f.subject_kind IN (26,27,28,30)
+        OR (f.subject_kind=?2 AND f.kind IN (1,3))
         OR (f.subject_kind=7 AND f.mutation_id GLOB 'topology_*'))
         ORDER BY f.seq LIMIT 64",
-        [after],
+        [after, SUBJECT_CONVERSATION_CLOSE],
         None,
     )
 }
@@ -1656,3 +1953,23 @@ pub(crate) fn movement_page(count: usize, limit: usize) -> String {
         vec!["?"; count].join(",")
     )
 }
+
+/// Stream the cold journal order to the rank owner. Keep schema knowledge
+/// here so the owner needs no SQL statements for Session facts.
+pub(crate) fn visit_order(
+    c: &Connection,
+    mut visit: impl FnMut(i64, i64) -> Result<()>,
+) -> Result<()> {
+    let mut q = c
+        .prepare("SELECT seq,ordinary_anchor FROM main.durable_journal_facts ORDER BY seq")
+        .map_err(storage)?;
+    let mut rows = q.query([]).map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        visit(row.get(0).map_err(storage)?, row.get(1).map_err(storage)?)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../tests/support/order_fixture.rs"]
+pub(crate) mod order_fixture;

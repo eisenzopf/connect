@@ -43,7 +43,7 @@ impl PrivateVapiProfile {
             && url.fragment().is_none()
     }
 }
-fn remaining(expires: i64) -> Duration {
+pub(super) fn remaining(expires: i64) -> Duration {
     chrono::DateTime::from_timestamp(expires, 0)
         .and_then(|end| (end - chrono::Utc::now()).to_std().ok())
         .unwrap_or_default()
@@ -133,6 +133,22 @@ async fn metadata_read(
     }
 }
 
+/// Park a busy phase on its exact holder's release, bounded by the original
+/// read cutoff. A cutoff reports busy, as the next loop check would.
+async fn park(
+    stop: &CancellationToken,
+    until: i64,
+    wake: &mut connect_store::NativeRecoveryWait,
+) -> Result<()> {
+    let left = chrono::DateTime::from_timestamp(until, 0)
+        .and_then(|end| (end - chrono::Utc::now()).to_std().ok())
+        .unwrap_or_default();
+    match crate::store_wait::park(stop, Some(tokio::time::Instant::now() + left), wake).await {
+        crate::store_wait::Parked::Released => Ok(()),
+        crate::store_wait::Parked::Stopped => Err(problem("cancelled")),
+        crate::store_wait::Parked::Deadline => Err(problem("authority-busy")),
+    }
+}
 // All Store work is joined before the next try/cancellation check. The fixed
 // original read cutoff, not a new relative budget, bounds every retry.
 async fn phase_read(
@@ -151,12 +167,11 @@ async fn phase_read(
         }
         let s = store.clone();
         let f = read.clone();
-        match store_call(move || f(&s)).await {
-            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
-                tokio::select! { _=stop.cancelled()=>return Err(problem("cancelled")), _=tokio::time::sleep(Duration::from_millis(5).min(remaining(until)))=>{} }
-            }
-            result => return result,
+        let (result, mut wake) = crate::store_wait::attempt(move || f(&s)).await?;
+        if !crate::store_wait::signalled(&result, &wake) {
+            return result;
         }
+        park(stop, until, &mut wake).await?;
     }
 }
 async fn reserve_creation(
@@ -183,12 +198,15 @@ async fn reserve_creation(
         };
         let s = store.clone();
         let c = context.clone();
-        match store_call(move || s.begin_private_provider_context_before(c, current, until)).await {
-            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
-                tokio::select! { _=stop.cancelled()=>return Err(problem("cancelled")), _=tokio::time::sleep(Duration::from_millis(5).min(remaining(until)))=>{} }
-            }
-            result => return result,
+        let (result, mut wake) = crate::store_wait::attempt(move || {
+            s.begin_private_provider_context_before(c, current, until)
+        })
+        .await?;
+        if !crate::store_wait::signalled(&result, &wake) {
+            return result;
         }
+        // The refused reservation released its read; take a fresh one.
+        park(stop, until, &mut wake).await?;
     }
 }
 async fn reserve_export(
@@ -215,12 +233,15 @@ async fn reserve_export(
         };
         let s = store.clone();
         let c = context.clone();
-        match store_call(move || s.begin_private_provider_export_before(c, current, until)).await {
-            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
-                tokio::select! {_=stop.cancelled()=>return Err(problem("cancelled")),_=tokio::time::sleep(Duration::from_millis(5).min(remaining(until)))=>{}}
-            }
-            result => return result,
+        let (result, mut wake) = crate::store_wait::attempt(move || {
+            s.begin_private_provider_export_before(c, current, until)
+        })
+        .await?;
+        if !crate::store_wait::signalled(&result, &wake) {
+            return result;
         }
+        // The refused reservation released its read; take a fresh one.
+        park(stop, until, &mut wake).await?;
     }
 }
 
@@ -229,7 +250,7 @@ pub(super) async fn initialize(
     context: &PrivateProviderContext,
     profile: &PrivateVapiProfile,
     secrets: &ProviderSecrets,
-    stop: &CancellationToken,
+    stop: &Stop,
 ) -> Result<(
     Socket,
     Arc<PrivateProviderApplied>,
@@ -442,12 +463,11 @@ pub(super) async fn initialize(
                 tokio::time::timeout(Duration::from_secs(2), socket(&url, &secret)).await
             {
                 if terminate(&mut ws, &id).await {
-                    let proof = created.clone();
-                    record(
-                        store,
-                        move |s| s.record_private_provider_created_closed(&proof),
-                        stop,
-                    )
+                    // Nobody else can report this confirmed end.
+                    coordinator::keep_recording(store, stop, None, || {
+                        let (store, proof) = (store.clone(), created.clone());
+                        move || store.record_private_provider_created_closed(&proof)
+                    })
                     .await?;
                 }
             }
@@ -468,35 +488,9 @@ struct MediaCounts {
     native_marked: u64,
     provider_received: u64,
     provider_marked: u64,
-    authority_busy: u64,
-    snapshot_admissions: u64,
-    stale_output: u64,
+    paused: u64,
 }
-fn admit_output(
-    snapshot: &connect_store::PrivateProviderMediaSnapshot,
-    original: Option<&connect_store::PrivateProviderMediaEpoch>,
-    counts: &mut MediaCounts,
-) -> Result<Option<connect_store::PrivateProviderMediaLease>> {
-    let result = match original {
-        Some(epoch) => snapshot.admit_original(epoch),
-        None => snapshot.admit(),
-    };
-    match result {
-        Ok(lease) => {
-            counts.snapshot_admissions += 1;
-            Ok(Some(lease))
-        }
-        Err(error) if error.code == "authority-busy" => {
-            counts.authority_busy += 1;
-            Ok(None)
-        }
-        Err(error) if error.code == "stale-media-epoch" => {
-            counts.stale_output += 1;
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
-}
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn forward(
     store: &Arc<Store>,
     context: &PrivateProviderContext,
@@ -504,11 +498,16 @@ pub(super) async fn forward(
     native: &mut PrivateNativeAudio,
     ws: &mut Socket,
     stop: &CancellationToken,
+    audible: DropGuard,
     capture: &mut Option<crate::agent_observations::Capture>,
 ) -> Result<MediaEnd> {
-    let mut audio = super::audio::AuthorizedAudioQueue::default();
-    let snapshot =
-        store.register_private_provider_media_snapshot(context.clone(), receipt.clone())?;
+    let mut audio = super::audio::AudioQueue::default();
+    let mut rights = {
+        let (store, context, receipt) = (store.clone(), context.clone(), receipt.clone());
+        Rights::new(move |wait| {
+            store.install_private_provider_media_route(&context, &receipt, wait)
+        })
+    };
     let mut ticker = tokio::time::interval(Duration::from_millis(20));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut event_sequence = 0u64;
@@ -516,48 +515,34 @@ pub(super) async fn forward(
     let mut archive =
         super::transcripts::Archive::new(store.clone(), context.clone(), receipt.clone());
     let result=async {loop {
-        // Metadata only across idle receives. A writer can revoke the cached
-        // publication and drain; no actual provider Read is pinned by select.
-        let incoming_epoch = match snapshot.epoch() {
-            Ok(epoch) => Some(epoch),
-            Err(error) if error.code=="authority-busy" => {counts.authority_busy+=1;None},
-            Err(error) => return Err(error),
-        };
         tokio::select! {biased;
             _=stop.cancelled()=>return Ok(MediaEnd::Stopped),
+            result=archive.ready()=>result?,
+            answer=rights.answered()=>answer?,
             _=ticker.tick()=>{
                 counts.ticks+=1;
-                archive.tick().await?;
-                let queued = audio.frame(tokio::time::Instant::now());
-                let (frame, original) = match queued {
-                    Some((frame, epoch)) => (frame, Some(epoch)),
-                    None => ([0xff;160], None),
-                };
-                if let Some(lease)=admit_output(&snapshot,original.as_ref(),&mut counts)? {
-                    if lease.current() {
-                        native.send_pcmu(&frame).map_err(|_|problem("private-native-ended"))?;
-                        counts.native_sent+=1;
-                    }
-                    // Datagram submission is the synchronous SDK IO boundary.
-                    drop(lease);
+                rights.keep();
+                // Audio from the provider leaves under the route it came in on.
+                let queued = audio.frame(tokio::time::Instant::now()).map(|(frame, _)| frame);
+                if queued.is_some() || rights.route().is_some() {
+                    native.send_pcmu(&queued.unwrap_or([0xff;160])).map_err(|_|problem("private-native-ended"))?;
+                    counts.native_sent+=1;
+                } else {
+                    counts.paused+=1;
                 }
                 if counts.ticks%50==0{tracing::debug!(target:"connect_server::private_vapi",?counts,"Private provider media counters");}
             },
             packet=native.receive_pcmu()=>{
                 let packet=match packet{Ok(p)=>p,Err(connect_client::ClientError::Timeout)=>continue,Err(_)=>return Err(problem("private-native-ended"))};
                 counts.native_received+=1;if packet.iter().any(|b|!matches!(*b,0xff|0x7f)){counts.native_marked+=1;}
-                if let Some(original)=incoming_epoch.as_ref() {
-                    if let Some(lease)=admit_output(&snapshot,Some(original),&mut counts)? {
-                        if lease.current() {
-                            tokio::time::timeout(Duration::from_millis(100).min(remaining(lease.expires_at())),ws.send(Message::Binary(packet.into()))).await.map_err(|_|problem("provider-media-timeout"))?.map_err(|_|problem("provider-media-ended"))?;
-                        }
-                        drop(lease);
-                    }
+                // Nothing here waits for the Store, and the Store does not wait for this send.
+                if rights.route().is_some() {
+                    tokio::time::timeout(Duration::from_millis(100),ws.send(Message::Binary(packet.into()))).await.map_err(|_|problem("provider-media-timeout"))?.map_err(|_|problem("provider-media-ended"))?;
                 }
             },
             frame=ws.next()=>match frame{
                 Some(Ok(Message::Binary(bytes)))=>{counts.provider_received+=1;if bytes.iter().any(|b|!matches!(*b,0xff|0x7f)){counts.provider_marked+=1;}
-                    if let Some(epoch)=incoming_epoch { audio.push(&bytes,tokio::time::Instant::now(),epoch); }
+                    if let Some(route)=rights.route() { audio.push(&bytes,tokio::time::Instant::now(),route.clone()); }
                 },
                 Some(Ok(Message::Text(text)))=>{
                     let decoded=rvoip_vapi::decode_agent_event(&text,receipt.provider_ref()).map_err(|_|problem("provider-event-invalid"))?;
@@ -582,9 +567,11 @@ pub(super) async fn forward(
     if let Some(capture) = capture.as_ref() {
         capture.close();
     }
-    // Close the last publication/queued epochs before historical cleanup.
+    // End the audio rights before the historical cleanup.
     drop(audio);
-    drop(snapshot);
+    drop(rights);
+    // Nothing is relayed any more. The archive below waits for the disk.
+    drop(audible);
     let archived = archive.finish(stop).await;
     match result {
         Err(e) => Err(e),

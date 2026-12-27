@@ -180,15 +180,16 @@ impl Session {
         epoch: u64,
         issuer: &InvitationSource,
         value: Resolution,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Source, Refusal> {
         let source = self
             .pending
             .get(participant.as_str())
             .filter(|v| v.matches(issuer, epoch))
+            .cloned()
             .ok_or(Refusal::Conflict)?;
         source.settle(value);
         self.pending.remove(participant.as_str());
-        Ok(())
+        Ok(source)
     }
 
     fn close(&mut self) {
@@ -222,6 +223,12 @@ impl Index {
     }
 }
 
+/// The reader of committed decisions, and its wake when the queue was full.
+struct Decided {
+    queue: mpsc::Sender<Source>,
+    missed: Arc<tokio::sync::Notify>,
+}
+
 /// The cold fold uses a private instance. It cannot enqueue network IO or
 /// retain the temporary directory needed to verify a later journal page.
 #[derive(Default)]
@@ -229,6 +236,25 @@ pub(crate) struct DeliveryIndex {
     index: Mutex<Index>,
     frames: Mutex<HashMap<String, Weak<frames::Expected>>>,
     events: OnceLock<Events>,
+    decided: OnceLock<Decided>,
+    /// A test holds this to commit a change between an event and its hints.
+    #[cfg(feature = "test-support")]
+    pub(crate) hints: Arc<tokio::sync::Mutex<()>>,
+    /// A test makes the queue of committed decisions look full.
+    #[cfg(feature = "test-support")]
+    pub(crate) decisions_full: std::sync::atomic::AtomicBool,
+}
+impl Decided {
+    fn offer(&self, source: Source, _index: &DeliveryIndex) -> bool {
+        #[cfg(feature = "test-support")]
+        if _index
+            .decisions_full
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
+        self.queue.try_send(source).is_ok()
+    }
 }
 impl DeliveryIndex {
     pub(super) fn apply(
@@ -248,6 +274,7 @@ impl DeliveryIndex {
             session.directory = Some(directory.clone());
         }
         let mut additions = None;
+        let mut decided = None;
         let mut end = None;
         match &intent.fact {
             Change::SessionOpened { invited, .. } | Change::ParticipantsInvited { invited } => {
@@ -271,12 +298,12 @@ impl DeliveryIndex {
                 epoch,
                 ..
             } => {
-                session.settle(
+                decided = Some(session.settle(
                     participant,
                     *epoch,
                     source,
                     Resolution::Decided(request.action.clone()),
-                )?;
+                )?);
                 if matches!(
                     intent.fact,
                     Change::InvitationRejected {
@@ -331,6 +358,11 @@ impl DeliveryIndex {
             _ => {}
         }
         if body.terminal {
+            if end.is_some() && self.events.get().is_none() {
+                // A terminal fold cannot silently erase an outstanding
+                // public appearance, even if a prefix was omitted entirely.
+                session.replay.check_departed()?;
+            }
             session.replay.retire();
             if self.events.get().is_none() {
                 if let Some(event) = &end {
@@ -347,6 +379,13 @@ impl DeliveryIndex {
         self.roster_departure(sid, &intent.fact)?;
         if let Some(events) = self.events.get() {
             events.committed(body, end);
+        }
+        if let (Some(source), Some(relay)) = (decided, self.decided.get()) {
+            // Never a wait. The decision is settled above, so a reader that
+            // finds the queue was full can look up what it missed.
+            if !relay.offer(source, self) {
+                relay.missed.notify_one();
+            }
         }
         Ok(())
     }
@@ -370,6 +409,18 @@ impl DeliveryIndex {
             }
         }
         Ok(())
+    }
+
+    /// Every invitation decided from now on goes to this reader, once.
+    /// `missed` wakes it when some of them did not fit into the queue.
+    pub(crate) fn relay_decisions(
+        &self,
+        queue: mpsc::Sender<Source>,
+        missed: Arc<tokio::sync::Notify>,
+    ) -> Result<(), Refusal> {
+        self.decided
+            .set(Decided { queue, missed })
+            .map_err(|_| Refusal::Conflict)
     }
 
     pub(super) fn withdraw(&self, directory: &Arc<Directory>, identity: &IdentityId) {

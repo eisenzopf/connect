@@ -309,9 +309,7 @@ impl Store {
         let authority = self.native_stream_outcome_authority(lease, None, None)?;
         let mut c = self.try_connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let row = exact(&tx, self, lease)?;
         self.require_native_stream_outcome_authority(&authority, &row)?;
         if !row.record.state.terminal() && row.record.state != OperationState::Unknown {
@@ -359,9 +357,6 @@ impl Store {
         if let CommittedOutcome::Ice { generation } = &receipt.outcome {
             return ice::settle(self, &receipt.lease, Some(*generation), false, None);
         }
-        if self.issued_command(&receipt.lease.record)? {
-            return self.complete_native_stream_with(receipt, None);
-        }
         if let Some(record) = self.complete_data_control_native_stream(receipt)? {
             return Ok(record);
         }
@@ -380,6 +375,29 @@ impl Store {
         wait: &crate::AuthorityWait,
     ) -> Result<OperationRecord> {
         if !matches!(&receipt.outcome, CommittedOutcome::Ended) {
+            return Err(conflict());
+        }
+        self.complete_native_stream_with(receipt, Some(wait))
+    }
+
+    /// Drain current readers for one captured AV selection on its control
+    /// worker. The caller has released the command readers. No new selection
+    /// or media authority can be obtained from this historical receipt.
+    pub fn complete_native_av_selection_with_wait(
+        &self,
+        receipt: &NativeStreamCommitted,
+        wait: &crate::AuthorityWait,
+    ) -> Result<OperationRecord> {
+        if !matches!(
+            receipt.lease.command,
+            Command::Subscribe | Command::Unsubscribe
+        ) || !matches!(
+            receipt.outcome,
+            CommittedOutcome::Streams {
+                resources_changed: false,
+                ..
+            }
+        ) {
             return Err(conflict());
         }
         self.complete_native_stream_with(receipt, Some(wait))
@@ -416,9 +434,7 @@ impl Store {
             wait.check()?;
         }
         c.bind_available_mutation_authority(self, &authority)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let row = exact(&tx, self, lease)?;
         self.require_native_stream_outcome_authority(&authority, &row)?;
         let mut result = match &receipt.outcome {
@@ -637,9 +653,7 @@ impl Store {
         let authority = self.native_stream_outcome_authority(lease, None, Some(wake))?;
         let mut c = wake.signal_sql(self)?;
         c.bind_available_mutation_authority(self, &authority)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let row = exact(&tx, self, lease)?;
         self.require_native_stream_outcome_authority(&authority, &row)?;
         if lease.command == Command::Dtmf {

@@ -66,6 +66,22 @@ impl Catalog {
                     "72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e",
                     "d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1",
                     "366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b",
+                    // Membership-only additions preserve the original handoff rules.
+                    "2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252",
+                    // The contact region adds no native handoff inputs or transitions.
+                    "185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b",
+                    // One completion row for a cancelled or expired operation. No handoff
+                    // input or transition changes.
+                    "c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de",
+                    // Rows for a person who is gone from a private consultation. The two
+                    // rows a handoff runs, begin-linked and handoff-published, are unchanged.
+                    "d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f",
+                    // A handoff out of a private consultation also needs that its audio was
+                    // heard. Until this release a consultation completed only when it was, so
+                    // every original handoff that a journal holds has that fact.
+                    "d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722",
+                    // Lost calls add no native handoff inputs or transitions.
+                    "d4d7cca86ea764901309e1503d58587b1907e0d04c0f0c2651b19a07b51dc9c4",
                 ],
                 _ => &[],
             };

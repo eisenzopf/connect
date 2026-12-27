@@ -98,3 +98,31 @@ fn a_broader_credential_change_always_wins_in_one_transaction() {
         }
     }
 }
+
+/// A moved call is audible on the phone, so the account's own listen
+/// permission must last as long as the call does.
+#[test]
+fn a_phone_account_that_loses_the_listen_permission_loses_its_route() {
+    let f = Fixture::new();
+    let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let mut scope = Scope::communications(vec!["*".into()]);
+    scope
+        .operations
+        .extend(["stream.subscribe".into(), "dtmf.receive".into()]);
+    let id = f
+        .store
+        .issue(&identity, scope, crate::now() + 300)
+        .unwrap()
+        .id;
+    let (_, sip) = f
+        .store
+        .observe_runtime_telephone_route(&id, &wait())
+        .unwrap();
+    f.drop_operation(&id, "dtmf.receive");
+    assert!(sip.current_in(&f.store));
+    f.drop_operation(&id, "stream.subscribe");
+    assert!(!sip.current_in(&f.store));
+    let left = f.store.revalidate(&id).unwrap();
+    left.require("sip_dial").unwrap();
+    assert!(!left.permits("stream.subscribe"));
+}

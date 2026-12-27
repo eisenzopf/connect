@@ -5,7 +5,7 @@ use d::statement_probe::count_here;
 use std::sync::Arc;
 
 fn held(store: &Store) -> u64 {
-    crate::session_control::ending::budget::pending(&store.connection().unwrap()).0
+    crate::session_control::ending::budget::promised(store)
 }
 
 #[derive(Clone)]
@@ -20,8 +20,8 @@ impl Request {
         let issuer = id.to_owned();
         let owner = db
             .write(move |tx| {
-                let tenant = tx.provision_tenant(&tenant)?;
-                tx.provision_principal(tenant, &issuer)
+                let tenant = tx.reads().tenant_by_id(&tenant)?.unwrap();
+                Ok(tx.reads().principal_by_id(tenant, &issuer)?.unwrap())
             })
             .await
             .unwrap()
@@ -44,6 +44,7 @@ impl Request {
                 expected_revision: Some(1),
                 authority: Some(d::OperationAuthority::Replacement(
                     d::ReplacementAuthority {
+                        private_consultation: None,
                         transport: Some(d::ReplacementTransport::Native),
                         actor_participant_id: "actor".into(),
                         actor_epoch: 1,
@@ -71,7 +72,7 @@ async fn one_short_refuses_and_an_exact_fit_excludes_competing_writers_until_fin
             let (_dir, mut store, id, _, cid) = fixture();
             let before = count(&store);
             store.limits.journal_events = before + available;
-            let db = writer(&store);
+            let (store, db) = metered(store);
             let request = Request::new(&store, &db, &id, &cid, reserve).await;
             let first = request.clone();
             let result = db.write(move |tx| first.accept(tx)).await;
@@ -143,7 +144,7 @@ async fn a_dropped_reply_cannot_leak_a_provisional_hold_or_free_a_committed_one(
     let (_dir, mut store, id, _, cid) = fixture();
     let before = count(&store);
     store.limits.journal_events = before + 1;
-    let db = writer(&store);
+    let (store, db) = metered(store);
     let request = Request::new(&store, &db, &id, &cid, 2).await;
     let first = request.clone();
     let (admitted, observed) = tokio::sync::oneshot::channel();
@@ -201,7 +202,7 @@ async fn a_dropped_reply_cannot_leak_a_provisional_hold_or_free_a_committed_one(
 #[tokio::test]
 async fn shared_admission_cannot_omit_authority_address_or_a_valid_terminal_reserve() {
     let (_dir, store, id, _, cid) = fixture();
-    let db = writer(&store);
+    let (store, db) = metered(store);
     let request = Request::new(&store, &db, &id, &cid, 2).await;
     for case in 0..5 {
         let mut bad = request.clone();
@@ -232,7 +233,7 @@ async fn closeout_and_reconciliation_cannot_spend_the_same_hold_twice() {
     let (_dir, mut store, id, _, cid) = fixture();
     let before = count(&store);
     store.limits.journal_events = before + 1;
-    let db = writer(&store);
+    let (store, db) = metered(store);
     let request = Request::new(&store, &db, &id, &cid, 2).await;
     let d::Accept::New(handle) = db.write(move |tx| request.accept(tx)).await.unwrap().value else {
         panic!("new replacement");
@@ -267,7 +268,7 @@ async fn closeout_and_reconciliation_cannot_spend_the_same_hold_twice() {
 #[tokio::test]
 async fn restart_closeout_cannot_spend_or_release_a_retry_of_the_same_operation() {
     let (_dir, store, id, _, cid) = fixture();
-    let db = writer(&store);
+    let (store, db) = metered(store);
     let request = Request::new(&store, &db, &id, &cid, 2).await;
     let first = request.clone();
     let d::Accept::New(old) = db.write(move |tx| first.accept(tx)).await.unwrap().value else {
@@ -277,10 +278,10 @@ async fn restart_closeout_cannot_spend_or_release_a_retry_of_the_same_operation(
     drop(db);
     drop(store);
 
-    let mut store = Store::open(&path, Limits::default()).unwrap();
+    let mut store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let before = count(&store);
     store.limits.journal_events = before + 2;
-    let db = writer(&store);
+    let (store, db) = metered(store);
     assert_eq!(held(&store), 0);
     let key = old.op();
     let revision = old.revision();

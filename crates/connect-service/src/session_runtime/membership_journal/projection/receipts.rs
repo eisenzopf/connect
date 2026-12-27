@@ -105,6 +105,7 @@ impl Proposal {
             problem: None,
             effects: Vec::new(),
             causal_event_ids: Vec::new(),
+            custody: None,
             events_omitted: 0,
         };
         Ok(Receipt {
@@ -121,6 +122,27 @@ impl Proposal {
             seq,
             record,
         })
+    }
+}
+
+impl Live {
+    /// A new End needs a manager, or a participant who is present now. Nobody
+    /// is present once the Session has ended, so only a manager reaches the
+    /// owner's answer that it has. Everyone else gets the answer that an
+    /// unknown Session gives.
+    fn may_end(&self, member: &Member, issuer: &connect_store::Actor) -> bool {
+        self.initiator == member.identity
+            || issuer.permits("session.manage")
+            || issuer.permits("admin")
+            || (!terminal(&self.session.state)
+                && self
+                    .participants
+                    .get(&member.participant)
+                    .is_some_and(|row| {
+                        row.state == "present"
+                            && row.member.epoch == member.epoch
+                            && row.member.identity == member.identity
+                    }))
     }
 }
 
@@ -254,7 +276,13 @@ impl Views {
                 && saved.epoch == actor.epoch
                 && saved.permits(issuer);
         }
-        resources(directory, actor, request, state.sessions.get(&key))
+        let live = state.sessions.get(&key);
+        if matches!(request.action, Action::End { .. })
+            && !live.is_some_and(|live| live.may_end(actor, issuer))
+        {
+            return false;
+        }
+        resources(directory, actor, request, live)
             .is_ok_and(|ids| ids.iter().all(|id| issuer.permits_recipient(id)))
     }
 

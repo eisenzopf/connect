@@ -25,14 +25,14 @@ impl Store {
         c: &Connection,
         ephemeral: bool,
     ) -> Result<Arc<Manager>> {
-        let secret: String = c
+        let (secret, copy, account, since): (String, String, String, i64) = c
             .query_row(
-                "SELECT cursor_key FROM installation WHERE singleton=1",
+                "SELECT cursor_key,copy_id,provider_account_copy,provider_account_at FROM installation WHERE singleton=1",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .map_err(|_| Error::storage())?;
-        Manager::open(path, &secret, ephemeral)
+        Manager::open(path, &secret, &copy, (&account, since), ephemeral)
     }
     /// Protected backend composition. A guard is not admission by itself:
     /// recheck the principal, exact resource and signed intent while it is held.
@@ -52,7 +52,14 @@ impl Store {
         &self,
         scopes: &[AuthorityScope],
     ) -> Result<Arc<AuthorityGuardSet>> {
-        self.authority.try_acquire(scopes)
+        // A recording attempt keeps the release of the exact lock file that
+        // refused it, never that of another refused attempt.
+        crate::installation_ownership::native_work_recheck_lock(
+            self.authority.try_acquire_refused(scopes),
+            self.authority.release_signal(),
+            |refused| self.authority.refused_signal(refused),
+            || self.authority.try_acquire_refused(scopes),
+        )
     }
     pub fn authority_covers(&self, guard: &AuthorityGuardSet, scopes: &[AuthorityScope]) -> bool {
         self.authority.owns(guard) && guard.covers(scopes)
@@ -385,4 +392,40 @@ pub(crate) fn with_primary_sql_wait_probe<T>(
     });
     let _reset = Reset;
     call()
+}
+
+impl Store {
+    /// Use an existing peer or task guard without upgrading it. Cover only
+    /// their issuer and the requested room. A sibling appending an unrelated
+    /// journal unit cannot invalidate this result. No caller waits here while
+    /// holding the connection. The dispatcher still checks the credential at
+    /// disclosure, including expiry during a large page.
+    pub(crate) fn directory_read(
+        &self,
+        c: &Connection,
+        actor: &crate::Actor,
+        room: Option<&str>,
+        held: Option<&Arc<AuthorityGuardSet>>,
+    ) -> Result<Arc<AuthorityGuardSet>> {
+        let retain = |scopes: &[AuthorityScope]| match held {
+            Some(guard) if self.authority_covers(guard, scopes) => Ok(guard.clone()),
+            Some(_) => Err(Error::forbidden()),
+            None => self.try_acquire_authority(scopes),
+        };
+        let issuer = AuthorityScope::identity(&actor.identity_id, AuthorityMode::Read)?;
+        let Some(cid) = room else {
+            // Alias and target are read together under Directory's read lock.
+            return retain(&[issuer]);
+        };
+        crate::audience::member(c, &actor.identity_id, cid, true)?;
+        let scopes = conversation_scopes(c, cid, AuthorityMode::Read)?;
+        if !scopes.contains(&issuer) {
+            return Err(Error::forbidden());
+        }
+        let held = retain(&scopes)?;
+        if !self.authority_covers(&held, &conversation_scopes(c, cid, AuthorityMode::Read)?) {
+            return Err(crate::events::admission::changed());
+        }
+        Ok(held)
+    }
 }

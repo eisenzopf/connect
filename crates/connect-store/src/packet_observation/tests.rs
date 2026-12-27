@@ -28,6 +28,54 @@ fn value(c: &Connection) -> i64 {
     c.query_row("SELECT value FROM marker", [], |r| r.get(0))
         .unwrap()
 }
+
+#[test]
+fn metadata_contention_arms_only_the_original_pool_unlock() {
+    use std::{future::Future, pin::pin, task::Context};
+
+    let f = Fixture::new();
+    let physical = f.pool.scope().unwrap();
+    let owner = &f.pool.0.ownership;
+    let before = owner.state_released.seen();
+    drop(f.pool.observe().unwrap());
+    assert_eq!(owner.state_released.seen(), before);
+
+    // An observation attempt can lose to the short ownership lock before
+    // it acquires a SQL slot. Neither a slot release nor a scope hint counts.
+    let holder = owner.lock_state().unwrap();
+    let (result, mut wait) = Store::contended_attempt(|| f.pool.observe());
+    assert!(matches!(result, Err(e) if e.code == "authority-busy"));
+    assert!(wait.blocked());
+    {
+        let mut release = pin!(wait.released());
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(release.as_mut().poll(&mut cx).is_pending());
+        owner.claim_released.notify();
+        owner.changed.notify();
+        assert!(release.as_mut().poll(&mut cx).is_pending());
+        drop(holder);
+        assert!(release.as_mut().poll(&mut cx).is_ready());
+    }
+    assert!(!wait.blocked());
+    let observed = f.pool.observe().unwrap();
+    assert_eq!(value(&f.pool.connection(&observed, None).unwrap()), 7);
+    drop(observed);
+    assert_eq!(owner.state_released.seen(), before + 1);
+
+    // A late waiter must still observe an early unlock. Physical loss in
+    // that interval forbids a new observation even after the wake.
+    let holder = owner.try_state().unwrap();
+    let (result, mut wait) = Store::contended_attempt(|| f.pool.observe());
+    assert!(matches!(result, Err(e) if e.code == "authority-busy"));
+    drop(holder);
+    drop(physical);
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    assert!(pin!(wait.released()).poll(&mut cx).is_ready());
+    let (result, wait) = Store::contended_attempt(|| f.pool.observe());
+    assert!(matches!(result, Err(e) if e.code == "authority-busy"));
+    assert!(!wait.blocked());
+    assert!(f.pool.reap().unwrap());
+}
 #[cfg(target_os = "linux")]
 fn descriptors(path: &Path) -> usize {
     std::fs::read_dir("/proc/self/fd")
@@ -215,8 +263,10 @@ fn last_resource_free_lease_cannot_retain_or_close_store_connections() {
 
 fn actual_store() -> (tempfile::TempDir, Arc<Store>) {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+            .unwrap(),
+    );
     (dir, store)
 }
 

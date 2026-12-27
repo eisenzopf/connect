@@ -116,7 +116,7 @@ pub(crate) async fn emit(
             return;
         };
         if bytes.as_ref() == paced_audio(249) {
-            movement::emit(connection,writer,reader,signer).await;
+            movement::emit(connection, writer, reader, signer).await;
             return;
         }
         if bytes.as_ref() == paced_audio(250) {

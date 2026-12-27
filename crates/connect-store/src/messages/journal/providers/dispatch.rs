@@ -144,22 +144,13 @@ fn prepare(c: &Connection, store: &Store, j: &Job) -> Result<(Progress, Option<P
     let token = uuid::Uuid::new_v4().to_string();
     let mut p = j.next("sending")?;
     let anchor = if context.is_some() {
-        c.query_row(
-            "SELECT COALESCE(MAX(sequence),0) FROM context_deliveries",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(storage)?
+        crate::assistant_lifecycle::prior_context_end(c)?
     } else {
         0
     };
-    let watermark = if let Some(value) = &context {
-        serde_json::from_str::<serde_json::Value>(value).map_err(storage)?["watermark"]
-            .as_u64()
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    let (context, watermark) = context.map_or((None, 0), |exported| {
+        (Some(exported.json), exported.watermark)
+    });
     p.claim = Some(Claim {
         at: p.at,
         anchor,
@@ -258,57 +249,38 @@ pub(crate) fn settle(
 ) -> Result<()> {
     if j.connector == "telnyx" && p.state == "accepted" {
         if let Some(id) = &p.external {
-            let retained = early::final_state(c, &j.route, id)?;
-            for final_state in ["delivered", "failed"] {
-                let (key, early) = if let Some((key, seen)) = &retained {
-                    (key.clone(), seen == final_state)
-                } else {
-                    let key = crate::providers::sms_final_key(c, &j.route, id, final_state)?;
-                    let seen: bool = c
-                        .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM provider_events WHERE id=?1)",
-                            [&key],
-                            |r| r.get(0),
-                        )
-                        .map_err(storage)?;
-                    (key, seen)
+            if let Some((key, final_state)) = early::final_state(c, &j.route, id)? {
+                use connect_connector_api::lifecycle::{MessageState, Projection, State};
+                let receipt = crate::providers::sms_final_receipt(&j.id, id, &key, &final_state);
+                let mut projection = match &p.observation {
+                    Some(o) => serde_json::from_str(&o.projection).map_err(storage)?,
+                    None => Projection::new(j.id.clone(), State::Message(MessageState::Accepted))
+                        .map_err(storage)?,
                 };
-                if early {
-                    use connect_connector_api::lifecycle::{MessageState, Projection, State};
-                    let receipt = crate::providers::sms_final_receipt(&j.id, id, &key, final_state);
-                    let mut projection = match &p.observation {
-                        Some(o) => serde_json::from_str(&o.projection).map_err(storage)?,
-                        None => {
-                            Projection::new(j.id.clone(), State::Message(MessageState::Accepted))
-                                .map_err(storage)?
-                        }
-                    };
-                    projection
-                        .apply(receipt.observation.clone(), true)
-                        .map_err(storage)?;
-                    let latest = serde_json::to_string(&receipt).map_err(storage)?;
-                    let (event, encoded) = p
-                        .observation
-                        .as_ref()
-                        .map(|o| (o.event.clone(), o.encoded.clone()))
-                        .unwrap_or((key, latest.clone()));
-                    p.state = final_state.into();
-                    p.observation = Some(Observation {
-                        projection: serde_json::to_string(&projection).map_err(storage)?,
-                        event,
-                        encoded,
-                        latest,
-                        replied: false,
-                        provenance: "provider_observation".into(),
-                        rank: if final_state == "delivered" {
-                            DeliveryState::Delivered
-                        } else {
-                            DeliveryState::Failed
-                        },
-                        sms_digest: None,
-                    });
-                    break;
-                }
+                projection
+                    .apply(receipt.observation.clone(), true)
+                    .map_err(storage)?;
+                let latest = serde_json::to_string(&receipt).map_err(storage)?;
+                let (event, encoded) = p
+                    .observation
+                    .as_ref()
+                    .map(|o| (o.event.clone(), o.encoded.clone()))
+                    .unwrap_or((key, latest.clone()));
+                p.state = final_state;
+                p.observation = Some(Observation {
+                    projection: serde_json::to_string(&projection).map_err(storage)?,
+                    event,
+                    encoded,
+                    latest,
+                    replied: false,
+                    provenance: "provider_observation".into(),
+                    rank: if p.state == "delivered" {
+                        DeliveryState::Delivered
+                    } else {
+                        DeliveryState::Failed
+                    },
+                    sms_digest: None,
+                });
             }
         }
     }

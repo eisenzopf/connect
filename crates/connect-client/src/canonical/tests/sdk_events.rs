@@ -569,6 +569,29 @@ async fn managed_helper_preserves_owned_initialization_and_exact_pending_fact_ac
         .unwrap();
     assert_eq!(accepted["cursor"], "base");
     assert!(accepted["event"].is_null());
+    // A cancel by reader ID ends only the parked wait, well before its budget.
+    // The reader stays open; a stale cancel finds no wait to end.
+    let cancel = |cid: &str| -> Request {
+        serde_json::from_value(json!({"timeout_ms":1000,"action":{"type":"events_cancel","reader_id":"reader","conversation_id":cid}})).unwrap()
+    };
+    let began = tokio::time::Instant::now();
+    let parked = managed.execute(wait(serde_json::Value::Null, false));
+    let cancels = async {
+        let error = managed.execute(cancel("foreign")).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Validation);
+        managed.execute(cancel("conv_one")).await.unwrap()
+    };
+    let (waited, cancelled) = tokio::join!(biased; parked, cancels);
+    assert_eq!(waited.unwrap_err().kind, ErrorKind::Cancelled);
+    assert_eq!(cancelled["cancelled"], true);
+    assert!(
+        began.elapsed() < Duration::from_millis(500),
+        "cancel did not reach the parked wait"
+    );
+    assert_eq!(
+        managed.execute(cancel("conv_one")).await.unwrap()["cancelled"],
+        false
+    );
     // A quiet invitation waits independently from a live query. Closing the
     // exact reader must wake its waiter without waiting for the minute budget.
     let incoming = |kind: &str, id: &str| -> Request {
@@ -578,6 +601,26 @@ async fn managed_helper_preserves_owned_initialization_and_exact_pending_fact_ac
         }))
         .unwrap()
     };
+    let incoming_cancel = |id: &str| -> Request {
+        serde_json::from_value(
+            json!({"timeout_ms":1000,"action":{"type":"incoming_cancel","reader_id":id}}),
+        )
+        .unwrap()
+    };
+    let began = tokio::time::Instant::now();
+    let parked = managed.execute(incoming("incoming_poll", "idle"));
+    let cancels = async {
+        let foreign = managed.execute(incoming_cancel("foreign")).await;
+        assert_eq!(foreign.unwrap_err().kind, ErrorKind::Conflict);
+        managed.execute(incoming_cancel("idle")).await.unwrap()
+    };
+    let (waited, cancelled) = tokio::join!(biased; parked, cancels);
+    assert_eq!(waited.unwrap_err().kind, ErrorKind::Cancelled);
+    assert_eq!(cancelled["cancelled"], true);
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "cancel did not reach the parked wait"
+    );
     let pending = managed.execute(incoming("incoming_poll", "idle"));
     let controls = async {
         let error = managed

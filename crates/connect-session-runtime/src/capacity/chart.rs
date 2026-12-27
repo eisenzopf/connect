@@ -57,7 +57,7 @@ fn advance(kind: Kind, event: Event, correlated: bool) -> Result<Hold, CapacityE
 }
 
 pub(super) fn release(kind: Kind, correlated: bool) -> bool {
-    advance(kind, Event::CapacityRelease, correlated) == Ok(Hold::Absent)
+    advance(kind, Event::CapacityReleaseKnown, correlated) == Ok(Hold::Absent)
 }
 
 #[derive(Clone, Copy)]
@@ -72,7 +72,7 @@ impl Change {
     pub(super) fn apply(self, kind: Kind, correlated: bool) -> Result<Kind, CapacityError> {
         let event = match self {
             Self::Uncertain => Event::CapacityUncertain,
-            Self::Live => Event::CapacityLive,
+            Self::Live => Event::CapacityLiveStarted,
             Self::CancelRequested => Event::CapacityCancelRequested,
             Self::Advance(_) => Event::CapacityAdvance,
         };

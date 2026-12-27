@@ -1,33 +1,7 @@
 use super::*;
+#[cfg(test)]
+mod fanout_tests;
 use connect_protocol::membership::ContentKind;
-/// Emit the same membership fact to the caller's ordered, authorized audience.
-/// The surrounding mutation owns the transaction, quota check and visibility.
-pub(crate) fn append_member_events(
-    c: &Connection,
-    recipients: &[String],
-    conversation: &str,
-    kind: &str,
-    data: &serde_json::Value,
-    revision: u64,
-    original: Option<&str>,
-) -> Result<()> {
-    let data = serde_json::to_string(data).map_err(|_| Error::storage())?;
-    let rows: Vec<_> = recipients
-        .iter()
-        .map(|recipient| crate::journal_append::JournalRow {
-            data_json: Some(data.clone()),
-            resource_revision: Some(revision),
-            operation_record_id: original,
-            ..crate::journal_append::JournalRow::new(
-                uuid::Uuid::new_v4().to_string(),
-                recipient,
-                conversation,
-                kind,
-            )
-        })
-        .collect();
-    crate::journal_append::append_all(c, &rows)
-}
 
 struct Row {
     sequence: i64,
@@ -60,27 +34,47 @@ pub(super) fn page(
     c: &Connection,
     actor: &Actor,
     cid: &str,
-    lease: &Lease,
-    after: Through,
-    maximum: Window,
-    size: usize,
+    plan: &admission::Prepared,
     tokens: &cursor::EventKey<'_>,
 ) -> Result<(Vec<Projection>, Through, bool)> {
+    let member = &plan.member;
+    let lease = &plan.lease;
     let epoch = lease.epoch;
-    let mut legacy = ordinary(c, actor, cid, epoch, maximum, size)?
-        .into_iter()
-        .peekable();
-    let mut sessions = session_inbox::events(
+    if !member.active
+        || member.identity_id != actor.identity_id
+        || member.conversation_id != cid
+        || member.membership_epoch != epoch
+    {
+        return Err(Error::forbidden());
+    }
+    let after = plan.after.ok_or_else(invalid)?;
+    let maximum = plan.maximum;
+    let size = plan.size;
+    let sessions = session_inbox::events(
         c,
         actor,
-        cid,
-        epoch,
+        member,
         maximum.session_after,
         maximum.session_end,
         size,
-    )?
+    )?;
+    // A full page and its visible lookahead must both precede the next
+    // ordinary allocation. A hidden row or byte limit cannot supply that
+    // lookahead. Conflict slots are allocations, too.
+    let covered = match sessions.get(size) {
+        Some((rank, _)) if maximum.ordinary_after < maximum.ordinary_end => {
+            *rank < order::ordinary_rank(c, maximum.ordinary_after + 1)?
+        }
+        _ => false,
+    };
+    let mut legacy = if covered {
+        Vec::new()
+    } else {
+        ordinary(c, actor, cid, epoch, maximum, size)?
+    }
     .into_iter()
     .peekable();
+    let mut sessions = sessions.into_iter().peekable();
     let mut events = Vec::new();
     let mut bytes = 0;
     let mut through = after;
@@ -133,16 +127,7 @@ fn ordinary(
     if window.ordinary_after >= window.ordinary_end {
         return Ok(Vec::new());
     }
-    // Use the covering journal_prefix index for the last earlier Session.
-    // The seek counts hidden facts and cannot reorder a visible delivery.
-    let rank = if window.session_end == 0 {
-        "sequence"
-    } else {
-        "sequence + coalesce((SELECT seq FROM durable_journal_facts
-            WHERE ordinary_anchor < visible_journal.sequence
-            ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0)"
-    };
-    let mut statement=c.prepare_cached(&format!("SELECT {rank},id,kind,message_id,call_json,session_json,artifact_json,data_json,resource_revision,operation_record_id,observed_at,source_kind,source_id,recipient_participant_id,recipient_epoch,source_json,source_owner FROM visible_journal WHERE recipient=?1 AND sequence>?2 AND conversation_id=?3 AND sequence<=?5 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(source_owner,'*'))) AND {} ORDER BY sequence",audience::journal_scope(4))).map_err(|_|Error::storage())?;
+    let mut statement=c.prepare_cached(&format!("SELECT sequence,id,kind,message_id,call_json,session_json,artifact_json,data_json,resource_revision,operation_record_id,observed_at,source_kind,source_id,recipient_participant_id,recipient_epoch,source_json,source_owner FROM visible_journal WHERE recipient=?1 AND sequence>?2 AND conversation_id=?3 AND sequence<=?5 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(source_owner,'*'))) AND {} ORDER BY sequence",audience::journal_scope(4))).map_err(|_|Error::storage())?;
     let rows = statement
         .query_map(
             params![
@@ -178,7 +163,10 @@ fn ordinary(
     let mut events = vec![];
     let mut bytes = 0;
     for row in rows {
-        let row = row.map_err(|_| Error::storage())?;
+        let mut row = row.map_err(|_| Error::storage())?;
+        if window.session_end != 0 {
+            row.sequence = order::ordinary_rank(c, row.sequence)?;
+        }
         let sequence = row.sequence;
         if let Some(projection) = project(c, actor, cid, epoch, row)? {
             bytes += serde_json::to_vec(&projection.event)
@@ -722,6 +710,3 @@ fn terminal_fact(
     }
     Ok(Some(fact))
 }
-
-#[cfg(test)]
-mod fanout_tests;

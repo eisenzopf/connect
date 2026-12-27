@@ -55,7 +55,7 @@ interface Context {
     error(
         kind: "validation" | "cancelled" | "conflict" | "resync-required",
     ): Error;
-    translated(error: unknown): Error;
+    translated(error: unknown): Error & { readonly kind?: string };
     bad(): never;
 }
 export function isBrowserCursor(v: unknown): v is BrowserCursor {
@@ -601,7 +601,17 @@ export function createBrowserEvents(
             commit?.(value);
             return value;
         } catch (error) {
-            throw ctx.translated(error);
+            const failure = ctx.translated(error);
+            // The peer's end aborts this read. Only a caller cancels.
+            if (retired && !caller?.aborted && failure.kind === "cancelled") {
+                try {
+                    ctx.check();
+                } catch (cause) {
+                    const ended = ctx.translated(cause);
+                    if (ended.kind !== "cancelled") throw ended;
+                }
+            }
+            throw failure;
         } finally {
             busy = false;
             cleanup();

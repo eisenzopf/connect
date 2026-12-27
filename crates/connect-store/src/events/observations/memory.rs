@@ -40,14 +40,29 @@ impl Memory {
         }
     }
     pub(super) fn contains_question(&self, c: &Connection, question: &str) -> Result<bool> {
-        let mut statement=c.prepare("SELECT selection_json FROM context_deliveries WHERE id=?1 UNION ALL SELECT d.selection_json FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?1 AND u.delivered_at IS NOT NULL AND d.state='delivered'").map_err(|_|Error::storage())?;
-        let rows = statement
-            .query_map([self.identity().1], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?;
+        let delivery = self.identity().1;
+        // An installed owner keeps the provider lifecycle in its journal.
+        let rows = if let Some(row) = crate::assistant_lifecycle::get(c, delivery)? {
+            let mut rows = vec![row.seed.selection.clone()];
+            rows.extend(
+                crate::assistant_lifecycle::updates(c, delivery)?
+                    .iter()
+                    .filter(|u| u.delivered)
+                    .map(|u| u.seed.selection.clone()),
+            );
+            rows
+        } else {
+            let mut statement=c.prepare("SELECT selection_json FROM context_deliveries WHERE id=?1 UNION ALL SELECT d.selection_json FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?1 AND u.delivered_at IS NOT NULL AND d.state='delivered'").map_err(|_|Error::storage())?;
+            let rows = statement
+                .query_map([delivery], |r| r.get::<_, String>(0))
+                .map_err(|_| Error::storage())?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| Error::storage())?;
+            rows
+        };
         for encoded in rows {
             let view: connect_protocol::ContextView =
-                serde_json::from_str(&encoded.map_err(|_| Error::storage())?)
-                    .map_err(|_| Error::storage())?;
+                serde_json::from_str(&encoded).map_err(|_| Error::storage())?;
             if view
                 .items
                 .iter()
@@ -116,11 +131,32 @@ pub(super) fn current(store: &Store, c: &Connection, route: &Route) -> Result<bo
 pub(super) fn scopes(store: &Store, c: &Connection, route: &Route) -> Result<Vec<AuthorityScope>> {
     let mut scopes =
         crate::authority_admission::conversation_scopes(c, &route.cid, AuthorityMode::Read)?;
+    extend_route_scopes(store, c, route, &mut scopes)?;
+    AuthorityScope::merged(&scopes)
+}
+pub(super) fn reader_scopes(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+) -> Result<Vec<AuthorityScope>> {
+    let mut scopes = crate::authority_admission::conversation_scopes(c, cid, AuthorityMode::Read)?;
+    scopes.push(AuthorityScope::identity(
+        &actor.identity_id,
+        AuthorityMode::Read,
+    )?);
+    Ok(scopes)
+}
+pub(super) fn extend_route_scopes(
+    store: &Store,
+    c: &Connection,
+    route: &Route,
+    scopes: &mut Vec<AuthorityScope>,
+) -> Result<()> {
     scopes.push(AuthorityScope::identity(&route.actor, AuthorityMode::Read)?);
     if let Some(memory) = &route.memory {
         scopes.extend(memory.check(store, c, route)?);
     }
-    AuthorityScope::merged(&scopes)
+    Ok(())
 }
 impl Store {
     /// Protected composition only. The destination, audience and correlation
@@ -372,12 +408,7 @@ impl Store {
         let actor = actor_from_connection(c, credential)?;
         let epoch = authorize(c, &actor, cid, "session.observation")?;
         actor.require("session_get")?;
-        let mut selected =
-            crate::authority_admission::conversation_scopes(c, cid, AuthorityMode::Read)?;
-        selected.push(AuthorityScope::identity(
-            &actor.identity_id,
-            AuthorityMode::Read,
-        )?);
+        let mut selected = reader_scopes(c, &actor, cid)?;
         let routes = self
             .events
             .observations
@@ -385,11 +416,12 @@ impl Store {
             .map_err(|_| Error::storage())?
             .routes
             .values()
+            .filter(|r| r.cid == cid && r.sid == sid)
             .cloned()
             .collect::<Vec<_>>();
         for route in routes {
             if reader(c, &actor, &route, cid, sid, epoch)? && route_current(c, &route, self)? {
-                selected.extend(scopes(self, c, &route)?);
+                extend_route_scopes(self, c, &route, &mut selected)?;
             }
         }
         AuthorityScope::merged(&selected)

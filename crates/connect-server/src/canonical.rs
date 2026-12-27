@@ -264,6 +264,17 @@ pub struct RunningCanonicalServer {
     pub service: Arc<Service>,
 }
 impl RunningCanonicalServer {
+    /// Protected operator access to the installed voice reconciliation owner.
+    pub fn provider_voice_worker(&self) -> Option<&crate::canonical_provider_voice::Worker> {
+        self.provider_voice.as_ref()
+    }
+    #[cfg(unix)]
+    pub(crate) fn provider_message_worker(&self) -> Option<&crate::providers::Worker> {
+        self.provider_messages
+            .as_ref()
+            .and_then(|host| host.worker())
+    }
+
     /// Fixture observation only; startup and actual media use the production host.
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_webrtc_host(&self) -> Option<Arc<crate::canonical_webrtc::SignalingHost>> {
@@ -404,7 +415,8 @@ impl RunningCanonicalServer {
                 store.reconcile_interrupted_video_connections()?;
                 Ok((installation, Arc::new(store), bootstrap))
             })
-            .await??;
+            .await?
+            .context("Open the installation and recover its Store")?;
         // Restore the single journal owner before assistant validation.
         // No listener or provider can use a partly validated host.
         let startup_store = store.clone();
@@ -432,7 +444,17 @@ impl RunningCanonicalServer {
                 },
             )
         })
-        .await??;
+        .await?
+        .context("Restore canonical service discovery")?;
+        // This server runs no worker for these two older kinds of call. It still
+        // says what the last start left open, so that a person can release it.
+        let calls = store.clone();
+        tokio::task::spawn_blocking(move || -> connect_protocol::Result<()> {
+            calls.recover_sip_legs()?;
+            calls.recover_voice_calls()
+        })
+        .await?
+        .context("Settle the calls of an earlier start")?;
         let ephemeral_bootstrap =
             if let Some((settings, signing_secret, certificate)) = ephemeral_bootstrap {
                 let store = store.clone();
@@ -481,8 +503,16 @@ impl RunningCanonicalServer {
         let routes =
             rvoip_uctp::v2::reachability::ReachabilityRegistry::new(config.limits.connections)
                 .map_err(|_| anyhow::anyhow!("Invalid canonical route capacity"))?;
-        service.install_canonical_invitation_routes(routes.clone())?;
-        service.activate_session_journal().await?;
+        // Installing invitation routes starts reconnect and lifecycle workers.
+        // Finish replay first so neither can consume a partial Session directory
+        // or mask a replay error by cancelling startup.
+        service
+            .activate_session_journal()
+            .await
+            .context("Activate the Session journal")?;
+        service
+            .install_canonical_invitation_routes(routes.clone())
+            .context("Install invitation routes")?;
         let route_authority = authority.clone();
         let peer = Arc::new(PeerConfig {
             methods: Arc::new(AuthenticationMethods::new(Some(StoreValidator::canonical(
@@ -551,10 +581,12 @@ impl RunningCanonicalServer {
                     &store,
                     &service,
                 )
-                .await?,
+                .await
+                .context("Start telephone transport")?,
             ),
             None => None,
         };
+        crate::restored_copy::report_unfinished(&store);
         let mut transport = quinn::TransportConfig::default();
         if config.webtransport.is_some() {
             // HTTP/3 owns control/QPACK streams plus the CONNECT and canonical

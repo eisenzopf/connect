@@ -1,8 +1,9 @@
-//! Stage both directions before Core switches the pair. Dropping an
+//! Stage the selected directions before Core switches the pair. Dropping an
 //! unpublished pair withdraws the exact route program from both endpoints.
 use super::*;
 pub(in crate::canonical_media) struct Pair {
     pub(in crate::canonical_media) publication: PeerCutPublication,
+    private: Option<established_native::private_rtp::Reselection>,
     programs: Vec<(Arc<Routes>, Arc<Program>)>,
 }
 
@@ -17,20 +18,57 @@ impl Drop for Pair {
 }
 
 impl Pair {
-    /// Both directions were staged from this one attempt and Session view.
+    #[cfg(feature = "test-support")]
+    pub(in crate::canonical_media) fn sip_readers(
+        &self,
+        root: &owner_move::NativeMove,
+        record: &str,
+    ) -> Arc<continuation_fixture::SipReaders> {
+        let [(_, target), (_, remote)] = self.programs.as_slice() else {
+            panic!("expected the exact selected SIP pair");
+        };
+        let to_phone = target.epoch.audio.clone();
+        let to_native = remote.epoch.audio.clone();
+        assert_eq!(
+            to_phone.from.as_str(),
+            root.retained.origin.runtime_connection_id()
+        );
+        assert_eq!(to_phone.to.as_str(), root.candidate.as_str());
+        assert_eq!(to_native.from, to_phone.to);
+        assert_eq!(to_native.to, to_phone.from);
+        assert_ne!(
+            to_phone.from.as_str(),
+            root.source.origin.runtime_connection_id()
+        );
+        Arc::new(continuation_fixture::SipReaders {
+            retained: root.retained.origin.connection_id().to_owned(),
+            record: record.to_owned(),
+            dormant: self.pending() && !to_phone.current() && !to_native.current(),
+            detaching: root.source.physical_retirement.detach_wait_for_test(),
+            to_phone,
+            to_native,
+            lost: Default::default(),
+            recovered: Default::default(),
+        })
+    }
+
+    /// Both endpoints were staged from this one attempt and Session view.
     /// The Session can withdraw it between resource capture and Core's cut.
     pub(in crate::canonical_media) fn pending(&self) -> bool {
         let [(_, target), (_, _)] = self.programs.as_slice() else {
             return false;
         };
         let audio = &target.epoch.audio;
-        !self.publication.is_published() && audio.view.cut_pending(&audio.attempt)
+        use rvoip_core::staged_streams::PrivateAudioPublication;
+        !self.publication.is_published()
+            && audio.view.cut_pending(&audio.attempt)
+            && self.private.as_ref().is_none_or(|p| p.current())
     }
 
     pub(in crate::canonical_media) fn stage(
         held: &Invocation,
         attempt: &CutAttempt,
-        successor: &Arc<NativeMediaOrigin>,
+        target: &Arc<Connection>,
         edges: &[SelectedRtpEdge],
         ports: &[SelectedRtpPort],
     ) -> ControlResult<Self> {
@@ -40,18 +78,121 @@ impl Pair {
         let allocation = root.allocated.get().ok_or_else(denied)?;
         let successor = Successor::Native {
             physical: allocation.physical.clone().into(),
-            origin: successor.clone(),
+            origin: target.origin.clone(),
+            private_membership: root.private.as_ref().map(|_| root.membership.clone()),
+            post_cut_video: target
+                .established_quic
+                .as_ref()
+                .is_some_and(|s| s.post_cut_video),
+        };
+        // The programme of the two devices covers their own directions only.
+        let remote = root.retained.origin.runtime_connection_id();
+        let pair = |edge: &SelectedRtpEdge| {
+            [&edge.target.connection, &edge.source.connection]
+                .into_iter()
+                .any(|id| id.as_str() == remote)
+        };
+        let (own, other): (Vec<_>, Vec<_>) = if root.moves_others() {
+            edges.iter().cloned().partition(pair)
+        } else {
+            (edges.to_vec(), Vec::new())
         };
         Self::stage_pair(
             root,
             attempt,
             successor,
+            Some(target),
             &start.principal,
             &start.routes,
-            edges,
+            &own,
+            &other,
             ports,
             |id| held.owner(id),
+            |id| held.entry(id),
         )
+    }
+
+    /// One direction for each person who comes along, under the same release
+    /// as the pair. The Session's own route decides whether it is selected.
+    #[allow(clippy::too_many_arguments)]
+    fn carry(
+        root: &owner_move::NativeMove,
+        attempt: &CutAttempt,
+        successor: &Successor,
+        publication: &PeerCutPublication,
+        principal: &AuthenticatedPrincipal,
+        edges: &[SelectedRtpEdge],
+        owner_of: &impl Fn(&ConnectionId) -> ControlResult<MediaOwner>,
+        entry_of: &impl Fn(&ConnectionId) -> ControlResult<Arc<Connection>>,
+    ) -> ControlResult<Vec<Arc<Carried>>> {
+        let denied = || StreamControlError::Authority;
+        let Successor::Native { origin, .. } = successor else {
+            return if edges.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Err(denied())
+            };
+        };
+        let view = root.retained.owner_view.get().ok_or_else(denied)?;
+        let saved = root.edges.others().saved();
+        edges
+            .iter()
+            .map(|edge| {
+                let (to, from) = (&edge.target.connection, &edge.source.connection);
+                let speaks = from == &root.candidate;
+                if edge.source.binding.negotiated.requested.medium != Medium::Audio
+                    || speaks == (to == &root.candidate)
+                {
+                    return Err(denied());
+                }
+                let entry = entry_of(if speaks { to } else { from })?;
+                let mut receiver = owner_of(to)?;
+                let source = owner_of(from)?;
+                if !receiver.send_media.contains(&Medium::Audio)
+                    || !source.receive_media.contains(&Medium::Audio)
+                {
+                    return Err(denied());
+                }
+                receiver.may_route_source = true;
+                let publisher = if speaks { origin } else { &entry.origin };
+                let epoch = Arc::new(Direction {
+                    credential: credential::Binding::for_route(successor),
+                    private: None,
+                    publication: publication.clone(),
+                    attempt: attempt.clone(),
+                    view: view.clone(),
+                    from: AttachmentId::new(from.as_str()).map_err(|_| denied())?,
+                    to: AttachmentId::new(to.as_str()).map_err(|_| denied())?,
+                    track: TrackId::new("audio").map_err(|_| denied())?,
+                    granted: OnceLock::new(),
+                    source_role: publisher
+                        .capture_publication_direction()
+                        .map_err(|_| denied())?,
+                    telephone_role: None,
+                    retained: Arc::downgrade(&entry).into(),
+                    successor: successor.clone(),
+                    expires: principal
+                        .expires_at
+                        .ok_or_else(denied)?
+                        .min(entry.principal.expires_at.ok_or_else(denied)?),
+                });
+                if !epoch.selected() || !epoch.authorized() {
+                    return Err(denied());
+                }
+                Ok(Arc::new(Carried {
+                    principal: if speaks {
+                        entry.principal.clone()
+                    } else {
+                        principal.clone()
+                    },
+                    receiver,
+                    source,
+                    edge: edge.clone(),
+                    epoch,
+                    saved: saved.clone(),
+                }))
+            })
+            .collect()
     }
     pub(in crate::canonical_media) fn telephone(
         bound: &owner_telephone::commit::Owners,
@@ -79,36 +220,97 @@ impl Pair {
             &bound.root,
             attempt,
             Successor::Telephone(Arc::downgrade(&bound.audio.line).into()),
+            None,
             bound.principal(&bound.root.candidate)?,
             &bound.audio.line.routes,
             edges,
+            &[],
             ports,
             |id| bound.owner(id),
+            |_| Err(StreamControlError::Authority),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stage_pair(
         root: &owner_move::NativeMove,
         attempt: &CutAttempt,
         successor: Successor,
+        entry: Option<&Arc<Connection>>,
         principal: &AuthenticatedPrincipal,
         routes: &Arc<Routes>,
         edges: &[SelectedRtpEdge],
+        others: &[SelectedRtpEdge],
         ports: &[SelectedRtpPort],
         owner_of: impl Fn(&ConnectionId) -> ControlResult<MediaOwner>,
+        entry_of: impl Fn(&ConnectionId) -> ControlResult<Arc<Connection>>,
     ) -> ControlResult<Self> {
         let denied = || StreamControlError::Authority;
         let view = root.retained.owner_view.get().ok_or_else(denied)?;
-        let expires = principal
+        let mut expires = principal
             .expires_at
             .ok_or_else(denied)?
             .min(root.retained.principal.expires_at.ok_or_else(denied)?);
         let mut pair = Self {
             publication: PeerCutPublication::default(),
             programs: Vec::new(),
+            private: None,
         };
+        let private = if let Some(scene) = &root.private {
+            if edges.len() != 2
+                || edges
+                    .iter()
+                    .any(|e| e.source.binding.negotiated.requested.medium != Medium::Audio)
+            {
+                return Err(denied());
+            }
+            let runtime = root.runtime.upgrade().ok_or_else(denied)?;
+            let (transition, group) = scene.stage(
+                &runtime.media,
+                entry.ok_or_else(denied)?,
+                &root.retained,
+                pair.publication.clone(),
+            )?;
+            pair.private = Some(transition);
+            expires = expires.min(
+                chrono::DateTime::from_timestamp(scene.grant.expires_at(), 0).ok_or_else(denied)?,
+            );
+            Some(group)
+        } else {
+            None
+        };
+        let replaced = root
+            .moves_others()
+            .then(|| ConnectionId::from_string(root.source.origin.runtime_connection_id()))
+            .filter(|_| entry.is_some());
+        let mut carried = Self::carry(
+            root,
+            attempt,
+            &successor,
+            &pair.publication,
+            principal,
+            others,
+            &owner_of,
+            &entry_of,
+        )?;
         let target = &root.candidate;
         let remote = ConnectionId::from_string(root.retained.origin.runtime_connection_id());
+        // Only the signed native role can select a one-way programme.
+        // Unselected decoder ports used during preparation are never grants.
+        let observer = entry.is_some()
+            && root
+                .started
+                .get()
+                .is_some_and(|active| active.start.target.presence_role == "observer");
+        if observer
+            && (private.is_some()
+                || root.publishes_video()
+                || edges
+                    .iter()
+                    .any(|e| &e.target.connection != target || e.source.connection != remote))
+        {
+            return Err(denied());
+        }
         for (this, peer, principal, routes) in [
             (target, &remote, principal, routes),
             (
@@ -139,6 +341,34 @@ impl Pair {
                         })
                 })
                 .collect();
+            // An Observer has no publication direction to capture. The
+            // retained endpoint uses the very same selected forward epoch
+            // for sending and programme visibility. No receive port exists.
+            if observer && this == &remote {
+                let (_, receiver) = pair.programs.first().ok_or_else(denied)?;
+                if !incoming.is_empty()
+                    || outgoing.is_empty()
+                    || !owner.receive_media.contains(&Medium::Audio)
+                {
+                    return Err(denied());
+                }
+                owner.may_route_source = true;
+                let program = Arc::new(Program {
+                    replaced: replaced.clone(),
+                    others: Vec::new(),
+                    sip: None,
+                    principal: principal.clone(),
+                    owner,
+                    peer: other,
+                    incoming,
+                    outgoing,
+                    epoch: receiver.epoch.clone(),
+                    send: OnceLock::new(),
+                });
+                routes.prepare(program.clone())?;
+                pair.programs.push((routes.clone(), program));
+                continue;
+            }
             // Each direction has a different sender. An observer may keep
             // receiving from its peer after its own sender grant is revoked.
             let publisher = if peer == target {
@@ -156,6 +386,8 @@ impl Pair {
                 .flatten();
             let direction = |track: &str| -> ControlResult<Arc<Direction>> {
                 let epoch = Arc::new(Direction {
+                    credential: credential::Binding::for_route(&successor),
+                    private: private.clone(),
                     publication: pair.publication.clone(),
                     attempt: attempt.clone(),
                     view: view.clone(),
@@ -182,9 +414,10 @@ impl Pair {
             if !incoming
                 .iter()
                 .any(|e| e.source.binding.negotiated.requested.medium == Medium::Audio)
-                || !outgoing
-                    .iter()
-                    .any(|p| p.binding.negotiated.requested.medium == Medium::Audio)
+                || (!observer
+                    && !outgoing
+                        .iter()
+                        .any(|p| p.binding.negotiated.requested.medium == Medium::Audio))
                 || !incoming.iter().all(|edge| root.selected_ports(edge))
                 || needs_video
                     != incoming
@@ -194,7 +427,8 @@ impl Pair {
                     && (!owner.receive_media.contains(&Medium::Video)
                         || !other.send_media.contains(&Medium::Video)))
                 || !owner.send_media.contains(&Medium::Audio)
-                || !owner.receive_media.contains(&Medium::Audio)
+                || !other.receive_media.contains(&Medium::Audio)
+                || (!observer && !owner.receive_media.contains(&Medium::Audio))
             {
                 return Err(denied());
             }
@@ -204,8 +438,27 @@ impl Pair {
                 audio: direction("audio")?,
                 video: needs_video.then(|| direction("video")).transpose()?,
             };
+            // This is permission to route an already selected source *to*
+            // this port. An Observer never gets the reciprocal send epoch.
             owner.may_route_source = true;
+            let sip = match (&root.sip, entry) {
+                (Some(phone), Some(candidate)) if this == target => Some(phone.stage(
+                    &root.source,
+                    candidate,
+                    &owner,
+                    edges,
+                    pair.publication.clone(),
+                )?),
+                _ => None,
+            };
             let program = Arc::new(Program {
+                replaced: replaced.clone(),
+                others: if this == target {
+                    std::mem::take(&mut carried)
+                } else {
+                    Vec::new()
+                },
+                sip,
                 principal: principal.clone(),
                 owner,
                 peer: other,
@@ -220,10 +473,12 @@ impl Pair {
         let [(_, target), (_, remote)] = pair.programs.as_slice() else {
             return Err(denied());
         };
-        target
-            .send
-            .set(remote.epoch.clone())
-            .map_err(|_| denied())?;
+        if !observer {
+            target
+                .send
+                .set(remote.epoch.clone())
+                .map_err(|_| denied())?;
+        }
         remote
             .send
             .set(target.epoch.clone())
@@ -233,8 +488,19 @@ impl Pair {
 
     /// Called in the same owner turn that installs the published edges.
     pub(in crate::canonical_media) fn seal(&self, session: &Session) -> bool {
+        // Somebody who came along may have left since the switch. That ends
+        // their own direction and never undoes the move.
+        for other in self.programs.iter().flat_map(|(_, p)| &p.others) {
+            let Direction {
+                from, to, track, ..
+            } = &*other.epoch;
+            if let Some(edge) = session.directed_witness(from, to, track) {
+                let _ = other.epoch.granted.set(edge);
+            }
+        }
         self.publication.is_published()
-            && self.programs.iter().all(|(_, p)| {
+            // Each selected edge is sealed by its receiver exactly once.
+            && self.programs.iter().filter(|(_, p)| !p.incoming.is_empty()).all(|(_, p)| {
                 std::iter::once(&p.epoch.audio)
                     .chain(p.epoch.video.iter())
                     .all(|epoch| {

@@ -38,6 +38,99 @@ impl Appearance {
 }
 
 impl Views {
+    /// A physical replacement advances both public revisions. Its receipt
+    /// belongs to the movement subject. Never manufacture a membership
+    /// command or move the membership subject's sequence watermark.
+    pub(in crate::session_runtime::membership_journal) fn replace_attachment(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        sid: &str,
+        initiator: &str,
+        issuer: &Member,
+        base: u64,
+        updated_at: i64,
+    ) -> Result<(), Refusal> {
+        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        let live = state
+            .sessions
+            .get_mut(&(directory.tenant_k, session_k))
+            .ok_or(Refusal::WrongScope)?;
+        if live.session.id != sid
+            || live.session.conversation_id != directory.conversation.as_str()
+            || live.conversation_k != directory.conversation_k
+            || live.initiator != initiator
+        {
+            return Err(Refusal::WrongScope);
+        }
+        if live.session.topology_revision != base {
+            return Err(Refusal::StaleRevision);
+        }
+        if terminal(&live.session.state) {
+            return Err(Refusal::Ended);
+        }
+        if !live
+            .participants
+            .get(&issuer.participant)
+            .is_some_and(|row| row.state == "present" && row.member.same_appearance(issuer))
+        {
+            return Err(Refusal::StaleEpoch);
+        }
+        let revision = live
+            .session
+            .revision
+            .checked_add(1)
+            .ok_or(Refusal::Capacity)?;
+        live.session.topology_revision = base.checked_add(1).ok_or(Refusal::Capacity)?;
+        live.session.revision = revision;
+        live.session.updated_at = updated_at;
+        Ok(())
+    }
+
+    /// A held cut may advance the topology after a Conversation removal
+    /// fenced an original appearance but before its Session withdrawal.
+    /// Only that exact closing epoch can defer the intermediate roster.
+    pub(in crate::session_runtime::membership_journal) fn pending_cut_withdrawal(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        sid: &str,
+        revision: u64,
+    ) -> Result<bool, Refusal> {
+        if directory.withdrawing.load(Ordering::Acquire) == 0
+            || directory.propagation_failed.load(Ordering::Acquire)
+        {
+            return Ok(false);
+        }
+        let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
+        let live = state
+            .sessions
+            .get(&(directory.tenant_k, session_k))
+            .ok_or(Refusal::WrongScope)?;
+        if live.session.id != sid
+            || live.session.conversation_id != directory.conversation.as_str()
+            || live.conversation_k != directory.conversation_k
+            || live.session.topology_revision != revision
+        {
+            return Err(Refusal::WrongScope);
+        }
+        let revoked = directory.revoked.read().map_err(|_| Refusal::Unavailable)?;
+        let mut pending = false;
+        for appearance in live
+            .participants
+            .values()
+            .filter(|a| !matches!(a.state, "left" | "removed"))
+        {
+            let member = &appearance.member;
+            let prior = directory.member(&member.identity)?;
+            if !prior.same_appearance(member) {
+                return Err(Refusal::StaleEpoch);
+            }
+            pending |= revoked.contains(&member.identity);
+        }
+        Ok(pending)
+    }
+
     /// Metadata lookup for admission only. The caller must check current
     /// credential scope and obtain the protected result before replying.
     pub(crate) fn operation(&self, identity: &str, operation: &str) -> Option<OperationRecord> {
@@ -233,6 +326,66 @@ impl Views {
         {
             return Err(Refusal::WrongScope);
         }
+        self.roster(directory, key, live)
+    }
+
+    /// The roster these staged commands will publish, in their order. A
+    /// first opening has none before it, and nobody to lose.
+    pub(in crate::session_runtime::membership_journal) fn foresee(
+        &self,
+        directory: &Directory,
+        staged: &[&Proposal],
+    ) -> Option<RuntimeRoster> {
+        let key = staged.first()?.key;
+        let mut live = self.state.read().ok()?.sessions.get(&key)?.clone();
+        for proposal in staged {
+            live.session = proposal.session.clone();
+            for row in &proposal.changes {
+                live.participants
+                    .insert(row.member.participant.clone(), row.clone());
+            }
+            if terminal(&live.session.state) {
+                live.retire();
+            }
+        }
+        self.roster(directory, key, &live).ok()
+    }
+
+    /// The same for a confirmed cut. A handoff of the conversation role also
+    /// changes the two defaults, which the directory learns only later.
+    pub(in crate::session_runtime::membership_journal) fn foresee_topology(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        effect: &connect_store::ConfirmedTopology,
+        at: i64,
+    ) -> Option<RuntimeRoster> {
+        let key = (directory.tenant_k, session_k);
+        let mut live = self.state.read().ok()?.sessions.get(&key)?.clone();
+        live.moved(effect, at).ok()?;
+        let mut roster = self.roster(directory, key, &live).ok()?;
+        if let Some(h) = effect
+            .handoff
+            .as_ref()
+            .filter(|h| h.conversation_revision.is_some())
+        {
+            for row in &mut roster.members {
+                if row.member.participant_id == h.incoming {
+                    row.member.role = h.role.clone();
+                } else if row.member.participant_id == h.outgoing {
+                    row.member.role = "observer".into();
+                }
+            }
+        }
+        Some(roster)
+    }
+
+    fn roster(
+        &self,
+        directory: &Directory,
+        key: Key,
+        live: &Live,
+    ) -> Result<RuntimeRoster, Refusal> {
         let mut members = live
             .participants
             .values()
@@ -300,6 +453,7 @@ impl Views {
             .revision
             .checked_add(1)
             .ok_or(Refusal::Capacity)?;
+        let before = live.promised();
         if terminal(state) {
             live.session.topology_revision = live
                 .session
@@ -318,6 +472,7 @@ impl Views {
         live.session.state = state.into();
         live.session.updated_at = at_ms / 1000;
         live.session.revision = revision;
+        self.settle(before, live.promised());
         self.current(key, live)
     }
 }

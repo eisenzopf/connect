@@ -4,11 +4,10 @@
 use super::*;
 use crate::canonical_runtime::Physical;
 use connect_store::RuntimeCandidate;
-use std::sync::Weak;
 
 pub(crate) struct Pending {
     pub(crate) offer: Arc<RuntimeCandidate>,
-    physical: Weak<Physical>,
+    physical: crate::back_reference::BackRef<Physical>,
 }
 
 impl Pending {
@@ -70,7 +69,7 @@ impl Registration {
     ) -> Result<Negotiating<'a>> {
         let pending = Arc::new(Pending {
             offer,
-            physical: Arc::downgrade(physical),
+            physical: Arc::downgrade(physical).into(),
         });
         let mut state = self.workers.0.lock().map_err(|_| Error::storage())?;
         let lane = state

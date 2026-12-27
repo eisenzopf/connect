@@ -1,10 +1,39 @@
 //! Controlled reservation and authorization evidence only; no physical SIP IO.
+use crate::transitions::private_execution::sip::reservation::{slot, Issued, Slot};
+use initial::faults;
+
+fn current(f: &Fixture, origin: &NativeConsultationOrigin) -> Box<Issued> {
+    let Slot::Issued(issued) = slot(&f.store.connection().unwrap(), origin.record_id()).unwrap()
+    else {
+        panic!("missing mounted private SIP reservation");
+    };
+    issued
+}
+fn occupied(f: &Fixture) -> usize {
+    crate::connection_control::occupied_connections(&f.store.connection().unwrap()).unwrap()
+}
+
 mod initial;
 mod planning;
 mod scheduling;
 use super::super::private_consultation as private;
 use super::*;
 use crate::{AuthorityMode, AuthorityScope, InitialTelephonePolicy, NativeConsultationOrigin};
+
+// The database backup excludes the installation key. Store::open replays
+// signed controls before the test writer is attached, so restore the same
+// isolated verifier first, including for snapshots with damaged consent.
+fn open_backup(f: &Fixture, path: &std::path::Path) -> Result<Store> {
+    let verifier = |db: &std::path::Path| {
+        let mut file = db.as_os_str().to_owned();
+        file.push(".durable-installation");
+        std::path::PathBuf::from(file)
+    };
+    let destination = verifier(path);
+    assert!(!destination.exists());
+    std::fs::copy(verifier(f.store.path()), destination).unwrap();
+    Store::open_owned_for_test(path, Limits::default())
+}
 
 fn fixture() -> (Fixture, NativeConsultationOrigin, InitialTelephonePolicy) {
     let (f, _sources, origin, policy) = fixture_with_sources();
@@ -16,12 +45,45 @@ fn fixture_with_sources() -> (
     NativeConsultationOrigin,
     InitialTelephonePolicy,
 ) {
-    let (f, sources, _, origin) = consultation_reads::fixture();
-    let target = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
-    let route = f.store.revalidate(&f.keys[3]).unwrap().identity_id;
+    fixture_for(IdentityKind::External)
+}
+fn fixture_for(
+    kind: IdentityKind,
+) -> (
+    Fixture,
+    Vec<std::sync::Arc<crate::NativeMediaOrigin>>,
+    NativeConsultationOrigin,
+    InitialTelephonePolicy,
+) {
+    fixture_with_route(kind, false)
+}
+fn fixture_with_route(
+    kind: IdentityKind,
+    independent_route: bool,
+) -> (
+    Fixture,
+    Vec<std::sync::Arc<crate::NativeMediaOrigin>>,
+    NativeConsultationOrigin,
+    InitialTelephonePolicy,
+) {
+    let (f, sources, _, origin) = consultation_reads::fixture_with_consultant(kind, false);
+    let route = if independent_route {
+        f.store
+            .create_identity("private-sip-route-owner")
+            .unwrap()
+            .id
+    } else {
+        f.store.revalidate(&f.keys[3]).unwrap().identity_id
+    };
+    let policy = phone_of(&f, 2, &route);
+    (f, sources, origin, policy)
+}
+
+/// A verified telephone of this person, dialled through this route's owner.
+pub(super) fn phone_of(f: &Fixture, person: usize, route: &str) -> InitialTelephonePolicy {
     let route_admin = f
         .store
-        .issue(&route, Scope::operator(), crate::now() + 600)
+        .issue(route, Scope::operator(), crate::now() + 600)
         .unwrap()
         .id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
@@ -30,7 +92,7 @@ fn fixture_with_sources() -> (
             &route_admin,
             ProvisioningCommand::Endpoint {
                 operation_id: "private-sip-endpoint".into(),
-                identity_id: target,
+                identity_id: f.store.revalidate(&f.keys[person]).unwrap().identity_id,
                 device: DeviceSpec {
                     id: "private-sip-device".into(),
                     kind: "telephone".into(),
@@ -59,16 +121,16 @@ fn fixture_with_sources() -> (
         .unwrap();
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("sip_dial".into());
-    let route_credential = f.store.issue(&route, scope, crate::now() + 600).unwrap().id;
-    let policy = InitialTelephonePolicy {
+    let route_credential = f.store.issue(route, scope, crate::now() + 600).unwrap().id;
+    InitialTelephonePolicy {
         endpoint_id,
-        endpoint_credential_id: f.keys[2].clone(),
+        endpoint_credential_id: f.keys[person].clone(),
         route_credential_id: route_credential,
         route_reference: "private-sip-route".into(),
         sip_authority: "127.0.0.1:5099".into(),
         timeout_seconds: 30,
-    };
-    (f, sources, origin, policy)
+        release_unanswered: false,
+    }
 }
 
 fn counts(f: &Fixture) -> Vec<u64> {
@@ -77,7 +139,7 @@ fn counts(f: &Fixture) -> Vec<u64> {
         "operation_effects",
         "journal",
         "connection_offers",
-        "initial_telephone_operations",
+        "issued_initial_telephone_operations",
         "native_connection_lifetimes",
         "sip_legs",
         "external_effects",
@@ -97,7 +159,7 @@ fn sip_reservation_is_fresh_metadata_with_stable_replay_and_no_idle_readers_or_c
         .unwrap();
     assert_eq!(reservation.consultation_record_id(), origin.record_id());
     assert_eq!(reservation.participant_id(), f.pids[2]);
-    assert_eq!(f.count("connections"), 4);
+    assert_eq!(occupied(&f), 4);
     assert_eq!(counts(&f), before);
     f.store
         .validate_sip_consultation_reservation(&reservation)
@@ -107,7 +169,7 @@ fn sip_reservation_is_fresh_metadata_with_stable_replay_and_no_idle_readers_or_c
         .reserve_sip_consultation_leg(&origin, policy.clone())
         .unwrap();
     assert_eq!(replay.connection_id(), reservation.connection_id());
-    assert_eq!(f.count("sip_consultation_reservations"), 1);
+    assert_eq!(f.count("issued_sip_consultation_reservations"), 1);
     let mut changed = policy.clone();
     changed.sip_authority = "127.0.0.1:5098".into();
     assert!(f
@@ -133,8 +195,12 @@ fn sip_reservation_is_fresh_metadata_with_stable_replay_and_no_idle_readers_or_c
             ])
             .unwrap(),
     );
+    let issued = current(&f, &origin);
+    assert_eq!(issued.leg.connection, reservation.connection_id());
+    assert!(issued.usable(false));
+    assert!(!issued.linked && !issued.discarded);
     let row: (String, u64, Option<String>, Option<String>) = f.store.connection().unwrap().query_row(
-        "SELECT state,generation,observed_runtime_id,readiness_json FROM connections WHERE id=?1", [reservation.connection_id()],
+        "SELECT state,generation,observed_runtime_id,readiness_json FROM current_native_connections WHERE id=?1", [reservation.connection_id()],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
     assert_eq!(row, ("preparing".into(), 1, None, None));
     assert_eq!(counts(&f), before);
@@ -188,7 +254,8 @@ fn sip_reservation_cannot_be_borrowed_by_public_or_private_native_offers() {
     let before = counts(&f);
     let mut offer = f.request(2, "borrowed-private-sip");
     offer.intent.connection_id = reservation.connection_id().into();
-    assert!(f.apply(2, offer.clone()).is_err());
+    assert_eq!(f.apply(2, offer.clone()).unwrap_err().code, "conflict");
+    assert_eq!(counts(&f), before);
     offer.intent.offer["private_consultation"] =
         json!({"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()});
     assert!(f
@@ -201,12 +268,13 @@ fn sip_reservation_cannot_be_borrowed_by_public_or_private_native_offers() {
         .store
         .register_native_consultation_leg(&origin, offer.intent, &offer.endpoint_id)
         .is_err());
-    assert_eq!(f.count("native_consultation_legs"), 0);
-    // Refusal retains the public command receipt, without allocating an offer,
-    // creating an effect or exposing a journal event.
-    let after = counts(&f);
-    assert_eq!(after[0], before[0] + 1);
-    assert_eq!(after[1..], before[1..]);
+    assert_eq!(f.count("issued_native_consultation_legs"), 0);
+    // The occupied name is rejected at admission. No accepted command
+    // or public offer exists to replay against this private reservation.
+    assert_eq!(counts(&f), before);
+    let issued = current(&f, &origin);
+    assert_eq!(issued.leg.connection, reservation.connection_id());
+    assert!(!issued.linked && !issued.discarded);
 }
 
 #[test]
@@ -222,8 +290,8 @@ fn native_candidate_prevents_a_second_sip_candidate_without_partial_reservation(
         .store
         .reserve_sip_consultation_leg(&origin, policy)
         .is_err());
-    assert_eq!(f.count("connections"), 3);
-    assert_eq!(f.count("sip_consultation_reservations"), 0);
+    assert_eq!(occupied(&f), 3);
+    assert_eq!(f.count("issued_sip_consultation_reservations"), 0);
 }
 
 #[test]
@@ -234,35 +302,76 @@ fn sip_reservation_rechecks_each_authority_and_exact_endpoint_and_epoch() {
             .store
             .reserve_sip_consultation_leg(&origin, policy.clone())
             .unwrap();
-        let c = f.change_fixture();
-        let (sql, id) = match fault {
-            0 => ("UPDATE credentials SET revoked=1 WHERE id=?1",f.keys[0].as_str()),
-            1 => ("UPDATE credentials SET revoked=1 WHERE id=?1",policy.endpoint_credential_id.as_str()),
-            2 => ("UPDATE credentials SET revoked=1 WHERE id=?1",policy.route_credential_id.as_str()),
-            3 => ("UPDATE credentials SET operations='[]' WHERE id=?1",policy.endpoint_credential_id.as_str()),
-            4 => ("UPDATE credentials SET operations='[]' WHERE id=?1",policy.route_credential_id.as_str()),
-            5 => ("UPDATE credentials SET recipients='[]' WHERE id=?1",policy.endpoint_credential_id.as_str()),
-            6 => ("UPDATE credentials SET recipients='[]' WHERE id=?1",policy.route_credential_id.as_str()),
-            7 => ("UPDATE endpoints SET revision=revision+1 WHERE id=?1",policy.endpoint_id.as_str()),
-            8 => ("UPDATE endpoints SET verification_state='revoked' WHERE id=?1",policy.endpoint_id.as_str()),
-            9 => ("UPDATE devices SET revoked=1 WHERE id=?1","private-sip-device"),
-            10 => ("UPDATE identities SET revoked=1 WHERE id=(SELECT identity_id FROM credentials WHERE id=?1)",policy.route_credential_id.as_str()),
-            11 => ("UPDATE participants SET active=0 WHERE participant_id=?1",f.pids[2].as_str()),
-            12 => ("UPDATE session_participants SET state='left' WHERE participant_id=?1",f.pids[2].as_str()),
-            13 => ("UPDATE connections SET generation=generation+1 WHERE id=?1",reservation.connection_id()),
-            14 => ("UPDATE connections SET observed_runtime_id='foreign-runtime' WHERE id=?1",reservation.connection_id()),
-            _ => ("UPDATE operations SET cancel_requested=1 WHERE record_id=?1",origin.record_id()),
-        };
-        c.execute(sql, [id]).unwrap();
-        drop(c);
+        let mut reservation = reservation;
+        match fault {
+            0 => faults::revoke(&f, &f.keys[0]),
+            1 => faults::revoke(&f, &policy.endpoint_credential_id),
+            2 => faults::revoke(&f, &policy.route_credential_id),
+            3 => faults::clear_operations(&f, &policy.endpoint_credential_id),
+            4 => faults::clear_operations(&f, &policy.route_credential_id),
+            5 | 6 => {
+                let key = if fault == 5 {
+                    &policy.endpoint_credential_id
+                } else {
+                    &policy.route_credential_id
+                };
+                let id = f.store.revalidate(key).unwrap().identity_id;
+                let writer = f
+                    .store
+                    .try_acquire_authority(&[
+                        AuthorityScope::identity(&id, AuthorityMode::Write).unwrap()
+                    ])
+                    .unwrap();
+                let c = f.store.connection_with_authority(&writer).unwrap();
+                crate::identity::direct::Directory::restrict_for_test(&c, key, false);
+            }
+            7 => reservation = reservation.altered_for_test("revision", ""),
+            8 => faults::endpoint(&f, &policy),
+            9 => {
+                f.store
+                    .execute_provisioning(
+                        &f.admin,
+                        ProvisioningCommand::RevokeDevice {
+                            operation_id: "withdraw-sip-device".into(),
+                            device_id: "private-sip-device".into(),
+                            expected_revision: 0,
+                        },
+                    )
+                    .unwrap();
+            }
+            10 => {
+                let owner = f
+                    .store
+                    .revalidate(&policy.route_credential_id)
+                    .unwrap()
+                    .identity_id;
+                f.store
+                    .execute_provisioning(
+                        &f.admin,
+                        ProvisioningCommand::RevokeIdentity {
+                            operation_id: "withdraw-sip-route".into(),
+                            identity_id: owner,
+                            expected_revision: 0,
+                        },
+                    )
+                    .unwrap();
+            }
+            11 => faults::remove(&f, 2),
+            12 => faults::leave(&f, 2),
+            // The pre-allocation slot has no writable generation or observed
+            // runtime. A new slot identity or a foreign issuer cannot reuse it.
+            13 => reservation = reservation.altered_for_test("connection", "other-generation"),
+            14 => reservation = reservation.altered_for_test("runtime", "foreign-runtime"),
+            _ => faults::cancel(&f, &origin),
+        }
         assert!(
             f.store
                 .validate_sip_consultation_reservation(&reservation)
                 .is_err(),
             "fault {fault}"
         );
-        assert_eq!(f.count("sip_consultation_reservations"), 1);
-        assert_eq!(f.count("initial_telephone_operations"), 0);
+        assert_eq!(f.count("issued_sip_consultation_reservations"), 1);
+        assert_eq!(f.count("issued_initial_telephone_operations"), 0);
     }
 }
 
@@ -276,8 +385,8 @@ fn sip_reservation_capacity_refusal_and_unused_retirement_do_not_leak_slots() {
         .reserve_sip_consultation_leg(&origin, policy.clone())
         .unwrap_err();
     assert_eq!(error.code, "capacity-exceeded");
-    assert_eq!(f.count("connections"), 3);
-    assert_eq!(f.count("sip_consultation_reservations"), 0);
+    assert_eq!(occupied(&f), 3);
+    assert_eq!(f.count("issued_sip_consultation_reservations"), 0);
     f.store.limits.connections = 4;
     let reservation = f
         .store
@@ -286,8 +395,7 @@ fn sip_reservation_capacity_refusal_and_unused_retirement_do_not_leak_slots() {
     f.store
         .retire_unused_sip_consultation_reservation(&reservation)
         .unwrap();
-    let used: u64 = f.store.connection().unwrap().query_row("SELECT count(*) FROM connections WHERE state NOT IN ('retired','failed','interrupted')",[],|r|r.get(0)).unwrap();
-    assert_eq!(used, 3);
+    assert_eq!(occupied(&f), 3);
     let replay = f
         .store
         .reserve_sip_consultation_leg(&origin, policy)
@@ -304,30 +412,34 @@ fn sip_reservation_capacity_refusal_and_unused_retirement_do_not_leak_slots() {
 fn sip_reservation_original_scope_must_authorize_both_private_identities() {
     for endpoint in [true, false] {
         for allowed in [0, 2] {
-            // An Endpoint credential implicitly permits its own identity. A
-            // ceiling naming the primary therefore authorizes both private peers.
-            if endpoint && allowed == 0 {
-                continue;
-            }
-            let (f, origin, policy) = fixture();
+            let (f, origin, mut policy) = fixture();
             let identity = f.store.revalidate(&f.keys[allowed]).unwrap().identity_id;
             let key = if endpoint {
-                &policy.endpoint_credential_id
+                &mut policy.endpoint_credential_id
             } else {
-                &policy.route_credential_id
+                &mut policy.route_credential_id
             };
-            f.change_fixture()
-                .execute(
-                    "UPDATE credentials SET recipients=?2 WHERE id=?1",
-                    params![key, json!([identity]).to_string()],
-                )
-                .unwrap();
-            assert!(f
+            let actor = f.store.revalidate(key).unwrap();
+            let mut scope = actor.scope;
+            scope.recipients = vec![identity];
+            *key = f
                 .store
-                .reserve_sip_consultation_leg(&origin, policy)
-                .is_err());
-            assert_eq!(f.count("connections"), 3);
-            assert_eq!(f.count("sip_consultation_reservations"), 0);
+                .issue(&actor.identity_id, scope, crate::now() + 600)
+                .unwrap()
+                .id;
+            let result = f.store.reserve_sip_consultation_leg(&origin, policy);
+            // An endpoint implicitly permits its own identity. Naming the
+            // primary then covers both peers. A route owner needs both.
+            if endpoint && allowed == 0 {
+                f.store
+                    .validate_sip_consultation_reservation(&result.unwrap())
+                    .unwrap();
+                assert_eq!(occupied(&f), 4);
+            } else {
+                assert!(result.is_err());
+                assert_eq!(occupied(&f), 3);
+                assert_eq!(f.count("issued_sip_consultation_reservations"), 0);
+            }
         }
     }
 }
@@ -340,23 +452,18 @@ fn sip_reservation_is_immutable_and_retirement_survives_revocation_without_resur
         .reserve_sip_consultation_leg(&origin, policy.clone())
         .unwrap();
     let before = counts(&f);
-    let c = f.change_fixture();
-    assert!(c
-        .execute(
-            "UPDATE sip_consultation_reservations SET runtime_epoch=runtime_epoch",
-            []
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("private SIP reservation is immutable"));
-    assert!(c
-        .execute("DELETE FROM sip_consultation_reservations", [])
-        .unwrap_err()
-        .to_string()
-        .contains("private SIP reservation remains reserved"));
-    c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .unwrap();
-    drop(c);
+    let issued = current(&f, &origin);
+    crate::transitions::private_execution::links::refuse_reissue_for_test(
+        &f.store,
+        origin.record_id(),
+    );
+    let mut changed = policy.clone();
+    changed.route_reference = "changed-route".to_owned();
+    assert!(f
+        .store
+        .reserve_sip_consultation_leg(&origin, changed)
+        .is_err());
+    faults::revoke(&f, &f.keys[0]);
     assert!(f
         .store
         .validate_sip_consultation_reservation(&reservation)
@@ -367,16 +474,12 @@ fn sip_reservation_is_immutable_and_retirement_survives_revocation_without_resur
     f.store
         .retire_unused_sip_consultation_reservation(&reservation)
         .unwrap();
-    let c = f.store.connection().unwrap();
-    let state: (String, u64) = c
-        .query_row(
-            "SELECT state,revision FROM connections WHERE id=?1",
-            [reservation.connection_id()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(state, ("retired".into(), 1));
-    drop(c);
+    let retired = current(&f, &origin);
+    assert!(retired.discarded && !retired.usable(false));
+    assert_eq!(retired.leg.connection, issued.leg.connection);
+    assert_eq!(retired.leg.sip_policy, issued.leg.sip_policy);
+    assert_eq!(retired.runtime, issued.runtime);
+    assert_eq!(occupied(&f), 3);
     assert!(f
         .store
         .reserve_sip_consultation_leg(&origin, policy)
@@ -400,28 +503,21 @@ fn sip_reservation_cleanup_refuses_foreign_owner_or_observed_physical_custody() 
         .store
         .retire_unused_sip_consultation_reservation(&reservation)
         .is_err());
-    let c = f.change_fixture();
-    c.execute(
-        "UPDATE connections SET observed_runtime_id='controlled-observation' WHERE id=?1",
-        [reservation.connection_id()],
-    )
-    .unwrap();
-    drop(c);
+    let initial = f
+        .store
+        .prepare_private_initial_telephone(&reservation)
+        .unwrap();
+    let _signal = initial::signaling(&f, &initial);
+    let issued = current(&f, &origin);
+    assert!(issued.linked && !issued.discarded);
     assert!(f
         .store
         .retire_unused_sip_consultation_reservation(&reservation)
         .is_err());
-    let state: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT state FROM connections WHERE id=?1",
-            [reservation.connection_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "preparing");
+    let after = current(&f, &origin);
+    assert_eq!(after.leg.connection, issued.leg.connection);
+    assert!(after.linked && !after.discarded);
+    assert_eq!(occupied(&f), 4);
 }
 
 #[test]
@@ -431,13 +527,27 @@ fn sip_reservation_cannot_rebind_to_a_later_membership_epoch() {
         .store
         .reserve_sip_consultation_leg(&origin, policy)
         .unwrap();
-    let c = f.change_fixture();
-    c.execute(
-        "UPDATE participants SET active=0 WHERE participant_id=?1",
-        [&f.pids[2]],
-    )
-    .unwrap();
-    c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&f.pids[2]]).unwrap();
+    let member = f.remove_member(2);
+    f.change_member(
+        &f.admin,
+        "readmit-sip-peer".into(),
+        connect_protocol::membership::MembershipAction::Add {
+            identity_id: member.identity_id,
+            kind: member.kind,
+            role: "participant".into(),
+        },
+    );
+    let next = f
+        .store
+        .membership_snapshot(&f.admin, &f.cid)
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|m| m.participant_id == f.pids[2])
+        .unwrap();
+    assert!(next.active);
+    assert_eq!(next.membership_epoch, member.membership_epoch + 1);
+    let c = f.store.connection().unwrap();
     let actor = crate::identity::actor_from_connection(&c, &f.keys[2]).unwrap();
     assert!(!private::visible(&c, &actor, reservation.connection_id()).unwrap());
     drop(c);
@@ -473,46 +583,27 @@ fn sip_reservation_canonical_connection_and_route_owner_cannot_be_rewritten() {
     else {
         panic!("sibling Session was not created");
     };
-    let c = f.change_fixture();
-    for (sql, arguments) in [
-        (
-            "UPDATE connections SET endpoint_id=?2 WHERE id=?1",
-            params![reservation.connection_id(), f.endpoints[2]],
-        ),
-        (
-            "UPDATE connections SET membership_epoch=membership_epoch+1 WHERE id=?1",
-            params![reservation.connection_id()],
-        ),
-        (
-            "UPDATE connections SET session_id=?2 WHERE id=?1",
-            params![reservation.connection_id(), other.id],
-        ),
+    for (field, replacement) in [
+        ("endpoint", f.endpoints[2].as_str()),
+        ("epoch", ""),
+        ("session", other.id.as_str()),
+        ("secret", "changed-route"),
+        ("route", policy.endpoint_credential_id.as_str()),
     ] {
-        let error = c.execute(sql, arguments).unwrap_err();
+        let forged = reservation.altered_for_test(field, replacement);
         assert!(
-            error
-                .to_string()
-                .contains("connection ownership is immutable"),
-            "{sql}: {error}"
+            f.store
+                .validate_sip_consultation_reservation(&forged)
+                .is_err(),
+            "{field}"
+        );
+        assert!(
+            f.store
+                .retire_unused_sip_consultation_reservation(&forged)
+                .is_err(),
+            "{field}"
         );
     }
-    assert!(c
-        .execute(
-            "UPDATE endpoints SET secret_ref='changed-route' WHERE id=?1",
-            [&policy.endpoint_id]
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("endpoint ownership is immutable"));
-    assert!(c
-        .execute(
-            "UPDATE endpoints SET route_owner_id=identity_id WHERE id=?1",
-            [&policy.endpoint_id]
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("endpoint ownership is immutable"));
-    drop(c);
     f.store
         .validate_sip_consultation_reservation(&reservation)
         .unwrap();
@@ -520,20 +611,21 @@ fn sip_reservation_canonical_connection_and_route_owner_cannot_be_rewritten() {
 
 #[test]
 fn sip_reservation_refuses_unknown_physical_custody_before_creating_a_slot() {
-    let (f, origin, policy) = fixture();
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET state='unknown' WHERE participant_id=?1",
-            [&f.pids[2]],
-        )
-        .unwrap();
+    let (f, sources, origin, policy) = fixture_with_sources();
+    f.store
+        .unknown_observation_for_test(sources[2].connection_id());
+    assert!(crate::transitions::private_execution::sip::session_unknown(
+        &f.store.connection().unwrap(),
+        &origin.request().session_id
+    )
+    .unwrap());
     let before = counts(&f);
     assert!(f
         .store
         .reserve_sip_consultation_leg(&origin, policy)
         .is_err());
-    assert_eq!(f.count("connections"), 3);
-    assert_eq!(f.count("sip_consultation_reservations"), 0);
+    assert_eq!(occupied(&f), 3);
+    assert_eq!(f.count("issued_sip_consultation_reservations"), 0);
     assert_eq!(counts(&f), before);
 }
 
@@ -551,6 +643,106 @@ fn protected_target_reports_its_original_sip_candidate_without_native_registrati
     assert_eq!(target.candidate_kind.as_deref(), Some("sip"));
     assert_eq!(target.participant_id, reserved.participant_id());
     assert_eq!(target.identity_id, before.identity_id);
-    assert_eq!(f.count("native_consultation_legs"), 0);
-    assert_eq!(f.count("initial_telephone_operations"), 0);
+    assert_eq!(f.count("issued_native_consultation_legs"), 0);
+    assert_eq!(f.count("issued_initial_telephone_operations"), 0);
+}
+
+#[test]
+fn mounted_sip_reserve_replay_and_discard_preserve_capacity_without_relation_reads() {
+    use crate::connection_control::{ledger_name_taken, occupied_connections};
+    use crate::SipConsultationReservation;
+    thread_local! {
+        static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    fn trace(sql: &str) {
+        let sql = sql.to_ascii_lowercase();
+        if [
+            "issued_sip_consultation_reservations",
+            "consultation_candidate_bindings",
+            "issued_initial_telephone_operations",
+            "current_native_connections",
+            "handoff_members",
+            "connect_current_participants_v161",
+            "issued_consultation_effects",
+            "private_execution_operations",
+            "durable_operations",
+            "from endpoints",
+        ]
+        .iter()
+        .any(|relation| sql.contains(relation))
+        {
+            READS.set(READS.get() + 1);
+        }
+    }
+    let (mut f, origin, policy) = fixture();
+    let used = |store: &Store| occupied_connections(&store.connection().unwrap()).unwrap();
+    let original = used(&f.store);
+    assert_eq!(original, 3);
+    f.store.connection().unwrap().trace(Some(trace));
+    let before = f.store.native_consultation_target(&origin).unwrap();
+    assert!(before.present && !before.registered && before.candidate_kind.is_none());
+    f.store.limits.connections = original;
+    let refused = f
+        .store
+        .reserve_sip_consultation_leg(&origin, policy.clone())
+        .unwrap_err();
+    assert_eq!(refused.code, "capacity-exceeded");
+    f.store.limits.connections += 1;
+    let reservation = f
+        .store
+        .reserve_sip_consultation_leg(&origin, policy.clone())
+        .unwrap();
+    let id = reservation.connection_id();
+    let after = f.store.native_consultation_target(&origin).unwrap();
+    assert!(after.present && after.registered);
+    assert_eq!(after.identity_id, before.identity_id);
+    assert_eq!(after.participant_id, reservation.participant_id());
+    assert_eq!(after.candidate_kind.as_deref(), Some("sip"));
+    assert_eq!(used(&f.store), original + 1);
+    f.store
+        .validate_sip_consultation_reservation(&reservation)
+        .unwrap();
+    let replay = f
+        .store
+        .reserve_sip_consultation_leg(&origin, policy.clone())
+        .unwrap();
+    assert_eq!(replay.connection_id(), id);
+    let mut changed = policy.clone();
+    changed.sip_authority = "127.0.0.1:5098".into();
+    assert!(f
+        .store
+        .reserve_sip_consultation_leg(&origin, changed)
+        .is_err());
+    {
+        let c = f.store.connection().unwrap();
+        assert!(ledger_name_taken(&c, id).unwrap());
+        assert_eq!(
+            SipConsultationReservation::from_connection(&f.store, &c, id)
+                .unwrap()
+                .consultation_record_id(),
+            origin.record_id()
+        );
+        assert!(
+            SipConsultationReservation::from_connection(&f.store, &c, "no-issued-leg").is_err()
+        );
+    }
+    f.store
+        .retire_unused_sip_consultation_reservation(&reservation)
+        .unwrap();
+    f.store
+        .retire_unused_sip_consultation_reservation(&replay)
+        .unwrap();
+    let retired = f
+        .store
+        .reserve_sip_consultation_leg(&origin, policy)
+        .unwrap();
+    assert_eq!(retired.connection_id(), id);
+    assert!(f
+        .store
+        .validate_sip_consultation_reservation(&retired)
+        .is_err());
+    assert!(ledger_name_taken(&f.store.connection().unwrap(), id).unwrap());
+    assert_eq!(used(&f.store), original);
+    f.store.connection().unwrap().trace(None);
+    assert_eq!(READS.get(), 0);
 }

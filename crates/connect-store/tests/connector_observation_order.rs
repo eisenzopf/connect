@@ -11,7 +11,9 @@ struct Fixture {
 }
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     let human = store.create_identity("context-human").unwrap().id;
     let bot = store.create_identity("context-bot").unwrap().id;
     let expiry = chrono::Utc::now().timestamp() + 600;

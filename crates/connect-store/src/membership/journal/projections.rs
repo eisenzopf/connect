@@ -18,6 +18,35 @@ pub(crate) fn register_bindings(
     // Offline administration has no installed runtime. A formerly live
     // installation that loses its owner must fail closed instead.
     let offline = Weak::ptr_eq(installation, &Weak::new());
+    // The ordered journal writer registers these bindings without the
+    // identity projections. NULL means no directory is installed.
+    let owner = installation.clone();
+    c.create_scalar_function(
+        "connect_journal_identity_v1",
+        2,
+        FunctionFlags::SQLITE_UTF8,
+        move |ctx| {
+            if offline {
+                return Ok(None::<bool>);
+            }
+            let owner = owner
+                .upgrade()
+                .filter(|o| o.current())
+                .ok_or_else(unavailable)?;
+            let Some(identities) = owner.identities.get() else {
+                return Ok(None);
+            };
+            crate::authority_facts::used_process_state();
+            identities
+                .contains(
+                    &ctx.get::<String>(0)?,
+                    ctx.get::<Option<String>>(1)?.as_deref(),
+                )
+                .map(Some)
+                .map_err(|_| unavailable())
+        },
+    )
+    .map_err(storage)?;
     let owner = installation.clone();
     // Historical SQL adapters enumerate names only. A point lookup must
     // never serialize metadata and grant history for other Conversations.

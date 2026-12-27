@@ -2,6 +2,7 @@ use super::{
     fixture::Fixture,
     grants::{binding, definition, get, grant},
 };
+use crate::changed_rows::Changed as _;
 use crate::{Scope, Store};
 use connect_protocol::{tasks::*, Limits};
 
@@ -123,7 +124,7 @@ fn lost_membership_and_removed_issuer_operations_deny_previous_authority() {
                 "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
                 rusqlite::params![f.cid, f.owner],
             )
-            .unwrap();
+            .changed();
         } else {
             c.execute(
                 "UPDATE credentials SET operations=?1 WHERE id=?2",
@@ -132,7 +133,7 @@ fn lost_membership_and_removed_issuer_operations_deny_previous_authority() {
                     f.key.id
                 ],
             )
-            .unwrap();
+            .changed();
         }
         drop(c);
         assert_eq!(
@@ -149,14 +150,18 @@ fn lost_membership_and_removed_issuer_operations_deny_previous_authority() {
 fn binding_and_grant_capacity_preserve_matching_retries_and_rollback_failures() {
     let f = Fixture::new();
     let task = f.task();
-    let capped = Store::open(
-        &f._dir.path().join("state.sqlite3"),
-        Limits {
-            operation_receipts: 1,
-            ..Limits::default()
-        },
-    )
-    .unwrap();
+    // Binding and grant now share the installation's receipt budget with
+    // creation and the outstanding cancellation reserve. Allow exactly one
+    // additional receipt at each stage, including across a writer restart.
+    let capacity = |store: &Store| {
+        let c = store.connection().unwrap();
+        crate::tasks::budget::restore(&c).unwrap().1
+            + crate::session_control::ending::budget::pending(&c).1
+    };
+    let mut capped = f.store;
+    let before = capacity(&capped);
+    capped.limits.operation_receipts = before + 1;
+    let mut capped = capped.reopened_for_test();
     let origin = binding("one", InvocationKind::Native);
     capped
         .register_task_binding(&f.key.id, &task.id, &origin)
@@ -172,6 +177,9 @@ fn binding_and_grant_capacity_preserve_matching_retries_and_rollback_failures() 
         "capacity-exceeded"
     );
     let def = definition(&task, origin, f.now);
+    assert_eq!(capacity(&capped), before + 1);
+    capped.limits.operation_receipts += 1;
+    let capped = capped.reopened_for_test();
     let grant = capped.issue_task_grant(&f.key.id, "one", &def).unwrap();
     assert_eq!(
         capped
@@ -187,12 +195,21 @@ fn binding_and_grant_capacity_preserve_matching_retries_and_rollback_failures() 
             .code,
         "capacity-exceeded"
     );
+    assert_eq!(capacity(&capped), before + 2);
     let c = capped.connection().unwrap();
+    let grants: u64 = c
+        .query_row(
+            "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=?1",
+            [connect_durable::session_journal::SUBJECT_TASK_GRANT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(grants, 2);
     for table in ["task_bindings", "task_grants"] {
         let count: i64 = c
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
             .unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(count, 0, "wrote retired {table}");
     }
 }
 

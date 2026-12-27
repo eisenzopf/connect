@@ -6,22 +6,39 @@ use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
 #[derive(Clone, Default)]
-pub(super) struct CorePublications(Arc<Mutex<BTreeMap<String, usize>>>);
+pub(super) struct CorePublications(Arc<Mutex<BTreeMap<String, Vec<String>>>>);
 
 impl CorePublications {
     pub(super) fn total(&self) -> usize {
-        self.0.lock().unwrap().values().sum()
+        self.0.lock().unwrap().values().map(Vec::len).sum()
     }
 
     pub(super) fn for_record(&self, record: &str) -> usize {
-        self.0.lock().unwrap().get(record).copied().unwrap_or(0)
+        self.0.lock().unwrap().get(record).map_or(0, Vec::len)
+    }
+
+    pub(super) fn attempt(&self, record: &str) -> String {
+        let all = self.0.lock().unwrap();
+        let [attempt] = all[record].as_slice() else {
+            panic!("expected exactly one physical publication")
+        };
+        assert!(!attempt.is_empty(), "missing Core attempt identity");
+        attempt.clone()
     }
 }
 
-impl Visit for CorePublications {
+#[derive(Default)]
+struct Published {
+    record: Option<String>,
+    attempt: Option<String>,
+}
+
+impl Visit for Published {
     fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "operation_record" {
-            *self.0.lock().unwrap().entry(value.to_owned()).or_default() += 1;
+        match field.name() {
+            "operation_record" => self.record = Some(value.into()),
+            "attempt_id" => self.attempt = Some(value.into()),
+            _ => {}
         }
     }
 
@@ -30,6 +47,15 @@ impl Visit for CorePublications {
 
 impl<S: Subscriber> Layer<S> for CorePublications {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        event.record(&mut self.clone());
+        let mut published = Published::default();
+        event.record(&mut published);
+        if let Some(record) = published.record {
+            self.0
+                .lock()
+                .unwrap()
+                .entry(record)
+                .or_default()
+                .push(published.attempt.unwrap_or_default());
+        }
     }
 }

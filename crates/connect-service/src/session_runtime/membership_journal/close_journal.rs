@@ -17,6 +17,8 @@ mod ordered;
 #[path = "close_journal/status.rs"]
 mod status;
 pub(super) use driver::Command;
+#[cfg(test)]
+pub(super) use driver::CHILD_OUT_OF_STATE;
 pub(super) use ordered::{Cut, Ordered};
 
 /// Registration is explicit. No opaque value from a journal row can opt a

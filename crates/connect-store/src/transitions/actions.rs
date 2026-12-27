@@ -131,6 +131,36 @@ impl Store {
         credential: &str,
         action: OperationAction,
     ) -> Result<OperationRecord> {
+        if let OperationAction::Get { operation_id } = &action {
+            if let Some(record) = self.inspect_installed_operation(|c| {
+                id(operation_id)?;
+                let load = || {
+                    let actor = actor_from_connection(c, credential)?;
+                    actor.require("operation.get")?;
+                    let tenant = authority::tenant(c, &actor)?;
+                    let row = rows::find(c, &tenant, &actor.identity_id, operation_id)?
+                        .ok_or_else(Error::forbidden)?;
+                    Ok::<_, Error>((actor, row))
+                };
+                // Scope discovery never discloses or settles the operation.
+                let scopes = admission::owner_and_conversation_readers(&load()?.1)?;
+                let held = self.acquire_authority(
+                    &scopes,
+                    &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+                )?;
+                crate::authority_facts::steady(c, |c| {
+                    let (actor, row) = load()?;
+                    if !self
+                        .authority_covers(&held, &admission::owner_and_conversation_readers(&row)?)
+                    {
+                        return Err(Error::forbidden());
+                    }
+                    rows::view(c, &actor, row)
+                })
+            })? {
+                return Ok(record);
+            }
+        }
         self.execute_unscoped_action(credential, action, None, None)
     }
     /// Protected composition retains an already owned sufficient write proof.
@@ -203,8 +233,9 @@ impl Store {
             .ok_or_else(Error::forbidden)?;
         authority::read(c, &actor, &row)?;
         // A stale reader cannot switch to recovery or upgrade.
+        // Admission took exactly these readers for a status with no recovery.
         if !admission::read_only_status(c, &row, self)?
-            || !self.authority_covers(authority, &admission::status_scopes(c, &row)?)
+            || !self.authority_covers(authority, &admission::owner_and_conversation_readers(&row)?)
         {
             return Err(admission::native_recovery_busy());
         }
@@ -285,9 +316,25 @@ impl Store {
                 return Err(invalid());
             }
         }
-        let (authority, read_only_handoff) =
-            self.transition_operation_authority_mode(credential, target, &[scope], held, false)?;
-        let mut c = if read_only_handoff {
+        if !action.well_formed() {
+            return Err(invalid());
+        }
+        // Evidence is attested here, so releasing needs the right to observe too.
+        let release = matches!(
+            &action,
+            OperationAction::Reconcile {
+                release: Some(_),
+                ..
+            }
+        );
+        let scopes: &[&str] = if release {
+            &[scope, "operation.observe"]
+        } else {
+            &[scope]
+        };
+        let (authority, access) =
+            self.transition_operation_authority_mode(credential, target, scopes, held, false)?;
+        let mut c = if !matches!(access, admission::OperationAccess::Command) {
             match OperationSql::snapshot(self, None) {
                 Err(error) if error.code == "authority-busy" => {
                     OperationSql::Command(self.connection()?)
@@ -299,7 +346,40 @@ impl Store {
             command.bind_available_mutation_authority(self, &authority)?;
             OperationSql::Command(command)
         };
-        if read_only_handoff {
+        if let admission::OperationAccess::Opening(actor) = access {
+            // The admission actor and exact scopes travel together. Check the
+            // mounted original before disclosure without re-entering a writer.
+            let tenant = authority::tenant(&c, &actor)?;
+            let row = rows::find(&c, &tenant, &actor.identity_id, target)?
+                .ok_or_else(Error::forbidden)?;
+            if !admission::opening_receipt(&c, &row)? {
+                return Err(admission::native_recovery_busy());
+            }
+            if !self.authority_covers(
+                &authority,
+                &admission::owner_and_conversation_readers(&row)?,
+            ) {
+                return Err(Error::forbidden());
+            }
+            let result = rows::view(&c, &actor, row)?;
+            if let Some(projection) = projection.as_mut() {
+                let sources = peer::operation_source_scopes(&c, &actor, projection.claim, true)?;
+                if !self.authority_covers(&authority, &sources) {
+                    return Err(Error::forbidden());
+                }
+                *projection.snapshot = Some(native_replacements::project_operation_status(
+                    &c,
+                    result.clone(),
+                )?);
+            }
+            if let Some(peer) = peer {
+                self.require_peer_operation(&c, peer, credential, &action)?;
+            } else {
+                crate::operations::current_reader(&c, &actor, "operation.get")?;
+            }
+            return Ok(result);
+        }
+        if !matches!(access, admission::OperationAccess::Command) {
             return crate::authority_facts::steady(&c, |c| {
                 self.read_only_operation(
                     c,
@@ -318,7 +398,9 @@ impl Store {
             self.require_peer_operation(&tx, peer, credential, &action)?;
         }
         let actor = actor_from_connection(&tx, credential)?;
-        actor.require(scope)?;
+        for scope in scopes {
+            actor.require(scope)?;
+        }
         let tenant = authority::tenant(&tx, &actor)?;
         let mut row =
             rows::find(&tx, &tenant, &actor.identity_id, target)?.ok_or_else(Error::forbidden)?;
@@ -343,6 +425,15 @@ impl Store {
                 "authority-busy",
                 "Current authority is busy; retry the same logical operation",
             ));
+        }
+        // The private AI may have prepared its media switch since admission. A
+        // cancellation then needs the same writers as for any other operation.
+        if matches!(action, OperationAction::Cancel { .. })
+            && row.native_provider
+            && !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?)
+            && !self.authority_covers(&authority, &admission::decision_scopes(&tx, &row, true)?)
+        {
+            return Err(admission::native_recovery_busy());
         }
         if own.is_none() {
             // Expiry can cross after admission. Never perform newly required
@@ -468,7 +559,13 @@ impl Store {
             if saved.digest != hash || saved.record.command_type != scope {
                 return Err(conflict());
             }
-            admission::require_row(self, &authority, &saved)?;
+            // The first answer is final. Repeating it only reads it.
+            if !self.authority_covers(
+                &authority,
+                &admission::owner_and_conversation_readers(&saved)?,
+            ) {
+                return Err(admission::authority_changed());
+            }
             let result = rows::view(&tx, &actor, saved)?;
             actor_from_connection(&tx, credential)?;
             if let Some(peer) = peer {
@@ -477,19 +574,30 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(result);
         }
-        let decision: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM operation_decisions WHERE operation_record_id=?1)",
-                [&row.record.record_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
-        if decision || native_control::decision(&tx, &row.record.record_id)?.is_some() {
+        // Offers and streams own their originals separately from control exchanges.
+        // A decision cannot itself be a target, including an installed cancel receipt.
+        let installed_command = native_command::get(&tx, &row.record.record_id)?;
+        let installed_target = installed_command.is_some()
+            || native_control::admission(&tx, &row.record.record_id)?.is_some();
+        if native_control::decision(&tx, &row.record.record_id)?.is_some() {
+            return Err(invalid());
+        }
+        let decision: bool = !installed_target
+            && crate::operations::application::get(&tx, &row.record.record_id)?.is_none()
+            && tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM operation_decisions WHERE operation_record_id=?1)",
+                    [&row.record.record_id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| Error::storage())?;
+        if decision {
             return Err(invalid());
         }
         if let OperationAction::Reconcile {
             outcome,
             evidence_id,
+            release: None,
             ..
         } = &action
         {
@@ -498,7 +606,20 @@ impl Store {
                 if row.record.state != outcome.state() {
                     return Err(conflict());
                 }
-                let attributed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_evidence WHERE observation_id=?1 AND operation_record_id=?2 AND outcome=?3 AND (?3!='completed' OR source_kind='local-state'))",params![evidence_id,row.record.record_id,outcome.state().as_str()],|r|r.get(0)).map_err(|_|Error::storage())?;
+                // A command has no externally attributable terminal observations.
+                if installed_command.is_some() {
+                    return Err(Error::forbidden());
+                }
+                let attributed: bool = if installed_target {
+                    native_control::attributed(
+                        &tx,
+                        &row.record.record_id,
+                        evidence_id,
+                        outcome.state(),
+                    )?
+                } else {
+                    tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_evidence WHERE observation_id=?1 AND operation_record_id=?2 AND outcome=?3 AND (?3!='completed' OR source_kind='local-state'))",params![evidence_id,row.record.record_id,outcome.state().as_str()],|r|r.get(0)).map_err(|_|Error::storage())?
+                };
                 if !attributed {
                     return Err(Error::forbidden());
                 }
@@ -508,6 +629,33 @@ impl Store {
         // Both records commit together or disappear together on failure.
         let record = format!("opr_{}", uuid::Uuid::new_v4());
         if let Some(parent) = private_execution::sip::parent(&tx, &row.record.record_id)? {
+            let until = actor
+                .expires_at
+                .min(actor_from_connection(&tx, credential)?.expires_at);
+            if release {
+                let release = private_execution::sip::custody::prepare(
+                    &tx,
+                    self,
+                    &row.record.record_id,
+                    &actor.credential_id,
+                    native_control::Decision {
+                        record: record.clone(),
+                        command: scope.into(),
+                        operation: own.to_string(),
+                        digest: hash,
+                        intent,
+                        result: serde_json::Value::Null,
+                    },
+                )?;
+                private_execution::sip::commit_if(
+                    self,
+                    tx,
+                    &parent,
+                    private_execution::sip::Action::Release(Box::new(release)),
+                    || handoff_control::current(until, peer, None),
+                )?;
+                return Ok(rows::by_record(&c, &record)?.record);
+            }
             if !matches!(action, OperationAction::Cancel { .. }) {
                 return Err(Error::new(
                     "reconciliation-required",
@@ -524,9 +672,6 @@ impl Store {
                 intent,
                 result: serde_json::json!({"target_operation_id":target,"state_at_decision":state,"disposition":disposition,"evidence_id":null}),
             };
-            let until = actor
-                .expires_at
-                .min(actor_from_connection(&tx, credential)?.expires_at);
             private_execution::sip::commit_if(
                 self,
                 tx,
@@ -536,7 +681,13 @@ impl Store {
             )?;
             return Ok(rows::by_record(&c, &record)?.record);
         }
-        if let Some(original) = native_command::get(&tx, &row.record.record_id)? {
+        if release {
+            return Err(Error::new(
+                "reconciliation-required",
+                "Only a telephone call lost in a server restart can be released",
+            ));
+        }
+        if let Some(original) = installed_command {
             if !matches!(action, OperationAction::Cancel { .. }) {
                 return Err(Error::new(
                     "reconciliation-required",
@@ -565,7 +716,7 @@ impl Store {
             );
         }
 
-        if native_control::admission(&tx, &row.record.record_id)?.is_some() {
+        if installed_target {
             let (state, disposition) = if row.record.state.terminal() {
                 (row.record.state, "already_terminal")
             } else if !matches!(action, OperationAction::Cancel { .. }) {
@@ -573,15 +724,18 @@ impl Store {
                     "reconciliation-required",
                     "Native exchange requires attributed local runtime evidence",
                 ));
-            } else if row.record.state == OperationState::Unknown
-                || row.record.effects.iter().any(|e| e.attempt != 0)
-                || private_execution::sip::outstanding(&tx, &row.record.record_id)?
-                || (row.native_provider
-                    && private_execution::provider::spent(&tx, &row.record.record_id)?)
-            {
-                (OperationState::Unknown, "reconciliation_required")
             } else {
-                (OperationState::Cancelled, "cancelled_before_commit")
+                let possible = row.record.effects.iter().any(|e| e.attempt != 0)
+                    || private_execution::sip::outstanding(&tx, &row.record.record_id)?
+                    || (row.native_provider
+                        && private_execution::provider::spent(&tx, &row.record.record_id)?);
+                let choice = native_control::cancel_outcome(
+                    row.record.state,
+                    possible,
+                    native_control::reporting(&tx, &row.record.record_id)?,
+                    row.record.operation_id == target.as_str() && actor.identity_id == row.owner,
+                )?;
+                (choice.state, choice.disposition)
             };
             let result = serde_json::json!({"target_operation_id":target,"state_at_decision":state,
                 "disposition":disposition,"evidence_id":match &action{OperationAction::Reconcile{evidence_id,..}=>Some(evidence_id),_=>None}});
@@ -619,6 +773,33 @@ impl Store {
         // Existing decision replay and journal-owned decisions returned above.
         // A terminal historical target must not allocate a new SQL receipt either.
         workers::require_standalone_movement(&tx, &row.record.command_type)?;
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
+        if row.record.state.terminal() && crate::operations::application::installed(&tx).is_some() {
+            // The finished original belongs to its owner's journal. The answer
+            // joins it there: SQL has neither its record nor its conversation.
+            let result = serde_json::json!({"target_operation_id":target,"state_at_decision":row.record.state,
+                "disposition":"already_terminal","evidence_id":match &action{OperationAction::Reconcile{evidence_id,..}=>Some(evidence_id),_=>None}});
+            let until = actor
+                .expires_at
+                .min(actor_from_connection(&tx, credential)?.expires_at);
+            if let Some(peer) = peer {
+                self.require_peer_source(&tx, peer, credential)?;
+            }
+            return native_control::finish(
+                self,
+                tx,
+                &row,
+                native_control::Decision {
+                    record,
+                    command: scope.into(),
+                    operation: own.to_string(),
+                    digest: hash,
+                    intent,
+                    result,
+                },
+                || handoff_control::current(until, peer, None),
+            );
+        }
         let initial_revision = row.record.revision;
         let mut disposition = "already_terminal";
         if !row.record.state.terminal() {
@@ -642,11 +823,12 @@ impl Store {
                                 &row.record.record_id,
                             )?;
                         }
-                        tx.execute(
+                        crate::operations::update_operation(
+                            &tx,
+                            crate::operations::Prior::cancelled(row.record.cancel_requested),
                             "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                             [&row.record.record_id],
-                        )
-                        .map_err(|_| Error::storage())?;
+                        )?;
                         let handoff_started = row.native_handoff && tx.query_row("SELECT started FROM issued_native_handoffs WHERE operation_record_id=?1",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
                         // ORCH-OPERATION/cancel-uncertain requires evidence. Absence of
                         // an effect row cannot prove an unknown attempt was never sent.

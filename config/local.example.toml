@@ -26,6 +26,8 @@ private_key = "private-key.der"
 # media_bind_ip = "127.0.0.1"
 # advertised = "127.0.0.1:5060"
 # media_public = "127.0.0.1:10000"
+# A phone on this machine or in a private network has to be listed:
+# carrier_networks = ["127.0.0.1"]
 #
 # Optional outbound carrier trunk. Keep its password outside this file:
 # export CONNECT_SIP_PASSWORD='carrier-secret'

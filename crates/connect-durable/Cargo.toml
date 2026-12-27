@@ -17,6 +17,7 @@ fault-injection = []
 test-support = []
 
 [dependencies]
+connect-orchestration = { path = "../connect-orchestration" }
 hmac.workspace = true
 rusqlite = { workspace = true, features = ["trace"] }
 serde = { workspace = true, features = ["rc"] }

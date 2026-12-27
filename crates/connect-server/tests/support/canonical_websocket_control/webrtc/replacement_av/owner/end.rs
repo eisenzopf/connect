@@ -21,7 +21,7 @@ impl Release {
 pub(super) struct Control {
     cid: String,
     candidate: String,
-    revision: u64,
+    pub(super) revision: u64,
     stale: String,
     release: Release,
 }

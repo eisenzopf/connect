@@ -34,13 +34,13 @@ fn linked_offer_uses_original_actor_incarnation_and_complete_recipient_grant() {
         )
         .unwrap()
         .cursor;
-    let ordinary = f.count("journal");
+    let mirrored = || {
+        let c = f.store.connection().unwrap();
+        f.count_unlocked(&c, "journal")
+    };
+    let ordinary = mirrored();
     let mut body = receipt::append(&f, &member, names);
-    assert_eq!(
-        f.count("journal"),
-        ordinary,
-        "device events are never mirrored"
-    );
+    assert_eq!(mirrored(), ordinary, "device events are never mirrored");
     let delivered = f
         .store
         .conversation_events(
@@ -119,7 +119,8 @@ fn guest_offer_uses_the_signed_guests_own_preparation_keys_and_frozen_session_re
     let f = Fixture::new();
     f.store.load_runtime_memberships().unwrap();
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    f.store.record_identity_durable_keys(&guest, 2, 7).unwrap();
+    // The fixture recorded the guest's durable keys for its Session host.
+    let keys = f.store.identity_durable_keys(&guest).unwrap().keys.unwrap();
     let request = f.native_request_for(1, 600, "guest");
     let mut proof = f.admit(&request);
     let crate::PeerCommand::NativeConnectionOffer(intent) = &request.command else {
@@ -133,7 +134,7 @@ fn guest_offer_uses_the_signed_guests_own_preparation_keys_and_frozen_session_re
     assert!(f.store.project_offer_with_peer(&f.keys[0], &proof).is_err());
     proof.metadata.durable_keys = Some((8, 9));
     let accepted = f.store.project_offer_with_peer(&f.keys[1], &proof).unwrap();
-    assert_eq!(accepted.keys(), Some((2, 7)));
+    assert_eq!(accepted.keys(), Some(keys));
     let view = accepted.view();
     assert_eq!(original.subjects, accepted.recipients());
     assert_eq!(original.presence_role, view.presence_role);

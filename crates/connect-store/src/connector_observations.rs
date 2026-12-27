@@ -332,12 +332,10 @@ impl Store {
                 if selected.is_some() {
                     accepted_reply = Some(body.as_str());
                 } else {
-                    let actor = actor_from_connection(tx, &job.route.credential_id)?;
-                    if crate::tasks::provider_task_reply(tx, &actor, &job.id, body, self, None)?
-                        .is_none()
-                    {
-                        self.insert_provider_reply(tx, &job.route, &job.id, body)?;
-                    }
+                    return Err(Error::new(
+                        "authority-unavailable",
+                        "No Session owner holds this job; nothing was recorded",
+                    ));
                 }
                 reply_committed = true;
             }
@@ -351,6 +349,9 @@ impl Store {
             State::Message(MessageState::Failed) => "failed",
             _ => "uncertain",
         };
+        if selected.is_none() {
+            crate::authority_facts::refuse_unowned_settlement(tx)?;
+        }
         if selected.is_none()
             && applied != Apply::Older
             && state == "completed"
@@ -544,27 +545,18 @@ impl Store {
                 "Connector incoming receipt capacity exceeded",
             ));
         }
-        if crate::messages::journal::index(&tx).is_some() {
-            let tx = crate::artifacts::Transaction::new(self, tx);
-            let id = installed::receive(
-                &tx,
-                self,
-                &r,
-                &message.mutation_id,
-                &message.external_id,
-                &encoded,
-                &message.body,
-            )?;
-            tx.commit()?;
-            return Ok(id);
-        }
-        let id = self.insert_provider_message(&tx, &r, &message.body)?;
-        tx.execute(
-            "INSERT INTO connector_incoming VALUES(?1,?2,?3,?4)",
-            params![route_id, message.mutation_id, encoded, id],
-        )
-        .map_err(|_| Error::storage())?;
-        tx.commit().map_err(|_| Error::storage())?;
+        crate::authority_facts::require_session_writer(&tx)?;
+        let tx = crate::artifacts::Transaction::new(self, tx);
+        let id = installed::receive(
+            &tx,
+            self,
+            &r,
+            &message.mutation_id,
+            &message.external_id,
+            &encoded,
+            &message.body,
+        )?;
+        tx.commit()?;
         Ok(id)
     }
     pub fn connector_receipt(&self, id: &str, connector: &str) -> Result<MessageReceipt> {

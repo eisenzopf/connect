@@ -1,6 +1,6 @@
 use super::*;
 use crate::media_authorization::{Prepared, SnapshotFacts};
-use connect_protocol::Limits;
+use connect_protocol::{Limits, Operation, Outcome};
 use std::{sync::mpsc, time::Instant};
 
 struct CapturedRecordCount(u64);
@@ -14,40 +14,52 @@ impl SnapshotFacts for CapturedRecordCount {
 fn inserting_a_record_revokes_the_original_conversation_epoch_and_drains_its_io() {
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap(),
+        Store::initialize_owned_for_test(
+            &directory.path().join("state.sqlite3"),
+            Limits::default(),
+        )
+        .unwrap(),
     );
     let a = store.create_identity("record-a").unwrap().id;
     let b = store.create_identity("record-b").unwrap().id;
+    let key = store
+        .issue(&a, crate::Scope::operator(), crate::now() + 600)
+        .unwrap()
+        .id;
+    let Outcome::Conversation(room) = store
+        .execute(
+            &key,
+            &Operation::Create {
+                request_id: "record-room".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(
+                    vec![b.clone()],
+                ),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("conversation")
+    };
+    let _host = store.session_host_for_test();
+    let Outcome::Session(session) = store
+        .execute(
+            &key,
+            &Operation::SessionInvite {
+                request_id: "record-session".into(),
+                conversation_id: room.id.clone(),
+                participant_id: b,
+                media: vec!["audio".into()],
+            },
+        )
+        .unwrap()
+    else {
+        panic!("session")
+    };
     let scope = RecordScope {
         tenant_id: "tnt_default".into(),
-        conversation_id: "conv_record".into(),
-        session_id: "sess_record".into(),
+        conversation_id: room.id,
+        session_id: session.id,
     };
-    // Faithful fixture SQL has the same actual ordered writers as production.
-    let writer = store
-        .acquire_authority(
-            &[
-                AuthorityScope::identity(&a, AuthorityMode::Write).unwrap(),
-                AuthorityScope::identity(&b, AuthorityMode::Write).unwrap(),
-                AuthorityScope::conversation(&scope.conversation_id, AuthorityMode::Write).unwrap(),
-            ],
-            &AuthorityWait::new(Duration::from_secs(2)),
-        )
-        .unwrap();
-    {
-        let connection = store.connection_with_authority(&writer).unwrap();
-        connection
-            .execute(
-                "INSERT INTO conversations(id) VALUES(?1)",
-                [&scope.conversation_id],
-            )
-            .unwrap();
-        for (identity, participant) in [(&a, "part_a"), (&b, "part_b")] {
-            connection.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,role) VALUES(?1,?2,?3,'participant')", params![scope.conversation_id, identity, participant]).unwrap();
-        }
-        connection.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES(?1,?2,?3,?4,'accepted','[\"audio\"]',100,100)", params![scope.session_id, scope.conversation_id, a, b]).unwrap();
-    }
-    drop(writer);
     let mut watcher = store.start_media_authorization_watcher().unwrap();
     let weak = Arc::downgrade(&store);
     let conversation = scope.conversation_id.clone();
@@ -66,13 +78,9 @@ fn inserting_a_record_revokes_the_original_conversation_epoch_and_drains_its_io(
             };
             let read = store.try_acquire_authority(&scopes)?;
             let c = store.connection()?;
-            let count = c
-                .query_row(
-                    "SELECT count(*) FROM session_records WHERE conversation_id=?1",
-                    [&conversation],
-                    |row| row.get(0),
-                )
-                .map_err(|_| Error::storage())?;
+            let count = super::objects::installed(&c)
+                .ok_or_else(Error::storage)?
+                .count_for_test(&conversation);
             Prepared::new(Arc::new(CapturedRecordCount(count)), read, until)
         })
         .unwrap();

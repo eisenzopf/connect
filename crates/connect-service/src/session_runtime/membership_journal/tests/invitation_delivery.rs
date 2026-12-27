@@ -214,12 +214,17 @@ async fn saved_invitation_does_not_grant_delivery_to_another_owner_epoch_or_reci
         },
         expires_at: i64::MAX,
     };
-    assert!(read.allows(&actor));
+    let me = Some(("pid2", 1));
+    assert!(read.allows(&actor, me));
+    // The Store admitted another participant, another epoch, or no member.
+    for other in [Some(("pid3", 1)), Some(("pid2", 2)), None] {
+        assert!(!read.allows(&actor, other));
+    }
     actor.scope.recipients = vec!["id2".into()];
-    assert!(!read.allows(&actor));
+    assert!(!read.allows(&actor, me));
     actor.scope.recipients = vec!["*".into()];
     actor.scope.operations = vec!["session.invite".into()];
-    assert!(!read.allows(&actor));
+    assert!(!read.allows(&actor, me));
     drop(flight);
     assert!(w.delivery.read("id2", &frame).is_none());
     w.delivery.withdraw(&d, &IdentityId::new("id2").unwrap());
@@ -580,5 +585,200 @@ async fn failed_invitation_issues_nothing_and_large_fanout_replays_without_repla
                 .is_ok());
         }
         assert_eq!(w.views.operation("id1", "fanout").unwrap(), original);
+    }
+}
+
+/// Queue one frame for `id{i}`, withdraw `gone`, then make the single
+/// delivery decision a route makes. Returns whether the frame may be sent.
+fn told(
+    w: &Writer,
+    d: &Arc<Directory>,
+    i: i64,
+    frame: &rvoip_uctp::v2::Envelope,
+    visibility: Visibility,
+    gone: &[i64],
+) -> bool {
+    let recipient = member(i);
+    let _flight = w
+        .delivery
+        .flight(&recipient.identity, frame, visibility)
+        .unwrap();
+    for left in gone {
+        // What a live withdrawal does before its journal receipt.
+        d.revoked.write().unwrap().insert(member(*left).identity);
+        d.generation.fetch_add(1, MemoryOrder::AcqRel);
+    }
+    let actor = connect_store::Actor {
+        credential_id: "child".into(),
+        identity_id: recipient.identity.clone(),
+        scope: connect_store::Scope {
+            operations: vec!["*".into()],
+            recipients: vec!["*".into()],
+        },
+        expires_at: i64::MAX,
+    };
+    let sent = w
+        .delivery
+        .read(&recipient.identity, frame)
+        .is_some_and(|read| {
+            // The Store is asked only about members this frame depends on.
+            assert!(gone
+                .iter()
+                .all(|left| !read.identities().contains(&member(*left).identity)));
+            read.allows(
+                &actor,
+                Some((recipient.participant.as_str(), recipient.epoch)),
+            )
+        });
+    d.revoked.write().unwrap().clear();
+    sent
+}
+
+/// One withdrawn member never withholds a settled fact from the others, for
+/// every kind of frame that shares this check, and is itself told nothing.
+#[tokio::test]
+async fn one_withdrawn_member_withholds_no_frame_from_the_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = room();
+    let w = writer(&tmp.path().join("invite"));
+    w.delivery.prepare();
+    first(&w, &d).await;
+    let targets = batch(&w, "create");
+    let source = |i: i64| {
+        targets
+            .iter()
+            .find(|s| s.target.identity == member(i).identity)
+            .unwrap()
+            .clone()
+    };
+    let frame = |i: i64| invitation_frame(&source(i)).unwrap();
+    // An open invitation depends on its issuer and its target alone.
+    let invite = |i: i64| Visibility::Invite(source(i));
+    assert!(told(&w, &d, 2, &frame(2), invite(2), &[3]));
+    assert!(!told(&w, &d, 2, &frame(2), invite(2), &[2]));
+    assert!(!told(&w, &d, 2, &frame(2), invite(2), &[1]));
+    // An issuer that returned under a later epoch no longer holds the offer.
+    let mut roster: Vec<_> = (1..=4).map(member).collect();
+    roster[0].epoch += 1;
+    let later = Arc::new(
+        Directory::new(
+            TenantId::new("tenant").unwrap(),
+            9,
+            ConversationId::new("room").unwrap(),
+            11,
+            IdentityId::new("id1").unwrap(),
+            0,
+            roster,
+        )
+        .unwrap(),
+    );
+    w.delivery.rebind(&later).unwrap();
+    assert!(!told(&w, &later, 2, &frame(2), invite(2), &[]));
+    w.delivery.rebind(&d).unwrap();
+    assert!(told(&w, &d, 2, &frame(2), invite(2), &[]));
+    // A decision reaches the issuer after the target that made it has gone.
+    w.execute(
+        admission(&d, 2, false),
+        req("no", Some(0), reject()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let relay = || Visibility::Relay(source(2));
+    assert!(told(&w, &d, 1, &frame(2), relay(), &[2, 3]));
+    assert!(!told(&w, &d, 1, &frame(2), relay(), &[1]));
+    // A cancellation reaches the remaining targets after the canceller left.
+    w.execute(
+        admission(&d, 1, false),
+        req("cancel", Some(1), cancel()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let cancelled = || Visibility::Cancel(source(3));
+    assert!(told(&w, &d, 3, &frame(3), cancelled(), &[1, 4]));
+    assert!(!told(&w, &d, 3, &frame(3), cancelled(), &[3]));
+}
+
+#[tokio::test]
+async fn one_withdrawn_member_withholds_no_session_event_from_the_others() {
+    use crate::canonical_session_lifecycle::{ended_hint, participant_hint, started_hint};
+    use connect_protocol::events::{
+        JournalData, SessionEnded, SessionJoinedParticipant, SessionParticipantJoined,
+        SessionParticipantLeft, SessionStarted,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let d = room();
+    let w = writer(&tmp.path().join("events"));
+    w.delivery.prepare();
+    first(&w, &d).await;
+    let session = w.views.session("call").unwrap();
+    let left = member(3);
+    for data in [
+        JournalData::SessionStarted(SessionStarted {
+            session: session.clone(),
+            started_at: 1,
+            participants_present: vec!["pid1".into(), "pid2".into(), "pid3".into()],
+            active_connections: Vec::new(),
+            negotiated_capabilities: json!({}),
+        }),
+        JournalData::SessionParticipantJoined(SessionParticipantJoined {
+            fact_id: "joined".into(),
+            session: session.clone(),
+            membership_epoch: left.epoch,
+            participant: SessionJoinedParticipant {
+                participant_id: left.participant.clone(),
+                identity_id: left.identity.clone(),
+                kind: left.kind.clone(),
+                role: left.role.clone(),
+                display_name: "Guest".into(),
+                joined_at: 1,
+            },
+            via_connection: "device".into(),
+        }),
+        JournalData::SessionParticipantLeft(SessionParticipantLeft {
+            fact_id: "left".into(),
+            session: session.clone(),
+            participant_id: left.participant.clone(),
+            membership_epoch: left.epoch,
+            left_at: 1,
+            reason: "left".into(),
+        }),
+        JournalData::SessionEnded(SessionEnded {
+            session: session.clone(),
+            by_participant: Some("pid1".into()),
+            by_membership_epoch: Some(1),
+            reason_code: 200,
+            reason: "finished".into(),
+            ended_at: 1,
+        }),
+    ] {
+        let frame = match &data {
+            JournalData::SessionStarted(v) => started_hint(v, None),
+            JournalData::SessionEnded(v) => ended_hint(v, None),
+            other => participant_hint(other, None),
+        }
+        .unwrap();
+        let event: delivery::Published = serde_json::from_value(json!({
+            "members": [member(1), member(2), member(3)], "terminal": false, "data": data,
+        }))
+        .unwrap();
+        w.delivery.remember_for_test("call", &event);
+        let event = Arc::new(event);
+        let shown = || Visibility::Lifecycle(event.clone());
+        let kind = frame.kind();
+        for i in [1, 2] {
+            assert!(told(&w, &d, i, &frame, shown(), &[3]), "{kind} to id{i}");
+        }
+        assert!(!told(&w, &d, 3, &frame, shown(), &[3]), "{kind} to id3");
+        // A directory whose withdrawal could not be propagated tells no one.
+        d.propagation_failed.store(true, MemoryOrder::Release);
+        assert!(
+            !told(&w, &d, 1, &frame, shown(), &[]),
+            "{kind} unpropagated"
+        );
+        d.propagation_failed.store(false, MemoryOrder::Release);
     }
 }

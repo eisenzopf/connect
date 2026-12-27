@@ -1,6 +1,7 @@
 //! Optional carrier registration using rvoip's owned refresh/shutdown lifecycle.
 
 use crate::config::SipOutboundConfig;
+use crate::registration_monitor::{lease_deadline, RegistrationEvent, RegistrationEvents};
 use anyhow::{bail, Context, Result};
 use rvoip_sip::{RegistrationStatus, UnifiedCoordinator};
 use std::{sync::Arc, time::Duration};
@@ -10,10 +11,17 @@ use std::{sync::Arc, time::Duration};
 pub(crate) async fn register(
     coordinator: &Arc<UnifiedCoordinator>,
     trunk: &SipOutboundConfig,
+    store: &connect_store::Store,
+    readiness: &connect_service::readiness::OperationalReadiness,
 ) -> Result<Option<rvoip_sip::RegistrationHandle>> {
     let Some(registrar) = &trunk.registrar_uri else {
         return Ok(None);
     };
+    if !store.takes_incoming_calls() {
+        // A second binding on the account would draw the original's calls here.
+        crate::restored_copy::refuse(readiness, "sip-registration");
+        return Ok(None);
+    }
     let password = crate::secrets::resolve(&trunk.auth_password_env)?
         .expose()
         .to_owned();
@@ -39,20 +47,29 @@ async fn register_with_password(
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("SIP registration request failed"))?;
+        // Subscribe before the first read. A registrar response may have
+        // committed before send returned, or during a dialog metadata read.
+        let mut events = RegistrationEvents::subscribe(coordinator, &handle)
+            .context("SIP registration state unavailable")?;
         loop {
-            let info = coordinator
-                .registration_info(&handle)
+            let RegistrationEvent::Observed(Ok(info)) = events
+                .next(None, || coordinator.registration_info(&handle))
                 .await
-                .map_err(|_| anyhow::anyhow!("SIP registration state unavailable"))?;
+            else {
+                bail!("SIP registration state unavailable");
+            };
             match info.status {
                 RegistrationStatus::Registered => {
+                    if !lease_deadline(&info).is_some_and(|at| at > std::time::Instant::now()) {
+                        bail!("SIP registration lease unavailable");
+                    }
                     tracing::info!("SIP trunk registration accepted");
                     return Ok(handle);
                 }
                 RegistrationStatus::Failed | RegistrationStatus::Unregistered => {
                     bail!("SIP trunk registration rejected");
                 }
-                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+                _ => continue,
             }
         }
     })

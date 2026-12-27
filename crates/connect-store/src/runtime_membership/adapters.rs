@@ -63,6 +63,22 @@ pub(crate) fn ready(c: &Connection, cid: &str, sid: &str) -> Result<Arc<SessionP
     Ok(view)
 }
 
+pub(crate) fn participant_kind(
+    c: &Connection,
+    sid: &str,
+    pid: &str,
+    epoch: u64,
+) -> Result<(String, connect_protocol::provisioning::IdentityKind)> {
+    inspect(c, sid, |s| {
+        let member = s
+            .original
+            .get(pid)
+            .filter(|m| m.epoch == epoch && m.active && !m.left)
+            .ok_or_else(Error::forbidden)?;
+        Ok((member.identity.clone(), member.kind.clone()))
+    })
+}
+
 pub(crate) fn present(
     c: &Connection,
     sid: &str,
@@ -79,6 +95,31 @@ pub(crate) fn present(
 
 pub(crate) fn require(c: &Connection, sid: &str, pid: &str, epoch: u64) -> Result<AdapterMember> {
     present(c, sid, pid, epoch)?.ok_or_else(Error::forbidden)
+}
+
+/// The member's appearance with the live grant of the role it shows.
+pub(crate) fn granted(
+    c: &Connection,
+    sid: &str,
+    pid: &str,
+    epoch: u64,
+) -> Result<(AdapterMember, RoleGrant)> {
+    inspect(c, sid, |s| {
+        let member = s.original.get(pid).filter(|m| m.epoch == epoch);
+        Ok(member.and_then(|m| {
+            let shown = appearance(pid, m)?;
+            let grant = m.grant(s, &shown.role);
+            Some((shown, grant))
+        }))
+    })?
+    .ok_or_else(Error::forbidden)
+}
+
+/// Ends when anyone joins or leaves the people `roster` returns.
+pub(crate) fn audience(c: &Connection, sid: &str) -> Result<Generation> {
+    inspect(c, sid, |s| {
+        Ok(s.audience.get_or_init(Generation::default).clone())
+    })
 }
 
 pub(crate) fn roster(c: &Connection, sid: &str) -> Result<Vec<AdapterMember>> {

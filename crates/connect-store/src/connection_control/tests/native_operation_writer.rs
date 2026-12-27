@@ -90,7 +90,7 @@ fn signed_native_cancellation_owns_write_before_changing_original_packet_eligibi
         .connection()
         .unwrap()
         .query_row(
-            "SELECT cancel_requested FROM operations WHERE owner_id=?1 AND operation_id=?2",
+            "SELECT cancel_requested FROM current_native_operations WHERE owner_id=?1 AND operation_id=?2",
             rusqlite::params![identity, target],
             |row| row.get(0),
         )
@@ -125,4 +125,93 @@ fn supplied_read_only_proof_cannot_cancel_a_native_publication() {
         .try_native_media_read(&origin, None)
         .unwrap()
         .current());
+}
+
+#[test]
+fn installed_offer_cancel_replay_and_evidence_refusal_never_touch_legacy_decision_sql() {
+    use connect_protocol::transitions::ReconcileOutcome;
+    thread_local! {
+        static LEGACY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    fn trace(statement: &str) {
+        if [
+            "operation_decisions",
+            "operation_evidence",
+            "operation_observations",
+        ]
+        .iter()
+        .any(|name| statement.contains(*name))
+        {
+            LEGACY.set(LEGACY.get() + 1);
+        }
+    }
+    let mut f = Fixture::new();
+    let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.extend(
+        [
+            "operation.cancel",
+            "operation.reconcile",
+            "operation.observe",
+        ]
+        .map(str::to_owned),
+    );
+    f.keys[0] = f
+        .store
+        .issue(&identity, scope, crate::now() + 600)
+        .unwrap()
+        .id;
+    let request = f.native_request_for(0, 600, "writer-cancel-prepared");
+    let target = target_operation(&request);
+    let proof = f.admit(&request);
+    let key = &f.keys[0];
+    f.store
+        .prepare_native_offer_with_peer(key, &proof, Some(EndpointTransport::Quic))
+        .unwrap();
+    drop(proof);
+
+    LEGACY.set(0);
+    f.store.connection().unwrap().trace(Some(trace));
+    let reconcile = || {
+        f.store
+            .execute_operation_action(
+                key,
+                OperationAction::Reconcile {
+                    operation_id: "writer-reconcile".into(),
+                    target_operation_id: target.clone(),
+                    outcome: ReconcileOutcome::Cancelled,
+                    evidence_id: "unattributed".into(),
+                    release: None,
+                },
+            )
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(reconcile(), "reconciliation-required");
+    let first = f
+        .store
+        .execute_operation_action(key, cancel(&target))
+        .unwrap();
+    let replay = f
+        .store
+        .execute_operation_action(key, cancel(&target))
+        .unwrap();
+    assert_eq!(first.record_id, replay.record_id);
+    assert_eq!(first.result, replay.result);
+    assert_eq!(
+        first.result.unwrap()["disposition"],
+        "cancelled_before_commit"
+    );
+    assert_eq!(reconcile(), "forbidden");
+    let refused = f.store.record_transition_evidence(
+        key,
+        &target,
+        "unattributed",
+        crate::EvidenceSource::ProviderStatus,
+        ReconcileOutcome::Cancelled,
+        None,
+    );
+    assert_eq!(refused.unwrap_err().code, "forbidden");
+    f.store.connection().unwrap().trace(None);
+    assert_eq!(LEGACY.get(), 0);
 }

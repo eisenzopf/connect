@@ -50,6 +50,14 @@ impl ConsultationMediaOrigin {
         }
     }
 }
+impl SipAudienceOrigin {
+    pub(super) fn cut_peer(&self) -> crate::SipCutPeer {
+        match self {
+            Self::Initial(origin) => crate::SipCutPeer::Initial(origin.clone()),
+            Self::Established(origin) => crate::SipCutPeer::Established(origin.clone()),
+        }
+    }
+}
 impl std::fmt::Debug for ConsultationMediaOrigin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ConsultationMediaOrigin(redacted)")

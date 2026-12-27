@@ -1,6 +1,7 @@
 //! Immutable application operation references. The original is indexed by
 //! principal and logical ID as well as its public record ID. A lookup always
 //! goes back through the owning domain's current authorization checks.
+pub(crate) mod history;
 use super::{receipts::Saved as Receipt, *};
 use crate::transitions::rows::Saved;
 use connect_protocol::transitions::{OperationRecord, OperationState};
@@ -32,6 +33,10 @@ pub(crate) struct Originals {
 
 pub(crate) trait ControlReceipt: Send + Sync {
     fn materialize(&self) -> Result<Receipt>;
+    /// Only the operation owner's addressed copy may appear on their record.
+    fn causal_event(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 impl ControlReceipt for Receipt {
     fn materialize(&self) -> Result<Receipt> {
@@ -111,7 +116,11 @@ impl Original {
                 result: self.result.clone(),
                 problem,
                 effects: vec![],
-                causal_event_ids: vec![],
+                causal_event_ids: match &self.receipt {
+                    Some(source) => source.causal_event()?.into_iter().collect(),
+                    None => vec![],
+                },
+                custody: None,
                 events_omitted: 0,
             },
             tenant: self.tenant.clone(),
@@ -149,6 +158,10 @@ impl Originals {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn count_for_test(&self) -> u64 {
+        self.state.read().unwrap().names.len() as u64
+    }
     pub(crate) fn enrollment(
         &self,
         tenant: &str,
@@ -309,6 +322,8 @@ pub(crate) fn installed(c: &Connection) -> Option<Arc<Originals>> {
 /// Copy only the requested issuer's conversation keys. Release the index
 /// before the renderer can re-enter this registry or a domain owner.
 pub(crate) fn snapshot_ids(c: &Connection, actor: &Actor, cid: &str) -> Result<Vec<(i64, String)>> {
+    #[cfg(test)]
+    crate::events::snapshot_test_probe::source_read(|reads| reads.owners += 1);
     actor.require("operation.get")?;
     let Some(owner) = crate::authority_facts::active_owner(c) else {
         return Ok(Vec::new());
@@ -354,6 +369,8 @@ pub(crate) fn get(c: &Connection, id: &str) -> Result<Option<Arc<Original>>> {
     Ok(state.records.get(id).cloned())
 }
 pub(crate) fn row(c: &Connection, id: &str) -> Result<Option<Saved>> {
+    #[cfg(test)]
+    crate::events::snapshot_test_probe::source_read(|reads| reads.operations += 1);
     let Some(index) = installed(c) else {
         return Ok(None);
     };

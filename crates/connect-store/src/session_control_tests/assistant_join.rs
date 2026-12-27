@@ -125,12 +125,10 @@ fn assistant_join_is_never_reconstructed_from_a_historical_accept() {
     );
 }
 
-#[tokio::test]
-async fn a_removed_unclaimed_acceptance_cannot_start_even_with_a_retained_handle() {
-    let f = Fixture::new();
-    f.store.load_runtime_memberships().unwrap();
-    // The installed Session owner publishes committed rosters. The retired
-    // Store-only Session command path cannot create an appearance.
+// The installed Session owner publishes committed rosters. The retired
+// Store-only Session command path cannot create an appearance.
+/// The caller and an assistant that is still invited, or has accepted.
+fn assistant_roster(f: &Fixture) -> impl Fn(bool) -> crate::RuntimeRoster {
     let c = f.store.connection().unwrap();
     let (conversation_k, tenant): (i64, String) = c
         .query_row(
@@ -156,55 +154,62 @@ async fn a_removed_unclaimed_acceptance_cannot_start_even_with_a_retained_handle
         resources: vec![assistant.identity_id.clone()],
         targets: vec![(assistant.participant_id.clone(), assistant.membership_epoch)],
     });
+    let (cid, sid) = (f.cid.clone(), f.invite().session_id);
+    move |present| crate::RuntimeRoster {
+        closed: false,
+        codec_policy: None,
+        record_retention: None,
+        terminal_reason_code: None,
+        record_connections: Vec::new(),
+        counterpart_identity: assistant.identity_id.clone(),
+        session: SessionView {
+            id: sid.clone(),
+            conversation_id: cid.clone(),
+            state: if present { "accepted" } else { "invited" }.into(),
+            media: vec!["audio".into()],
+            intent: Some("conference".into()),
+            capabilities_offer: Some(json!({"audio":["opus"]})),
+            codec_preferences: Vec::new(),
+            is_main: true,
+            revision: u64::from(present) + 1,
+            topology_revision: u64::from(present),
+            created_at: crate::now(),
+            updated_at: crate::now(),
+            ended_reason: None,
+        },
+        reconnect_deadline: None,
+        initiator_identity: host.identity_id.clone(),
+        conversation_k,
+        conversation_revision: 0,
+        tenant: tenant.clone(),
+        members: vec![
+            crate::RuntimeRosterMember {
+                invitation: None,
+                member: host.clone(),
+                state: "present".into(),
+                role: "participant".into(),
+                accepted: None,
+            },
+            crate::RuntimeRosterMember {
+                invitation: Some(source.clone()),
+                member: assistant.clone(),
+                state: if present { "present" } else { "invited" }.into(),
+                role: "participant".into(),
+                accepted: present.then(|| json!({"audio":["opus"]})),
+            },
+        ],
+    }
+}
+
+#[tokio::test]
+async fn a_removed_unclaimed_acceptance_cannot_start_even_with_a_retained_handle() {
+    let f = Fixture::new();
+    f.store.load_runtime_memberships().unwrap();
+    let roster = assistant_roster(&f);
     let actor = f.store.revalidate(&f.keys[1]).unwrap();
     let request = accept(&f, "accepted-before-loss", 0);
     for present in [false, true] {
-        f.store
-            .publish_runtime_roster(crate::RuntimeRoster {
-                closed: false,
-                codec_policy: None,
-                record_retention: None,
-                terminal_reason_code: None,
-                record_connections: Vec::new(),
-                counterpart_identity: assistant.identity_id.clone(),
-                session: SessionView {
-                    id: request.session_id.clone(),
-                    conversation_id: f.cid.clone(),
-                    state: if present { "accepted" } else { "invited" }.into(),
-                    media: vec!["audio".into()],
-                    intent: Some("conference".into()),
-                    capabilities_offer: Some(json!({"audio":["opus"]})),
-                    codec_preferences: Vec::new(),
-                    is_main: true,
-                    revision: u64::from(present) + 1,
-                    topology_revision: u64::from(present),
-                    created_at: crate::now(),
-                    updated_at: crate::now(),
-                    ended_reason: None,
-                },
-                reconnect_deadline: None,
-                initiator_identity: host.identity_id.clone(),
-                conversation_k,
-                conversation_revision: 0,
-                tenant: tenant.clone(),
-                members: vec![
-                    crate::RuntimeRosterMember {
-                        invitation: None,
-                        member: host.clone(),
-                        state: "present".into(),
-                        role: "participant".into(),
-                        accepted: None,
-                    },
-                    crate::RuntimeRosterMember {
-                        invitation: Some(source.clone()),
-                        member: assistant.clone(),
-                        state: if present { "present" } else { "invited" }.into(),
-                        role: "participant".into(),
-                        accepted: present.then(|| json!({"audio":["opus"]})),
-                    },
-                ],
-            })
-            .unwrap();
+        f.store.publish_runtime_roster(roster(present)).unwrap();
         assert_eq!(
             f.store.assistant_join(&actor, &request).unwrap().is_some(),
             present
@@ -245,4 +250,36 @@ async fn a_removed_unclaimed_acceptance_cannot_start_even_with_a_retained_handle
             .code,
         "forbidden"
     );
+}
+
+/// The assistant's own right to work in the call follows a lost change like
+/// any other. It ends with a leave that was lost, and only with that.
+#[tokio::test]
+async fn a_lost_leave_ends_the_assistants_own_appearance() {
+    let f = Fixture::new();
+    f.store.load_runtime_memberships().unwrap();
+    let roster = assistant_roster(&f);
+    for present in [false, true] {
+        f.store.publish_runtime_roster(roster(present)).unwrap();
+    }
+    let actor = f.store.revalidate(&f.keys[1]).unwrap();
+    let request = accept(&f, "accepted-before-lost-leave", 0);
+    let join = f.store.assistant_join(&actor, &request).unwrap().unwrap();
+    let lose = |who: usize| {
+        let mut next = roster(true);
+        next.members[who].state = "left".into();
+        next.session.revision += 1;
+        next.session.topology_revision += 1;
+        let sid = next.session.id.clone();
+        f.store.lose_runtime_roster(&sid, Some(next), true).unwrap();
+    };
+    lose(0);
+    assert!(join.current(), "somebody else left");
+    lose(1);
+    assert!(!join.current() && !join.claim());
+    assert!(f.store.assistant_join(&actor, &request).unwrap().is_none());
+    tokio::time::timeout(Duration::from_secs(1), join.departed())
+        .await
+        .unwrap()
+        .expect("a leave is not a loss of membership");
 }

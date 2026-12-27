@@ -287,13 +287,23 @@ pub(super) fn admit(
                 let guard = store.admit_runtime_replay_peer(request, wait, &replay.scope)?;
                 return Ok((guard, Some(Box::new(CommandSource::Replay(replay)))));
             }
+            let stage = |stage: &'static str| {
+                move |error: &connect_protocol::Error| {
+                    tracing::debug!(stage, code = %error.code, "Device move admission refused");
+                }
+            };
             let admission = crate::session_runtime::replace_submit::admission(
                 replacer.owner(),
                 &caller,
                 command,
-            )?;
-            if let Some(pair) = controller(runtime.ok_or_else(Error::forbidden)?, &admission)? {
-                let guard = store.admit_runtime_controller_peer(request, wait, &pair)?;
+            )
+            .inspect_err(stage("attachment"))?;
+            if let Some(pair) = controller(runtime.ok_or_else(Error::forbidden)?, &admission)
+                .inspect_err(stage("destination"))?
+            {
+                let guard = store
+                    .admit_runtime_controller_peer(request, wait, &pair)
+                    .inspect_err(stage("current-membership"))?;
                 return Ok((guard, Some(Box::new(CommandSource::Controller(pair)))));
             }
             // Transports without a managed pair retain their own checks.
@@ -371,5 +381,39 @@ impl crate::canonical_runtime::Runtime {
         })
         .await
         .map_err(|_| Error::storage())?
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl crate::Service {
+    /// What the issuer of a Session-owned command reads about it. The
+    /// Store alone cannot answer for one that is still running.
+    pub fn session_operation_for_test(
+        &self,
+        credential_id: &str,
+        operation: &str,
+    ) -> Result<Option<connect_protocol::transitions::OperationRecord>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?;
+        let meta = runtime.media.store.credential_metadata(credential_id)?;
+        let (tenant, principal) = meta.durable_keys.ok_or_else(Error::forbidden)?;
+        let key = crate::session_runtime::durable_sink::OperationKey {
+            tenant: meta.tenant_id,
+            owner: meta.actor.identity_id,
+            operation: operation.into(),
+            keys: connect_session_runtime::binding::DurableKeys { tenant, principal },
+        };
+        let Some(RuntimeObservation::Offer(original)) = replacer.classify_operation(&key)? else {
+            return Ok(runtime.session_operation(&key.owner, operation));
+        };
+        let claim = PeerOperationClaim {
+            action: OperationAction::Get {
+                operation_id: operation.into(),
+            },
+            conversation_id: None,
+            session_id: None,
+            connection_id: None,
+        };
+        original.respond(&claim).map(Some)
     }
 }

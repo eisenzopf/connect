@@ -110,7 +110,7 @@ impl Service {
     ) -> Result<TaskOutcome> {
         let store = self.store.clone();
         let runtime = self.runtime.clone();
-        tokio::task::spawn_blocking(move || match principal {
+        Self::spawn_session_worker(move || match principal {
             TaskPrincipal::Owner(id) => store.execute_task_with_runtime(&id, &request, &runtime),
             TaskPrincipal::Invocation(invocation) => {
                 store.execute_task_invocation_with_runtime(&invocation, &request, &runtime)

@@ -81,8 +81,12 @@ pub(super) fn execute(
     {
         return Err(Error::forbidden());
     }
-    if crate::messages::journal::index(c).is_some()
-        && (input.settlement.is_some() || !input.request_id.starts_with("provider-reply:"))
+    crate::authority_facts::require_session_writer(c)?;
+    // A provider reply joins its job's settlement in one append. Without that
+    // settlement there is no installed job, so nothing may be recorded.
+    if input.settlement.is_none() && input.request_id.starts_with("provider-reply:") {
+        return Err(Error::forbidden());
+    }
     {
         use crate::messages::journal::{event_name, Reply};
         let owner = recipients
@@ -124,54 +128,8 @@ pub(super) fn execute(
             message: draft,
         };
         store.stage_send(c, actor, op, None, Some(receipt), input.settlement, None)?;
-        return Ok(outcome);
+        Ok(outcome)
     }
-    let message_id = crate::messages::write(c, actor, input.conversation_id, draft, store)?;
-    let event_id: String = c
-        .query_row(
-            "SELECT id FROM visible_journal WHERE message_id=?1 AND recipient=?2",
-            params![message_id, task.record.owner_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let reply = TaskReply {
-        event_id,
-        conversation_id: input.conversation_id.into(),
-        task_id: active.then(|| task.record.id.clone()),
-        reply_to: Some(input.reply_to.into()),
-        assigned_by: None,
-        consumed: false,
-    };
-    c.execute(
-        "INSERT INTO task_replies(event_id,task_id,reply_to) VALUES(?1,?2,?3)",
-        params![reply.event_id, reply.task_id, reply.reply_to],
-    )
-    .map_err(|_| Error::storage())?;
-    if active {
-        let record = replies::touch(c, actor, task.record.clone(), timestamp, store)?;
-        storage::event_data(
-            c,
-            actor,
-            &record,
-            &TaskEventData::Reply(reply.clone()),
-            store,
-        )?;
-    }
-    let outcome = TaskOutcome::ReplyAccepted {
-        request_id: input.request_id.into(),
-        message_id,
-        reply,
-    };
-    storage::save_outcome(
-        c,
-        actor,
-        input.request_id,
-        intent,
-        &task.record.id,
-        &outcome,
-        store,
-    )?;
-    Ok(outcome)
 }
 fn question(
     c: &Connection,

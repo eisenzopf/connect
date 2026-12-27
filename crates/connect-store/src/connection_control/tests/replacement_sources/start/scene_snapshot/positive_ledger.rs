@@ -413,7 +413,7 @@ fn raw_read_wrong_phase_and_foreign_manager_cannot_borrow_ledger_permit() {
     drop(c);
     drop(read);
     let foreign_dir = tempfile::tempdir().unwrap();
-    let foreign = Store::initialize(
+    let foreign = Store::initialize_owned_for_test(
         &foreign_dir.path().join("foreign.sqlite3"),
         Default::default(),
     )

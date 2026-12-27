@@ -167,6 +167,7 @@ impl ManagedClient {
                     .reader
                     .try_lock()
                     .map_err(|_| failure(ErrorKind::Conflict))?;
+                let parked = slot.park();
                 let wait = reader.wait(
                     &reader_id,
                     &conversation_id,
@@ -175,11 +176,49 @@ impl ManagedClient {
                     ready,
                     until,
                 );
+                // Cancellation drops only this wait. The stream keeps its
+                // charged front, so the next wait returns the same fact.
                 tokio::select! { biased;
-                    _ = slot.stop.cancelled() => Err(failure(ErrorKind::Cancelled)),
+                    _ = parked.cancelled() => Err(failure(ErrorKind::Cancelled)),
                     result = tokio::time::timeout_at(until, wait) =>
                         result.map_err(|_| failure(ErrorKind::Deadline))?,
                 }
+            }
+            Action::EventsCancel {
+                reader_id,
+                conversation_id,
+            } => {
+                let slot = tokio::time::timeout_at(until, self.events.lock())
+                    .await
+                    .map_err(|_| failure(ErrorKind::Deadline))?
+                    .get(&reader_id)
+                    .cloned();
+                if slot
+                    .as_ref()
+                    .is_some_and(|slot| slot.cid != conversation_id)
+                {
+                    return Err(failure(ErrorKind::Validation));
+                }
+                let cancelled = slot.is_some_and(|slot| slot.cancel_wait());
+                Ok(
+                    json!({"reader_id":reader_id,"conversation_id":conversation_id,"cancelled":cancelled}),
+                )
+            }
+            Action::IncomingCancel { reader_id } => {
+                let active = self
+                    .incoming_wait
+                    .lock()
+                    .map_err(|_| failure(ErrorKind::Protocol))?
+                    .clone();
+                let cancelled = match active {
+                    Some((id, _)) if id != reader_id => return Err(failure(ErrorKind::Conflict)),
+                    Some((_, stop)) => {
+                        stop.cancel();
+                        true
+                    }
+                    None => false,
+                };
+                Ok(json!({"reader_id":reader_id,"cancelled":cancelled}))
             }
             Action::EventsClose {
                 reader_id,
@@ -360,7 +399,7 @@ mod tests {
         inbox.end(ErrorKind::Authentication);
         let error = inbox.check().unwrap_err();
         assert_eq!(error.kind, ErrorKind::Authentication);
-        assert_eq!(error.certainty, Certainty::ReadOnly);
+        assert_eq!(error.certainty, Certainty::Refused);
     }
     #[test]
     fn pending_hint_requires_exact_owner_and_acknowledgement() {

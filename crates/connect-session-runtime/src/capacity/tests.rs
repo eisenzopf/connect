@@ -190,6 +190,18 @@ fn native_transitions_release_exactly_what_they_should() {
     );
     l.uncertain(&1).unwrap();
     assert_eq!(l.held(Scope::All).journal, 3);
+    // Nothing here ends an unknown hold or makes it live. Only an attributed
+    // custody.release may, and this ledger has no way to send one.
+    assert_eq!(l.live(&1), Err(CapacityError::WrongPhase));
+    assert_eq!(l.release(&1), None);
+    assert_eq!(l.held(Scope::All), u(3, 0));
+}
+
+#[test]
+fn a_live_native_returns_its_reserve_once() {
+    let mut l = CapacityLedger::new();
+    admit(&mut l, 1, "a", Kind::native(3)).unwrap();
+    l.cancel_requested(&1).unwrap();
     l.live(&1).unwrap();
     assert_eq!(l.held(Scope::All), u(3, 0));
     assert_eq!(l.phase(&1), Some(Phase::Live));
@@ -341,9 +353,15 @@ fn rehold_cannot_be_used_to_exceed_limits_for_new_work() {
     }
     assert!(!l.fits(Scope::All, j, budget(100), u(0, 0)), "already over");
     assert_eq!(l.len(), 2);
-    // Reconciliation finishes the Unknown operation and releases its reserve;
-    // only then does new work fit again.
-    l.release(&1).unwrap();
+    // Work whose end is known gives its unit back, but the Unknown keeps its
+    // own: it fills the limit alone, so nothing new fits.
+    assert_eq!(l.release(&1), None);
+    l.release(&2).unwrap();
+    assert_eq!(
+        l.admit_kind(12, t("a"), Kind::Task, NONE, Scope::All, j, budget(100)),
+        Err(CapacityError::Journal)
+    );
+    let j = budget(11);
     assert!(l
         .admit_kind(12, t("a"), Kind::Task, NONE, Scope::All, j, budget(100))
         .is_ok());
@@ -498,7 +516,12 @@ fn fresh_admission_cannot_start_at_a_discounted_phase() {
     );
     l.uncertain(&1).unwrap();
     assert_eq!(l.held(Scope::All), owed.units());
-    assert_eq!(l.release(&1), Some(owed.units()));
+    assert_eq!(
+        l.release(&1),
+        None,
+        "an unknown hold does not end by itself"
+    );
+    assert_eq!(l.held(Scope::All), owed.units());
 }
 
 #[test]
@@ -535,7 +558,6 @@ fn a_mismatched_holder_cannot_change_or_release_a_reservation() {
     for (kind, change) in [
         (Kind::native(3), Change::Uncertain),
         (Kind::native(3), Change::Live),
-        (unknown_native(3, false), Change::Live),
         (Kind::stream(), Change::Advance(StreamStage::Preparing)),
         (Kind::stream(), Change::CancelRequested),
     ] {
@@ -544,6 +566,13 @@ fn a_mismatched_holder_cannot_change_or_release_a_reservation() {
         assert!(change.apply(kind, true).is_ok());
         assert!(chart::release(kind, true));
     }
+    // An unknown hold is refused even to its own holder.
+    let unknown = unknown_native(3, false);
+    assert_eq!(
+        Change::Live.apply(unknown, true),
+        Err(CapacityError::WrongPhase)
+    );
+    assert!(!chart::release(unknown, true));
 }
 
 // ---- counter-test against a literal model of budget.rs -------------------
@@ -751,7 +780,7 @@ fn running_totals_equal_the_budget_sql_over_random_histories() {
                 }
                 5 => match pick(&mut r, &mut db.native) {
                     // A native completes and its lifetime starts.
-                    Some(n) if open(n.state) => {
+                    Some(n) if open(n.state) && n.state != "unknown" => {
                         n.state = "completed";
                         n.lifetime = Some(false);
                         l.live(&n.holder).is_ok()
@@ -788,7 +817,9 @@ fn running_totals_equal_the_budget_sql_over_random_histories() {
                     let h = 1 + r.below(u64::from(next.max(1))) as u32;
                     let released = l.release(&h).is_some();
                     if let Some(n) = db.native.iter_mut().find(|n| n.holder == h) {
-                        if n.lifetime == Some(false) {
+                        if n.state == "unknown" {
+                            assert!(!released, "an unknown hold must stay");
+                        } else if n.lifetime == Some(false) {
                             n.lifetime = Some(true);
                         } else if open(n.state) {
                             n.state = "failed";
@@ -847,9 +878,11 @@ fn held_work_finishes_and_releases_while_the_store_is_over_its_limit() {
     l.cancel_requested(&2).unwrap();
     l.advance(&2, StreamStage::Later).unwrap();
     assert_eq!(l.held(Scope::All), u(9 + 1, 0));
-    // Reconciliation finishes both and releases them.
-    assert_eq!(l.release(&1), Some(u(9, 0)));
+    // The finished stream returns its unit. The unknown native keeps its own,
+    // which alone is within the limit.
+    assert_eq!(l.release(&1), None);
     assert_eq!(l.release(&2), Some(u(1, 0)));
+    assert_eq!(l.held(Scope::All), u(9, 0));
     assert_eq!(l.breach(Scope::All, store), None);
     assert!(l
         .admit_within(3, t("a"), Kind::Task, NONE, store, None)
@@ -1185,5 +1218,56 @@ fn at_restart_keeps_a_native_entrys_cancel_flag() {
                 }
             );
         }
+    }
+}
+
+#[test]
+fn only_a_decided_release_gives_back_what_a_lost_move_holds() {
+    use connect_call_settlement::{release, Attestation, Call, Outcome, Request};
+    let decided = release(
+        &Call {
+            runtime: "1",
+            revision: 4,
+            outcome: Outcome::Unknown,
+            sent_at: Some(1_000),
+            ring_limit: None,
+            retired: false,
+            released: false,
+        },
+        "2",
+        2_000,
+        Request {
+            authorized: true,
+            expected_revision: 4,
+            without_ring_limit: true,
+            original_may_run: false,
+            evidence: Attestation::new("credential", "The trunk shows no call").unwrap(),
+        },
+    )
+    .unwrap();
+    for cancelled in [false, true] {
+        let mut l = CapacityLedger::<u32>::new();
+        let lost = unknown_native(3, cancelled);
+        l.rehold(1, t("a"), lost).unwrap();
+        l.rehold(2, t("a"), lost).unwrap();
+        admit(&mut l, 3, "a", Kind::native(3)).unwrap();
+        let before = l.held(Scope::All);
+        assert_eq!(l.release(&1), None, "ordinary cleanup proves nothing");
+        assert_eq!(
+            l.release_lost(&3, &decided),
+            None,
+            "a live move is not lost"
+        );
+        assert_eq!(l.release_lost(&9, &decided), None);
+        assert_eq!(l.held(Scope::All), before);
+        let back = l.release_lost(&1, &decided).unwrap();
+        assert_eq!(back, lost.units());
+        assert_eq!(l.release_lost(&1, &decided), None);
+        for scope in [Scope::All, Scope::Tenant(&t("a"))] {
+            let now = l.held(scope);
+            assert_eq!(now.journal + back.journal, before.journal);
+            assert_eq!(now.receipts + back.receipts, before.receipts);
+        }
+        assert_eq!(l.kind(&2), Some(lost));
     }
 }

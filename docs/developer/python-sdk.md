@@ -143,7 +143,10 @@ fences the original owner rather than silently rebinding it.
 
 `Session.handoff(HandoffInput(...), options)` preserves the original retained
 Connection, optional exact candidate, leave/observe disposition and Session or
-Conversation role scope. An optional consultation uses the original SDK-created
+Conversation role scope. A Conversation role change also lasts beyond this call. The host refuses it as
+`forbidden` unless the caller is the Conversation's creator, a member with the
+`manager` role or an administrator. Anyone else uses Session scope.
+An optional consultation uses the original SDK-created
 reference. `Connection.replace_device(MoveInput(...), options)` accepts exactly
 one `EndpointTarget` or `CandidateTarget`. Typed results preserve disjoint
 retained/admitted/retired topology, revision families and captured role/binding
@@ -202,10 +205,11 @@ owner retains its source limits and exact acknowledgement protocol. Structured
 source protocol/resync errors remain explicit and do not grant replay authority.
 
 A local wait timeout, explicit signal or `Task.cancel()` consumes no fact or hint.
-The original bounded poll stays owned. A later wait re-polls the Rust source
-under current health before returning a retained result; it never delivers a
-Python-cached result after revocation. Only values returned to the application
-are acknowledged on the following poll (or invitation close). An unconsumed
+The client sends events_cancel or incoming_cancel to participant helper 4 to
+release the parked wait. The original Rust reader retains the pending result.
+A later wait checks current authority and source health before returning it.
+Only values returned to the application are acknowledged on the next wait
+(or invitation close). An unconsumed
 invitation remains available to a fresh reader. Client close joins reader RPCs
 and the original helper. Nested event and hint data stays immutable, and default
 representations omit payloads. Invitations are hints; the journal is authoritative.
@@ -310,7 +314,9 @@ Administrative mutations return the same typed `Operation[Json]` interface for
 status, readiness and completion. The original Rust kind validates the
 provisioning outcome; Python exposes its immutable JSON. Cancellation and
 reconciliation create distinct `Operation[DecisionReceipt]` decisions and retain
-their original target. Stable record, key, scope and submitted uncertainty fences
+their original target. A telephone call that the server lost in a restart shows
+`custody` as `held`; `release_lost_call()` ends that and leaves its outcome as
+recorded ([operations.md](operations.md)). Stable record, key, scope and submitted uncertainty fences
 apply. No automatic retry or configuration reload occurs.
 
 On an explicitly constructed administrative client,

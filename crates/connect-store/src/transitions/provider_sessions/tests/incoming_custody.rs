@@ -6,15 +6,46 @@ pub(super) fn another_room(
     w: &Arc<ProviderSessionVoiceWorker>,
     name: &str,
 ) -> ProviderVoiceIngressPolicy {
+    room(
+        f,
+        w,
+        name,
+        connect_protocol::conversations::CreateRequest::persistent(f._ids[1..].to_vec()),
+    )
+}
+/// A room the installation itself closes, one second after it is idle. The
+/// Store settles no explicit close: that belongs to the Conversation owner.
+fn brief_room(
+    f: &Fixture,
+    w: &Arc<ProviderSessionVoiceWorker>,
+    name: &str,
+) -> ProviderVoiceIngressPolicy {
+    let mut request =
+        connect_protocol::conversations::CreateRequest::persistent(f._ids[1..].to_vec());
+    request.policy = connect_protocol::conversations::ConversationPolicy::Ephemeral;
+    request.idle_close_secs = Some(1);
+    room(f, w, name, request)
+}
+fn close_brief(f: &Fixture, cid: &str) {
+    let _later = crate::test_clock::Clock::at(crate::now() + 2);
+    assert_eq!(
+        f.store.check_idle_conversation(cid).unwrap(),
+        crate::IdleDecision::Closed
+    );
+}
+fn room(
+    f: &Fixture,
+    w: &Arc<ProviderSessionVoiceWorker>,
+    name: &str,
+    request: connect_protocol::conversations::CreateRequest,
+) -> ProviderVoiceIngressPolicy {
     let Outcome::Conversation(room) = f
         .store
         .execute(
             &f.keys[0],
             &Operation::Create {
                 request_id: format!("create-{name}"),
-                request: connect_protocol::conversations::CreateRequest::persistent(
-                    f._ids[1..].to_vec(),
-                ),
+                request,
             },
         )
         .unwrap()
@@ -102,19 +133,10 @@ fn held_call_cannot_narrow_into_remaining_room_after_closure() {
     let f = Fixture::incoming();
     let w = f.worker();
     let a = incoming_policy(&f, &w, "first");
-    let b = another_room(&f, &w, "second");
+    let b = brief_room(&f, &w, "second");
     incoming_import(&f, &w, &a, "held-resource", "in-progress");
     let original = page(&f);
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::Close {
-                request_id: "close-second".into(),
-                conversation_id: b.conversation_id,
-                options: Default::default(),
-            },
-        )
-        .unwrap();
+    close_brief(&f, &b.conversation_id);
     let before = public_counts(&f);
     let retry = incoming_import(&f, &w, &a, "held-resource", "ended");
     assert_eq!(retry.imported, 0);
@@ -130,17 +152,8 @@ fn preexisting_withdrawn_route_still_prevents_new_call_from_choosing_a_room() {
     let f = Fixture::incoming();
     let w = f.worker();
     let a = incoming_policy(&f, &w, "first");
-    let b = another_room(&f, &w, "second");
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::Close {
-                request_id: "close-second".into(),
-                conversation_id: b.conversation_id,
-                options: Default::default(),
-            },
-        )
-        .unwrap();
+    let b = brief_room(&f, &w, "second");
+    close_brief(&f, &b.conversation_id);
     let before = public_counts(&f);
     let batch = incoming_import(&f, &w, &a, "late-resource", "in-progress");
     assert!(batch.calls.is_empty());
@@ -396,7 +409,6 @@ fn a_held_original_candidate_survives_worker_restart_without_rebasing() {
     w.retire();
     drop(w);
     let successor = f.worker();
-    f.store.recover_provider_session_voice(&successor).unwrap();
     // Only one policy is remounted. The old hold must remain the same two-way
     // administrative choice, rather than generating an invitation now.
     f.store
@@ -459,49 +471,13 @@ pub(super) fn issue_endpoint(
     name: &str,
     address: &str,
 ) -> String {
-    use connect_protocol::provisioning::{
-        DeviceSpec, EndpointTransport, ProvisioningCommand, ProvisioningOutcome,
-    };
+    use connect_protocol::provisioning::EndpointTransport;
     let (kind, transport) = if index == 0 {
         ("ai-provider", EndpointTransport::VapiVoice)
     } else {
         ("telephone", EndpointTransport::Telephone)
     };
-    let ProvisioningOutcome::Endpoint {
-        endpoint_id,
-        revision,
-        ..
-    } = store
-        .execute_provisioning(
-            key,
-            ProvisioningCommand::Endpoint {
-                operation_id: format!("issue-{name}"),
-                identity_id: identity.into(),
-                device: DeviceSpec {
-                    id: format!("device-{name}"),
-                    kind: kind.into(),
-                    platform: "isolated-fixture".into(),
-                },
-                transport,
-                address: address.into(),
-                capabilities: vec!["audio".into()],
-                secret_ref: Some("initial-trunk".into()),
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    store
-        .execute_provisioning(
-            key,
-            ProvisioningCommand::VerifyEndpoint {
-                operation_id: format!("verify-{name}"),
-                endpoint_id: endpoint_id.clone(),
-                expected_revision: revision,
-                evidence_ref: "isolated-fixture".into(),
-            },
-        )
-        .unwrap();
-    endpoint_id
+    crate::provisioning::endpoint_fixture::verified(
+        store, key, identity, name, kind, transport, address,
+    )
 }

@@ -57,8 +57,8 @@ use crate::{Error, OperationSource, Result};
 mod types;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 pub use types::{
-    Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
-    Status,
+    Accept, AcceptIntent, Accepted, Attempt, Close, OperationLink, OperationRecord, Outcome,
+    PurgeReport, Status, MAX_ATTEMPTS,
 };
 
 /// Preflight for the last schema without original membership epochs.
@@ -95,57 +95,20 @@ pub fn offer_name_taken_in(c: &Connection, id: &str) -> Result<bool> {
     .map_err(storage)
 }
 
-/// Visit the completed replacement receipts for one authorized Session
-/// in an existing snapshot transaction. Only the operation writer knows
-/// this schema. Stream one result at a time, and refuse overflow instead
-/// of projecting a truncated chain as the current topology.
+/// Visit a complete, ordered chain in an existing authorized snapshot.
+/// The installed movement ledger validates the scope and bounds the full
+/// replay before invoking the visitor, so overflow exposes no prefix.
 pub fn visit_published_replacements_in(
     c: &Connection,
     tenant: crate::TenantKey,
     conversation_key: i64,
     session: &str,
     limit: usize,
-    mut visit: impl FnMut(OperationRecord) -> Result<()>,
+    visit: impl FnMut(OperationRecord) -> Result<()>,
 ) -> Result<()> {
-    check::id(session, "session_id")?;
-    if tenant.get() <= 0 || conversation_key <= 0 || limit == 0 {
-        return Err(Error::Invalid("invalid replacement history scope"));
-    }
-    let mut statement = c
-        .prepare_cached(&format!(
-            "SELECT {CORE},{ADMISSION},op_k,revision,{STATUS},{OUTCOME},{KEY} FROM durable_operations o
-         INDEXED BY durable_operations_published
-         WHERE session_id IS NOT NULL AND state=3 AND command=2 AND journal_conversation_k=?1 AND session_id=?2 AND tenant_k=?3
-         ORDER BY expected_revision"
-        ))
-        .map_err(storage)?;
-    let mut rows = statement
-        .query(params![conversation_key, session, tenant.get()])
-        .map_err(storage)?;
-    let mut found = crate::movement_ledger::published(c, tenant, conversation_key, session, limit)?;
-    while let Some(row) = rows.next().map_err(storage)? {
-        if found.len() == limit {
-            return Err(Error::Invalid(
-                "replacement history exceeds snapshot budget",
-            ));
-        }
-        let record = keyed_outcome(row).map_err(storage)?;
-        if record.command != Command::ConnectionReplace
-            || record.status()? != Status::Succeeded
-            || record.finished_at.is_none()
-            || record.outcome.is_none()
-        {
-            return Err(Error::Invalid("malformed replacement history"));
-        }
-        found.push(record);
-    }
-    found.sort_unstable_by_key(|row| {
-        (
-            row.source.as_ref().and_then(|s| s.expected_revision),
-            row.op,
-        )
-    });
-    found.into_iter().try_for_each(&mut visit)
+    crate::movement_ledger::published(c, tenant, conversation_key, session, limit)?
+        .into_iter()
+        .try_for_each(visit)
 }
 
 // The schema and the typed keys are both non-null. IS preserves index
@@ -406,6 +369,20 @@ impl Tx<'_> {
         if intent.journal.is_some_and(|key| key <= 0) {
             return Err(Error::Invalid("journal conversation key"));
         }
+        if intent.command == Command::ConnectionReplace
+            && self.transition.is_some_and(|j| j.movement)
+        {
+            // An installed replacement must always have a replayable
+            // Session cut. Check before standalone or legacy dispatch.
+            let source = source.ok_or(Error::Invalid("missing movement scope"))?;
+            if intent.session.is_some() || transport.is_none() {
+                return Err(Error::Invalid("missing installed movement authority"));
+            }
+            if !matches!(source.expected_revision, Some(0..=9_007_199_254_740_991)) {
+                return Err(Error::Invalid("invalid replacement base revision"));
+            }
+            return self.accept_move(intent, source);
+        }
         // Previously stored rows retain their exact owner through retry.
         // A journal original can never be mistaken for a legacy one.
         if source.is_none()
@@ -416,23 +393,16 @@ impl Tx<'_> {
         {
             return self.accept_receipt(intent, name);
         }
-        if intent.command == Command::ConnectionReplace
-            && self.transition.is_some_and(|j| j.movement)
-            && transport == Some(crate::ReplacementTransport::Native)
-        {
-            if intent.session.is_some() {
-                return Err(Error::Invalid(
-                    "native replacement must name the installed Session",
-                ));
-            }
-            return self.accept_move(
-                intent,
-                source.ok_or(Error::Invalid("missing movement scope"))?,
-            );
+        if authority.is_some_and(|scope| scope.private_consultation.is_some()) {
+            return Err(Error::Invalid(
+                "private replacement requires the movement journal",
+            ));
         }
         if self.live.moves.lookup(name).is_some() {
             return Err(Error::Conflict("operation ID already in use"));
         }
+        self.check_store_owner(intent.owner.tenant, intent.owner.key, intent.operation_id)?;
+        let mixed = self.keys.shared_operations && self.live.originals.store.is_none();
         let now = now_ms();
         let op = self.keys.op.checked_add(1).ok_or(Error::Storage)?;
         // Ordinary appends let SQLite fill its integer primary key and
@@ -466,15 +436,9 @@ impl Tx<'_> {
             op,
         ];
         let (sql, args) = if explicit {
-            (
-                append!(",op_k", ",?24", self.keys.shared_operations),
-                values,
-            )
+            (append!(",op_k", ",?24", mixed), values)
         } else {
-            (
-                append!("", "", self.keys.shared_operations),
-                &values[..values.len() - 1],
-            )
+            (append!("", "", mixed), &values[..values.len() - 1])
         };
         let inserted = self
             .sql
@@ -492,6 +456,12 @@ impl Tx<'_> {
                 }
             }
             self.claim_original(name, crate::originals::Owner::Operation)?;
+            self.stage_physical(name);
+            if intent.command == Command::ConnectionOffer {
+                if let Some(id) = source.and_then(|s| s.connection_id.as_deref()) {
+                    self.stage_store_offer(id, true);
+                }
+            }
             self.keys.legacy_high = op;
             self.keys.operation_tail_removed = false;
             self.keys.op = op;
@@ -841,7 +811,8 @@ fn retire_legacy(tx: &mut Tx<'_>, low: i64, high: i64, finished_before: i64) -> 
              'conversation',conversation_id,'session',session_id,'source',connection_id,
              'participant',actor_participant_id,'epoch',actor_epoch,'initiator',initiator_identity,
              'retained_owner',retained_identity,'retained',retained_connection_id,
-             'candidate',candidate_connection_id) END",
+             'candidate',candidate_connection_id) END,
+           CASE WHEN command<2 THEN connection_id END",
             crate::external_effects::OPEN_OPERATIONS,
             crate::session_journal::PINNED_OPERATIONS,
             Command::ConnectionReplace.code()
@@ -876,6 +847,9 @@ fn retire_legacy(tx: &mut Tx<'_>, low: i64, high: i64, finished_before: i64) -> 
                 deliveries: vec![],
             });
             outcomes |= row.get::<_, bool>(6).map_err(storage)?;
+            if let Some(id) = row.get::<_, Option<String>>(8).map_err(storage)? {
+                tx.stage_store_offer(&id, false);
+            }
         }
     }
     let removed = i64::try_from(retired.len()).map_err(|_| Error::Storage)?;
@@ -996,6 +970,9 @@ impl Reads<'_> {
         if let Some(row) = self.moves.ok_or(Error::Storage)?.lookup(name) {
             return Ok(Some(row.clone()));
         }
+        if self.keys.is_some_and(|keys| keys.legacy_high == 0) {
+            return Ok(None);
+        }
         Ok(read(self.sql, owner.key, operation_id)?.filter(|record| record.owner == owner))
     }
 
@@ -1007,20 +984,28 @@ impl Reads<'_> {
         if let Some(row) = moves.record(op) {
             return Ok(Some(row.clone()));
         }
+        if self.keys.is_some_and(|keys| op.0 > keys.legacy_high) {
+            return Ok(None);
+        }
         read_by_key(self.sql, op.0)
     }
 
-    /// Rows restart recovery judges: Accepted, Committing and Unknown, every
-    /// owner epoch included. Reads only the partial index.
+    /// Recover Accepted, Committing and Unknown originals across all
+    /// epochs. A journal-only installation needs no legacy history scan.
     pub fn unfinished_operations(&self) -> Result<Vec<OperationRecord>> {
-        let mut rows=self.sql
+        let ledger = self.moves.ok_or(Error::Storage)?;
+        let mut rows = if self.keys.is_some_and(|keys| keys.legacy_high == 0) {
+            Vec::new()
+        } else {
+            self.sql
             .prepare_cached(&format!("SELECT {CORE},{ADMISSION},op_k,revision,{STATUS},CASE WHEN finished_at IS NULL THEN committing_at END,{KEY} FROM durable_operations o INDEXED BY durable_operations_open WHERE o.state=6 OR o.state<=2 ORDER BY o.op_k"))
             .map_err(storage)?
             .query_map([], keyed_outcome)
             .map_err(storage)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage)?;
-        rows.extend(self.moves.ok_or(Error::Storage)?.unfinished());
+            .map_err(storage)?
+        };
+        rows.extend(ledger.unfinished());
         rows.sort_unstable_by_key(|r| r.op);
         Ok(rows)
     }
@@ -1028,3 +1013,30 @@ impl Reads<'_> {
 
 pub(crate) const MOVE_KEY_COLLISION: &str =
     "EXISTS (SELECT 1 FROM durable_operations o WHERE o.op_k=f.subject_k)";
+
+/// Supply occupied names without retaining rows or outcome payloads.
+pub(crate) fn visit_original_names(
+    c: &Connection,
+    mut visit: impl FnMut(crate::originals::Name, Option<String>) -> Result<()>,
+) -> Result<()> {
+    let mut physical = c
+        .prepare("SELECT tenant_k,owner_k,operation_id,CASE WHEN command<2 THEN connection_id END FROM durable_operations")
+        .map_err(storage)?;
+    let mut rows = physical.query([]).map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let id = row
+            .get_ref(2)
+            .map_err(storage)?
+            .as_blob()
+            .map_err(|_| Error::Storage)?;
+        visit(
+            crate::originals::Name::new(
+                row.get(0).map_err(storage)?,
+                row.get(1).map_err(storage)?,
+                id,
+            ),
+            row.get(3).map_err(storage)?,
+        )?;
+    }
+    Ok(())
+}

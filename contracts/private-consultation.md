@@ -41,6 +41,11 @@ the same quarantine checks as native private preparation. No native
 The preparation's `is_private_audio` value is metadata, not authority. Failure,
 cancel or drop leaves cleanup with the original outbound supervisor.
 
+Within one Session a person is in at most one open private consultation, as the
+one who asks, the one who is asked or the retained remote on hold, and whatever
+devices they use. A second request that names one of these people is refused
+before anything is recorded or prepared, until the first consultation is over.
+
 ## Switch the intended bridge
 
 `plan_private_consultation` names the primary, retained remote, consulting
@@ -70,10 +75,19 @@ requests fail explicitly.
 `wait_private_consultation_audio` observes successfully decoded, freshly admitted
 audio from the exact consulting Connection after the committed switch. It
 returns `DecodedAudioObserved`, `MediaTimeout`, `Cancelled`, `PrimaryEnded`,
-`RemoteEnded`, `ConsultantEnded` or `AlreadyRestored`. It retains no permission
-reader while waiting. Neither resource readiness nor activity on an older
+`ConsultantEnded` or `AlreadyRestored`. It retains no permission
+reader while waiting. The sound is observed at the consultant only. It does not
+prove that the primary hears the consultant. The end of the primary or the
+consultant wins over a sound decoded before it. The held remote takes no part in
+this audio, so its end is not an answer here. It is reported at once as its own
+Connection's end. Neither resource readiness nor activity on an older
 public AI Connection satisfies this observation. This result alone does not
 assert `connection.ready` or Participant presence.
+
+The consultation is `completed` when its media switch is confirmed. That the private
+audio was heard is a separate fact, and Connect records it once. A handoff to the
+consultant needs it, besides the fresh audio that every handoff proves at its own
+switch. A return never needs it: the remote can always come back to the agent.
 
 After a timeout, cancellation, failed preparation or completion, obtain a new
 restore plan from the actual handle and apply it with fresh current authority.
@@ -90,6 +104,72 @@ through the existing owned lifecycle after cleanup. External cleanup is a
 separate outcome and is never represented as a successful rollback of external
 side effects. Business approval, prompts and Context content stay in the host.
 
+## When someone is gone
+
+This section says what the server must do. `orchestration/connect.yaml` holds
+the rules (ORCH-CONSULT and ORCH-RETURN).
+
+A person is **gone** when their authority was revoked, or when the end of their
+current Connection is confirmed and no device move protects them. A move protects
+a person until its own deadline, and not when its result is unknown. The server
+reads this from the present state, never from the report that raised the question.
+`disconnected`, a repair, missing audio, an ICE restart, a network change under the
+same native Connection, a refreshed credential and a finished device move are not
+an end. For a telephone the end is the BYE or the confirmed retirement of that
+call. One person has no reconnect time; the reconnect grace belongs to the Session.
+
+Before the private audience is switched, the consultation ends if any of the three
+people is gone. After the switch it ends if the agent or the consultant is gone. A
+remote who is gone does not end the private talk.
+
+The server ends it itself, in this order:
+
+1. It withdraws the consulting Connection's permission, closes its receiver, mutes
+   its source and removes every route. No consultation, return or handoff is
+   accepted from here on.
+2. It confirms that this exact Connection can neither hear nor speak in Connect.
+   Sound already queued for that device has been delivered or dropped, so none of
+   the restored call can reach it.
+3. It restores the surviving original programmes. This is a second switch and is never
+   combined with step 1. If something else changed the call at that moment, the server
+   plans the restore again.
+4. Once the media core has confirmed the restore, the remote is off hold and the
+   consultation is over. The server records the end. The audio does not wait for the disk.
+
+A BYE, a peer's close and a provider's cleanup are recorded with their own original
+effects. They may stay uncertain and hold nobody. The server ends the Session if step 2
+can't be confirmed or has no answer by its own deadline, and if step 3 is refused for good,
+has no answer by its own deadline or its result is unknown. A restore with nobody left
+to connect is applied and not refused. A failed attempt never leaves the remote on hold.
+
+Step 1 covers every route of that device: the media core's, a private route of a phone
+or a browser, and the loop of a private assistant. If an unknown move of the consultant
+succeeds later, the new device is refused.
+
+The agent did not end this talk and may be in the middle of a sentence. The server
+puts a [notice](connect-operations.md#operation-notices) that the agent is back with the
+remote into the writer of each of the agent's connected clients. Only then does it ask the
+media core for step 3. That order is all it guarantees. Neither the restored call nor
+anybody's audio waits until the notice is written, received or read, so the remote may
+hear the agent before the agent's client shows it. A client that was away gets the notice
+when it is back, unless the agent has left or consults somebody again by then.
+
+Nobody's credential is needed, because these steps only take rights away. They are
+not an operation of the person who started the consultation, so nobody can cancel,
+repeat or block them. Everyone who is about to hear something again is checked for
+the permission they have now.
+
+Each answer from the media core belongs to one request and is used once. A confirmation of
+the restore can't stand in for the one of step 2, and a second confirmation of step 2 asks
+for nothing. A report about a person belongs to the consultation as a whole, so a
+revocation counts in every step.
+
+If the agent is gone when the hold ends and the remote is still there, the server
+tells the application that the remote is alone. It asks once more when a device move
+that was running at that moment is settled. What the application then does with the
+remote is its own choice. A snapshot shows it too, as
+[`alone`](connect-events.md#who-is-alone).
+
 ## Retain native resource confirmation
 
 Every successful audience commit issues an opaque `AudioAudienceCommit` through
@@ -100,6 +180,71 @@ outcome fields cannot manufacture this proof. Repeated observation is safe;
 foreign controllers and stale commits fail. It creates no new wire confirmation,
 media flow observation or permission. Hosts must present the proof to each
 involved native adapter before subsequent native reconciliation.
+
+## Read an earlier private transcript
+
+When the same two people consult privately again in one Conversation, the new
+consultation's provider context may include the transcript of their earlier
+one. Both conditions apply to each transcript line:
+
+- The new private audience is exactly the people the line was recorded for. A
+  consultation with anyone else never receives it. An explicit history share
+  with another person does not change that.
+- Every one of those original people may still read the line now. Their current
+  membership epoch must be the one it was recorded for, or an explicit history
+  share that is still in force must give it to their current epoch. A person
+  who left and came back has no access from the earlier epoch alone.
+
+Both credential limits also apply: the context owner's credential and the
+assistant's credential must each permit `context_view` and the line's speaker
+as a recipient.
+
+Check this when the context is selected, before the item limit, watermark and
+omitted count. Check it again on every use of the stored provider memory. If
+access is lost after selection, that provider memory stops. The delivery that
+was already recorded stays as history.
+
+The caller on hold, a public provider view, a task and every other member see
+nothing of such a transcript: no item, no count and no watermark.
+
+An explicit history share shows the line to the person it was shared with, in
+their own context view. It does not change any other view. A task, an
+assistant's own view and every provider view that isn't the private one above
+still show no item, no count and no watermark, also when they act for someone
+the line was shared with. A `system` identity counts as an assistant here.
+
+## When the remote leaves
+
+After the private audience is applied, the remote party's departure or loss of
+access ends only its own connection. The consultation stays open and its private
+members keep hearing each other until a return, a handoff or the end of the
+Session (`ORCH-CONSULT/remote-fenced`, `ORCH-END/remote-end`). A later return
+reports no continuing remote call. Before the private audience is applied, the
+same departure ends the preparation (`ORCH-CONSULT/connection-ended-preparing`).
+
+This also holds when the remote leaves before the first private sound. If they
+are gone before the switch is recorded, the consultation's result does not list
+them among the retained Connections. A remote who comes back on a new Connection is not the
+one on hold and hears nobody of the private pair.
+
+## How long the private audio lasts
+
+The pair may hear each other from the recorded switch. That record is the only
+source of this right. If it cannot be saved, no private route is renewed and the
+prepared ones end. The consultation completes right after it. Silence does not
+end the audio and is no failure: a return is still accepted, and only a handoff
+waits for the consultant's first sound. A cancel after the switch does not undo
+it either.
+
+The right ends at the first of these events:
+
+- a return or a handoff is recorded as applied;
+- the outcome of a submitted return or handoff is unclear;
+- one of the two private members leaves or loses a right;
+- the Session ends, or a new server starts.
+
+Moving a device, and returning after such a move, still need the completed
+consultation. Each route also keeps its own expiry.
 
 ## Evidence boundary
 

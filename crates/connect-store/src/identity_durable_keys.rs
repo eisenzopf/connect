@@ -79,7 +79,8 @@ mod tests {
     fn keys_are_recorded_once_and_read_with_the_credential_facts() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let alice = store.create_identity("alice").unwrap().id;
         let known = store.identity_durable_keys(&alice).unwrap();
         assert_eq!(known.keys, None);

@@ -88,6 +88,7 @@ async fn second_phone(mut configured: ConfiguredInitial) -> (ConfiguredInitial, 
             route_reference: "config_second_callback".into(),
             sip_authority: peer.address.to_string(),
             timeout_seconds: 30,
+            release_unanswered: false,
         });
     configured.f.server.shutdown().await.unwrap();
     configured.f.server = RunningCanonicalServer::start(configured.f.config.clone())

@@ -23,8 +23,8 @@ pub struct RecordIntentBatch {
     pub failed: usize,
 }
 pub(super) fn intent(c: &Connection, uuid: &str) -> Result<Option<RecordIntent>> {
-    if let Some(i) = objects::intent(c, uuid)? {
-        return Ok(Some(i));
+    if objects::installed(c).is_some() {
+        return objects::intent(c, uuid);
     }
     let value:Option<(String,String,String,String,String)>=c.query_row("SELECT tenant_id,conversation_id,session_id,policy,snapshot_json FROM session_record_intents WHERE uuid=?1 AND state='pending'",[uuid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?;
     value
@@ -70,7 +70,7 @@ impl Store {
         self.stage_terminal_records(limit)?;
         let c = self.connection()?;
         let pending = objects::pending(&c, limit)?;
-        if !pending.is_empty() {
+        if objects::installed(&c).is_some() {
             return Ok(pending);
         }
         let mut q=c.prepare("SELECT uuid FROM session_record_intents WHERE state='pending' ORDER BY session_id LIMIT ?1").map_err(|_|Error::storage())?;
@@ -133,6 +133,7 @@ impl Store {
         }
         let managed = objects::intent(&tx, uuid)?.is_some();
         if !managed {
+            crate::authority_facts::refuse_retired_write(&tx)?;
             put(self, &tx, &intent.scope, &bytes, true)?;
         }
         for epoch in &epochs {
@@ -144,7 +145,14 @@ impl Store {
                 return Err(conflict());
             }
         }
-        if !epochs.is_empty() {
+        if managed {
+            crate::membership::journal::validate_record_epochs(
+                &tx,
+                &intent.scope.conversation_id,
+                &intent.scope.tenant_id,
+                &epochs,
+            )?;
+        } else if !epochs.is_empty() {
             let original:bool=tx.query_row("SELECT NOT EXISTS(
                 SELECT 1 FROM json_each(?1) e WHERE NOT EXISTS(
                     SELECT 1 FROM participants p WHERE p.participant_id=json_extract(e.value,'$.participant_id')

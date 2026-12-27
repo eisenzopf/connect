@@ -121,18 +121,29 @@ impl Store {
     }
     pub fn recover_sip_legs(&self) -> Result<usize> {
         let index = self.telephone()?.sip.clone();
-        let pending: Vec<_> = index
-            .read()?
-            .legs
-            .values()
-            .filter(|r| matches!(r.leg.state.as_str(), "starting" | "active" | "ending"))
-            .map(|r| (r.leg.id.clone(), r.digest))
-            .collect();
+        // A leg queued in another copy is not dialled here, so it holds nothing.
+        let pending: Vec<_> = {
+            let rows = index.read()?;
+            rows.legs
+                .values()
+                .filter(|r| match r.leg.state.as_str() {
+                    "starting" | "active" | "ending" => true,
+                    "pending" => r.foreign(&rows.copy),
+                    _ => false,
+                })
+                .map(|r| (r.leg.id.clone(), r.digest))
+                .collect()
+        };
         let mut count = 0;
         for (id, digest) in pending {
             self.with_sip_leg(&index, &id, |db, row| {
                 if row.digest == digest {
-                    index.commit(self, db, &row, Change::Interrupted, i64::MAX)?;
+                    let change = if row.foreign(&index.read()?.copy) {
+                        Change::RestoredCopy
+                    } else {
+                        Change::Interrupted
+                    };
+                    index.commit(self, db, &row, change, i64::MAX)?;
                     count += 1;
                 }
                 Ok(())
@@ -165,6 +176,10 @@ impl Store {
                 return Ok(None);
             }
             let end = row.leg.state == "active";
+            if row.foreign(&index.read()?.copy) {
+                index.commit(self, db, &row, Change::RestoredCopy, i64::MAX)?;
+                return Ok(None);
+            }
             let allowed = row.allowed(db, end);
             let refusal = row.refusal(allowed.as_ref().err());
             let Some((until, _)) = permitted_dial(allowed)? else {

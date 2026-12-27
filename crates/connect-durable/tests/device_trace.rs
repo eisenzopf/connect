@@ -5,7 +5,7 @@ mod common;
 mod device_fixture;
 use common::*;
 use connect_durable::{
-    device_ledger::{Projection, Retirement},
+    device_ledger::{EndedStream, Projection, Recipient, Retirement},
     statement_probe::Probe,
     *,
 };
@@ -61,6 +61,24 @@ async fn device_ready_and_retirement_are_atomic_addressed_and_recoverable() {
         .await
         .unwrap();
     let h = accepted(admission.value);
+    let expected = projection(h.op(), "op", "accepted", 1, 1);
+    let check = |d: &Durable| {
+        assert_eq!(
+            d.device_acceptance(fx.owner, 37, &expected.event_id, Some(base + 1))
+                .unwrap()
+                .as_deref(),
+            Some(&expected)
+        );
+        assert!(d
+            .device_acceptance(fx.owner, 37, &expected.event_id, Some(base + 2))
+            .unwrap()
+            .is_none());
+        assert!(d
+            .device_acceptance(fx.owner, 38, &expected.event_id, None)
+            .unwrap()
+            .is_none());
+    };
+    check(&d);
     let begin = d
         .write(move |tx| {
             tx.begin_effect_kept(
@@ -143,6 +161,33 @@ async fn device_ready_and_retirement_are_atomic_addressed_and_recoverable() {
         (appends.max_writes, appends.noncanonical, appends.over_limit),
         (2, 0, 0)
     );
+    let viewer = Recipient {
+        principal: fx.owner,
+        identity: "issuer".into(),
+        participant: "member".into(),
+        epoch: 1,
+    };
+    let history = |d: &Durable, previous, through| {
+        d.retired_device_offers(&viewer, 37, "room", previous, through)
+            .unwrap()
+            .offers
+    };
+    let ready = base + 4;
+    let released = base + 5;
+    assert!(history(&d, ready - 1, ready).is_empty());
+    let rollback = done.value.clone();
+    d.fault_fail_next_commit(|_| true);
+    assert!(matches!(
+        d.write(move |tx| {
+            assert_eq!(tx.retire_device(&rollback, 2, 2, 1)?, Retirement::Append);
+            tx.append_transition_journal(&[lifetime(rollback.op, false)])
+        })
+        .await,
+        Err(Error::Storage)
+    ));
+    // A failed outer COMMIT must not publish an observation, even if
+    // the reader asks through the rolled-back sequence.
+    assert!(history(&d, ready - 1, released).is_empty());
     let wrong = done.value.clone();
     assert!(d
         .write(move |tx| tx.retire_device(&wrong, 3, 2, 1))
@@ -174,17 +219,100 @@ async fn device_ready_and_retirement_are_atomic_addressed_and_recoverable() {
     }
     d.close();
     let d = installed(&path);
+    let lost = history(&d, ready, ready);
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].connection, "device-op");
+    assert_eq!(lost[0].revision, 2);
+    assert!(history(&d, ready, ready - 1).is_empty());
+    // Nobody observed the final streams of a Ready that a restart lost.
+    assert!(lost[0].streams.is_empty());
+    let final_streams = vec![EndedStream {
+        id: "mic".into(),
+        medium: "audio".into(),
+        revision: 4,
+    }];
+    let twice = [final_streams.clone(), final_streams.clone()].concat();
+    let wrong = done.value.clone();
+    assert!(d
+        .write(move |tx| tx.retire_device_with(&wrong, 2, 2, 1, &twice))
+        .await
+        .is_err());
     let row = done.value.clone();
+    let ended = final_streams.clone();
     let retire = d
         .write(move |tx| {
-            assert_eq!(tx.retire_device(&row, 2, 2, 1)?, Retirement::Append);
+            assert_eq!(
+                tx.retire_device_with(&row, 2, 2, 1, &ended)?,
+                Retirement::Append
+            );
             tx.append_transition_journal(&[lifetime(row.op, false)])
         })
         .await
         .unwrap();
     assert_eq!(retire.cost.data_statements(), 2);
+    let check_release = |d: &Durable| {
+        probe.take();
+        let before = probe.vm_progress();
+        assert!(history(d, 0, ready).is_empty());
+        let retired = history(d, 0, released);
+        assert_eq!(retired.len(), 1);
+        assert_eq!(retired[0].issuer, "issuer");
+        assert_eq!(retired[0].connection, "device-op");
+        assert_eq!(retired[0].revision, 2);
+        assert_eq!(retired[0].streams, final_streams);
+        for (who, room, cid) in [
+            (
+                Recipient {
+                    epoch: 2,
+                    ..viewer.clone()
+                },
+                37,
+                "room",
+            ),
+            (
+                Recipient {
+                    participant: "rejoined".into(),
+                    ..viewer.clone()
+                },
+                37,
+                "room",
+            ),
+            (
+                Recipient {
+                    identity: "other".into(),
+                    ..viewer.clone()
+                },
+                37,
+                "room",
+            ),
+            (
+                Recipient {
+                    principal: PrincipalKey::new(
+                        TenantKey::new(fx.owner.tenant().get() + 1),
+                        fx.owner.get(),
+                    ),
+                    ..viewer.clone()
+                },
+                37,
+                "room",
+            ),
+            (viewer.clone(), 38, "room"),
+            (viewer.clone(), 37, "other"),
+        ] {
+            assert!(d
+                .retired_device_offers(&who, room, cid, released, released)
+                .unwrap()
+                .offers
+                .is_empty());
+        }
+        assert_eq!(probe.vm_progress(), before);
+        assert_eq!(probe.take().executed(), 0);
+    };
+    check_release(&d);
     d.close();
     let d = installed(&path);
+    check(&d);
+    check_release(&d);
     let replay = d
         .write(move |tx| tx.retire_device(&done.value, 2, 2, 1))
         .await

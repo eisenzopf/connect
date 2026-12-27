@@ -184,19 +184,11 @@ fn restart_does_not_redeliver_end_and_reholds_the_same_unconfirmed_stream_origin
     drop(active);
     let op = open.op();
     drop(open);
-    f.world.release_view();
-    Arc::try_unwrap(f.db).ok().unwrap().close();
-    let db = Arc::new(
-        durable::Durable::open(
-            &f.dir.path().join("offers.sqlite"),
-            durable_open::test_config(2),
-        )
-        .unwrap(),
-    );
+    let (world, db) = next_writer(f.world, f.db, Some(f.installation));
     let recover = || {
         f.rt.block_on(recover_unfinished(
             &db,
-            f.world.store.clone(),
+            world.store.clone(),
             chrono::Utc::now().timestamp_millis() as u64,
         ))
         .unwrap()
@@ -218,14 +210,16 @@ fn restart_does_not_redeliver_end_and_reholds_the_same_unconfirmed_stream_origin
     assert!(again.closed.is_empty());
     assert_eq!(again.rehold, first.rehold);
     let saved =
-        f.rt.block_on(input.reserve(&db, f.world.store.clone()))
+        f.rt.block_on(input.reserve(&db, world.store.clone()))
             .unwrap()
             .value;
     assert!(matches!(saved,Reservation::Replay(row) if row==first.closed[0]));
-    let world = f.rt.block_on(restored_reader(f.world, &db));
+    let (world, db) = f.rt.block_on(restored_reader(world, db, first.rehold));
     let events = world.operation_events(&start);
     assert_eq!(events.len(), 2);
     assert_eq!(events[1]["data"]["data"]["state"], "unknown");
+    world.release_view();
+    Arc::try_unwrap(db).ok().unwrap().close();
 }
 
 fn request(f: &readiness::Fixture) -> Admission {

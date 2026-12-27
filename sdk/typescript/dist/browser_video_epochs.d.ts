@@ -73,11 +73,13 @@ export declare class BrowserVideoEpochs {
         packet: RtpDatagram;
         arrived: number;
     }[];
+    get nextPacketExpiry(): number;
     expire(now: number): void;
     feedback(value: NativeVideoFeedbackPacket, arrived: number): void;
     /** Consumed once immediately before encoding. Age starts at physical read,
      * never at notice arrival, dequeue, encoder acceptance or retry. */
     takeFeedback(now: number, ssrc: number): boolean;
+    get nextRequestAt(): number;
     request(now: number): VideoFeedbackWrite | undefined;
     current(write: VideoFeedbackWrite, now: number): boolean;
     close(): void;

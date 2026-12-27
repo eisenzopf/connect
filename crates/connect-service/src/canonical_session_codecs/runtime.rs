@@ -83,7 +83,7 @@ impl Admission {
 /// authorized manager policy. Resource preparation never borrows a reader
 /// across its wait and activation cannot submit another operation.
 struct Current {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     domain: Arc<()>,
     entry: Arc<Connection>,
     job: RuntimeCodecTarget,
@@ -309,7 +309,7 @@ pub(super) async fn apply(
         )
     };
     let policy = Arc::new(Current {
-        runtime: Arc::downgrade(runtime),
+        runtime: Arc::downgrade(runtime).into(),
         domain,
         entry: entry.clone(),
         job,

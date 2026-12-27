@@ -75,17 +75,7 @@ pub(crate) fn contexts(
     };
     let member = crate::audience::member(c, &actor.identity_id, cid, true)?;
     let rows = index.0.read().map_err(err)?;
-    let mut lo = 0;
-    let mut hi = rows.anchors.len();
-    while lo < hi {
-        let m = lo + (hi - lo) / 2;
-        if rows.anchors[m] + (m as i64) + 1 < before {
-            lo = m + 1;
-        } else {
-            hi = m;
-        }
-    }
-    let boundary = before - lo as i64;
+    let boundary = before - rows.anchors.before(before);
     let mut total = 0;
     let mut list = Vec::new();
     let key = (
@@ -117,12 +107,48 @@ pub(crate) fn merge(
     };
     let rows = index.0.read().map_err(err)?;
     for (rank, _) in base.iter_mut() {
-        let n = rows.anchors.partition_point(|v| *v < *rank);
-        *rank = rank.checked_add(n as i64).ok_or_else(Error::storage)?;
+        *rank = rows.anchors.lift(*rank).ok_or_else(Error::storage)?;
     }
     base.extend(other);
     base.sort_by_key(|v| std::cmp::Reverse(v.0));
     Ok(())
+}
+/// How many ranked receipts existed when this journal entry was written.
+/// Commit order fixes the answer, live and after every recovery.
+pub(crate) fn ranked_before(c: &Connection, sequence: i64) -> Result<i64> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let own = {
+        let rows = index.0.read().map_err(err)?;
+        rows.anchors.before_entry(sequence)
+    };
+    super::prior_context_end(c)?
+        .checked_add(crate::messages::journal::providers::contexts_before(
+            c, sequence,
+        )?)
+        .and_then(|n| n.checked_add(own))
+        .ok_or_else(Error::storage)
+}
+/// The journal entry that created the receipt at this merged rank. Imported
+/// receipts precede the journal.
+pub(crate) fn ranked_entry(c: &Connection, rank: i64) -> Result<i64> {
+    let Some(index) = installed(c) else {
+        return Ok(0);
+    };
+    let below = {
+        let rows = index.0.read().map_err(err)?;
+        if let Some(entry) = rows.anchors.entry(rank) {
+            return Ok(entry);
+        }
+        rank - rows.anchors.before(rank)
+    };
+    if let Some(entry) = crate::messages::journal::providers::context_entry(c, below)? {
+        return Ok(entry);
+    }
+    Ok(if below <= super::prior_context_end(c)? {
+        0
+    } else {
+        i64::MAX
+    })
 }
 
 pub(crate) fn event(

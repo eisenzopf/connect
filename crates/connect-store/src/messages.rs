@@ -44,138 +44,32 @@ pub(crate) fn recipients(
     Ok(members)
 }
 
-pub(crate) fn write(
-    c: &Connection,
-    actor: &Actor,
-    cid: &str,
-    mut draft: MessageDraft,
-    store: &Store,
-) -> Result<String> {
-    draft.normalize()?;
-    let members = recipients(c, actor, cid, &draft)?;
-    write_members(c, actor, cid, draft, members, store, true)
-}
-/// Native admission freezes its accepted Session audience before this call.
-/// It shares the message journal and ID namespace, while its selected native
-/// route must never enqueue ambient conversation providers.
-pub(crate) fn write_native(
-    c: &Connection,
-    actor: &Actor,
-    cid: &str,
-    draft: MessageDraft,
-    mut members: Vec<MemberView>,
-    store: &Store,
-) -> Result<String> {
-    members.push(audience::member(c, &actor.identity_id, cid, true)?);
-    members.sort_by(|a, b| a.participant_id.cmp(&b.participant_id));
-    members.dedup_by(|a, b| a.participant_id == b.participant_id);
-    write_members(c, actor, cid, draft, members, store, false)
-}
-fn write_members(
-    c: &Connection,
-    actor: &Actor,
-    cid: &str,
-    draft: MessageDraft,
-    members: Vec<MemberView>,
-    store: &Store,
-    providers: bool,
-) -> Result<String> {
-    if providers && draft.body.is_empty() && draft.attachments.is_empty() {
-        return Err(Error::new("invalid-request", "Message requires content"));
-    }
-    // Bound stored/wire bytes before decoding binary content.
-    if draft.body.len()
-        > store
-            .limits
-            .message_bytes
-            .saturating_mul(4)
-            .saturating_div(3)
-            .saturating_add(4)
-        || draft.bytes()?.len() > store.limits.message_bytes
-    {
-        return Err(Error::new(
-            "invalid-request",
-            "Message exceeds its byte limit",
-        ));
-    }
-    let conversation = authorized_conversation(c, actor, cid)?;
-    if conversation.closed {
-        return Err(Error::new(
-            "conversation-closed",
-            "Conversation no longer accepts messages",
-        ));
-    }
-    if !capacity(c, members.len() as u64, draft.body.len() as u64, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable message or event capacity exceeded",
-        ));
-    }
-    let id = draft
-        .msg_id
-        .clone()
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let sender = audience::member(c, &actor.identity_id, cid, true)?;
-    if journal::lookup(c, cid, &id)?.is_some() {
-        return Err(Error::new("conflict", "Message identity is unavailable"));
-    }
-    let birth = store
-        .authority_writer_boundary
-        .new_message_birth(c, &id, cid)?;
-    c.execute("INSERT INTO messages(id,conversation_id,sender,body,audience_mode,sender_participant_id,content_type,body_encoding,label,in_reply_to_msg_id,accepted_at) VALUES(?1,?2,?3,?4,'explicit',?5,?6,?7,?8,?9,?10)",params![id,cid,actor.identity_id,draft.body,sender.participant_id,draft.content_type,draft.body_encoding.as_str(),draft.label,draft.in_reply_to_msg,crate::now()]).map_err(|e|if matches!(e,rusqlite::Error::SqliteFailure(ref v,_) if v.code==rusqlite::ErrorCode::ConstraintViolation){Error::new("conflict","Message identity is unavailable")}else{Error::storage()})?;
-    for member in &members {
-        c.execute(
-            "INSERT INTO message_audiences VALUES(?1,?2,?3,?4,?5)",
-            params![
-                id,
-                cid,
-                member.participant_id,
-                member.membership_epoch,
-                if member.identity_id == actor.identity_id {
-                    "sender"
-                } else {
-                    "recipient"
-                }
-            ],
-        )
-        .map_err(|_| Error::storage())?;
-    }
-    insert_events(
-        c,
-        members.iter().map(|m| m.identity_id.as_str()),
-        cid,
-        "message",
-        Some(&id),
-    )?;
-    for attachment in &draft.attachments {
-        c.execute(
-            "INSERT INTO message_attachments VALUES(?1,?2,?3,?4,?5)",
-            params![
-                id,
-                attachment.id,
-                cid,
-                attachment.content_type,
-                attachment.size_bytes
-            ],
-        )
-        .map_err(|_| Error::storage())?;
-    }
-    // Namespace construction ends before provider work or the caller's
-    // transaction commit. Only this new message and its immutable children
-    // were covered; existing provider/context/permission facts were not.
-    drop(birth);
-    if providers {
-        crate::providers::enqueue(c, &id, cid, &actor.identity_id, &actor.credential_id, store)?;
-    }
-    crate::identity::actor_from_connection(c, &actor.credential_id)?;
-    Ok(id)
+fn stored_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+    Ok(Message {
+        id: r.get(0)?,
+        conversation_id: r.get(1)?,
+        sender: r.get(2)?,
+        body: r.get(3)?,
+        sender_participant_id: r.get(4)?,
+        content_type: r.get(5)?,
+        body_encoding: if r.get::<_, String>(6)? == "base64" {
+            BodyEncoding::Base64
+        } else {
+            BodyEncoding::Utf8
+        },
+        label: r.get(7)?,
+        in_reply_to_msg: r.get(8)?,
+        accepted_at: r.get(9)?,
+        audience: vec![],
+        attachments: vec![],
+    })
 }
 
 pub(crate) fn get(c: &Connection, cid: &str, id: &str) -> Result<Message> {
-    if let Some((_, message)) = journal::lookup(c, cid, id)? {
+    if let Some(message) = journal::read_message(c, cid, id)? {
         return Ok(message);
     }
-    let mut message=c.query_row("SELECT id,conversation_id,sender,body,sender_participant_id,content_type,body_encoding,label,in_reply_to_msg_id,accepted_at FROM messages WHERE id=?1 AND conversation_id=?2",params![id,cid],|r|Ok(Message{id:r.get(0)?,conversation_id:r.get(1)?,sender:r.get(2)?,body:r.get(3)?,sender_participant_id:r.get(4)?,content_type:r.get(5)?,body_encoding:if r.get::<_,String>(6)?=="base64"{BodyEncoding::Base64}else{BodyEncoding::Utf8},label:r.get(7)?,in_reply_to_msg:r.get(8)?,accepted_at:r.get(9)?,audience:vec![],attachments:vec![]})).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    let mut message=c.query_row("SELECT id,conversation_id,sender,body,sender_participant_id,content_type,body_encoding,label,in_reply_to_msg_id,accepted_at FROM messages WHERE id=?1 AND conversation_id=?2",params![id,cid],stored_message).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
     let mut st=c.prepare("SELECT participant_id,membership_epoch FROM message_audiences WHERE message_id=?1 ORDER BY participant_id").map_err(|_|Error::storage())?;
     message.audience = st
         .query_map([id], |r| {
@@ -320,6 +214,34 @@ impl Store {
         peer: Option<&crate::PeerAuthorityGuard>,
     ) -> Result<connect_protocol::Outcome> {
         let mut connection = self.connection()?;
+        if self.has_session_journal() {
+            let (actor, _guard) = if let Some(proof) = peer {
+                (
+                    self.history_reader(&connection, proof, credential, cid)?,
+                    None,
+                )
+            } else {
+                let actor = crate::identity::actor_from_connection(&connection, credential)?;
+                actor.require("history")?;
+                let guard = self.directory_read(&connection, &actor, Some(cid), None)?;
+                (actor, Some(guard))
+            };
+            let result = crate::conversation_queries::history_query(
+                &connection,
+                &actor,
+                cid,
+                query,
+                self.limits.page_size,
+            )?;
+            if let Some(proof) = peer {
+                if !proof.current() || actor.expires_at <= crate::now() {
+                    return Err(Error::forbidden());
+                }
+            } else {
+                crate::operations::current_reader(&connection, &actor, "history")?;
+            }
+            return Ok(result);
+        }
         let tx = connection.transaction().map_err(|_| Error::storage())?;
         if let Some(peer) = peer {
             self.require_peer_authority(&tx, peer, credential, cid, "history")?;

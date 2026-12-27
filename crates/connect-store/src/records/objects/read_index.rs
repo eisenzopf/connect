@@ -66,6 +66,17 @@ pub(crate) fn next(c: &Connection, now: i64) -> Result<Option<i64>> {
         s.deadlines.first().map(|(at, _)| *at)
     })
 }
+/// The first deadline after this second of a record without a pending job.
+pub(crate) fn later(c: &Connection, after: i64) -> Result<Option<i64>> {
+    let Some(v) = installed(c) else {
+        return Ok(None);
+    };
+    let s = v.state.read().map_err(err)?;
+    Ok(s.deadlines
+        .range((after.saturating_add(1), String::new())..)
+        .find(|(_, id)| !s.jobs.contains_key(id))
+        .map(|(at, _)| *at))
+}
 pub(crate) fn pending(c: &Connection, limit: usize) -> Result<Vec<String>> {
     let Some(v) = installed(c) else {
         return Ok(vec![]);
@@ -97,6 +108,21 @@ pub(crate) fn stored(c: &Connection, id: &str, cid: &str, sid: &str) -> Result<O
         return Ok(None);
     };
     let s = v.state.read().map_err(err)?;
+    if let Some(audience) = s.prior_ready.get(id) {
+        let d = s.current.get(id).ok_or_else(Error::storage)?;
+        return Ok(
+            (d.scope.session_id == sid && d.scope.conversation_id == cid).then(|| {
+                (
+                    RecordAvailability::Ready {
+                        session_id: sid.into(),
+                        uuid: id.into(),
+                        revision: 1,
+                    },
+                    audience.clone(),
+                )
+            }),
+        );
+    }
     Ok(s.notices
         .get(id)
         .filter(|n| n.scope.session_id == sid && n.scope.conversation_id == cid)
@@ -189,6 +215,26 @@ pub(crate) fn event(
     m: &MemberView,
     seq: i64,
 ) -> Result<Option<JournalEvent>> {
+    notice_event(c, actor, m, seq, false)
+}
+/// Context keeps naming a record whose content is gone, so its absence is
+/// explained. The caller projects the current state, never this notice. A
+/// redacted record has its own later notice and is not named twice.
+pub(crate) fn context_event(
+    c: &Connection,
+    actor: &crate::Actor,
+    m: &MemberView,
+    seq: i64,
+) -> Result<Option<JournalEvent>> {
+    notice_event(c, actor, m, seq, true)
+}
+fn notice_event(
+    c: &Connection,
+    actor: &crate::Actor,
+    m: &MemberView,
+    seq: i64,
+    gone: bool,
+) -> Result<Option<JournalEvent>> {
     let vault = installed(c).ok_or_else(Error::storage)?;
     let notice = vault
         .state
@@ -207,10 +253,14 @@ pub(crate) fn event(
                 && r.epoch == m.membership_epoch
                 && r.participant == m.participant_id
         })
-        || read::availability(c, actor, &scope.conversation_id, &scope.session_id)?
-            != Some(notice.value())
     {
         return Ok(None);
+    }
+    // None is a refusal. Any other answer describes a permitted record.
+    match read::availability(c, actor, &scope.conversation_id, &scope.session_id)? {
+        Some(RecordAvailability::Unavailable { .. }) if gone => (),
+        Some(current) if current == notice.value() => (),
+        _ => return Ok(None),
     }
     let name = Sha256::digest(
         serde_json::to_vec(&(
@@ -246,6 +296,17 @@ pub(crate) fn event(
 }
 pub(crate) fn inventory(c: &Connection) -> Result<Vec<crate::SnapshotBlob>> {
     let mut objects = BTreeMap::new();
+    // Inline bootstrap generations have no external file. A later
+    // replacement still needs a predecessor and must enter the snapshot.
+    let mut prior = c
+        .prepare("SELECT uuid FROM main.session_records")
+        .map_err(err)?;
+    for id in prior
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(err)?
+    {
+        objects.insert(id.map_err(err)?, None);
+    }
     let mut cursor = 0;
     loop {
         let page =

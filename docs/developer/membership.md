@@ -30,10 +30,27 @@ the Conversation revision. A tenant administrator can manage membership with
 explicit administrator authority but does not thereby become a content reader.
 Role labels, including `admin`, never confer a credential permission.
 
+Changing roles, adding people and inviting them also needs the `manager`
+Conversation role, the creator's own membership or administrator permission.
+Those same people can cancel any invitation, and the person who sent one can
+cancel it while still a member. The owner chose this rule on December 23, 2026.
+A handoff for the whole Conversation changes roles too, so it needs the same
+people unless both members already have the roles it would give them. A handoff
+within one Session leaves Conversation roles alone and needs none of this.
+
+Anyone with the removal permission may leave or remove themselves. Removing
+someone else also needs the `manager` Conversation role. The Conversation's
+creator counts as a manager while they are a member. Only a credential with
+administrator permission can remove the creator. If the creator has left and no
+member is a manager, only an administrator can remove anyone. The rule applies
+to new removals and to retries. A removal that was already committed stays in
+force after a restart. The owner chose this rule on December 13, 2026.
+
 An invitation names one live identity in the same tenant and records its kind,
 role, inviter and expiration. The lifetime is positive and at most seven days.
-Only its target can join or decline; a currently authorized member or administrator
-can cancel it. Leaving/removing its inviter cancels pending invitations. Expired
+Only its target can join or decline; its sender, a manager or
+an administrator can cancel it. Leaving/removing its inviter cancels pending invitations,
+and so does ending their `manager` role, unless they are the creator. Expired
 invitations cannot admit a participant. Readmission retains the Participant ID
 and increments its epoch. Participant capacity applies to invited joins and trusted
 administrator provisioning. Conversation role updates preserve Session role

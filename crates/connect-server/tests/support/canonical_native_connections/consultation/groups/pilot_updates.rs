@@ -149,23 +149,19 @@ async fn own_appearance(client: &mut CanonicalClient, cid: &str, participant: &s
         for item in page.items {
             let data = &item["data"];
             if item["kind"] == "session" && data["id"] == SID {
-                assert!(
-                    topology
-                        .replace(data["topology_revision"].as_u64().unwrap())
-                        .is_none()
-                );
+                assert!(topology
+                    .replace(data["topology_revision"].as_u64().unwrap())
+                    .is_none());
             }
             if data["session_id"] == SID && data["participant_id"] == participant {
                 if item["kind"] == "session_participant" {
                     assert_eq!(data["state"], "present");
-                    assert!(
-                        appearance
-                            .replace((
-                                data["role"].as_str().unwrap().to_owned(),
-                                data["membership_epoch"].as_u64().unwrap()
-                            ))
-                            .is_none()
-                    );
+                    assert!(appearance
+                        .replace((
+                            data["role"].as_str().unwrap().to_owned(),
+                            data["membership_epoch"].as_u64().unwrap()
+                        ))
+                        .is_none());
                 }
                 if item["kind"] == "connection" {
                     connection_count += 1;
@@ -221,7 +217,8 @@ impl Subscriber {
             .unwrap();
         ack.ack()
             .expect("authenticated Session update subscription");
-        let marker = &ack.frames.last().unwrap().original()["payload"]["details"]["session_owner_subscription"];
+        let marker = &ack.frames.last().unwrap().original()["payload"]["details"]
+            ["session_owner_subscription"];
         assert_eq!(
             marker,
             &json!({"session_id":SID,"participant_id":participant,"membership_epoch":before.epoch})
@@ -343,11 +340,9 @@ impl Pending {
         let published = pilot.mark_instant("physical_published").unwrap();
         let terminal = pilot.mark_instant("sdk_terminal").unwrap();
         assert!(self.hold_started < submitted && submitted <= published && published <= terminal);
-        assert!(
-            pilot
-                .mark_instant("slow_observer_audio_decoded_across_publication")
-                .is_some()
-        );
+        assert!(pilot
+            .mark_instant("slow_observer_audio_decoded_across_publication")
+            .is_some());
         let written = self.fence.await.unwrap();
         assert_eq!(
             written.keys().cloned().collect::<BTreeSet<_>>(),

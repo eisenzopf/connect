@@ -94,6 +94,8 @@ async fn browser_and_sip_share_one_durable_session_and_duplex_media_bridge() {
         session_id: Some(session.id.clone()),
     };
     config.sip = Some(SipMediaConfig {
+        // The test phone calls from this machine, an internal address.
+        carrier_networks: vec!["127.0.0.1".parse().unwrap()],
         bind: free_udp_address(),
         media_bind_ip: None,
         advertised: None,

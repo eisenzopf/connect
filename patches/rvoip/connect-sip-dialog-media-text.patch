@@ -1,0 +1,346 @@
+diff --git a/crates/sip/sip-dialog/src/dialog/media_peers.rs b/crates/sip/sip-dialog/src/dialog/media_peers.rs
+--- a/crates/sip/sip-dialog/src/dialog/media_peers.rs
++++ b/crates/sip/sip-dialog/src/dialog/media_peers.rs
+@@ -26,28 +26,47 @@ pub(crate) fn is_own(address: IpAddr) -> bool {
+     UdpSocket::bind(SocketAddr::new(address, 0)).is_ok()
+ }
+ 
+-/// The first media address in `body` that the policy refuses. A body that is
+-/// no SDP names none: whoever negotiates media can't read it either.
++/// Why the SDP of a peer is not used.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum MediaRefusal {
++    /// It names a machine that the policy refuses.
++    Address(IpAddr),
++    /// It can't be read as an SDP, so nobody knows what it names.
++    Unreadable,
++}
++
++/// The text of a body as every later reader gets it: the dialog layer hands
++/// an SDP on with exactly this conversion, wrong bytes replaced.
++fn sdp_text(body: &[u8]) -> String {
++    String::from_utf8_lossy(body).into_owned()
++}
++
++/// Why the policy refuses the SDP in `body`, if it does. A body is judged as
++/// the text that is passed on, and one that can't be read is refused: a
++/// reader that is less strict than this one might still find an address.
+ pub(crate) fn refused_media(
+     policy: &DialogPeerPolicy,
+     answered: Option<IpAddr>,
+     body: &[u8],
+-) -> Option<IpAddr> {
+-    media_addresses(body)
++) -> Option<MediaRefusal> {
++    if body.is_empty() {
++        return None;
++    }
++    let text = sdp_text(body);
++    let Ok(session) = SdpSession::from_str(&text) else {
++        return Some(MediaRefusal::Unreadable);
++    };
++    let mut named = parsed_addresses(&session);
++    named.extend(plain_addresses(&text));
++    named
+         .into_iter()
+         .find(|address| !policy.allows_media(answered, *address))
++        .map(MediaRefusal::Address)
+ }
+ 
+ /// ICE candidates don't count: they name host addresses as a matter of course,
+ /// and only an agent with ICE turned on sends anything there.
+-fn media_addresses(body: &[u8]) -> Vec<IpAddr> {
+-    let Some(session) = std::str::from_utf8(body)
+-        .ok()
+-        .filter(|text| !text.is_empty())
+-        .and_then(|text| SdpSession::from_str(text).ok())
+-    else {
+-        return Vec::new();
+-    };
++fn parsed_addresses(session: &SdpSession) -> Vec<IpAddr> {
+     let connections = session.connection_info.iter().chain(
+         session
+             .media_descriptions
+@@ -70,6 +89,20 @@ fn media_addresses(body: &[u8]) -> Vec<IpAddr> {
+     named.into_iter().filter_map(parse).collect()
+ }
+ 
++/// The addresses in every `c=` and `a=rtcp:` line, read line by line as a
++/// simple reader would, wherever the line stands.
++fn plain_addresses(text: &str) -> Vec<IpAddr> {
++    text.split(['\r', '\n'])
++        .map(str::trim)
++        .filter(|line| {
++            let line = line.to_ascii_lowercase();
++            line.starts_with("c=") || line.starts_with("a=rtcp:")
++        })
++        .filter_map(|line| line.split_ascii_whitespace().last())
++        .filter_map(parse)
++        .collect()
++}
++
+ /// A name instead of an address is refused later, by the media negotiation.
+ fn parse(address: &str) -> Option<IpAddr> {
+     let address = address.split('/').next()?;
+@@ -92,8 +125,12 @@ mod tests {
+ 
+     fn refused(networks: &[&str], body: &[u8]) -> Option<String> {
+         let networks = networks.iter().map(|text| text.parse().unwrap()).collect();
+-        refused_media(&DialogPeerPolicy::new(networks), Some(DIALLED), body)
+-            .map(|address| address.to_string())
++        refused_media(&DialogPeerPolicy::new(networks), Some(DIALLED), body).map(|refusal| {
++            match refusal {
++                MediaRefusal::Address(address) => address.to_string(),
++                MediaRefusal::Unreadable => "unreadable".into(),
++            }
++        })
+     }
+ 
+     #[test]
+@@ -124,11 +161,47 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn silence_candidates_and_other_bodies_name_no_machine() {
++    fn silence_candidates_and_no_body_name_no_machine() {
+         let host = "a=candidate:1 1 UDP 2130706431 10.0.0.5 40000 typ host\r\n";
+         assert_eq!(refused(&[], &sdp("IP4 198.51.100.9", host)), None);
+         assert_eq!(refused(&[], &sdp("IP4 0.0.0.0", "")), None);
+         assert_eq!(refused(&[], b""), None);
+-        assert_eq!(refused(&[], b"Signal=5\r\n"), None);
++    }
++
++    /// A wrong byte must not hide an address from the check that the text
++    /// passed on still shows.
++    #[test]
++    fn a_body_is_judged_as_the_text_that_is_passed_on() {
++        let mut body = sdp("IP4 10.0.0.5", "");
++        let name = body.windows(3).position(|part| part == b"s=-").unwrap() + 2;
++        body[name] = 0xff;
++        assert!(std::str::from_utf8(&body).is_err());
++        assert_eq!(refused(&[], &body).as_deref(), Some("10.0.0.5"));
++        assert_eq!(refused(&["10.0.0.0/24"], &body), None);
++    }
++
++    #[test]
++    fn a_body_that_cannot_be_read_is_refused() {
++        for body in [
++            &b"Signal=5\r\n"[..],
++            b"\xff\xfe",
++            b"c=IN IP4 198.51.100.9\r\n",
++        ] {
++            assert_eq!(refused(&[], body).as_deref(), Some("unreadable"));
++        }
++    }
++
++    /// Lines that a strict reader skips still count.
++    #[test]
++    fn an_address_in_a_line_out_of_place_counts() {
++        for stray in [
++            "c=IN IP4 10.0.0.5\r\n",
++            " c=IN IP4 10.0.0.5\r\n",
++            "a=rtcp:40001 IN IP4 10.0.0.5\r\n",
++        ] {
++            let mut body = sdp("IP4 198.51.100.9", "a=sendrecv\r\n");
++            body.extend_from_slice(stray.as_bytes());
++            assert!(refused(&[], &body).is_some(), "{stray}");
++        }
+     }
+ }
+diff --git a/crates/sip/sip-dialog/src/manager/dialog_peers.rs b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+--- a/crates/sip/sip-dialog/src/manager/dialog_peers.rs
++++ b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+@@ -7,7 +7,7 @@ use crate::{
+     config::DialogManagerConfig,
+     dialog::{
+         dialog_impl::{contact_uri, route_set_from_request, route_set_from_response_for_uac},
+-        media_peers::refused_media,
++        media_peers::{refused_media, MediaRefusal},
+         peer_policy::{
+             check_uri, is_own_listener, select, DialogPeer, DialogPeerPolicy, PeerRefusal,
+         },
+@@ -186,10 +186,14 @@ fn check_media_addresses(
+     body: &[u8],
+ ) -> DialogResult<()> {
+     match refused_media(policy, answered, body) {
+-        Some(address) => {
++        Some(MediaRefusal::Address(address)) => {
+             warn!(%address, "The peer of a SIP call names a media address that it may not use");
+             Err(DialogError::MediaRefused)
+         }
++        Some(MediaRefusal::Unreadable) => {
++            warn!("The peer of a SIP call sent an SDP that can't be read");
++            Err(DialogError::MediaRefused)
++        }
+         None => Ok(()),
+     }
+ }
+diff --git a/crates/sip/sip-dialog/tests/dialog_peers.rs b/crates/sip/sip-dialog/tests/dialog_peers.rs
+--- a/crates/sip/sip-dialog/tests/dialog_peers.rs
++++ b/crates/sip/sip-dialog/tests/dialog_peers.rs
+@@ -363,29 +363,46 @@ async fn a_new_call_that_names_a_foreign_address_is_refused_before_it_rings() {
+     caller.stop().await;
+ }
+ 
+-/// A message with an SDP that asks for audio at `address`.
+-fn with_audio_at(message: &str, address: &str) -> String {
++/// A message with an SDP that asks for audio at `address`. With `hidden`, a
++/// byte in its name is no text: a check that gives up on such a body would let
++/// the address through to whoever reads the body less strictly.
++fn with_audio_at(message: &str, address: &str, hidden: bool) -> Vec<u8> {
+     let sdp = SDP.replace("127.0.0.1", address);
+-    message.replace(
++    let message = message.replace(
+         "Content-Length: 0\r\n\r\n",
+         &format!(
+             "Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
+             sdp.len()
+         ),
+-    )
++    );
++    let mut message = message.into_bytes();
++    if hidden {
++        let name = message.windows(3).rposition(|part| part == b"s=-").unwrap();
++        message[name + 2] = 0xff;
++    }
++    message
+ }
+ 
++/// Each test runs with a plain SDP and with one that has a wrong byte.
++const PLAIN_AND_HIDDEN: [bool; 2] = [false, true];
++
+ #[tokio::test]
+ async fn an_answer_that_asks_for_audio_at_a_foreign_machine_ends_the_call() {
+-    for status in ["200 OK", "183 Progress"] {
++    for (status, hidden) in [
++        ("200 OK", false),
++        ("183 Progress", false),
++        ("200 OK", true),
++        ("183 Progress", true),
++    ] {
+         let (caller, phone) = (caller(&[]).await, Phone::on("127.0.0.1").await);
+         let (id, invite, from) = caller.dial(&phone).await;
+         let mut named = vec![contact(phone.address())];
+         if status.starts_with("183") {
+             named.extend(["Require: 100rel".into(), "RSeq: 7".into()]);
+         }
+-        let text = with_audio_at(&answer(&invite, status, "phone", &named), "127.0.0.2");
+-        phone.0.send_to(text.as_bytes(), from).await.unwrap();
++        let answer = answer(&invite, status, "phone", &named);
++        let text = with_audio_at(&answer, "127.0.0.2", hidden);
++        phone.0.send_to(&text, from).await.unwrap();
+         if status.starts_with("183") {
+             phone.request(Method::Cancel).await;
+         } else {
+@@ -404,50 +421,86 @@ async fn an_offer_that_asks_for_audio_at_a_foreign_machine_gets_488() {
+     phone.request(Method::Ack).await;
+     caller.confirmed(&id).await;
+     let more = format!("{}\r\n", contact(phone.address()));
+-    for (cseq, method) in [(1, "INVITE"), (2, "UPDATE")] {
++    for (cseq, method, hidden) in [
++        (1, "INVITE", false),
++        (2, "UPDATE", false),
++        (3, "INVITE", true),
++        (4, "UPDATE", true),
++    ] {
+         let text = from_peer(method, &invite, cseq, phone.address(), &more);
+-        let text = with_audio_at(&text, "127.0.0.2");
+-        phone
+-            .0
+-            .send_to(text.as_bytes(), caller.address)
+-            .await
+-            .unwrap();
++        let text = with_audio_at(&text, "127.0.0.2", hidden);
++        phone.0.send_to(&text, caller.address).await.unwrap();
+         let (message, _) = phone.next_within(Duration::from_secs(5)).await.unwrap();
+         let Message::Response(response) = message else {
+             panic!("{method} was not answered")
+         };
+-        assert_eq!(response.status_code(), 488, "{method}");
++        assert_eq!(response.status_code(), 488, "{method} {hidden}");
+         assert_eq!(caller.state(&id), Some(DialogState::Confirmed), "{method}");
++        if method == "INVITE" {
++            let ack = from_peer("ACK", &invite, cseq, phone.address(), "");
++            phone
++                .0
++                .send_to(ack.as_bytes(), caller.address)
++                .await
++                .unwrap();
++        }
+     }
+     caller.stop().await;
+ }
+ 
++/// A body that nobody can read names no address that could be checked.
+ #[tokio::test]
+-async fn a_new_call_that_asks_for_audio_at_a_foreign_machine_gets_488() {
++async fn an_offer_that_cannot_be_read_gets_488() {
+     let (caller, phone) = (caller(&[]).await, Phone::on("127.0.0.1").await);
+-    let address = phone.address();
+-    let text = format!(
+-        "INVITE sip:connect@127.0.0.1 SIP/2.0\r\n\
+-         Via: SIP/2.0/UDP {address};branch=z9hG4bKaudio\r\n\
+-         From: <sip:phone@127.0.0.1>;tag=phone\r\nTo: <sip:connect@127.0.0.1>\r\n\
+-         Call-ID: audio-{address}\r\nCSeq: 1 INVITE\r\nMax-Forwards: 70\r\n\
+-         {}\r\nContent-Length: 0\r\n\r\n",
+-        contact(address)
++    let (id, invite) = caller.answered(&phone, &phone).await;
++    phone.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++    let more = format!(
++        "{}\r\nContent-Type: application/sdp\r\n",
++        contact(phone.address())
++    );
++    let text = from_peer("UPDATE", &invite, 1, phone.address(), &more).replace(
++        "Content-Length: 0\r\n\r\n",
++        "Content-Length: 23\r\n\r\nc=IN IP4 198.51.100.9\r\n",
+     );
+-    let text = with_audio_at(&text, "127.0.0.2");
+     phone
+         .0
+         .send_to(text.as_bytes(), caller.address)
+         .await
+         .unwrap();
+-    loop {
+-        let (message, _) = phone.next_within(Duration::from_secs(5)).await.unwrap();
+-        if let Message::Response(response) = message {
+-            if response.status_code() >= 200 {
+-                assert_eq!(response.status_code(), 488);
+-                break;
++    let (message, _) = phone.next_within(Duration::from_secs(5)).await.unwrap();
++    let Message::Response(response) = message else {
++        panic!("UPDATE was not answered")
++    };
++    assert_eq!(response.status_code(), 488);
++    assert_eq!(caller.state(&id), Some(DialogState::Confirmed));
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_new_call_that_asks_for_audio_at_a_foreign_machine_gets_488() {
++    for hidden in PLAIN_AND_HIDDEN {
++        let (caller, phone) = (caller(&[]).await, Phone::on("127.0.0.1").await);
++        let address = phone.address();
++        let text = format!(
++            "INVITE sip:connect@127.0.0.1 SIP/2.0\r\n\
++         Via: SIP/2.0/UDP {address};branch=z9hG4bKaudio\r\n\
++         From: <sip:phone@127.0.0.1>;tag=phone\r\nTo: <sip:connect@127.0.0.1>\r\n\
++         Call-ID: audio-{address}\r\nCSeq: 1 INVITE\r\nMax-Forwards: 70\r\n\
++         {}\r\nContent-Length: 0\r\n\r\n",
++            contact(address)
++        );
++        let text = with_audio_at(&text, "127.0.0.2", hidden);
++        phone.0.send_to(&text, caller.address).await.unwrap();
++        loop {
++            let (message, _) = phone.next_within(Duration::from_secs(5)).await.unwrap();
++            if let Message::Response(response) = message {
++                if response.status_code() >= 200 {
++                    assert_eq!(response.status_code(), 488, "{hidden}");
++                    break;
++                }
+             }
+         }
++        caller.stop().await;
+     }
+-    caller.stop().await;
+ }

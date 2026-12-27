@@ -117,6 +117,7 @@ impl DurableSink for MemorySink {
                 state: DurableState::Accepted,
                 outcome: None,
                 attempts: Vec::new(),
+                effects: Vec::new(),
             },
         );
         inner.writes.accepts += 1;

@@ -69,11 +69,9 @@ async fn assert_retired(target: &mut Target, pending_id: &str, cid: &str) {
     ] {
         assert_eq!(retired.original()[field], expected);
     }
-    assert_eq!(retired.original()["payload"]["code"], 400);
-    assert_eq!(
-        retired.original()["payload"]["reason"],
-        "operation_rejected"
-    );
+    // The retired provisional offer ("offer-replaced") is superseded.
+    assert_eq!(retired.original()["payload"]["code"], 409);
+    assert_eq!(retired.original()["payload"]["reason"], "revision_conflict");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -123,6 +121,8 @@ async fn a_pending_candidate_is_retired_once_then_activated_under_its_public_id(
                 .unwrap();
             let prepared = wait_preparing(&mut status, &command).await;
             assert_retired(target, &pending_id, &call.cid).await;
+            // Its connection is gone, yet nobody else can take its name.
+            name_refused(&host, &call.cid, CANDIDATE, "during").await;
             // The original is already retired. Replaying its selection must
             // recover the same accepted move without looking for a second offer.
             let replay = status.http.transition(command.clone()).await.unwrap();
@@ -212,6 +212,7 @@ async fn cancelled_candidate_preserves_the_same_terminal_record_and_revision_aft
     assert_eq!(cancelled.record_id, root.record_id);
     assert!(cancelled.result.is_none());
     assert!(target.allocate(&command, &prepared).await.is_err());
+    name_refused(&host, &call.cid, CANDIDATE, "cancelled").await;
     assert_eq!(topology_revision(&reader, &call.cid).await, revision);
     assert!(hears(&mut call.remote, &mut call.old).await);
     let token = controller.token.clone();

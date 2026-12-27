@@ -21,7 +21,6 @@ fn public_video_intent_rejects_actual_private_preparation_before_missing_video_m
         f.store
             .complete_native_consultation(&receipt)
             .unwrap()
-            .unwrap()
             .state,
         connect_protocol::transitions::OperationState::Completed
     );
@@ -61,16 +60,7 @@ fn public_video_intent_rejects_actual_private_preparation_before_missing_video_m
         )
         .unwrap();
     let key = super::key(&f);
-    let revision = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let revision = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "private-public-video-refused".into(),
         conversation_id: f.cid.clone(),

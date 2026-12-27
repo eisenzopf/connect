@@ -25,7 +25,10 @@ fn normalize_public_ready(
         .as_object_mut()
         .ok_or_else(invalid)?
         .remove("public_video_readiness");
-    value.as_object_mut().ok_or_else(invalid)?.remove("handoff_receipt_track");
+    value
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .remove("handoff_receipt_track");
     Ok(original)
 }
 impl Store {
@@ -45,7 +48,8 @@ impl Store {
             let saved = allocated_current(self, &c, &a.allocated)?;
             let (member, mut descriptor) =
                 target_facts_for_profile(self, &c, p, credential, proof, &saved, PROFILE)?;
-            let marker = normalize_public_ready(&mut descriptor["intent"]["offer"], verified_track)?;
+            let marker =
+                normalize_public_ready(&mut descriptor["intent"]["offer"], verified_track)?;
             if crate::provisioning::canonical_json(&descriptor)? != a.target {
                 return Err(conflict());
             }

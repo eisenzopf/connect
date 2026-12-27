@@ -69,7 +69,7 @@ exact historical selection. A repeated operation cannot select a new physical
 call or use a replacement credential to create a second effect.
 
 `try_assistant_provider_read` and `try_assistant_memory_read` revalidate the
-original selection at its saved watermark, its whole audience and the actual
+original selection at its saved watermark, its remaining audience and the actual
 registered adapter/activation. Newer messages do not rewrite that selection.
 The creation and export boundaries consume independently current readers and
 reserve one attempt before IO. Raw context is unavailable to the creation reader
@@ -132,7 +132,9 @@ The public `ContextDelivery` read includes the captured native destination,
 problem and control lifecycle through the existing named `ApplicationClient`
 context APIs. A retired native Connection or changed generation cannot rewrite
 that original destination. Private receipts use their original two-party resource
-audience; broader Conversation membership is insufficient. Cleanup admission is
+audience; broader Conversation membership is insufficient. They page in journal
+order with the reader's other receipts but take no public position, so another
+member's list, count and cursor do not change. Cleanup admission is
 nullable for lanes without a separately recorded phase. These are historical and
 current control observations, not media readiness or new provider authority.
 
@@ -173,13 +175,21 @@ The instance retains its initial selection and every earlier exported update.
 Current memory validation therefore checks all those frozen selections under one
 complete read interval, including sources no longer in the latest bounded page.
 It does not acquire a second reader behind a queued writer. The original native
-generation, credential, endpoint and listener epochs must still match. At most
-sixteen update records belong to an instance; reaching that bound requires an
-explicit fresh instance rather than discarding old memory authorization.
+generation, credential and endpoint must still match. The listeners may only
+become fewer: an instance goes on when people leave, for the people who remain,
+and its updates name only them. An instance whose group was joined by anybody,
+even by somebody who comes back, is refused for good. Every change of the group
+ends the installed audio right, and audio goes on after a fresh check of all
+selections for the people who remain. At most sixteen update records belong to
+an instance; reaching that bound requires an explicit fresh instance rather than
+discarding old memory authorization.
 
-The audio job releases its current reader and queue before preparing the update.
-Forwarding pauses until the exact new body is acknowledged and recorded, then
-requires a new complete memory read. Truncation is failed; missing acknowledgment
+Audio goes on while an update is prepared, sent and acknowledged. The instance
+keeps its installed right to everything already in its memory. From the moment
+the new content is exported, that right also covers the new selection, so losing
+the right to any part, old or new, ends the audio at once. Neither the update nor
+the audio holds a reader while the provider answers.
+Truncation is failed; missing acknowledgment
 or an interrupted exchange is uncertain. An observed provider end before ACK is
 uncertain/incomplete and does not send another end command. A possible unconfirmed
 export blocks further memory use and stops the job, preserving captured cleanup.

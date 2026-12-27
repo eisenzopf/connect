@@ -1,4 +1,18 @@
 use super::*;
+
+/// The enrollment and replay sides of a history grant must identify the
+/// same implicit Record from the Session's immutable address.
+pub(crate) fn terminal_uuid(w: &Durable, scope: &RecordScope) -> Result<String> {
+    let digest = w.ids().close_witness(
+        &w.installation_id(),
+        &serde_json::to_vec(&("terminal-record/v1", scope)).map_err(err)?,
+    );
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(uuid::Uuid::from_bytes(bytes).to_string())
+}
 impl Vault {
     pub(crate) fn new(store: &Store) -> Self {
         Self {
@@ -11,7 +25,12 @@ impl Vault {
     }
     pub(crate) fn check_files(&self, store: &Store) -> Result<()> {
         let s = self.state.read().map_err(err)?;
-        for object in s.current.values().filter_map(|c| c.object.as_ref()) {
+        for object in s
+            .current
+            .values()
+            .filter(|c| c.bytes.is_none())
+            .filter_map(|c| c.object.as_ref())
+        {
             verification::verify_blob(store, &object.blob())?;
         }
         Ok(())
@@ -147,15 +166,7 @@ impl Vault {
         if s.sessions.contains_key(&key) {
             return Ok(());
         }
-        let digest = w.ids().close_witness(
-            &w.installation_id(),
-            &serde_json::to_vec(&("terminal-record/v1", &scope)).map_err(err)?,
-        );
-        let mut bytes = [0u8; 16];
-        bytes.copy_from_slice(&digest[..16]);
-        bytes[6] = (bytes[6] & 0x0f) | 0x80;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        let uuid = uuid::Uuid::from_bytes(bytes).to_string();
+        let uuid = terminal_uuid(w, &scope)?;
         let retention: connect_protocol::record_retention::Policy =
             serde_json::from_value(snapshot["retention"].clone()).map_err(err)?;
         retention.validate()?;
@@ -186,9 +197,13 @@ pub(crate) fn principal(
     scope: &RecordScope,
     owner: &str,
 ) -> Result<(i64, i64, i64)> {
-    c.query_row("SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k FROM identities i
-        JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND i.tenant_id=?2 AND v.id=?3",
-        params![owner,scope.tenant_id,scope.conversation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)
+    let room = crate::membership::journal::room(c, &scope.conversation_id)?;
+    let person = crate::identity::directory::lookup(c, owner)?;
+    if room.tenant != scope.tenant_id || person.tenant_id != scope.tenant_id {
+        return Err(Error::forbidden());
+    }
+    let (tenant, principal) = person.keys.ok_or_else(Error::storage)?;
+    Ok((tenant, principal, room.key))
 }
 fn stage(
     store: &Store,
@@ -242,7 +257,8 @@ pub(crate) fn select_job(
     id: &str,
     job: Job,
 ) -> Result<()> {
-    let owner = current(c, id)?.ok_or_else(Error::storage)?.owner;
+    let d = current(c, id)?.ok_or_else(Error::storage)?;
+    let owner = d.issuer(c)?;
     stage(store, c, scope, id, &owner, Action::Select(job), None)
 }
 pub(crate) fn create(
@@ -284,30 +300,17 @@ pub(crate) fn create(
             ContentKind::Session,
             &scope.session_id,
         )?;
-        let mut q=c.prepare_cached("SELECT i.id,i.durable_principal_k,p.participant_id,p.membership_epoch FROM json_each(?1) a
-            JOIN identities i ON i.id=a.value JOIN participants p ON p.identity_id=i.id AND p.tenant_id=i.tenant_id
-            WHERE p.conversation_id=?2 AND p.active=1 AND i.revoked=0 ORDER BY p.participant_id").map_err(err)?;
-        recipients = q
-            .query_map(
-                params![
-                    serde_json::to_string(&members).map_err(err)?,
-                    scope.conversation_id
-                ],
-                |r| {
-                    Ok(Recipient {
-                        identity: r.get(0)?,
-                        principal: r.get(1)?,
-                        participant: r.get(2)?,
-                        epoch: r.get(3)?,
-                    })
-                },
-            )
-            .map_err(err)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(err)?;
-        if recipients.len() != members.len() {
-            return Err(Error::forbidden());
+        for identity in members {
+            let member = crate::audience::member(c, &identity, &scope.conversation_id, true)?;
+            let (_, principal) = crate::identity::directory::keys(c, &identity, &scope.tenant_id)?;
+            recipients.push(Recipient {
+                identity,
+                principal,
+                participant: member.participant_id,
+                epoch: member.membership_epoch,
+            });
         }
+        recipients.sort_by(|a, b| a.participant.cmp(&b.participant));
     }
     let session_revision = mutations::session_revision(c, &scope.session_id)?.unwrap_or(1);
     let staged = stage_bytes(store, bytes)?;

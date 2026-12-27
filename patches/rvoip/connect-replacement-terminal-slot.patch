@@ -1,0 +1,126 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+index 5a00b23..b20a9dc 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -636,6 +636,12 @@ impl Orchestrator {
+ 
+ #[cfg(test)]
+ impl Orchestrator {
++    /// Release capacity deterministically before another physical retirement
++    /// needs a real terminal slot. This leaves normal supervisor intake open.
++    pub(crate) async fn join_released_cleanup_slots_for_test(&self) {
++        self.connection_lifecycle_tasks.join_terminals().await;
++    }
++
+     /// Occupy actual retained terminal slots until their real senders drop.
+     /// No ordinary intake bit or synthetic admission result is substituted.
+     pub(crate) fn occupy_managed_cleanup_slots_for_test(&self)->Vec<tokio::sync::oneshot::Sender<()>> {
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs
+index a852674..813c1f3 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs
+@@ -108,7 +108,11 @@ struct Terminal {
+ }
+ 
+ impl Terminal {
+-    async fn finish(self, shutdown: &CancellationToken) {
++    async fn finish(
++        self,
++        shutdown: &CancellationToken,
++        preparation: Weak<DeviceReplacementPreparation>,
++    ) {
+         // The watcher first serialized cancel() with the final guard.
+         // A successful cut transfers the route to the active Session.
+         if self.phase.load(Ordering::Acquire) != PUBLISHING {
+@@ -123,6 +127,17 @@ impl Terminal {
+         // Fence packet activity and wake SIP even if its subsequent
+         // physical shutdown remains unconfirmed.
+         self.resource_lifetime.cancel();
++        // Before model publication, the temporary slot may still belong
++        // to a surviving plan. A transferred slot belongs to the post.
++        if let Some(p) = preparation.upgrade() {
++            let slot = p
++                .state
++                .lock()
++                .unwrap_or_else(|v| v.into_inner())
++                .slot
++                .take();
++            drop(slot);
++        }
+         let id = &self.ticket.connection_id;
+         if let Some(runtime) = self.runtime.upgrade() {
+             let mut state = runtime.state.lock().unwrap_or_else(|p| p.into_inner());
+@@ -214,7 +229,7 @@ pub(super) fn watch(
+                 // committed successor even when an earlier loss races it.
+                 p.cancel();
+             }
+-            terminal.finish(&shutdown).await;
++            terminal.finish(&shutdown, weak).await;
+         })
+     {
+         return Err(ParticipantTransitionError::Capacity.into());
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+index e04d10b..5146323 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -2414,12 +2414,15 @@ impl Orchestrator {
+                 }
+                 owner
+                     .cleanup_failed_adapter_route(
+-                        adapter,
++                        adapter.clone(),
+                         transport,
+                         &connection,
+                         "participant route retired",
+                     )
+                     .await;
++                if adapter.is_connection_live(&connection) {
++                    owner.connection_lifecycle_tasks.failed.store(true, Ordering::Release);
++                }
+             };
+             // Once the local route has been removed this cleanup cannot be
+             // aborted with ordinary side effects, even if drain triggered it.
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+index 079a683..4fa2d28 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -413,6 +413,7 @@ async fn managed_terminal_cleanup_capacity_is_reserved_before_effect_and_cancell
+                 assert!(room.orch.prepare_staged_managed_cut(facts).await.is_err(),"actual terminal capacity must reject before final effect");
+                 assert!(!ready.root.is_committed());assert_eq!(room.orch.participant_revision(&room.session).unwrap(),before);assert_eq!(room.route.allocations.load(Ordering::Acquire),allocations);
+                 drop(slots);
++                room.orch.join_released_cleanup_slots_for_test().await;
+             } else {
+                 // Independent real operation: no second capture/restage of a
+                 // consumed model token after the negative-capacity case.
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/managed_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/managed_cut_controls.rs
+index 4ea53a7..9dbab67 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/managed_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/managed_cut_controls.rs
+@@ -116,6 +116,7 @@ async fn managed_public_b_final_panic_preserves_original_post_custody_before_and
+             let mut output=room.nodes[&target].backend.ports.lock().unwrap()[&b_id()].take_egress().unwrap();
+             let family=room.nodes[&target].video_exposures[&b_id()].clone();
+             let scope=owner.scopes()[0].clone();let mut prepared=cold(&room,&ready).await;
++            let before_slots = room.orch.managed_capacity_for_test(&room.session).unwrap().1;
+             prepared.audience.test_panic_at=Some(phase);
+             let before=room.orch.participant_revision(&room.session).unwrap();let allocations=room.route.allocations.load(Ordering::Acquire);
+             let mut attempted=prepared;
+@@ -153,6 +154,19 @@ async fn managed_public_b_final_panic_preserves_original_post_custody_before_and
+             let coverage=room.nodes[&target].video_coverage.as_ref().unwrap();assert!(!coverage.mark_escaped(),"panic cleanup reopened raw access");
+             owner.close();if phase==0 {assert!(!scope.is_current(),"the actual warm owner failed to close its own token");}
+             drop(owner);
++            if phase == 1 {
++                room.orch.drain_connection_lifecycle_tasks().await.unwrap();
++                assert!(!ready.root.cancel());
++                assert!(!room.route.is_connection_live(&target));
++                assert_eq!(
++                    room.orch
++                        .managed_capacity_for_test(&room.session)
++                        .unwrap()
++                        .1,
++                    before_slots + 1,
++                    "terminal teardown must release the slot even with the plan retained"
++                );
++            }
+         }).await;
+         let clean=room.close_originals().await.into_iter().all(|value|value);
+         if let Err(error)=work {resume_unwind(error)}assert!(clean);

@@ -7,8 +7,10 @@ use std::sync::Arc;
 #[tokio::test]
 async fn facade_revalidates_grants_and_exposes_only_non_secret_metadata() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let owner = store.create_identity("owner").unwrap().id;
     let now = chrono::Utc::now().timestamp();
     let key = store.issue(&owner, Scope::operator(), now + 600).unwrap();
@@ -95,8 +97,10 @@ async fn facade_revalidates_grants_and_exposes_only_non_secret_metadata() {
 #[tokio::test]
 async fn facade_projects_bounded_sources_and_revalidates_recall_continuation() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let owner = store.create_identity("reader").unwrap().id;
     let now = chrono::Utc::now().timestamp();
     let key = store.issue(&owner, Scope::operator(), now + 600).unwrap();

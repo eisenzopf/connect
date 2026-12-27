@@ -62,6 +62,17 @@ export type OperationAction =
           target_operation_id: string;
           outcome: "completed" | "cancelled" | "failed";
           evidence_id: string;
+      }
+    | {
+          action: "reconcile";
+          operation_id: string;
+          target_operation_id: string;
+          outcome: "unresolved";
+          release: {
+              expected_revision: number;
+              attestation: string;
+              without_ring_limit?: boolean;
+          };
       };
 export interface OperationEffect {
     id: string;

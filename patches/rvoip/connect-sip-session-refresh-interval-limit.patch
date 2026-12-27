@@ -1,0 +1,36 @@
+diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+--- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+@@ -19,6 +19,9 @@ use super::{actions, guards};
+ const REINVITE_RETRY_COMPLETION_GRACE: Duration = Duration::from_secs(30);
+ const REFER_NOTIFY_COMPLETION_GRACE: Duration = Duration::from_secs(2);
+ const SESSION_REFRESH_COMPLETION_GRACE: Duration = Duration::from_secs(35);
++/// The longest interval that a peer may demand with a 422 (RFC 4028 names
++/// none). A day is far above what carriers ask for.
++const SESSION_REFRESH_DEMAND_LIMIT_SECS: u32 = 24 * 60 * 60;
+ /// The wait for a refresh deadline does nothing but sleep, so its own limit
+ /// only has to be longer than any standstill of this process.
+ const SESSION_REFRESH_WAIT_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
+@@ -808,6 +811,8 @@ impl SessionRefreshStateInput {
+         match self {
+             Self::ReinviteRefused(Refusal::IntervalTooSmall(minimum))
+                 if !session.session_refresh_interval_raised
++                    // A peer can't push the next proof of the call out of sight.
++                    && minimum <= SESSION_REFRESH_DEMAND_LIMIT_SECS
+                     && session
+                         .session_refresh_interval_secs
+                         .is_some_and(|interval| interval < minimum) =>
+@@ -4350,6 +4355,13 @@ mod tests {
+         let interval = session.session_refresh_interval_secs.unwrap();
+         too_small(interval).apply(&mut session);
+         assert!(session.session_refresh_retry_after > Duration::from_secs(55));
++        // More than a day is no interval that proves anything.
++        for endless in [SESSION_REFRESH_DEMAND_LIMIT_SECS + 1, u32::MAX] {
++            too_small(endless).apply(&mut session);
++            assert!(session.session_refresh_retry_after > Duration::from_secs(55));
++            assert_eq!(session.session_refresh_interval_secs, Some(interval));
++            assert!(!session.session_refresh_interval_raised);
++        }
+         too_small(interval + 60).apply(&mut session);
+         assert_eq!(session.session_refresh_retry_after, Duration::from_secs(1));
+         assert_eq!(session.session_refresh_interval_secs, Some(interval + 60));

@@ -103,6 +103,7 @@ pub(super) fn owner_and_conversation_readers(row: &rows::Saved) -> Result<Vec<Au
 pub(super) fn status_scopes(c: &Connection, row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
     if row.unsupported_handoff_model
         || fresh_handoff_status(row)
+        || opening_receipt(c, row)?
         || workers::mounted_history(c, row)?
     {
         owner_and_conversation_readers(row)
@@ -131,6 +132,23 @@ pub(super) fn mutation_row_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScop
         &row.record.record_id,
         row.telephone_commit_attempt,
     )
+}
+/// The locks for a cancel or reconcile decision. While a private AI is being
+/// set up, its owner keeps readers of the Conversation and of the operation's
+/// own record through each request to the provider, so that no revocation is
+/// confirmed while private text is still leaving. A cancellation there changes
+/// nobody's delivery and does not wait for the request: it only reads the owner
+/// and the Conversation. The write transaction puts it in order with any other
+/// decision and with the media preparation, and checks this rule again.
+pub(super) fn decision_scopes(
+    c: &Connection,
+    row: &rows::Saved,
+    cancel: bool,
+) -> Result<Vec<AuthorityScope>> {
+    if cancel && private_execution::initializing(c, &row.record.record_id)? {
+        return owner_and_conversation_readers(row);
+    }
+    mutation_row_scopes(row)
 }
 fn row_mutation_scopes(
     owner: &str,
@@ -207,12 +225,12 @@ pub(super) fn require_row(
     row: &rows::Saved,
 ) -> Result<()> {
     if !store.authority_covers(guard, &row_scopes(row)?) {
-        return Err(Error::new(
-            "authority-unavailable",
-            "Operation authority changed",
-        ));
+        return Err(authority_changed());
     }
     Ok(())
+}
+pub(super) fn authority_changed() -> Error {
+    Error::new("authority-unavailable", "Operation authority changed")
 }
 pub(super) fn new_request_scopes(
     store: &Store,
@@ -308,8 +326,8 @@ impl Store {
         required: &[&str],
         held: Option<&Arc<AuthorityGuardSet>>,
         mutation: bool,
-    ) -> Result<(Arc<AuthorityGuardSet>, bool)> {
-        let read_only_handoff = std::cell::Cell::new(false);
+    ) -> Result<(Arc<AuthorityGuardSet>, OperationAccess)> {
+        let access = std::cell::Cell::new(OperationAccess::Command);
         let wait = AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         let authority = self.stable_authority_with(held, &wait, || {
             let c = if !mutation && required == ["operation.get"] {
@@ -325,10 +343,16 @@ impl Store {
             let row = rows::find(&c, &tenant, &actor.identity_id, operation)?
                 .ok_or_else(Error::forbidden)?;
             authority::read(&c, &actor, &row)?;
-            read_only_handoff.set(false);
+            access.set(OperationAccess::Command);
             if !mutation && required == ["operation.get"] {
+                if opening_receipt(&c, &row)? {
+                    // These immutable facts can share a read guard with an
+                    // authorized page. Mutations keep the writer path below.
+                    access.set(OperationAccess::Opening(actor));
+                    return owner_and_conversation_readers(&row);
+                }
                 if read_only_status(&c, &row, self)? {
-                    read_only_handoff.set(true);
+                    access.set(OperationAccess::Snapshot);
                     return owner_and_conversation_readers(&row);
                 }
                 // Expiry may have crossed while a signed Get retained its original Read.
@@ -393,12 +417,12 @@ impl Store {
                     .iter()
                     .any(|scope| matches!(*scope, "operation.cancel" | "operation.reconcile"))
             {
-                mutation_row_scopes(&row)
+                decision_scopes(&c, &row, !mutation && required == ["operation.cancel"])
             } else {
                 row_scopes(&row)
             }
         })?;
-        Ok((authority, read_only_handoff.get()))
+        Ok((authority, access.into_inner()))
     }
     // Generic effect mutations require the actual owner/Conversation Writer;
     // typed native ledger permits continue to use their separate Read paths.
@@ -573,6 +597,14 @@ fn select(
         }
         BatchKind::Purge { .. } => " AND connect_handoff_basis_v1(o.record_id,'command') IS NULL",
     };
+    // A command issued on the Session journal has no operations row either. Its
+    // own recovery settles it on the journal, once that writer is bound.
+    let compatible = match kind {
+        BatchKind::Recover | BatchKind::Fence => format!(
+            "{compatible} AND EXISTS(SELECT 1 FROM main.operations m WHERE m.record_id=o.record_id)"
+        ),
+        BatchKind::Purge { .. } => compatible.to_owned(),
+    };
     let sql = format!("SELECT o.record_id,o.owner_id,o.conversation_id,
         CASE WHEN o.command_type='session.handoff' AND o.state='accepted' AND connect_attempt_steps_v1(o.record_id)>0
              THEN 1 ELSE o.worker_generation END,EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id=o.record_id) FROM private_execution_operations o WHERE {}{compatible}{}", kind.predicate(), suffix);
@@ -676,4 +708,38 @@ impl Store {
         }
         Ok(result)
     }
+}
+
+pub(super) enum OperationAccess {
+    Command,
+    Snapshot,
+    Opening(crate::Actor),
+}
+
+pub(super) fn opening_receipt(c: &Connection, row: &rows::Saved) -> Result<bool> {
+    if row.tombstoned || !row.record.state.terminal() {
+        return Ok(false);
+    }
+    let target = match row.record.command_type.as_str() {
+        "create" => row.record.record_id.clone(),
+        "operation.cancel" => {
+            let Some((id, action)) = native_control::decision(c, &row.record.record_id)? else {
+                return Ok(false);
+            };
+            if action != "cancel" {
+                return Ok(false);
+            }
+            id
+        }
+        _ => return Ok(false),
+    };
+    Ok(
+        crate::operations::application::get(c, &target)?.is_some_and(|original| {
+            original.command == "create"
+                && original.owner == row.owner
+                && original.tenant == row.tenant
+                && original.conversation == row.record.conversation_id
+                && original.receipt.is_some()
+        }),
+    )
 }

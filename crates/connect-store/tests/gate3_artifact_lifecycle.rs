@@ -29,7 +29,7 @@ impl Fixture {
             artifact_chunk_bytes: 8,
             ..Limits::default()
         };
-        let store = Store::initialize(&database, limits.clone()).unwrap();
+        let store = Store::initialize_owned_for_test(&database, limits.clone()).unwrap();
         let owner = store.create_identity("owner").unwrap();
         let recipient = store.create_identity("recipient").unwrap();
         let foreign = store.create_identity("foreign").unwrap();
@@ -153,7 +153,7 @@ fn upload_resume_conflicts_digest_authority_quota_and_delete_are_bounded() {
     );
 
     drop(fixture.store);
-    fixture.store = Store::open(&fixture.database, fixture.limits.clone()).unwrap();
+    fixture.store = Store::open_owned_for_test(&fixture.database, fixture.limits.clone()).unwrap();
     fixture
         .store
         .execute(
@@ -362,7 +362,7 @@ fn upload_resume_conflicts_digest_authority_quota_and_delete_are_bounded() {
         "forbidden"
     );
     drop(fixture.store);
-    fixture.store = Store::open(&fixture.database, fixture.limits).unwrap();
+    fixture.store = Store::open_owned_for_test(&fixture.database, fixture.limits).unwrap();
     assert!(!blob.exists(), "startup cleanup must erase deleted bytes");
 
     let expiring_bytes = b"soon";
@@ -441,7 +441,7 @@ fn upload_resume_conflicts_digest_authority_quota_and_delete_are_bounded() {
         "forbidden"
     );
     drop(fixture.store);
-    fixture.store = Store::open(
+    fixture.store = Store::open_owned_for_test(
         &fixture.database,
         Limits {
             artifact_file_bytes: 16,
@@ -589,6 +589,6 @@ fn context_keeps_each_artifact_snapshot_instead_of_rewriting_upload_as_ready() {
     assert_eq!(snapshots[0].state, "uploading");
     assert_eq!(snapshots.last().unwrap().state, "ready");
     drop(f.store);
-    f.store = Store::open(&f.database, f.limits.clone()).unwrap();
+    f.store = Store::open_owned_for_test(&f.database, f.limits.clone()).unwrap();
     assert_eq!(read(&f.store), view);
 }

@@ -6,6 +6,7 @@ import { BrowserTasks } from "./browser_tasks.js";
 import {
     WebTransportControl,
     WebSocketControl,
+    UnsentEnvelope,
     type BrowserControlTransport,
 } from "./browser_control_transport.js";
 import { OperationWatches, type OperationWatch } from "./operation_watch.js";
@@ -114,6 +115,19 @@ function publicVideoReadyOffer(payload: JsonObject, scope: Scope, bridge=false):
     const role=(kind:string,direction:string,streamId:unknown)=>streams.filter(stream=>jsonObject(stream)&&stream.kind===kind&&stream.direction===direction&&(streamId===undefined||stream.id===streamId));
     return role("audio","sendrecv",undefined).length===1 && role("video","sendrecv",intent.preview_stream_id).length===1 && role("video","recvonly",intent.public_stream_id).length===1;
 }
+/** The server's signed notice ended this peer's authority. A command whose
+ * write had started keeps an uncertain outcome; every other call was refused. */
+export class BrowserAuthorityRetired extends ConnectError {
+    constructor(readonly submitted: boolean) {
+        super("authentication", "The server retired this connection's authority");
+    }
+}
+/** A completed step-up also reports an assurance change, but names the new
+ * assurance. Only a retired binding becomes anonymous. */
+function retiresAuthority(frame: Envelope): boolean {
+    return frame.type === "auth.bye" ||
+        (frame.type === "identity.assurance-changed" && frame.payload.current === "anonymous");
+}
 /** No application command is submitted by open. The phase distinguishes a
  * physical opening failure from an unresolved/refused authentication exchange. */
 export class BrowserClientOpenError extends ConnectError {
@@ -148,6 +162,7 @@ export class BrowserClientOpenError extends ConnectError {
     }
 }
 
+const maximumHeldBytes = 4 * 1_048_576;
 interface Pending {
     frames: Envelope[];
     bytes: number;
@@ -200,6 +215,8 @@ export class BrowserClient {
     private readonly listeners = new Set<(event: Envelope) => void>();
     private readonly closeListeners = new Set<(error: Error) => void>();
     private failure?: Error;
+    private receiving?: Promise<void>;
+    private handling: Promise<void> = Promise.resolve();
     private writes: Promise<void> = Promise.resolve();
     private queuedWrites = 0;
     private auth?: Envelope;
@@ -216,10 +233,17 @@ export class BrowserClient {
                       options.url,
                       options.serverCertificateHashes,
                   );
+        // A signed retirement notice can already be received, but still be in
+        // verification, when the transport reports its end. Let the reader
+        // finish first, so that the close keeps the signed cause.
         this.disposed = this.transport.closed
             .then(
-                () => this.close(),
-                (error: unknown) =>
+                async () => {
+                    await this.receiving;
+                    this.close();
+                },
+                async (error: unknown) => {
+                    await this.receiving;
                     this.close(
                         error instanceof ConnectError
                             ? error
@@ -227,7 +251,8 @@ export class BrowserClient {
                                   "transport",
                                   "Canonical control transport closed",
                               ),
-                    ),
+                    );
+                },
             )
             .then(() => this.shutdown());
     }
@@ -360,11 +385,10 @@ export class BrowserClient {
             client.writer = stream.writable.getWriter();
             phase = "authentication";
             const physical = client;
-            physical.tasks.track(
-                physical
-                    .pump()
-                    .catch((error: unknown) => physical.close(error)),
-            );
+            physical.receiving = physical
+                .pump()
+                .catch((error: unknown) => physical.close(error));
+            physical.tasks.track(physical.receiving);
             const receiptCapabilities: JsonObject = options.publicationReceipts === true
                 ? { capabilities: { handoff_profiles: handoffProfiles(options.receiverOverlap === true) } }
                 : {};
@@ -496,6 +520,16 @@ export class BrowserClient {
             );
         return value;
     }
+    /** Present only after the server's signed notice ended this peer. */
+    retired(submitted: boolean): BrowserAuthorityRetired | undefined {
+        return this.failure instanceof BrowserAuthorityRetired
+            ? new BrowserAuthorityRetired(submitted)
+            : undefined;
+    }
+    /** The transport ended without a notice and without a local close. */
+    get lost(): boolean {
+        return this.failure instanceof ConnectError && this.failure.code === "transport";
+    }
     private check(): void {
         if (this.failure) throw this.failure;
     }
@@ -547,15 +581,46 @@ export class BrowserClient {
     }
     private async pump(): Promise<void> {
         const codec = new EnvelopeReader();
+        // An ending connection discards what its stream still holds. Take each
+        // chunk as it arrives, so that a signed notice behind a frame still
+        // being verified is not lost with it. Handling stays in wire order.
+        let held = 0;
         for (;;) {
-            const { value, done } = await this.reader!.read();
+            // A lost stream rejects with the platform's own error type.
+            const { value, done } = await this.reader!.read().catch(async (error: unknown) => {
+                await this.handling;
+                throw error instanceof ConnectError
+                    ? error
+                    : new ConnectError("transport", "Canonical control stream failed");
+            });
             if (done) {
-                codec.end();
+                await this.handling;
+                // A frame cut off here said nothing.
                 throw new ConnectError("transport", "Canonical control EOF");
             }
-            for (const frame of codec.push(value)) {
-                await verifyEnvelope(frame, this.options.server);
+            held += value.byteLength;
+            this.handling = this.handling
+                .then(() => this.failure ? undefined : this.receive(codec.push(value)))
+                .catch((error: unknown) => this.close(error))
+                .finally(() => { held -= value.byteLength; });
+            if (held > maximumHeldBytes) await this.handling;
+        }
+    }
+    private async receive(frames: Iterable<Envelope>): Promise<void> {
+            for (const frame of frames) {
+                await verifyEnvelope(frame, this.options.server).catch((error: unknown) => {
+                    // While opening, this refuses the peer's identity. Later it
+                    // is no evidence that the server withdrew our authority:
+                    // nobody is known to have said it.
+                    throw this.auth
+                        ? new ConnectError("transport", "Unverifiable server envelope")
+                        : error;
+                });
                 this.check();
+                if (retiresAuthority(frame)) {
+                    this.close(new BrowserAuthorityRetired(false));
+                    return;
+                }
                 if (frame.type === "connection.ready" && frame.payload.receiver_video_release !== undefined) {
                     // This receipt can release public pixels. Preserve its
                     // signed bytes before any application listener sees it,
@@ -602,8 +667,14 @@ export class BrowserClient {
                     }
                     continue;
                 }
+                // The news that somebody answered an invitation names the
+                // inviting request, but it is no reply to it. It can overtake
+                // that command's own receipt.
+                const answered =
+                    frame.type === "session.accept" ||
+                    frame.type === "session.reject";
                 const p =
-                    typeof frame.in_reply_to === "string"
+                    typeof frame.in_reply_to === "string" && !answered
                         ? this.pending.get(frame.in_reply_to)
                         : undefined;
                 if (p) {
@@ -639,7 +710,6 @@ export class BrowserClient {
                     this.eventBytes += size;
                 }
             }
-        }
     }
     /** Wait for the server's notice that an operation moved. Open it before the
      * first status read and close it when done; each notice means read again. */
@@ -779,45 +849,49 @@ export class BrowserClient {
         options: RequestOptions & { terminalType?: "connection.answer" },
         until: number,
     ): Promise<Envelope[]> {
-        for (;;) {
-            this.check();
-            if (options.signal?.aborted)
-                throw new ConnectError("cancelled", "Original replacement status cancelled");
-            const remaining = until - performance.now();
-            if (remaining < 1)
-                throw new ConnectError("timeout", "Original replacement status deadline");
-            this.expireAbandonedReplies(Date.now());
-            if (this.abandonedReplies.size + this.pending.size >= 64)
-                throw new ConnectError("backpressure", "Original replacement recovery window exhausted");
-            try {
-                const frames = await this.exchange(
-                    envelope("operation.get", payload, scope),
-                    true,
-                    (value) => value.type === "ack" || value.type === "error" || value.type === options.terminalType,
-                    { ...options, timeoutMs: remaining },
-                    false,
-                    true,
-                    until,
-                );
-                if (performance.now() >= until)
-                    throw new ConnectError("timeout", "Original replacement status deadline");
-                return frames;
-            } catch (error) {
-                if (!recoverableReadRefusal(error)) throw error;
+        // Register before submitting the first read. A notice may arrive
+        // while signing or before the server's refusal reaches this task.
+        const moved = this.watchOperation(String(payload.operation_id));
+        const expiry = this.authenticationExpiresAt;
+        if (expiry !== undefined)
+            until = Math.min(until, performance.now() + (expiry - Date.now()));
+        try {
+            for (;;) {
+                this.check();
                 if (options.signal?.aborted)
                     throw new ConnectError("cancelled", "Original replacement status cancelled");
-                this.check();
-                // Reuse the same non-retiring read bound. No continuation offer
-                // or transport failure enters this retry branch.
-                let timer: ReturnType<typeof setTimeout> | undefined;
+                const remaining = until - performance.now();
+                if (remaining < 1 || (expiry !== undefined && Date.now() >= expiry))
+                    throw new ConnectError("timeout", "Original replacement status deadline");
+                // This read covers every coalesced notice already received.
+                moved.take();
                 try {
-                    await this.bound(new Promise<void>((resolve) => {
-                        timer = setTimeout(resolve, Math.min(20, Math.max(0, until - performance.now())));
-                    }), until, options.signal, false);
-                } finally {
-                    clearTimeout(timer);
+                    const frames = await this.exchange(
+                        envelope("operation.get", payload, scope),
+                        true,
+                        (value) => value.type === "ack" || value.type === "error" || value.type === options.terminalType,
+                        { ...options, timeoutMs: remaining },
+                        false,
+                        true,
+                        until,
+                    );
+                    if (performance.now() >= until)
+                        throw new ConnectError("timeout", "Original replacement status deadline");
+                    return frames;
+                } catch (error) {
+                    if (!recoverableReadRefusal(error)) throw error;
+                    // Only a retained or subsequent notice can justify a
+                    // fresh read. Preserve the physical owner on local expiry.
+                    const wake = await moved.waitForChange(until - performance.now(), options.signal);
+                    this.check();
+                    if (wake === "deadline")
+                        throw new ConnectError("timeout", "Original replacement status deadline");
+                    if (wake !== "notice")
+                        throw new ConnectError("cancelled", "Original replacement status cancelled");
                 }
             }
+        } finally {
+            moved.close();
         }
     }
     private expireAbandonedReplies(now: number): void {
@@ -887,7 +961,18 @@ export class BrowserClient {
                     : frame;
                 this.check();
                 if (shouldSubmit && !shouldSubmit()) return;
-                await this.writer!.write(encodeEnvelope(signedFrame));
+                // An ended stream takes no byte of this frame.
+                const open = this.writer!.desiredSize !== null;
+                try {
+                    await this.writer!.write(encodeEnvelope(signedFrame));
+                } catch (error) {
+                    // A received chunk may still hold the signed cause.
+                    await this.handling;
+                    throw this.retired(open && !(error instanceof UnsentEnvelope)) ??
+                        (error instanceof ConnectError
+                            ? error
+                            : new ConnectError("transport", "Canonical control write failed"));
+                }
             })
             .finally(() => {
                 this.queuedWrites--;
@@ -1110,7 +1195,7 @@ export class BrowserClient {
                 ? reason
                 : new ConnectError("transport", "Browser client failed");
         this.operations.close();
-        for (const p of this.pending.values()) p.fail(this.failure);
+        for (const p of this.pending.values()) p.fail(this.retired(true) ?? this.failure);
         this.pending.clear();
         this.abandonedReplies.clear();
         mediaOwners.delete(this);

@@ -14,7 +14,6 @@ mod answer_probe;
 pub use answer_probe::ReconciliationAnswerProbe;
 const ORIGIN_CAPACITY: usize = 64;
 const RETIRED_QUERIES: usize = 64;
-const STATUS_RETRY: Duration = Duration::from_millis(100);
 #[derive(Clone)]
 pub(super) struct Origin {
     key: OperationKey,
@@ -291,7 +290,10 @@ struct Job {
     announced: Option<connect_protocol::native_streams::ReconciliationHint>,
     expected: u64,
     deadline: Instant,
-    due: Instant,
+    /// A cause to read the operation exists: admission, a server notice, or
+    /// the parent selector's completion. Never a timer.
+    read: bool,
+    parent: Option<routing::Armed>,
     query: Option<crate::canonical::exchange::Exchange>,
     confirmed: bool,
     _slot: OwnedSemaphorePermit,
@@ -304,6 +306,25 @@ pub(super) struct Driver {
     waiting_slot: bool,
 }
 impl Driver {
+    /// The server announces each change of an operation this peer has read.
+    /// A notice only asks for a new signed read; it settles nothing itself.
+    pub(super) fn notice(&mut self, frame: &Envelope) {
+        if frame.scope(Scope::Reply).is_some() {
+            return;
+        }
+        let payload = &frame.original()["payload"];
+        let operation = match frame.kind() {
+            "operation.updated" => &payload["operation_id"],
+            "conversation.event" => &payload["data"]["operation_id"],
+            _ => return,
+        };
+        let Some(operation) = operation.as_str() else {
+            return;
+        };
+        for job in &mut self.jobs {
+            job.read |= job.key.operation_id.as_str() == operation;
+        }
+    }
     pub(super) fn busy(&self, key: &OperationKey) -> bool {
         self.jobs.iter().any(|j| j.key.scope == key.scope)
     }
@@ -349,18 +370,21 @@ impl Driver {
     ) -> Result<()> {
         self.expire_jobs(cache, Instant::now());
         self.admit_hint(cache, slots)?;
-        let now = Instant::now();
         if let Some(job) = self
             .jobs
             .iter_mut()
-            .find(|j| j.query.is_none() && j.due <= now)
+            .find(|j| j.query.is_none() && j.read)
         {
+            // Clear before the read: a notice during it asks for another.
+            job.read = false;
+            job.parent = None;
             let mut query = tokio::time::timeout_at(
                 job.deadline,
                 peer.begin_exchange(
                     "operation.get",
                     json!({"operation_id":job.key.operation_id}),
                     job.key.scope.command(None),
+                    &mut false,
                 ),
             )
             .await
@@ -460,7 +484,8 @@ impl Driver {
             announced: None,
             expected,
             deadline: now + Duration::from_secs(30),
-            due: now,
+            read: true,
+            parent: None,
             query: None,
             confirmed: false,
             _slot: permit.expect("checked slot"),
@@ -557,6 +582,8 @@ impl Driver {
             if !known && !entry.selectors.iter().any(|o| !o.completed) {
                 return Err(bad(&job.key));
             }
+            // Armed under the lock that saw the selector incomplete.
+            job.parent = (!known).then(|| Box::pin(entry.routing_waiters.arm()));
             if let Some(snapshot) = entry.reconciliation.as_mut().filter(|s| s.key == job.key) {
                 snapshot.record_id = Some(j.record.clone());
                 snapshot.subscription_record_id = Some(j.parent.clone());
@@ -630,7 +657,6 @@ impl Driver {
                 }
             }
         }
-        self.jobs[index].due = Instant::now() + STATUS_RETRY;
         Ok(())
     }
 }

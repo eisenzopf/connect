@@ -34,7 +34,13 @@ fn v2_row_ids(v2: &[u8]) -> Result<std::collections::BTreeSet<String>, Box<dyn E
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build_support");
-    let root = Path::new("../..");
+    // An offline SDK crate carries its normalized manifest and the exact
+    // compiler inputs together. Never search outside that standalone crate.
+    let root = if Path::new("Cargo.toml.connect-source").is_file() {
+        Path::new(".")
+    } else {
+        Path::new("../..")
+    };
     let source = read_input(root, "orchestration/connect.yaml")?;
     let chart: model::Chart = serde_json::from_slice(&source)?;
     // The chart's references into the documentation (contract audit, proof
@@ -95,6 +101,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let output = generate::generate_with(&chart, &digest, &excluded)?;
     let dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing Cargo OUT_DIR")?);
+    fs::write(dir.join("connect.yaml"), source)?;
     fs::write(dir.join("model.rs"), output.dispatch)?;
     fs::write(dir.join("typed.rs"), output.typed)?;
     fs::write(dir.join("native_handoff_recovery.rs"), policy)?;

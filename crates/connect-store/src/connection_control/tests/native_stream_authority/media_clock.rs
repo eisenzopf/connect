@@ -3,6 +3,11 @@ use super::*;
 use std::sync::{Arc, Barrier};
 
 fn origins() -> (Fixture, Vec<Arc<crate::NativeMediaOrigin>>) {
+    origins_expiring(None)
+}
+/// A credential's expiry is fixed when it is issued. One actor may get a
+/// shorter one.
+fn origins_expiring(short: Option<(usize, i64)>) -> (Fixture, Vec<Arc<crate::NativeMediaOrigin>>) {
     let mut f = Fixture::new();
     for index in 0..3 {
         let identity = f.store.revalidate(&f.keys[index]).unwrap().identity_id;
@@ -10,7 +15,13 @@ fn origins() -> (Fixture, Vec<Arc<crate::NativeMediaOrigin>>) {
         scope.operations.push("stream.subscribe".into());
         f.keys[index] = f
             .store
-            .issue(&identity, scope, crate::now() + 600)
+            .issue(
+                &identity,
+                scope,
+                short
+                    .filter(|(actor, _)| *actor == index)
+                    .map_or(crate::now() + 600, |(_, until)| until),
+            )
             .unwrap()
             .id;
     }
@@ -109,18 +120,44 @@ fn native_media_crosses_clock_seconds_with_fresh_authority() {
     }
 }
 
+/// Issue a successor credential and bind it to the enrolled device key.
+fn renew(f: &mut Fixture, until: i64) {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let actor = f.store.revalidate(&f.keys[0]).unwrap();
+    let next = f
+        .store
+        .issue(&actor.identity_id, actor.scope.clone(), until)
+        .unwrap();
+    let key = f
+        .store
+        .resolve_peer_signing_key(&f.keys[0], "tnt_default", "native-key-0", "EdDSA")
+        .unwrap();
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::SigningKey {
+                operation_id: "bind-renewed-credential".into(),
+                identity_id: actor.identity_id,
+                credential_id: next.id.clone(),
+                device_id: "device-0".into(),
+                key_id: "native-key-0".into(),
+                algorithm: SigningAlgorithm::EdDSA,
+                public_key: URL_SAFE_NO_PAD.encode(key.public_key),
+                not_before: key.not_before,
+                expires_at: key.expires_at,
+                expected_revision: Some(0),
+            },
+        )
+        .unwrap();
+    f.keys[0] = next.id;
+}
+
 #[test]
 fn native_media_rederives_at_original_expiry_without_renewing_the_grant() {
     let base = crate::now();
     let clock = crate::test_clock::Clock::at(base);
-    let (f, origins) = origins();
-    let _occupied = occupy_except(&f, 0);
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-            params![f.keys[0], base + 3],
-        )
-        .unwrap();
+    let (mut f, origins) = origins_expiring(Some((0, base + 3)));
+    let occupied = occupy_except(&f, 0);
     let read = f.store.try_native_media_read(&origins[0], None).unwrap();
     assert_eq!(read.expires_at(), base + 3);
     drop(read);
@@ -137,21 +174,23 @@ fn native_media_rederives_at_original_expiry_without_renewing_the_grant() {
     assert_eq!(counts(&f, &origins[0], false), before + 2);
     clock.set(base + 3);
     assert!(f.store.try_native_media_read(&origins[0], None).is_err());
-    assert_eq!(counts(&f, &origins[0], false), before + 3);
-    // Only a real updated credential and fresh derivation may extend validity.
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-            params![f.keys[0], base + 60],
-        )
-        .unwrap();
+    // The attempt signed its source's expiry, so the read is refused without
+    // deriving anything from the expired source.
+    assert_eq!(counts(&f, &origins[0], false), before + 2);
+    drop(occupied);
+    // Only a successor credential and its own signed offer get a later expiry.
+    clock.set(base + 1);
+    renew(&mut f, base + 60);
+    let renewed = f.observed_offer(0, &f.enrolled_request(0, "renewed")).1;
+    clock.set(base + 3);
     assert!(
         f.store
-            .try_native_media_read(&origins[0], None)
+            .try_native_media_read(&renewed, None)
             .unwrap()
             .expires_at()
             > base + 3
     );
+    assert!(f.store.try_native_media_read(&origins[0], None).is_err());
 }
 
 #[test]
@@ -162,7 +201,7 @@ fn native_media_refuses_actual_credential_expiry_and_revocation() {
         for revoke in [false, true] {
             let base = crate::now();
             let clock = crate::test_clock::Clock::at(base);
-            let (f, origins) = origins();
+            let (f, origins) = origins_expiring((!revoke).then_some((actor, base + 2)));
             let _occupied = occupy_except(&f, 0);
             drop(
                 f.store
@@ -185,23 +224,12 @@ fn native_media_refuses_actual_credential_expiry_and_revocation() {
                 .is_err());
             drop(external);
             if revoke {
-                f.change_fixture()
-                    .execute(
-                        "UPDATE credentials SET revoked=1 WHERE id=?1",
-                        [&f.keys[actor]],
-                    )
-                    .unwrap();
+                f.revoke_key(&f.keys[actor]);
                 assert!(f
                     .store
                     .try_native_media_read(&origins[0], Some(&origins[1]))
                     .is_err());
             } else {
-                f.change_fixture()
-                    .execute(
-                        "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-                        params![f.keys[actor], base + 2],
-                    )
-                    .unwrap();
                 assert_eq!(
                     f.store
                         .try_native_media_read(&origins[0], Some(&origins[1]))
@@ -245,25 +273,12 @@ fn native_media_rechecks_external_state_schema_and_current_recipient() {
     assert!(under.current());
     assert!(counts(&f, &origins[0], true) > before);
     drop(under);
-    let actor = f.store.revalidate(&f.keys[0]).unwrap();
-    let mut limited = actor.scope.clone();
-    limited
-        .operations
-        .retain(|operation| operation != "stream.subscribe");
     assert!(external
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
         .is_err());
     assert!(held.current());
     drop(held);
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET operations=?2 WHERE id=?1",
-            params![
-                f.keys[0],
-                serde_json::to_string(&limited.operations).unwrap()
-            ],
-        )
-        .unwrap();
+    f.drop_operation(&f.keys[0], "stream.subscribe");
     let current = read().unwrap();
     assert!(
         !current.permits_subscriptions(),
@@ -285,9 +300,7 @@ fn native_media_rechecks_external_state_schema_and_current_recipient() {
     assert!(external
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
         .is_err());
-    f.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .unwrap();
+    f.revoke_key(&f.keys[0]);
     assert!(read().is_err());
 }
 
@@ -422,9 +435,7 @@ fn six_directed_media_reads_cross_clock_steps_with_current_background_reads() {
     assert!(external
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[1]])
         .is_err());
-    f.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[1]])
-        .unwrap();
+    f.revoke_key(&f.keys[1]);
     assert!(f
         .store
         .try_native_media_read(&origins[0], Some(&origins[1]))

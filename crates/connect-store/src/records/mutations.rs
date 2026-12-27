@@ -7,7 +7,7 @@ use connect_protocol::record_mutations::{Action, Mode, Outcome, RemoteDeletion, 
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplayAuthority {
     administrative: bool,
@@ -31,9 +31,7 @@ fn admission(c: &Connection, actor: &Actor, request: &Request) -> Result<RecordS
     if !administrative(actor) {
         return Ok(read::participant_mutation_origin(c, actor, &query(request))?.scope);
     }
-    let tenant = crate::audience::session_runtime(c)?
-        .memberships
-        .session_tenant(&request.conversation_id, &request.session_id)?;
+    let tenant = crate::audience::session_tenant(c, &request.conversation_id, &request.session_id)?;
     Ok(RecordScope {
         tenant_id: tenant.ok_or_else(|| Error::new("not-found", "Record scope unavailable"))?,
         conversation_id: request.conversation_id.clone(),
@@ -88,6 +86,16 @@ fn source_value<'a>(body: &'a Value, rule: &Value) -> Result<&'a Value> {
         .and_then(|v| usize::try_from(v).ok())
         .ok_or_else(Error::storage)?;
     body[key].get(index).ok_or_else(Error::storage)
+}
+/// Whose appearance this source describes. Its name says nothing about that.
+pub(super) fn appearance<'a>(body: &'a Value, rule: &Value) -> Result<Option<&'a str>> {
+    if !rule["id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("appearance."))
+    {
+        return Ok(None);
+    }
+    Ok(source_value(body, rule)?["connect_participant_id"].as_str())
 }
 fn affected(before: &RecordBytes, after: Option<&RecordBytes>) -> Result<BTreeSet<String>> {
     let original = rules(before)?;
@@ -202,15 +210,15 @@ fn remember(
             facts.groups.insert(id);
             continue;
         }
-        let index = id
-            .strip_prefix("appearance.")
-            .and_then(|s| s.parse::<usize>().ok())
+        let participant = all
+            .get(&id)
+            .map(|rule| appearance(&body, rule))
+            .transpose()?
+            .flatten()
             .ok_or_else(Error::forbidden)?;
-        let participant = body["parties"]
-            .get(index)
-            .and_then(|v| v["connect_participant_id"].as_str())
-            .ok_or_else(Error::forbidden)?;
-        let identity:Option<String>=c.query_row("SELECT identity_id FROM participants WHERE conversation_id=?1 AND participant_id=?2",params![request.conversation_id,participant],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+        let identity = crate::membership::journal::appearance(c, participant)?
+            .filter(|(cid, _)| cid == &request.conversation_id)
+            .map(|(_, who)| who);
         facts
             .subjects
             .insert(identity.ok_or_else(Error::forbidden)?);
@@ -244,7 +252,16 @@ fn replay_current(
             .map_err(|_| Error::storage())?;
         groups
     };
-    let shared:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM history_share_items i JOIN history_shares h ON h.id=i.sharing_id AND h.active=1 WHERE i.kind='session' AND i.source_id=?1 AND i.conversation_id=?2 AND i.participant_id=?3 AND i.membership_epoch=?4)",params![request.session_id,request.conversation_id,participant,epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let shared = if objects::installed(c).is_some() {
+        crate::audience::session_history(
+            c,
+            &actor.identity_id,
+            &request.conversation_id,
+            &request.session_id,
+        )?
+    } else {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM history_share_items i JOIN history_shares h ON h.id=i.sharing_id AND h.active=1 WHERE i.kind='session' AND i.source_id=?1 AND i.conversation_id=?2 AND i.participant_id=?3 AND i.membership_epoch=?4)",params![request.session_id,request.conversation_id,participant,epoch],|r|r.get(0)).map_err(|_|Error::storage())?
+    };
     if (!groups.contains("session") && !shared) || !facts.groups.is_subset(&groups) {
         return Err(Error::forbidden());
     }
@@ -486,6 +503,7 @@ mod tests {
     struct Fixture {
         _dir: tempfile::TempDir,
         store: Store,
+        room: crate::records::fixture::Room,
         owner: String,
         admin: String,
         uuid: String,
@@ -493,26 +511,15 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let store =
-                Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
-            let owner = store.create_identity("owner").unwrap().id;
-            let peer = store.create_identity("peer").unwrap().id;
-            let admin = store
-                .issue(&owner, crate::Scope::operator(), crate::now() + 3600)
-                .unwrap()
-                .id;
-            let c = crate::records::record_fixture_writer(&store, "conv_record", &[&owner, &peer]);
-            c.execute("INSERT INTO conversations(id) VALUES('conv_record')", [])
-                .unwrap();
-            c.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,role) VALUES('conv_record',?1,'part_a','participant'),('conv_record',?2,'part_b','participant')",params![owner,peer]).unwrap();
-            c.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES('sess_record','conv_record',?1,?2,'invited','[]',100,100)",params![owner,peer]).unwrap();
-            c.execute(
-                "UPDATE sessions SET state='cancelled' WHERE id='sess_record'",
-                [],
+            let store = Store::initialize_owned_for_test(
+                &dir.path().join("state.sqlite3"),
+                Limits::default(),
             )
             .unwrap();
-            drop(c);
-            let uuid = store.pending_record_intents(1).unwrap().pop().unwrap();
+            let room = crate::records::fixture::Room::new(&store);
+            let uuid = room.pending(&store).uuid;
+            let owner = room.owner.clone();
+            let admin = room.key.clone();
             store.finalize_record_intent(&uuid,|intent|{
                 let sources=serde_json::json!([
                     {"id":"document","target":{"kind":"document"}},
@@ -521,16 +528,17 @@ mod tests {
                     {"id":"appearance.0","target":{"kind":"party","index":0}},
                     {"id":"appearance.1","target":{"kind":"party","index":1}},
                     {"id":"connection.0","target":{"kind":"analysis","index":2}}]);
-                let body=serde_json::json!({"uuid":intent.uuid,"parties":[{"connect_participant_id":"part_a","membership_epoch":1},{"connect_participant_id":"part_b","membership_epoch":1}],"analysis":[{"body":{"state":"cancelled"}},{"body":{"appearance_omissions":0,"connection_omissions":0,"audience_omissions":0}},{"body":{"private":"lineage","connection_id":"private-connection","generation_at_terminal_intent":1}}]});
+                let body=serde_json::json!({"uuid":intent.uuid,"parties":[{"connect_participant_id":room.a,"membership_epoch":1},{"connect_participant_id":room.b,"membership_epoch":1}],"analysis":[{"body":{"state":"ended"}},{"body":{"appearance_omissions":0,"connection_omissions":0,"audience_omissions":0}},{"body":{"private":"lineage","connection_id":"private-connection","generation_at_terminal_intent":1}}]});
                 Ok((RecordBytes {uuid:intent.uuid.clone(),body:serde_json::to_vec(&body).unwrap(),manifest:serde_json::to_vec(&serde_json::json!({"policy":"connect-session-metadata-v1","sources":sources})).unwrap()},vec![
-                    super::super::RecordSourceEpoch{source_group:"session".into(),participant_id:"part_a".into(),membership_epoch:1},
-                    super::super::RecordSourceEpoch{source_group:"session".into(),participant_id:"part_b".into(),membership_epoch:1},
-                    super::super::RecordSourceEpoch{source_group:"connection.0".into(),participant_id:"part_b".into(),membership_epoch:1},
+                    super::super::RecordSourceEpoch{source_group:"session".into(),participant_id:room.a.clone(),membership_epoch:1},
+                    super::super::RecordSourceEpoch{source_group:"session".into(),participant_id:room.b.clone(),membership_epoch:1},
+                    super::super::RecordSourceEpoch{source_group:"connection.0".into(),participant_id:room.b.clone(),membership_epoch:1},
                 ]))
             }).unwrap();
             Self {
                 _dir: dir,
                 store,
+                room,
                 owner,
                 admin,
                 uuid,
@@ -539,7 +547,7 @@ mod tests {
         fn request(&self, operation: &str, revision: u64, action: Action) -> Request {
             Request {
                 operation_id: operation.into(),
-                conversation_id: "conv_record".into(),
+                conversation_id: self.room.scope.conversation_id.clone(),
                 session_id: "sess_record".into(),
                 uuid: self.uuid.clone(),
                 expected_revision: revision,
@@ -581,20 +589,33 @@ mod tests {
             Action::Redact {
                 sources: vec![Source {
                     target: Target::Participant {
-                        participant_id: "part_a".into(),
+                        participant_id: f.room.a.clone(),
                         membership_epoch: 1,
                     },
                     mode: Mode::Metadata,
                 }],
             },
         );
-        let journal_count = || {
+        let _history = f.store.empty_session_history_for_test();
+        let cursor = f
+            .store
+            .conversation_snapshot(&f.admin, &own.conversation_id, Default::default())
+            .unwrap()
+            .cursor;
+        let events = || {
             f.store
-                .connection()
+                .conversation_events(
+                    &f.admin,
+                    &own.conversation_id,
+                    connect_protocol::events::EventQuery {
+                        after: Some(cursor.clone()),
+                        ..Default::default()
+                    },
+                )
                 .unwrap()
-                .query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, u64>(0))
-                .unwrap()
+                .events
         };
+        let journal_count = || crate::session_control::ending::budget::durable_usage(&f.store).0;
         let before = journal_count();
         let first = f
             .store
@@ -650,17 +671,14 @@ mod tests {
             .unwrap();
         assert_eq!(deleted.revision, 3);
         assert_eq!(journal_count(), before + 4);
-        let count: u64 = f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FROM journal WHERE kind='record_unavailable'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 2);
+        // Whoever catches up now learns only that the record is gone.
+        let told = events();
+        assert!(matches!(
+            told.iter().map(|e| &e.data).collect::<Vec<_>>()[..],
+            [connect_protocol::events::JournalData::Record(
+                connect_protocol::events::RecordAvailability::Unavailable { .. }
+            )]
+        ));
         assert!(
             f.store
                 .mutate_authorized_record(&key, &own, |_, _, _| panic!(
@@ -682,13 +700,10 @@ mod tests {
             before + 4,
             "historical replay appended another event"
         );
-        let exposed:u64=f.store.connection().unwrap().query_row("SELECT count(*) FROM journal WHERE source_json LIKE '%erase-own%' OR source_json LIKE '%delete-all%'",[],|r|r.get(0)).unwrap();
-        assert_eq!(exposed, 0);
-        let exposed:u64=f.store.connection().unwrap().query_row("SELECT count(*) FROM journal WHERE kind='record_unavailable' AND source_json LIKE '%'||?1||'%'",[&f.uuid],|r|r.get(0)).unwrap();
-        assert_eq!(
-            exposed, 0,
-            "unavailable provenance disclosed a record handle"
-        );
+        let told = serde_json::to_string(&events()).unwrap();
+        for hidden in ["erase-own", "delete-all", f.uuid.as_str()] {
+            assert!(!told.contains(hidden), "an event names {hidden}");
+        }
         let mut changed = own.clone();
         changed.expected_revision = 2;
         assert!(
@@ -705,7 +720,7 @@ mod tests {
             Action::Redact {
                 sources: vec![Source {
                     target: Target::Participant {
-                        participant_id: "part_b".into(),
+                        participant_id: f.room.b.clone(),
                         membership_epoch: 1,
                     },
                     mode: Mode::Metadata,
@@ -755,14 +770,12 @@ mod tests {
                 }],
             },
         );
-        let before: u64 = f
-            .store
-            .connection()
-            .unwrap()
-            .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
-            .unwrap();
+        let before = crate::session_control::ending::budget::durable_usage(&f.store).0;
         let limit = f.store.limits.journal_events;
         f.store.limits.journal_events = before;
+        f.store = f.store.reopened_for_test();
+        f.room.publish(&f.store, true);
+        let snapshot = Store::inspect_snapshot(f.store.path()).unwrap();
         assert!(
             matches!(f.store.mutate_authorized_record(&key,&request,|b,_,_|change_outcome(b)),Err(e) if e.code=="capacity-exceeded")
         );
@@ -779,21 +792,23 @@ mod tests {
             );
         }
         assert_eq!(
-            c.query_row(
-                "SELECT revision FROM session_records WHERE uuid=?1",
-                [&f.uuid],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
+            crate::records::objects::current(&c, &f.uuid)
+                .unwrap()
+                .unwrap()
+                .handle
+                .revision,
             1
         );
+        assert!(!journal::issued(&c, &f.uuid, &request.operation_id).unwrap());
+        drop(c);
+        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), snapshot);
         assert_eq!(
-            c.query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, u64>(0))
-                .unwrap(),
+            crate::session_control::ending::budget::durable_usage(&f.store).0,
             before
         );
-        drop(c);
         f.store.limits.journal_events = limit;
+        f.store = f.store.reopened_for_test();
+        f.room.publish(&f.store, true);
         assert_eq!(
             f.store
                 .mutate_authorized_record(&key, &request, |b, _, _| change_outcome(b))
@@ -840,26 +855,17 @@ mod tests {
                 change_outcome(b)
             });
         assert!(transformed);
-        assert!(result.is_err());
+        // The credential itself ran out. The check after the transform says
+        // so; without it a later guard still refuses, as "forbidden".
+        assert_eq!(result.err().map(|e| e.code).as_deref(), Some("unauthorized"));
         let c = f.store.connection().unwrap();
-        for table in [
-            "session_record_mutations",
-            "session_record_mutation_authority",
-        ] {
-            assert_eq!(
-                c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
-                    .get::<_, u64>(0))
-                    .unwrap(),
-                0
-            );
-        }
+        assert!(!journal::issued(&c, &f.uuid, &request.operation_id).unwrap());
         assert_eq!(
-            c.query_row(
-                "SELECT revision FROM session_records WHERE uuid=?1",
-                [&f.uuid],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
+            crate::records::objects::current(&c, &f.uuid)
+                .unwrap()
+                .unwrap()
+                .handle
+                .revision,
             1
         );
         drop(c);

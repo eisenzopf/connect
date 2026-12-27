@@ -368,6 +368,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "connect-orchestration",
  "connect-protocol",
  "parking_lot",
  "quinn",
@@ -401,6 +402,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "connect-orchestration"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

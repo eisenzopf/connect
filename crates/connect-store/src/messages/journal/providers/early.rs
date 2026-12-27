@@ -64,8 +64,46 @@ impl Early {
 pub(super) struct EarlyFinals {
     events: HashMap<String, ([u8; 32], String)>,
     decisions: HashMap<(String, String), (String, String)>,
+    // A pre-installation callback may precede even the original job binding.
+    // Retain only its terminal marker, never the provider event payload.
+    predecessors: HashMap<String, &'static str>,
 }
 impl EarlyFinals {
+    pub(super) fn restore_history(&mut self, c: &Connection) -> Result<()> {
+        let mut stmt = c
+            .prepare(
+                "SELECT id,digest FROM main.provider_events
+                 WHERE (id GLOB 'telnyx-final:*' OR id GLOB 'telnyx-final-route:*')
+                   AND digest IN ('delivered','failed')",
+            )
+            .map_err(storage)?;
+        let mut rows = stmt.query([]).map_err(storage)?;
+        while let Some(row) = rows.next().map_err(storage)? {
+            let mut key: String = row.get(0).map_err(storage)?;
+            let state = match row.get::<_, String>(1).map_err(storage)?.as_str() {
+                "delivered" => "delivered",
+                "failed" => "failed",
+                _ => return Err(Error::storage()),
+            };
+            // A provider-supplied event ID alone is never final evidence.
+            let Some((name, suffix)) = key.rsplit_once(':') else {
+                continue;
+            };
+            if suffix != state {
+                continue;
+            }
+            key.truncate(name.len());
+            if self.predecessors.insert(key, state).is_some() {
+                return Err(Error::storage());
+            }
+        }
+        Ok(())
+    }
+    fn predecessor(&self, name: &str) -> Option<(String, String)> {
+        let state = *self.predecessors.get(name)?;
+        Some((format!("{name}:{state}"), state.into()))
+    }
+
     fn check(&self, v: &Early) -> Result<bool> {
         let binding = Sha256::digest(
             serde_json::to_vec(&(&v.route, &v.provider, &v.state)).map_err(storage)?,
@@ -130,15 +168,20 @@ pub(super) fn final_state(
     provider: &str,
 ) -> Result<Option<(String, String)>> {
     let i = index(c).ok_or_else(Error::storage)?;
-    let final_state =
-        i.0.read()
-            .map_err(storage)?
-            .routes
-            .early
-            .decisions
-            .get(&(route.into(), provider.into()))
-            .cloned();
-    Ok(final_state)
+    {
+        let store = i.0.read().map_err(storage)?;
+        let early = &store.routes.early;
+        let observed = early.decisions.get(&(route.into(), provider.into()));
+        if observed.is_some() || early.predecessors.is_empty() {
+            return Ok(observed.cloned());
+        }
+    }
+    // Do not take a routing lock while the message owner is locked.
+    let routing = crate::participant_routes::bindings::installed(c).ok_or_else(Error::storage)?;
+    let bound = routing.routing.binding(route)?.is_some();
+    let name = crate::providers::sms_final_name(route, provider, bound);
+    let store = i.0.read().map_err(storage)?;
+    Ok(store.routes.early.predecessor(&name))
 }
 pub(crate) fn admit(
     store: &Store,
@@ -169,6 +212,9 @@ pub(crate) fn admit(
         digest: digest.into(),
         state: state.into(),
     };
+    if final_state(c, route, provider)?.is_some_and(|(_, previous)| previous != state) {
+        return Err(conflict());
+    }
     let early = i.0.read().map_err(storage)?;
     if !early.routes.early.check(&v)? {
         return Ok(false);
@@ -215,4 +261,51 @@ pub(super) fn prior(
         state: state.into(),
     };
     prior.routes.early.check(&v).map(|v| !v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::sms_final_name;
+
+    #[test]
+    fn predecessor_final_is_exactly_scoped_and_requires_a_matching_marker() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE provider_events(id TEXT PRIMARY KEY, digest TEXT NOT NULL);")
+            .unwrap();
+        let scoped = sms_final_name("r", "message:1", true);
+        let global = sms_final_name("r", "message:2", false);
+        let forged = sms_final_name("r", "message:3", true);
+        for (id, digest) in [
+            (format!("{scoped}:failed"), "failed"),
+            (format!("{global}:delivered"), "delivered"),
+            (format!("{forged}:failed"), "delivered"),
+            ("unrelated:delivered".to_owned(), "delivered"),
+        ] {
+            c.execute(
+                "INSERT INTO provider_events VALUES(?1,?2)",
+                [id.as_str(), digest],
+            )
+            .unwrap();
+        }
+        let mut state = EarlyFinals::default();
+        state.restore_history(&c).unwrap();
+        drop(c);
+        assert_eq!(state.predecessors.len(), 2);
+        assert_eq!(
+            state.predecessor(&scoped),
+            Some((format!("{scoped}:failed"), "failed".into()))
+        );
+        assert_eq!(
+            state.predecessor(&global),
+            Some((format!("{global}:delivered"), "delivered".into()))
+        );
+        assert!(state
+            .predecessor(&sms_final_name("other", "message:1", true))
+            .is_none());
+        assert!(state
+            .predecessor(&sms_final_name("r", "message:2", true))
+            .is_none());
+        assert!(state.predecessor(&forged).is_none());
+    }
 }

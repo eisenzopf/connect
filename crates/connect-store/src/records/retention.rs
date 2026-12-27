@@ -78,6 +78,9 @@ fn owner(c: &Connection, uuid: &str) -> Result<RecordScope> {
     if let Some(d) = objects::current(c, uuid)? {
         return Ok(d.scope);
     }
+    if objects::installed(c).is_some() {
+        return Err(Error::storage());
+    }
     c.query_row(
         "SELECT tenant_id,conversation_id,session_id FROM session_records WHERE uuid=?1",
         [uuid],
@@ -190,6 +193,7 @@ impl Store {
                     .configure(&mut c, &owner, &writer, policy);
             }
         }
+        crate::authority_facts::refuse_retired_write(&c)?;
         write_policy(&c, policy, self.is_ephemeral())?;
         self.refresh_runtime_record_retention(&c)
     }
@@ -203,6 +207,9 @@ impl Store {
         }
         let c = self.connection()?;
         let managed = objects::due(&c, cutoff, limit)?;
+        if objects::installed(&c).is_some() {
+            return Ok(managed.into_iter().map(|(_, _, id)| id).collect());
+        }
         let mut q = c
             .prepare_cached(PENDING_SELECTION)
             .map_err(|_| Error::storage())?;
@@ -236,6 +243,9 @@ impl Store {
             .map_err(|_| Error::storage())?;
         let tx = crate::artifacts::Transaction::new(self, tx);
         let managed = objects::current(&tx, uuid)?;
+        if managed.is_none() && objects::installed(&tx).is_some() {
+            return Err(Error::storage());
+        }
         if let Some(job) = objects::job(&tx, uuid)? {
             return Ok(Some(job.operation));
         }
@@ -296,6 +306,7 @@ impl Store {
             tx.commit()?;
             return Ok(Some(operation));
         }
+        crate::authority_facts::refuse_retired_write(&tx)?;
         tx.execute(
             "INSERT INTO record_retention_jobs VALUES(?1,?2,?3,?4,?5,?6,'pending')",
             params![
@@ -327,6 +338,8 @@ impl Store {
             let c = self.connection()?;
             let uuid: String = if let Some(uuid) = objects::selected(&c, operation)? {
                 uuid
+            } else if objects::installed(&c).is_some() {
+                return Err(Error::storage());
             } else {
                 c.query_row(
                     "SELECT uuid FROM record_retention_jobs WHERE operation_id=?1",
@@ -365,7 +378,10 @@ impl Store {
         if !self.authority_covers(&_source, &scopes_for(&tx)?) {
             return Err(conflict());
         }
-        if objects::current(&tx, &uuid)?.is_some() {
+        if objects::installed(&tx).is_some() {
+            if objects::current(&tx, &uuid)?.is_none_or(|d| d.scope != scope) {
+                return Err(Error::storage());
+            }
             let Some(job) = objects::job(&tx, &uuid)? else {
                 return Ok(false);
             };
@@ -408,6 +424,7 @@ impl Store {
         if state != "pending" {
             return Ok(false);
         }
+        crate::authority_facts::refuse_retired_write(&tx)?;
         let expected: RecordHandle =
             serde_json::from_str(&expected).map_err(|_| Error::storage())?;
         let decision: Decision = serde_json::from_str(&decision).map_err(|_| Error::storage())?;
@@ -450,3 +467,40 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn installed_retention_misses_skip_both_physical_work_queues() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+            .unwrap();
+    thread_local! {static READS:std::cell::Cell<u32>=const {std::cell::Cell::new(0)};}
+    let id = uuid::Uuid::new_v4().to_string();
+    store.connection().unwrap().trace(Some(|sql| {
+        let sql = sql.to_ascii_lowercase();
+        if [
+            "session_records",
+            "record_retention_jobs",
+            "session_record_intents",
+        ]
+        .iter()
+        .any(|t| sql.contains(t))
+        {
+            READS.set(READS.get() + 1);
+        }
+    }));
+    READS.set(0);
+    assert!(owner(&store.connection().unwrap(), &id).is_err());
+    assert!(store
+        .pending_record_retention(1, crate::now())
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .prepare_record_retention(&id, crate::now(), |_, _, _, _| panic!("unknown record"))
+        .is_err());
+    assert!(store
+        .apply_record_retention("unknown", |_, _, _, _| panic!("unknown decision"))
+        .is_err());
+    store.connection().unwrap().trace(None);
+    assert_eq!(READS.get(), 0);
+}

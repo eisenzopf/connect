@@ -1,0 +1,158 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+index c304afd..c5319d0 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -3284,6 +3284,12 @@ impl StreamController {
+         }
+         Ok((state.model.revision(), state.active.values().map(|port| port.binding.clone()).collect()))
+     }
++    /// Own the control metadata as another holder would, until dropped.
++    #[cfg(feature = "test-support")]
++    #[doc(hidden)]
++    pub fn hold_control_metadata_for_test(&self) -> impl Sized + '_ {
++        self.state.lock().unwrap_or_else(|p| p.into_inner())
++    }
+     /// Capture the publisher inputs after the exact original controller has
+     /// installed the negotiated resources. Keep temporarily muted/held inputs
+     /// in the grant; the existing Core directional gate controls their use.
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/subscription_observation.rs b/crates/foundation/rvoip-core/src/staged_streams/subscription_observation.rs
+index 88e0129..6d2d8ac 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/subscription_observation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/subscription_observation.rs
+@@ -11,6 +11,7 @@ pub struct SubscriptionCommitObservation {
+ }
+ struct Observed {
+     revision: u64,
++    committed: Option<Vec<ReadyMediaBinding>>,
+     unchanged: Option<UnchangedAvSubscriptionCommit>,
+ }
+ #[derive(Clone)]
+@@ -46,6 +47,21 @@ impl SubscriptionCommitObservation {
+         }
+         observed.unchanged.clone()
+     }
++    /// The complete active bindings of this one commit, copied under the state
++    /// guard that made it. Reading them takes no lock, so neither a later
++    /// commit nor a concurrent metadata reader can make them unavailable.
++    /// None for a failed call, another owner or another revision.
++    pub fn committed_bindings(
++        &self,
++        expected: u64,
++        revision: u64,
++    ) -> Option<&[ReadyMediaBinding]> {
++        let observed = self.result.get()?;
++        if expected != self.expected || revision != observed.revision {
++            return None;
++        }
++        observed.committed.as_deref()
++    }
+     pub(super) fn publish(
+         &self,
+         owner: &Arc<StreamController>,
+@@ -56,15 +72,15 @@ impl SubscriptionCommitObservation {
+         bindings: Vec<ReadyMediaBinding>,
+         data_sources: Vec<StreamId>,
+     ) {
+-        let unchanged = (unchanged
+-            && self.expected == expected
++        let original = self.expected == expected
+             && Weak::ptr_eq(
+                 &self.owner,
+                 &Arc::downgrade(&owner.subscription_commit_identity),
+             )
+             && revision >= expected
+-            && revision <= expected.saturating_add(1))
+-        .then(|| UnchangedAvSubscriptionCommit {
++            && revision <= expected.saturating_add(1);
++        let committed = original.then(|| bindings.clone());
++        let unchanged = (unchanged && original).then(|| UnchangedAvSubscriptionCommit {
+             owner: Arc::downgrade(&owner.subscription_commit_identity),
+             conversation: owner.conversation.clone(),
+             session: owner.session.clone(),
+@@ -78,6 +94,7 @@ impl SubscriptionCommitObservation {
+         // No overwrite or promotion after an earlier successful AV-changing call.
+         let _ = self.result.set(Observed {
+             revision,
++            committed,
+             unchanged,
+         });
+     }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs
+index 43b3a4b..7d2326f 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs
+@@ -337,8 +337,9 @@ async fn routing_data_commit_observation_preserves_real_original_av_and_exact_in
+             .await;
+         drop(h);
+         assert_eq!(foreign.shutdown(deadline()).await, 0);
+-        assert!(result.is_ok());
+-        assert!(observer.unchanged_av(expected, result.unwrap()).is_none());
++        let revision = result.unwrap();
++        assert!(observer.unchanged_av(expected, revision).is_none());
++        assert!(observer.committed_bindings(expected, revision).is_none());
+     })
+     .await;
+     finish(&f, work).await;
+@@ -381,6 +382,41 @@ async fn av_change_cancelled_commit_and_old_observer_cannot_issue_data_continuit
+                 .unwrap();
+             drop(h);
+             assert!(observer.unchanged_av(expected, revision).is_none());
++            // Another thread owns the controller's state for this whole read.
++            let identities = |bindings: &[ReadyMediaBinding]| {
++                bindings
++                    .iter()
++                    .map(|b| {
++                        (
++                            b.negotiated.requested.logical_id.clone(),
++                            b.stream_local_id,
++                            b.generation,
++                            b.connection_generation,
++                        )
++                    })
++                    .collect::<Vec<_>>()
++            };
++            let original = identities(&f.b.active_bindings());
++            assert_eq!(original.len(), 4);
++            let (entered, holding) = std::sync::mpsc::channel();
++            let (release, released) = std::sync::mpsc::channel::<()>();
++            let owner = f.b.clone();
++            let holder = std::thread::spawn(move || {
++                let _state = owner.state.lock().unwrap();
++                entered.send(()).unwrap();
++                released.recv().unwrap();
++            });
++            holding.recv().unwrap();
++            assert!(matches!(
++                f.b.try_subscription_metadata(),
++                Err(StreamControlError::MetadataBusy)
++            ));
++            let committed = observer.committed_bindings(expected, revision).unwrap();
++            assert_eq!(identities(committed), original);
++            assert!(observer.committed_bindings(expected + 1, revision).is_none());
++            assert!(observer.committed_bindings(expected, revision + 1).is_none());
++            release.send(()).unwrap();
++            holder.join().unwrap();
+             // The earlier successful AV-changing commit permanently closed this
+             // collector. A later harmless Data call cannot promote its history.
+             let change = data(&f);
+@@ -398,6 +434,12 @@ async fn av_change_cancelled_commit_and_old_observer_cannot_issue_data_continuit
+                 .unwrap();
+             drop(h);
+             assert!(observer.unchanged_av(revision, next).is_none());
++            assert!(observer.committed_bindings(revision, next).is_none());
++            // A later commit does not take the first one's result away.
++            assert_eq!(
++                identities(observer.committed_bindings(expected, revision).unwrap()),
++                original
++            );
+             let cancelled = Arc::new(SubscriptionCommitObservation::new(&f.b, next));
+             let change = data(&f);
+             let h = held(&f, &change, None, cancelled.clone()).await;
+@@ -416,6 +458,7 @@ async fn av_change_cancelled_commit_and_old_observer_cannot_issue_data_continuit
+                 .is_err());
+             drop(h);
+             assert!(cancelled.unchanged_av(next, next).is_none());
++            assert!(cancelled.committed_bindings(next, next).is_none());
+             assert_eq!(f.b.revision(), next);
+         })
+         .await;

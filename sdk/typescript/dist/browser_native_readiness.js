@@ -2,7 +2,8 @@ import { nativeActivation, nativeEgressIdentity, } from "./browser_native_activa
 import { ConnectError } from "./errors.js";
 import { canonicalJson, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
-import { until as remaining } from "./operation_watch.js";
+import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
+import { OperationWatch } from "./operation_watch.js";
 import { replacementFrame, replacementReceipt, } from "./browser_replacement.js";
 const copy = (v) => parseCanonicalJson(new TextEncoder().encode(canonicalJson(v)));
 const positive = (v) => Number.isSafeInteger(v) && Number(v) > 0;
@@ -47,6 +48,8 @@ export class BrowserNativeReadiness {
     refused = false;
     stopped = false;
     completed = false;
+    decoder;
+    movement;
     revision = -1;
     terminalDiagnosticLogged = false;
     targetGeneration;
@@ -184,6 +187,7 @@ export class BrowserNativeReadiness {
             this.audioSamples = 0;
         this.audio = { ...value, identity: { ...value.identity } };
         this.audioSamples += value.samples;
+        this.decoded();
     }
     videoDecoded(value) {
         if (!this.observing || !this.videoStreamId)
@@ -208,6 +212,16 @@ export class BrowserNativeReadiness {
         this.videoFrames++;
         if (value.key)
             this.videoKeys++;
+        this.decoded();
+    }
+    decoded() {
+        if (this.audioSamples >= requiredAudioSamples &&
+            (!this.videoStreamId || this.videoKeys > 0))
+            this.decoder?.notify();
+    }
+    /** Re-evaluate the installed route without granting decoder credit. */
+    routeChanged() {
+        this.decoder?.notify();
     }
     sameCurrent(current) {
         const audio = this.frozenAudio ?? this.audio?.identity, video = this.frozenVideo ??
@@ -283,6 +297,8 @@ export class BrowserNativeReadiness {
     }
     close() {
         this.stopped = true;
+        this.decoder?.close();
+        this.movement?.close();
         this.audio = this.video = undefined;
     }
     /** One terminal metadata row, before caller cleanup; never an eligibility input. */
@@ -364,22 +380,20 @@ export class BrowserNativeReadiness {
             currentObservedAt = performance.now();
             return value;
         };
-        const pause = async () => {
-            check();
-            await new Promise((resolve) => setTimeout(resolve, Math.min(10, Math.max(1, until - performance.now()))));
-            check();
-        };
         // The decoder's own readiness is local; only the status waits for news.
         const news = async () => {
             check();
-            await moved.waitForChange(Math.max(1, Math.min(replay ? remaining(next) : Infinity, until - performance.now())), signal);
+            const wake = await moved.waitForChange(Math.max(1, until - performance.now()), signal);
+            if (wake === "notice")
+                replay.noticed();
             check();
         };
         const options = () => ({
             signal,
             timeoutMs: Math.max(1, Math.min(1000, Math.floor((until - performance.now()) / 2))),
         });
-        let attempts = 0, replay = false, replayDisabled = false, next = 0, definitive;
+        const replay = new ReadinessReplay();
+        let replayDisabled = false, definitive;
         const observe = (value) => {
             if (Number(value.revision) < this.revision)
                 bad("Original native replacement revision regressed");
@@ -391,7 +405,6 @@ export class BrowserNativeReadiness {
             if (this.attempted && !this.sameReplayRoute(physical)) {
                 // A changed installed route or video epoch is never commitment
                 // evidence and cannot refresh the original frozen observation.
-                replay = false;
                 replayDisabled = true;
                 return;
             }
@@ -400,10 +413,10 @@ export class BrowserNativeReadiness {
             if (!this.attempted)
                 this.freeze(physical);
             this.attempted = true;
-            attempts++;
+            replay.sending();
             try {
                 observe(replacementFrame(this.root, await client.requestReplacementContinuation("connection.offer", copy(this.frozen), { ...this.scope }, options()), this.root.targetConnectionId));
-                replay = false;
+                replay.settled();
             }
             catch (error) {
                 if (signal?.aborted || client.closed)
@@ -412,34 +425,58 @@ export class BrowserNativeReadiness {
                     if (error instanceof ConnectError &&
                         error.code === "refused") {
                         definitive = error;
-                        replay = false;
+                        replay.settled();
                         return;
                     }
                     throw error;
                 }
-                replay = true;
-                next =
-                    performance.now() +
-                        Math.min(1000, 50 * 2 ** (attempts - 1));
+                replay.uncertain();
             }
         };
+        if (this.movement)
+            throw new ConnectError("conflict", "Original readiness already in progress");
         const moved = client.watchOperation(this.root.operationId);
+        this.movement = moved;
         try {
-            while (!this.freeze(check()))
-                await pause();
+            // Arm before checking current routes. A decoded output arriving
+            // during a check stays latched, independently of operation news.
+            // Only one deadline is active, always the original offer cutoff.
+            const decoder = new OperationWatch(() => { });
+            this.decoder = decoder;
+            let detach;
+            try {
+                detach = client.onClose(() => decoder.close());
+                for (;;) {
+                    decoder.take();
+                    if (this.freeze(check()))
+                        break;
+                    const cause = await decoder.waitForChange(until - performance.now(), signal);
+                    if (cause === "closed")
+                        throw new ConnectError("closed", "Original native readiness owner closed");
+                    if (cause === "deadline")
+                        throw new ConnectError("timeout", "Original native readiness deadline expired");
+                }
+            }
+            finally {
+                this.decoder = undefined;
+                decoder.close();
+                detach?.();
+            }
+            const read = async () => observe(replacementFrame(this.root, await client.requestReplacementContinuation("operation.get", { operation_id: this.root.operationId }, {
+                cid: this.root.conversationId,
+                sid: this.root.sessionId,
+                connid: this.root.sourceConnectionId,
+            }, options()), this.root.sourceConnectionId));
+            const recoverable = (error) => !signal?.aborted && !client.closed && transient(error);
             await send();
             for (;;) {
                 check();
                 let status;
                 try {
-                    status = observe(replacementFrame(this.root, await client.requestReplacementContinuation("operation.get", { operation_id: this.root.operationId }, {
-                        cid: this.root.conversationId,
-                        sid: this.root.sessionId,
-                        connid: this.root.sourceConnectionId,
-                    }, options()), this.root.sourceConnectionId));
+                    status = await readReadinessStatus(read, recoverable);
                 }
                 catch (error) {
-                    if (signal?.aborted || client.closed || !transient(error))
+                    if (!recoverable(error))
                         throw error;
                     await news();
                     continue;
@@ -486,10 +523,8 @@ export class BrowserNativeReadiness {
                     bad("Invalid original native replacement state");
                 // Pending alone proves no absence. The server's exact captured
                 // observation replay contract permits only these identical bytes.
-                if (replay &&
+                if (replay.due &&
                     !replayDisabled &&
-                    attempts < 8 &&
-                    performance.now() >= next &&
                     status.state === "preparing" &&
                     status.native_replacement_prepared === true)
                     await send();
@@ -501,6 +536,7 @@ export class BrowserNativeReadiness {
             throw definitive ?? error;
         }
         finally {
+            this.movement = undefined;
             moved.close();
             this.logTerminal(until, observedCurrent, currentObservedAt, this.audio, this.video);
         }

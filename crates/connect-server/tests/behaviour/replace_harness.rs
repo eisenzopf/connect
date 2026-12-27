@@ -48,10 +48,19 @@ pub const SESSION: &str = "native-session";
 pub const OLD: &str = "replace-old-device";
 /// The other party in the call; its connection is retained across the move.
 pub const REMOTE: &str = "replace-remote";
+pub const THIRD: &str = "replace-third";
 pub const TENANT: &str = "tnt_default";
 
 pub fn pcmu_capabilities() -> Value {
     json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
+}
+/// A device that can do both G.711 codecs and so can change between them.
+pub fn g711_capabilities() -> Value {
+    let mut both = pcmu_capabilities();
+    let mut pcma = both["audio_codecs"][0].clone();
+    pcma["name"] = json!("pcma");
+    both["audio_codecs"].as_array_mut().unwrap().push(pcma);
+    both
 }
 fn signing(path: &Path, algorithm: &str) -> Vec<u8> {
     let pair = rcgen::KeyPair::generate_for(if algorithm == "ES256" {
@@ -270,13 +279,23 @@ impl Host {
     /// Issue a credential for `identity`. Credential administration is not
     /// Session state; it stays behind the identity interface in every design.
     pub fn issue(&self, identity: &str, operations: &[&str]) -> connect_store::IssuedCredential {
+        self.issue_for(identity, operations, 600)
+    }
+
+    /// The same credential, valid for `seconds`.
+    pub fn issue_for(
+        &self,
+        identity: &str,
+        operations: &[&str],
+        seconds: i64,
+    ) -> connect_store::IssuedCredential {
         let mut scope = Scope::collaboration(vec!["*".into()]);
         scope
             .operations
             .extend(operations.iter().map(|op| (*op).to_owned()));
         self.server()
             .store
-            .issue(identity, scope, chrono::Utc::now().timestamp() + 600)
+            .issue(identity, scope, chrono::Utc::now().timestamp() + seconds)
             .unwrap()
     }
 
@@ -314,8 +333,19 @@ impl Host {
         name: &str,
         operations: &[&str],
     ) -> (CanonicalClientConfig, String) {
+        self.device_for(identity, name, operations, 600)
+    }
+
+    /// The same device with a credential that is valid for `seconds`.
+    pub fn device_for(
+        &self,
+        identity: &str,
+        name: &str,
+        operations: &[&str],
+        seconds: i64,
+    ) -> (CanonicalClientConfig, String) {
         let actor = self.server().store.authenticate(&self.admin).unwrap();
-        let credential = self.issue(identity, operations);
+        let credential = self.issue_for(identity, operations, seconds);
         let mut config = self.owner.clone();
         config.identity_id = identity.into();
         config.credential = credential.token;
@@ -382,6 +412,90 @@ impl Host {
             .unwrap();
         (config, endpoint_id)
     }
+
+    /// A device of the owner that enrolled itself: an operator approved the
+    /// request and the device proved its key. The credential it got names one
+    /// endpoint.
+    pub fn enrolled_device(
+        &self,
+        name: &str,
+        operations: &[&str],
+    ) -> (CanonicalClientConfig, String) {
+        use connect_protocol::enrollment::{
+            EnrollmentClaim, EnrollmentRequest, EnrollmentTransport,
+        };
+        use ed25519_dalek::Signer;
+        let store = &self.server().store;
+        let actor = store.authenticate(&self.admin).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let mut scope = Scope::collaboration(vec![]).operations;
+        scope.extend(operations.iter().map(|op| (*op).to_owned()));
+        let mut config = self.owner.clone();
+        config.device_id = format!("{name}-device");
+        config.signing_key_id = format!("{name}-key");
+        config.signing_algorithm = "EdDSA".into();
+        config.signing_private_key = self.temp.path().join(format!("{name}.der"));
+        signing(&config.signing_private_key, "EdDSA");
+        // The seed follows the fixed 16-byte head of an Ed25519 PKCS#8 file.
+        let file = std::fs::read(&config.signing_private_key).unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(file[16..48].try_into().unwrap());
+        let approved = store
+            .approve_enrollment(
+                &actor.credential_id,
+                EnrollmentRequest {
+                    operation_id: format!("{name}-approve"),
+                    completion_operation_id: format!("{name}-complete"),
+                    identity_id: config.identity_id.clone(),
+                    device: DeviceSpec {
+                        id: config.device_id.clone(),
+                        kind: config.device_kind.clone(),
+                        platform: config.device_platform.clone(),
+                    },
+                    key_id: config.signing_key_id.clone(),
+                    algorithm: SigningAlgorithm::EdDSA,
+                    public_key: URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()),
+                    transport: EnrollmentTransport::Quic,
+                    endpoint_address: format!(
+                        "quic://localhost:{}/{name}",
+                        self.server().address.port()
+                    ),
+                    capabilities: vec!["audio".into()],
+                    browser_origin: None,
+                    operations: scope.into_iter().collect(),
+                    // The people in the call, and who provisioned the target.
+                    recipients: vec![
+                        self.peer.identity_id.clone(),
+                        self.owner.identity_id.clone(),
+                        actor.identity_id.clone(),
+                    ],
+                    credential_expires_at: now + 600,
+                    challenge_expires_at: now + 300,
+                },
+            )
+            .unwrap();
+        let offer = approved.outcome().unwrap().clone();
+        drop(approved);
+        let claimed = store
+            .claim_enrollment(
+                EnrollmentClaim {
+                    operation_id: offer.request.completion_operation_id.clone(),
+                    enrollment_id: offer.enrollment_id.clone(),
+                    identity_id: offer.request.identity_id.clone(),
+                    device_id: offer.request.device.id.clone(),
+                    endpoint_id: offer.endpoint_id.clone(),
+                    key_id: offer.request.key_id.clone(),
+                    transport: offer.request.transport,
+                    browser_origin: None,
+                    challenge: offer.challenge.clone(),
+                    signature: URL_SAFE_NO_PAD
+                        .encode(key.sign(&offer.proof_message().unwrap()).to_bytes()),
+                },
+                None,
+            )
+            .unwrap();
+        config.credential = claimed.outcome().unwrap().credential.credential.clone();
+        (config, offer.endpoint_id)
+    }
 }
 
 /// Wait for one control reply, skipping passive lifecycle facts and journal hints.
@@ -444,7 +558,7 @@ async fn control_or_wake(
     }
 }
 
-fn mirrored_answer(callback: &Envelope, capabilities: &Value) -> Value {
+pub fn mirrored_answer(callback: &Envelope, capabilities: &Value) -> Value {
     let p = &callback.original()["payload"];
     let streams = p["substrate_setup"]["streams"]
         .as_array()
@@ -475,14 +589,60 @@ pub async fn join_audio(
     connection: &str,
     stream: &str,
 ) -> u16 {
+    join_audio_in(client, (cid, SESSION), operation, connection, stream).await
+}
+
+/// [`join_audio`] for a named Session of a conversation.
+pub async fn join_audio_in(
+    client: &mut CanonicalClient,
+    (cid, session): (&str, &str),
+    operation: &str,
+    connection: &str,
+    stream: &str,
+) -> u16 {
+    let can = pcmu_capabilities();
+    join_audio_with(client, (cid, session), operation, connection, stream, &can).await
+}
+
+/// [`join_audio_in`] from a device that can do `capabilities`.
+pub async fn join_audio_with(
+    client: &mut CanonicalClient,
+    (cid, session): (&str, &str),
+    operation: &str,
+    connection: &str,
+    stream: &str,
+    capabilities: &Value,
+) -> u16 {
+    let offer = json!({"substrate":"quic","capabilities":capabilities,"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    offer_audio_with(client, (cid, session), operation, connection, offer).await
+}
+
+/// Open an isolated audio connection that may later take a call over.
+pub async fn prepare_audio(
+    client: &mut CanonicalClient,
+    cid: &str,
+    operation: &str,
+    connection: &str,
+) -> u16 {
+    let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"handoff_preparation":{"profile":"connect-handoff-preparation-v1"},"streams_offered":[{"id":format!("{connection}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    offer_audio_with(client, (cid, SESSION), operation, connection, offer).await
+}
+
+async fn offer_audio_with(
+    client: &mut CanonicalClient,
+    (cid, session): (&str, &str),
+    operation: &str,
+    connection: &str,
+    offer: Value,
+) -> u16 {
+    let capabilities = &offer["capabilities"].clone();
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
-        session_id: Some(SESSION.into()),
+        session_id: Some(session.into()),
         connection_id: Some(connection.into()),
         operation_id: Some(operation.into()),
         expected_revision: Some(0),
     };
-    let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
     let request = client
         .send_value("connection.offer", offer, scope.clone())
         .await
@@ -505,12 +665,66 @@ pub async fn join_audio(
     client
         .answer_connection_offer(
             &callback,
-            serde_json::from_value(mirrored_answer(&callback, &pcmu_capabilities())).unwrap(),
+            serde_json::from_value(mirrored_answer(&callback, capabilities)).unwrap(),
             &scope,
         )
         .await
         .unwrap();
     first_handle(&answer)
+}
+
+/// Both people's other devices get the refusal that any name in use gets.
+pub async fn name_refused(host: &Host, cid: &str, name: &str, when: &str) {
+    for (person, who) in [
+        (&host.owner.identity_id, "same-person"),
+        (&host.peer.identity_id, "other-person"),
+    ] {
+        let tag = format!("{who}-{when}");
+        let (config, _) = host.device(person, &tag, &["stream.subscribe"]);
+        let mut client = CanonicalClient::open(config).await.unwrap();
+        let used = offer_audio(&mut client, cid, &format!("{tag}-used"), REMOTE).await;
+        assert_eq!(used, Err("operation_conflict".into()), "{tag}");
+        let reply = offer_audio(&mut client, cid, &tag, name).await;
+        assert_eq!(reply, used, "{tag}");
+        let _ = client.shutdown().await;
+    }
+}
+
+/// The kind of the first answer to one ordinary audio offer, or the reason of
+/// its refusal.
+pub async fn offer_audio(
+    client: &mut CanonicalClient,
+    cid: &str,
+    operation: &str,
+    connection: &str,
+) -> Result<String, String> {
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(connection.into()),
+        operation_id: Some(operation.into()),
+        expected_revision: Some(0),
+    };
+    let offer = json!({
+        "substrate": "quic",
+        "capabilities": pcmu_capabilities(),
+        "streams_offered": [{
+            "id": "other-voice", "kind": "audio", "direction": "sendrecv",
+            "codec_preferences": ["g.711-mu"],
+        }],
+    });
+    client
+        .send_value("connection.offer", offer, scope)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    let reply = receive_control(client)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    if reply.kind() == "error" {
+        let error = &reply.original()["payload"];
+        return Err(error["reason"].as_str().unwrap().into());
+    }
+    Ok(reply.kind().into())
 }
 
 /// Subscribe `connection` to the audio of `stream` and wait for completion,
@@ -713,16 +927,41 @@ pub async fn establish_call(host: &Host) -> Call {
 
 /// Signed offer and subscription receipts alone do not start a Session.
 pub async fn negotiate_call(host: &Host) -> Call {
+    negotiate_call_with(host, &[]).await
+}
+
+/// The same call with `extras` (identity IDs) who also accepted the
+/// invitation. Their devices connect later, through [`join_audio`].
+pub async fn negotiate_call_with(host: &Host, extras: &[&str]) -> Call {
+    negotiate_call_for(host, extras, &[]).await
+}
+
+/// The same call; the remote party's device may also do `remote_may`.
+pub async fn negotiate_call_for(host: &Host, extras: &[&str], remote_may: &[&str]) -> Call {
+    negotiate_call_in(host, extras, remote_may, &["g.711-mu"]).await
+}
+
+/// The same call in a Session that allows the audio codecs `audio`.
+pub async fn negotiate_call_in(
+    host: &Host,
+    extras: &[&str],
+    remote_may: &[&str],
+    audio: &[&str],
+) -> Call {
     let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
     let (remote_config, _) = host.device(
         &host.peer.identity_id,
         "replace-remote",
-        &["stream.subscribe", "stream.unsubscribe", "connection.end"],
+        &[
+            &["stream.subscribe", "stream.unsubscribe", "connection.end"],
+            remote_may,
+        ]
+        .concat(),
     );
-    let mut input = connect_client::conversations::CreateRequest::persistent(vec![host
-        .peer
-        .identity_id
-        .clone()]);
+    let people = std::iter::once(host.peer.identity_id.clone())
+        .chain(extras.iter().map(|id| (*id).to_owned()))
+        .collect::<Vec<_>>();
+    let mut input = connect_client::conversations::CreateRequest::persistent(people.clone());
     input.tenant_id = Some(TENANT.into());
     let room = old
         .create_conversation("replace-room", input)
@@ -742,7 +981,15 @@ pub async fn negotiate_call(host: &Host) -> Call {
         .unwrap()
         .participant_id
         .clone();
-    let media = json!({"audio":["g.711-mu"]});
+    let mut invited = room
+        .participants
+        .iter()
+        .filter(|p| people.contains(&p.identity_id))
+        .map(|p| p.participant_id.clone())
+        .collect::<Vec<_>>();
+    invited.sort();
+    assert_eq!(invited.len(), people.len());
+    let media = json!({"audio":audio});
     old.session_command(Request {
         operation_id: "replace-invite".into(),
         conversation_id: room.id.clone(),
@@ -750,7 +997,7 @@ pub async fn negotiate_call(host: &Host) -> Call {
         by_participant: None,
         expected_revision: None,
         action: Action::Invite {
-            participants: vec![remote_participant.clone()],
+            participants: invited,
             medium: "voice".into(),
             intent: "conference".into(),
             capabilities: media.clone(),
@@ -758,23 +1005,31 @@ pub async fn negotiate_call(host: &Host) -> Call {
     })
     .await
     .unwrap();
-    let accept_key = host.issue(&host.peer.identity_id, &[]);
-    let mut accept = CanonicalHttpClient::open(host.http_config(&accept_key.token))
-        .await
-        .unwrap();
-    accept
-        .session_command(Request {
-            operation_id: "replace-accept".into(),
-            conversation_id: room.id.clone(),
-            session_id: SESSION.into(),
-            by_participant: None,
-            expected_revision: Some(0),
-            action: Action::Accept {
-                capabilities: media,
-            },
-        })
-        .await
-        .unwrap();
+    for (index, identity) in people.iter().enumerate() {
+        let accept_key = host.issue(identity, &[]);
+        let mut accept = CanonicalHttpClient::open(host.http_config(&accept_key.token))
+            .await
+            .unwrap();
+        accept
+            .session_command(Request {
+                operation_id: match index {
+                    0 => "replace-accept".into(),
+                    _ => format!("replace-accept-{index}"),
+                },
+                conversation_id: room.id.clone(),
+                session_id: SESSION.into(),
+                by_participant: None,
+                expected_revision: Some(index as u64),
+                action: Action::Accept {
+                    capabilities: media.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        // The inviting device hears every answer on its own connection.
+        let told = receive_control(&mut old).await.unwrap();
+        assert_eq!(told.kind(), "session.accept", "{:?}", told.original());
+    }
     let cid = room.id;
     let mut remote = CanonicalClient::open(remote_config.clone()).await.unwrap();
     let old_handle = join_audio(&mut old, &cid, "replace-old-offer", OLD, "old-voice").await;
@@ -822,6 +1077,60 @@ pub async fn negotiate_call(host: &Host) -> Call {
     }
 }
 
+/// A call with a third person. They talk with the remote party on their own
+/// device; the device that moves is not subscribed to them.
+pub async fn three_person_call(host: &Host) -> (Call, Party, String) {
+    three_person_call_in(host, &["g.711-mu"], &pcmu_capabilities()).await
+}
+
+/// The same call in a Session that allows the audio codecs `audio`, where the
+/// third person's device can do `third_can`. Everybody still starts in PCMU.
+pub async fn three_person_call_in(
+    host: &Host,
+    audio: &[&str],
+    third_can: &Value,
+) -> (Call, Party, String) {
+    let identity = host
+        .server()
+        .store
+        .create_identity("behaviour-third")
+        .unwrap()
+        .id;
+    let mut call = negotiate_call_in(host, &[&identity], &[], audio).await;
+    let (config, _) = host.device(
+        &identity,
+        "third",
+        &["stream.subscribe", "stream.unsubscribe"],
+    );
+    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+    let handle = join_audio_with(
+        &mut client,
+        (&call.cid, SESSION),
+        "third-offer",
+        THIRD,
+        "third-voice",
+        third_can,
+    )
+    .await;
+    wait_completed(host, &config.credential, &call.cid, "third-offer").await;
+    subscribe(
+        &mut client,
+        &call.cid,
+        THIRD,
+        "third-hears-remote",
+        1,
+        "remote-voice",
+    )
+    .await;
+    let mut third = Party::new(client, THIRD, handle, 0x7468_6901);
+    activate_call_with(&mut call, Some(&mut third)).await;
+    assert!(
+        hears(&mut call.remote, &mut third).await,
+        "remote→third before the transfer"
+    );
+    (call, third, config.credential)
+}
+
 pub async fn signed_session(call: &mut Call) -> connect_protocol::events::SessionSnapshot {
     use connect_protocol::events::SnapshotItem;
     let page = call
@@ -850,6 +1159,12 @@ pub async fn signed_session(call: &mut Call) -> connect_protocol::events::Sessio
 /// Send actual public audio before measuring the switch. Both signed peers
 /// are already connected and can queue the start while media is in flight.
 pub async fn activate_call(call: &mut Call) {
+    activate_call_with(call, None).await;
+}
+
+/// The same start with a third person, who accepted and is connected.
+pub async fn activate_call_with(call: &mut Call, mut third: Option<&mut Party>) {
+    let people = 2 + usize::from(third.is_some());
     use rvoip_uctp::v2::{Payload, Scope};
     let before = signed_session(call).await;
     assert!(
@@ -868,6 +1183,9 @@ pub async fn activate_call(call: &mut Call) {
                 _ = tick.tick() => {
                     call.old.speak().unwrap();
                     call.remote.speak().unwrap();
+                    if let Some(third) = third.as_mut() {
+                        third.speak().unwrap();
+                    }
                 }
                 bytes = old.receive() => {
                     old_heard |= pcmu_payload(&bytes.unwrap()).is_some_and(|(_, p, _)| audible(&p));
@@ -901,8 +1219,8 @@ pub async fn activate_call(call: &mut Call) {
             for field in [Scope::Connection, Scope::Operation, Scope::Reply] {
                 assert!(frame.scope(field).is_none());
             }
-            assert_eq!(start.participants_present.len(), 2);
-            assert_eq!(start.active_connections.len(), 2);
+            assert_eq!(start.participants_present.len(), people);
+            assert_eq!(start.active_connections.len(), people);
             for (id, pid) in [
                 (OLD, call.owner_participant.as_str()),
                 (REMOTE, call.remote_participant.as_str()),
@@ -1014,6 +1332,17 @@ impl OperationWake {
 /// Confirm a setup offer through the public HTTP interface. Retain any
 /// settlement during the first read and stop on loss or uncertainty.
 pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation: &str) {
+    wait_command_completed(host, credential, cid, operation, "connection.offer").await;
+}
+
+/// `wait_completed` for an operation of another command type.
+pub async fn wait_command_completed(
+    host: &Host,
+    credential: &str,
+    cid: &str,
+    operation: &str,
+    command_type: &str,
+) {
     use rvoip_uctp::v2::payloads::OperationState;
 
     let until = Instant::now() + Duration::from_secs(8);
@@ -1033,7 +1362,7 @@ pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation:
             .await
             .unwrap();
         assert_eq!(first.operation_id.as_str(), operation);
-        assert_eq!(first.command_type.as_deref(), Some("connection.offer"));
+        assert_eq!(first.command_type.as_deref(), Some(command_type));
         let original = first.record_id.as_ref().expect("missing offer record");
         match first.state {
             OperationState::Completed => return,
@@ -1041,7 +1370,7 @@ pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation:
             | OperationState::Preparing
             | OperationState::Ready
             | OperationState::Committing => {}
-            other => panic!("offer {operation} did not complete: {other:?}"),
+            other => panic!("{command_type} {operation} did not complete: {other:?}"),
         }
         wake.published(original.as_str()).await;
         let final_read = http
@@ -1055,7 +1384,7 @@ pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation:
         assert_eq!(final_read.state, OperationState::Completed);
     })
     .await
-    .unwrap_or_else(|_| panic!("offer {operation} did not complete before its deadline"));
+    .unwrap_or_else(|_| panic!("{command_type} {operation} did not complete before its deadline"));
 }
 
 pub fn conversation_scope(cid: &str) -> CommandScope {
@@ -1147,13 +1476,24 @@ impl Controller {
     }
     /// Reopen the original credential against this installation incarnation.
     pub async fn resume(host: &Host, token: String) -> Self {
+        Self::from_config(
+            host.http_config(&token),
+            &host.server().store,
+            host.owner.identity_id.clone(),
+        )
+        .await
+    }
+
+    pub async fn from_config(
+        config: ApplicationClientConfig,
+        store: &Arc<connect_store::Store>,
+        owner: String,
+    ) -> Self {
         Self {
-            http: CanonicalHttpClient::open(host.http_config(&token))
-                .await
-                .unwrap(),
-            token,
-            store: Arc::downgrade(&host.server().store),
-            owner: host.owner.identity_id.clone(),
+            token: config.credential.clone(),
+            http: CanonicalHttpClient::open(config).await.unwrap(),
+            store: Arc::downgrade(store),
+            owner,
         }
     }
     /// One public read after a preparation wake. The typed status alone
@@ -1170,7 +1510,10 @@ impl Controller {
             .request_value(
                 "operation.get",
                 json!({"operation_id":command.operation_id}),
-                source_scope(&command.conversation_id),
+                CommandScope {
+                    connection_id: command.connection_id.clone(),
+                    ..source_scope(&command.conversation_id)
+                },
             )
             .await
             .unwrap();
@@ -1204,7 +1547,10 @@ impl Controller {
         self.http
             .operation_get(
                 &command.operation_id,
-                source_scope(&command.conversation_id),
+                CommandScope {
+                    connection_id: command.connection_id.clone(),
+                    ..source_scope(&command.conversation_id)
+                },
             )
             .await
     }
@@ -1379,6 +1725,21 @@ impl Target {
             )
             .await
     }
+    /// Only ask for the media phase, which may be refused.
+    pub async fn try_begin_media(
+        &mut self,
+        command: &TransitionCommand,
+        root: &OperationUpdated,
+    ) -> connect_client::Result<()> {
+        self.client
+            .begin_native_replacement_media(
+                command,
+                root,
+                serde_json::from_value(target_offer()).unwrap(),
+            )
+            .await
+            .map(drop)
+    }
     /// Begin the media phase and confirm the server's parameter offer.
     pub async fn begin_media(&mut self, command: &TransitionCommand, root: &OperationUpdated) {
         let (request, scope) = self
@@ -1412,6 +1773,18 @@ impl Target {
             .await
             .unwrap();
         let readiness = self.client.native_replacement_readiness().unwrap();
+        // This fixture has a single 8 kHz mono PCMU decoder. Bind it to the
+        // verified callback rather than assuming any incoming audio is PCMU.
+        let audio = readiness.audio();
+        let stream = &callback.original()["payload"]["substrate_setup"]["streams"][0];
+        assert_eq!(stream["strm_id"], audio.stream_id);
+        assert_eq!(audio.stream_local_id, self.handle);
+        assert_eq!(audio.payload_type, 0);
+        let codec = &stream["codec"];
+        assert!(matches!(codec["name"].as_str(), Some("pcmu" | "g.711-mu")));
+        assert_eq!(codec["params"]["sample_rate"], 8000);
+        assert_eq!(codec["params"]["channels"], 1);
+        assert_eq!(codec["params"]["payload_type"], audio.payload_type);
         assert_eq!(
             readiness.target_generation(),
             readiness.source_generation() + 1
@@ -1442,10 +1815,10 @@ impl Target {
         let readiness = self.readiness.clone().expect("media phase begun");
         let audio_handle = readiness.audio().stream_local_id;
         let payload_type = readiness.audio().payload_type;
-        let mut samples = 0u64;
+        let mut decoder = audio::Successor::default();
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         let until = Instant::now() + Duration::from_secs(8);
-        while samples < 480 {
+        let samples = loop {
             assert!(
                 Instant::now() < until,
                 "private preparation audio never decoded"
@@ -1454,15 +1827,12 @@ impl Target {
                 _ = tick.tick() => { self.speak(payload_type).unwrap(); }
                 received = self.client.receive_native_media_datagram() => {
                     let bytes = received.unwrap();
-                    if let Some((stream, payload, _)) = pcmu_payload(&bytes) {
-                        if stream == audio_handle && payload.len() == 160 {
-                            let pcm = payload.iter().map(|b| mu_law(*b)).collect::<Vec<i16>>();
-                            samples += std::hint::black_box(pcm).len() as u64;
-                        }
+                    if let Some(samples) = decoder.receive(&bytes, audio_handle, payload_type) {
+                        break samples;
                     }
                 }
             }
-        }
+        };
         let ready = readiness.with_decoded(samples, None).unwrap();
         self.ready = Some(ready.clone());
         ready
@@ -1641,6 +2011,32 @@ pub async fn hears(speaker: &mut Party, listener: &mut Party) -> bool {
     };
     let (watch, _) = tokio::join!(watch_audio(speaker, listener, stop, None), stopper);
     watch.heard >= 5
+}
+
+/// [`hears`] for a listener who has changed to PCMA on the stream `handle`.
+pub async fn hears_pcma(speaker: &mut Party, listener: &mut Party, handle: u16) -> bool {
+    let mut heard = 0;
+    let mut tick = tokio::time::interval(AUDIO_FRAME_PERIOD);
+    let until = tokio::time::sleep(Duration::from_millis(1200));
+    tokio::pin!(until);
+    loop {
+        tokio::select! {
+            _ = &mut until => return heard >= 5,
+            _ = tick.tick() => { let _ = speaker.speak(); }
+            bytes = listener.client.receive_native_media_datagram() => {
+                let Ok(ObservedNativeMediaDatagram::Rtp(packet)) =
+                    observe_native_media_datagram(&bytes.unwrap())
+                else {
+                    continue;
+                };
+                let stream = packet.stream_local_id;
+                let rtp = packet.rtp.into_packet();
+                // A-law silence is 0xd5 or 0x55.
+                let loud = rtp.payload.iter().any(|v| *v != 0xd5 && *v != 0x55);
+                heard += usize::from(stream == handle && rtp.header.payload_type == 8 && loud);
+            }
+        }
+    }
 }
 
 /// Drain queued media on a listener so a later probe only sees fresh packets.

@@ -94,7 +94,9 @@ function item(v, validate, depth) {
         case "session":
             return sessionSnapshot(d);
         case "session_participant":
-            return (closed(d, "session_id participant_id membership_epoch role state") &&
+            return (closed(d, "session_id participant_id membership_epoch role state" +
+                (Object.hasOwn(d, "alone") ? " alone" : "")) &&
+                ["undefined", "boolean"].includes(typeof d.alone) &&
                 text(d.session_id) &&
                 text(d.participant_id) &&
                 epoch(d.membership_epoch) &&

@@ -79,8 +79,7 @@ impl Capture {
         let mut resolve = |origin: &NativeMediaOrigin| {
             check_original_runtime(origin, owner)?;
             if !origin.credential_matches()
-                || (origin.rtp_credential_projection.is_some()
-                    && !matches!(&origin.attempt, NativeMediaAdmission::Session(_)))
+                || (origin.rtp_credential_projection.is_some() && origin.session_active().is_none())
             {
                 return Err(Error::forbidden());
             }
@@ -97,6 +96,7 @@ impl Capture {
             .ok_or_else(Error::forbidden)?
             .actor();
         let may_subscribe = actor.permits("stream.subscribe");
+        let origin = source;
         let source = if let Some(source) = source {
             if !may_subscribe
                 || target.session_id() != source.session_id()
@@ -110,12 +110,16 @@ impl Capture {
                 .ok_or_else(Error::forbidden)?
                 .actor();
             require_pair_recipient_ceilings(actor, sender, &view, &publishing)?;
+            require_private_scope(owner, target, source)?;
             scopes.extend(more);
             expires_at = expires_at.min(end);
             Some(publishing)
         } else {
             None
         };
+        if let Some((_, source)) = source.as_ref().zip(origin) {
+            attach_private_keys(target, source, &mut keys);
+        }
         Ok(CheckedFacts {
             captured: Self {
                 target: Rights::capture(&view)?,

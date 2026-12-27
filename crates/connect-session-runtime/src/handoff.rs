@@ -117,6 +117,9 @@ pub struct HandoffRequest {
     /// The applied consultation this handoff commits, if any. Without one this
     /// is a plain warm transfer between two attached participants.
     pub consultation: Option<OriginalId>,
+    /// Connect has decoded private audio from the consultant of that
+    /// consultation at least once. It says nothing about any other handoff.
+    pub private_audio_heard: bool,
     pub from: ParticipantId,
     pub from_connection: ConnectionId,
     pub to: ParticipantId,

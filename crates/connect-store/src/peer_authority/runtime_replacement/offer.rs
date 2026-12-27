@@ -111,13 +111,32 @@ impl RuntimeOffer {
         self.scopes_in(AuthorityMode::Write)
     }
 
-    fn scopes_in(&self, mode: AuthorityMode) -> Result<Vec<AuthorityScope>> {
+    pub(super) fn scopes_in(&self, mode: AuthorityMode) -> Result<Vec<AuthorityScope>> {
         Ok(vec![
             AuthorityScope::identity(&self.owner, mode)?,
             AuthorityScope::conversation(&self.conversation, mode)?,
             AuthorityScope::record(&self.record, mode)?,
             AuthorityScope::connection(&self.source, AuthorityMode::Read)?,
         ])
+    }
+
+    pub(super) fn control_scopes(&self) -> Result<Vec<AuthorityScope>> {
+        let mut scopes = self.scopes_in(AuthorityMode::Read)?;
+        if matches!(
+            self.command,
+            RuntimeConnectionCommand::Subscribe(_) | RuntimeConnectionCommand::Unsubscribe(_)
+        ) {
+            if let Some(origin) = self
+                .audience
+                .as_deref()
+                .and_then(OfferAudience::control_origin)
+            {
+                if let Ok(active) = origin.control_scopes() {
+                    scopes.extend(active);
+                }
+            }
+        }
+        Ok(scopes)
     }
 
     pub(super) fn check(
@@ -128,7 +147,13 @@ impl RuntimeOffer {
         claim: &PeerOperationClaim,
     ) -> Result<Option<Generation>> {
         meta.actor.require(self.operation(claim)?)?;
-        self.current(store, c, meta, None)
+        self.access(
+            store,
+            c,
+            meta,
+            None,
+            matches!(claim.action, OperationAction::Get { .. }),
+        )
     }
 
     fn current(
@@ -137,6 +162,17 @@ impl RuntimeOffer {
         c: AudienceRead<'_>,
         meta: &CredentialMetadata,
         wire: Option<&connect_protocol::native_streams::Intent>,
+    ) -> Result<Option<Generation>> {
+        self.access(store, c, meta, wire, false)
+    }
+
+    fn access(
+        &self,
+        store: &Store,
+        c: AudienceRead<'_>,
+        meta: &CredentialMetadata,
+        wire: Option<&connect_protocol::native_streams::Intent>,
+        status: bool,
     ) -> Result<Option<Generation>> {
         let actor = &meta.actor;
         if actor.identity_id != self.owner
@@ -153,9 +189,10 @@ impl RuntimeOffer {
             if !audience.installed(&installation, self) {
                 return Err(Error::forbidden());
             }
-            let generation = installation
-                .memberships
-                .offer(actor, self, audience.recipients())?;
+            let generation =
+                installation
+                    .memberships
+                    .offer(actor, self, audience.recipients(), status)?;
             if let Some(wire) = wire {
                 self.require_control(wire)?;
             }
@@ -184,21 +221,20 @@ impl RuntimeOffer {
     pub(super) fn conflict(
         &self,
         store: &Store,
-        c: &Connection,
+        c: AudienceRead<'_>,
         meta: &CredentialMetadata,
         request: &PeerAuthorityRequest,
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         let PeerCommand::NativeStream(intent) = &request.command else {
             return Err(Error::forbidden());
         };
-        if !matches!(self.current(store, AudienceRead::Held(c), meta, Some(intent)), Err(e) if e.code == "conflict")
-        {
+        if !matches!(self.current(store, c, meta, Some(intent)), Err(e) if e.code == "conflict") {
             return Err(Error::forbidden());
         }
         // A live observation must keep the exact in-memory generation. Cold
         // comparisons already checked the sealed acceptance in this snapshot.
         let generation = if self.audience.is_some() {
-            self.current(store, AudienceRead::Held(c), meta, None)?
+            self.current(store, c, meta, None)?
         } else {
             None
         };
@@ -212,7 +248,7 @@ impl RuntimeOffer {
     pub(super) fn peer(
         &self,
         store: &Store,
-        c: &Connection,
+        c: AudienceRead<'_>,
         meta: &CredentialMetadata,
         request: &PeerAuthorityRequest,
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
@@ -220,7 +256,7 @@ impl RuntimeOffer {
             if self.command == RuntimeConnectionCommand::Offer {
                 return Err(Error::forbidden());
             }
-            let generation = self.current(store, AudienceRead::Held(c), meta, Some(intent))?;
+            let generation = self.current(store, c, meta, Some(intent))?;
             let mut scopes = self.scopes_in(AuthorityMode::Read)?;
             // A separate resource activation can only resume a live
             // selection. Retained metadata stays readable after release.
@@ -243,7 +279,7 @@ impl RuntimeOffer {
         let PeerCommand::Operation(claim) = &request.command else {
             return Err(Error::forbidden());
         };
-        let generation = self.check(store, AudienceRead::Held(c), meta, claim)?;
+        let generation = self.check(store, c, meta, claim)?;
         Ok((self.scopes(claim)?, meta.actor.expires_at, generation))
     }
 }

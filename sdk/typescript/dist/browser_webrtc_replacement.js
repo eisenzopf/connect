@@ -6,7 +6,7 @@ import { replacementFrame, replacementReceipt, replacementRoot, } from "./browse
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
 import { canonicalJson, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
-import { until } from "./operation_watch.js";
+import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
 import { receiverScope } from "./browser_webrtc_public_video_bridge.js";
 import { parseReceiverVideoRelease } from "./browser_receiver_video_release.js";
 const protocol = (message) => new ConnectError("protocol", message);
@@ -173,22 +173,25 @@ export class BrowserWebRtcReplacement {
             stream_revision: challenge.stream_revision,
         });
     }
-    completedReceipt(value) {
-        const root = this.root, challenge = this.challenge;
+    checkPreparedTarget(result) {
         const streams = this.original?.streams_offered;
         if (!Array.isArray(streams))
             throw protocol("Replacement has no frozen stream offer");
-        const receipt = replacementReceipt(root, value);
-        const result = value.result;
-        const actual = result.readiness
-            .streams;
+        const physical = result.physical_readiness;
         const offered = new Set(streams.filter(jsonObject).map((s) => String(s.id)));
-        if (receipt.generation !== challenge.target_generation ||
-            receipt.streamRevision <= challenge.stream_revision ||
-            actual.length !== offered.size ||
-            new Set(actual).size !== actual.length ||
-            actual.some((id) => !offered.has(id)))
+        if (result.generation !== this.challenge.target_generation ||
+            !jsonObject(physical) ||
+            !positive(physical.stream_revision) ||
+            physical.stream_revision <= this.challenge.stream_revision ||
+            !Array.isArray(physical.streams) ||
+            physical.streams.length !== offered.size ||
+            new Set(physical.streams).size !== physical.streams.length ||
+            physical.streams.some((id) => typeof id !== "string" || !offered.has(id)))
             throw protocol("Replacement receipt changed the prepared generation or streams");
+    }
+    completedReceipt(value) {
+        const receipt = replacementReceipt(this.root, value);
+        this.checkPreparedTarget(value.result);
         return receipt;
     }
     /** Internal reserved-profile context. The caller still owns the exact native
@@ -214,6 +217,60 @@ export class BrowserWebRtcReplacement {
             throw protocol("Original public video reservation changed");
         if (value.state === "preparing" && intent === undefined)
             throw protocol("Original public video reservation disappeared");
+        // A stopped cut has a historical admission and retirement only.
+        // Check its original identity before requiring live bridge/phase proof.
+        const result = value.result;
+        if (jsonObject(result) && result.activation_state === "stopped") {
+            const root = context.root, retired = result.retired_connection_ids;
+            bridgeClosed(result, [
+                "retained_connection_ids", "admitted_connection_ids", "retired_connection_ids",
+                "session_revision", "conversation_revision", "connection_id", "replaces", "generation",
+                "participant_id", "membership_epoch", "endpoint_id", "device_id", "activation_state",
+                "readiness", "physical_readiness", "native_activation",
+            ]);
+            const liveFields = [
+                "webrtc_public_video_phase", "webrtc_public_video_bridge",
+                "receiver_video_pre_cut_keyframes", "receiver_video_post_cut", "receiver_video_release",
+            ];
+            if (value.state !== "completed" ||
+                result.connection_id !== root.targetConnectionId ||
+                result.replaces !== root.sourceConnectionId ||
+                result.endpoint_id !== root.endpointId ||
+                result.device_id !== root.deviceId ||
+                !identifier(result.participant_id) || result.participant_id !== this.original?.by_participant ||
+                !positive(result.membership_epoch) || !positive(result.session_revision) ||
+                result.conversation_revision !== null ||
+                !jsonObject(result.physical_readiness) ||
+                !positive(result.physical_readiness.participant_revision) ||
+                !positive(result.physical_readiness.stream_revision) || result.physical_readiness.stream_revision < 3 ||
+                !Array.isArray(result.retained_connection_ids) ||
+                result.retained_connection_ids.length !== 1 ||
+                result.retained_connection_ids[0] !== root.retainedConnectionId ||
+                !Array.isArray(result.admitted_connection_ids) ||
+                result.admitted_connection_ids.length !== 1 ||
+                result.admitted_connection_ids[0] !== root.targetConnectionId ||
+                !Array.isArray(retired) || retired.length !== 2 ||
+                !retired.includes(root.sourceConnectionId) || !retired.includes(root.targetConnectionId) ||
+                result.readiness !== null ||
+                liveFields.some((field) => field in value))
+                throw protocol("Invalid stopped public video replacement");
+            this.checkPreparedTarget(result);
+            // The stopped projection permits an explicit null boundary. A
+            // captured WebRTC cut must label this exact non-native adapter.
+            if (result.native_activation !== null && canonicalJson(result.native_activation) !== canonicalJson({
+                profile: "connect/native-public-sequence-cut/1",
+                operation_record_id: root.recordId,
+                operation_id: root.operationId,
+                source_connection_id: root.sourceConnectionId,
+                target_connection_id: root.targetConnectionId,
+                target_generation: context.challenge.target_generation,
+                stream_revision: result.physical_readiness.stream_revision,
+                audience: { scope: "unsupported", reason: "non-native-adapter" },
+            }))
+                throw protocol("Stopped public video replacement changed its original activation boundary");
+            this.refused = true;
+            throw new ConnectError("refused", "Original WebRTC replacement completed with a stopped target");
+        }
         if (this.bridgeOptIn) {
             const b = bridgeClosed(value.webrtc_public_video_bridge, ["opt_in", "feeding", "decoded_ready"]);
             if (bridgeCanonical(parseWebRtcBridgeOptIn(b.opt_in)) !== bridgeCanonical(this.bridgeOptIn))
@@ -463,34 +520,36 @@ export class BrowserWebRtcReplacement {
         // these frozen bytes only after a fresh original-root read still says
         // preparing; no new readiness observation or logical effect is created.
         this.readyAttempted = true;
-        let attempts = 0, replayNeeded = false, nextReplayAt = 0;
+        const replay = new ReadinessReplay();
         const ioOptions = () => ({
             ...options,
             // Leave time in the original budget for authoritative recovery.
             timeoutMs: Math.min(1000, Math.max(1, Math.floor(budget.remaining() / 2))),
         });
+        const recoverable = (error) => !options.signal?.aborted &&
+            !this.client.closed &&
+            recoverableReadinessFailure(error);
         const moved = this.watch();
-        const delay = () => budget.run(() => moved.next(Math.max(1, Math.min(replayNeeded ? until(nextReplayAt) : Infinity, budget.remaining()))), options.signal);
+        const news = async () => {
+            const wake = await budget.run(() => moved.next(Math.max(1, budget.remaining())), options.signal);
+            if (wake === "notice")
+                replay.noticed();
+        };
         const sendReady = async () => {
             if (options.signal?.aborted)
                 throw new ConnectError("cancelled", "Original replacement wait cancelled");
-            attempts++;
+            replay.sending();
             try {
                 const frames = await this.client.requestReplacementContinuation("connection.offer", copy(this.readyOffer), { ...this.originalScope }, ioOptions());
                 // Ready acknowledgements deliberately omit the final result.
                 // Even a completed acknowledgement requires operation.get.
                 this.observe(replacementFrame(root, frames, root.targetConnectionId));
-                replayNeeded = false;
+                replay.settled();
             }
             catch (error) {
-                if (options.signal?.aborted ||
-                    this.client.closed ||
-                    !recoverableReadinessFailure(error))
+                if (!recoverable(error))
                     throw error;
-                replayNeeded = true;
-                nextReplayAt =
-                    performance.now() +
-                        Math.min(1000, 50 * 2 ** (attempts - 1));
+                replay.uncertain();
             }
         };
         try {
@@ -498,14 +557,12 @@ export class BrowserWebRtcReplacement {
             for (;;) {
                 let value;
                 try {
-                    value = await this.status(ioOptions());
+                    value = await readReadinessStatus(() => this.status(ioOptions()), recoverable);
                 }
                 catch (error) {
-                    if (options.signal?.aborted ||
-                        this.client.closed ||
-                        !recoverableReadinessFailure(error))
+                    if (!recoverable(error))
                         throw error;
-                    await delay();
+                    await news();
                     continue;
                 }
                 if (value.state === "completed") {
@@ -524,15 +581,13 @@ export class BrowserWebRtcReplacement {
                     "interrupted",
                 ].includes(String(value.state)))
                     throw protocol("Invalid original WebRTC replacement state");
-                if (replayNeeded &&
-                    attempts < 8 &&
-                    performance.now() >= nextReplayAt &&
+                if (replay.due &&
                     value.state === "preparing" &&
                     value.native_replacement_prepared === true) {
                     await sendReady();
                 }
                 else {
-                    await delay();
+                    await news();
                 }
             }
         }

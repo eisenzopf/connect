@@ -32,8 +32,7 @@ impl Session {
             fact_allowed_overlap: self.connection_authorized(m.request.variant.incumbent())
                 && self.connection_authorized(successor),
             fact_required_tracks_matches_event_ready_tracks: m.readiness.ready(),
-            fact_current_authority: self.may_send(successor)
-                && (m.request.successor_may_receive.is_empty() || self.may_receive(successor)),
+            fact_current_authority: self.move_authorized(&m.request),
             event_now: Some(self.now),
             fact_prepare_deadline: Some(m.request.deadline),
             ..GuardValues::default()
@@ -89,6 +88,7 @@ impl Session {
                 *disposition == Disposition::Observe
             }
         };
+        let audio_only = m.overlap.is_some();
         let may_receive = m.request.successor_may_receive.clone();
         let mut plan = CutPlan {
             attempt: CutAttempt {
@@ -120,12 +120,14 @@ impl Session {
                         plan.add_receivers.push(added);
                     }
                 }
-                if !keep_receive {
+                if !keep_receive || (audio_only && edge.track.as_str() != "audio") {
                     plan.remove.push(edge);
                 }
             }
         }
+        let issued_sender = self.may_send(&successor);
         let m = self.moves.get_mut(original).expect("checked above");
+        m.issued_sender = issued_sender;
         m.projected_cut = false;
         m.plan = Some(plan.clone());
         self.scheduled.push(DeadlineChange::Disarm(
@@ -162,6 +164,56 @@ impl Session {
             .get(&plan.attempt.original)
             .and_then(|m| m.plan.as_ref())
             == Some(plan)
+    }
+
+    /// Core selected `carried` of the edges that the issued plan would give to
+    /// the successor. Issue that smaller plan under the same attempt. An edge
+    /// left out is removed at the cut with everything else that leaves the
+    /// incumbent, so no later table can bring it back. The adapter has not
+    /// been given the plan yet, so nothing is recalled.
+    pub fn narrow_cut(&mut self, issued: &CutPlan, carried: &BTreeSet<Edge>) -> Option<CutPlan> {
+        if !self.owns_cut(issued) {
+            return None;
+        }
+        let m = self.moves.get_mut(&issued.attempt.original)?;
+        if !matches!(m.flow.phase(), MovePhase::CutInFlight { .. }) {
+            return None;
+        }
+        let (incumbent, successor) = (
+            m.request.variant.incumbent().clone(),
+            m.request.variant.successor().clone(),
+        );
+        let mut plan = issued.clone();
+        let mut dropped = Vec::new();
+        plan.switch_sources.retain(|edge| {
+            let kept = carried.contains(&Edge {
+                source: successor.clone(),
+                ..edge.clone()
+            });
+            if !kept {
+                dropped.push(edge.clone());
+            }
+            kept
+        });
+        plan.add_receivers.retain(|edge| {
+            let kept = carried.contains(edge);
+            if !kept {
+                dropped.push(Edge {
+                    receiver: incumbent.clone(),
+                    ..edge.clone()
+                });
+            }
+            kept
+        });
+        // Core and the Session cut one set. An edge that only Core selected
+        // was never authorized here.
+        if plan.switch_sources.len() + plan.add_receivers.len() != carried.len() {
+            return None;
+        }
+        dropped.retain(|edge| !plan.remove.contains(edge));
+        plan.remove.extend(dropped);
+        m.plan = Some(plan.clone());
+        Some(plan)
     }
 
     /// The Store is the physical writer of this exact followed cut. Its
@@ -286,7 +338,7 @@ impl Session {
                 let deferred = std::mem::take(&mut m.deferred);
                 let mut effects = self.cleanup_move(original, step);
                 for (participant, withdrawal, _) in deferred {
-                    effects.extend(self.fence_participant(&participant, withdrawal));
+                    effects.extend(self.fence_participant(&participant, withdrawal, None));
                 }
                 Ok(effects)
             }

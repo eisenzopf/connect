@@ -1,7 +1,7 @@
 //! Project already authorized durable roles into the disposable coordinator.
 //! Physical sources retain their own principals and one complete current read.
 use super::*;
-use crate::canonical_runtime::Runtime;
+use crate::canonical_runtime::{role_scopes::RoleWake, Runtime};
 use connect_store::{SessionRoleMediaRead, TelephoneMediaRead};
 use rvoip_core::{
     ids::ParticipantId,
@@ -251,7 +251,7 @@ impl Policy {
     }
 }
 /// A failed/busy attempt stays pending; completion records only the originally
-/// observed generation. A racing new publication is therefore retried next tick.
+/// observed generation. A racing publication wakes its armed observer.
 async fn reconcile_observed_generation<T: Copy + Eq>(
     completed: &mut Option<T>,
     observed: T,
@@ -266,6 +266,7 @@ impl Runtime {
         &self,
         id: &ConnectionId,
         completed: &mut Option<connect_store::NativeConnectionLifetimeStamp>,
+        blocked: &mut Option<RoleWake>,
     ) -> bool {
         let Ok(entry) = self.media.entry(id) else {
             return false;
@@ -283,7 +284,7 @@ impl Runtime {
                 .is_ok();
         }
         reconcile_observed_generation(completed, observed, async {
-            if !self.try_reconcile_connection_role(id).await {
+            if !self.try_reconcile_connection_role(id, blocked).await {
                 return false;
             }
             entry.enrollment.invalidate();
@@ -294,16 +295,14 @@ impl Runtime {
         *completed == Some(observed)
     }
     pub(crate) async fn reconcile_connection_role(&self, id: &ConnectionId) {
-        let _ = self.try_reconcile_connection_role(id).await;
+        let _ = self.try_reconcile_connection_role(id, &mut None).await;
     }
-    async fn try_reconcile_connection_role(&self, id: &ConnectionId) -> bool {
-        let lock_session = |session: &str| {
-            self.role_scopes
-                .session(session)
-                .ok()?
-                .try_lock_owned()
-                .ok()
-        };
+    async fn try_reconcile_connection_role(
+        &self,
+        id: &ConnectionId,
+        blocked: &mut Option<RoleWake>,
+    ) -> bool {
+        let mut lock_session = |session: &str| self.role_scopes.try_projection(session, blocked);
         // Pin the exact source's Session before observing the role or mutating its scene.
         let (_serial, probe, projection) = if let Ok(entry) = self.media.entry(id) {
             let Some(serial) = lock_session(entry.origin.session_id()) else {
@@ -321,11 +320,7 @@ impl Runtime {
                 return false;
             }
             let facts = native_facts(read.target());
-            (
-                serial,
-                facts,
-                entry.owner_attachment.get().copied().map(Some),
-            )
+            (serial, facts, entry.session_attachment().map(Some))
         } else {
             let Ok(Some(entry)) = self.media.telephone_target(id) else {
                 return false;

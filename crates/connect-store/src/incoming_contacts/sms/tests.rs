@@ -22,7 +22,9 @@ struct F {
 impl F {
     fn new(n: usize, all: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let s = Store::initialize(&tmp.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let s =
+            Store::initialize_owned_for_test(&tmp.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let account = s.create_identity("account").unwrap().id;
         let alice = s.create_identity("alice").unwrap().id;
         for descriptor in [connect_connector_api::VAPI, connect_connector_api::TELNYX] {
@@ -652,7 +654,7 @@ fn real_restore_keeps_original_sms_resolution_and_does_not_deliver_again() {
     let path = f._tmp.path().join("sms-restored.sqlite3");
     std::fs::copy(&backup, &path).unwrap();
     Store::protected_sdp_snapshot(&backup, Some(f._writer.ids()), Some(&path)).unwrap();
-    let restored = Store::open(&path, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&restored, &[]);
     restored.load_runtime_memberships().unwrap();
     f.enroll_on(&restored, 1, true);
@@ -703,7 +705,7 @@ fn real_restore_keeps_original_sms_resolution_and_does_not_deliver_again() {
     );
     drop(_writer);
     drop(restored);
-    let second = Store::open(&path, Limits::default()).unwrap();
+    let second = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&second, &[]);
     second.load_runtime_memberships().unwrap();
     assert_eq!(

@@ -1,8 +1,13 @@
 //! Durable decisions use their own logical IDs and retain only observed target data.
 use super::*;
 use crate::canonical::Payload;
-pub use connect_protocol::transitions::ReconcileOutcome;
+pub use connect_protocol::transitions::{CallCustody, CustodyRelease, ReconcileOutcome};
 use serde::Deserialize;
+/// A reconcile rests on recorded evidence or releases a lost call.
+enum Reconciliation {
+    Evidence(ReconcileOutcome, String),
+    Release(CustodyRelease),
+}
 #[derive(Clone, Debug)]
 pub struct DecisionReceipt {
     pub decision: OperationKey,
@@ -71,11 +76,34 @@ impl<T> Operation<T> {
         if self.reference().key().command == codec_reconciliation::COMMAND {
             return Err(Error::local(ErrorKind::Unsupported));
         }
+        if outcome == ReconcileOutcome::Unresolved {
+            return Err(Error::local(ErrorKind::Validation));
+        }
         crate::canonical::Identifier::try_from(evidence_id.clone())
             .map_err(|_| Error::local(ErrorKind::Validation))?;
         self.decide(
             self.client().operation_kinds().operation_reconcile,
-            Some((outcome, evidence_id)),
+            Some(Reconciliation::Evidence(outcome, evidence_id)),
+            options,
+        )
+        .await
+    }
+    /// End what the server still holds for a telephone call that it lost in a
+    /// restart. The recorded outcome stays and nothing is sent to the phone.
+    pub async fn release_lost_call(
+        &self,
+        release: CustodyRelease,
+        options: MutationOptions,
+    ) -> Result<Operation<DecisionReceipt>> {
+        if self.reference().key().command == codec_reconciliation::COMMAND {
+            return Err(Error::local(ErrorKind::Unsupported));
+        }
+        if !release.well_formed() {
+            return Err(Error::local(ErrorKind::Validation));
+        }
+        self.decide(
+            self.client().operation_kinds().operation_reconcile,
+            Some(Reconciliation::Release(release)),
             options,
         )
         .await
@@ -83,7 +111,7 @@ impl<T> Operation<T> {
     async fn decide(
         &self,
         kind: OperationKind<DecisionReceipt>,
-        reconciliation: Option<(ReconcileOutcome, String)>,
+        reconciliation: Option<Reconciliation>,
         options: MutationOptions,
     ) -> Result<Operation<DecisionReceipt>> {
         let target = self.reference();
@@ -107,10 +135,16 @@ impl<T> Operation<T> {
             return Err(Error::request(ErrorKind::Unsupported, Some(&key), false));
         }
         let mut body = serde_json::json!({"operation_id":target.key().operation_id});
-        if let Some((outcome, evidence)) = &reconciliation {
-            body["outcome"] = serde_json::to_value(outcome)
-                .map_err(|_| Error::request(ErrorKind::Validation, Some(&key), false))?;
-            body["evidence_id"] = serde_json::json!(evidence);
+        match &reconciliation {
+            None => {}
+            Some(Reconciliation::Evidence(outcome, evidence)) => {
+                body["outcome"] = serde_json::json!(outcome);
+                body["evidence_id"] = serde_json::json!(evidence);
+            }
+            Some(Reconciliation::Release(release)) => {
+                body["outcome"] = serde_json::json!(ReconcileOutcome::Unresolved);
+                body["release"] = serde_json::json!(release);
+            }
         }
         // Submission asserts the target scope; status/recovery uses the separate
         // decision scope. The current decision ledger intentionally omits connid.
@@ -141,9 +175,15 @@ impl<T> Operation<T> {
             return Err(fail());
         }
         let result = decode(update.result.clone().ok_or_else(fail)?, self.client(), &key)?;
-        if result.target != target.key().operation_id
-            || result.evidence_id.as_ref() != reconciliation.as_ref().map(|(_, e)| e)
-        {
+        let expected = match &reconciliation {
+            None => result.evidence_id.is_none(),
+            Some(Reconciliation::Evidence(_, evidence)) => {
+                result.evidence_id.as_ref() == Some(evidence)
+            }
+            // The server names the attestation it stored.
+            Some(Reconciliation::Release(_)) => result.disposition == "custody_released",
+        };
+        if result.target != target.key().operation_id || !expected {
             return Err(fail());
         }
         Ok(Operation::new(

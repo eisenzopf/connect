@@ -1,6 +1,7 @@
 //! Actual signed receipt of peer descriptors; listener fanout is separate.
 use super::*;
-use rvoip_uctp::v2::payloads::OperationState;
+use connect_protocol::events::{ConnectionState, SnapshotItem, StreamState};
+use rvoip_uctp::v2::payloads::{OperationState, OperationUpdated};
 pub(super) fn scope(cid: &str, operation: &str, revision: u64) -> CommandScope {
     CommandScope {
         conversation_id: Some(cid.into()),
@@ -11,19 +12,71 @@ pub(super) fn scope(cid: &str, operation: &str, revision: u64) -> CommandScope {
     }
 }
 pub(super) fn participant(f: &Fixture, connection: &str) -> String {
-    rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT n.participant_id FROM native_admission_sources n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.connection_id=?1 AND o.command_type='connection.offer' AND o.state='completed'",[connection],|r|r.get(0)).unwrap()
-}
-fn readiness(f: &Fixture) -> Value {
-    let raw: String = rusqlite::Connection::open(&f.config.database)
+    f.server
+        .store
+        .held_origin_for_test("native-session", connection)
         .unwrap()
-        .query_row(
-            "SELECT readiness_json FROM connections WHERE id='codec-target'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    serde_json::from_str(&raw).unwrap()
+        .participant_id()
+        .to_owned()
 }
+
+// Read the installed connection and stream set as the original participant.
+// This actor is also authorized to see the private consultant.
+pub(super) fn readiness(
+    f: &Fixture,
+    cid: &str,
+    connection: &str,
+) -> (ConnectionState, Vec<StreamState>) {
+    let store = &f.server.store;
+    let credential = store
+        .authenticate(&f.client.credential)
+        .unwrap()
+        .credential_id;
+    let page = store
+        .conversation_snapshot(&credential, cid, Default::default())
+        .unwrap();
+    assert!(!page.has_more);
+    let mut current = None;
+    let mut streams = Vec::new();
+    for item in page.items {
+        match item {
+            SnapshotItem::Connection(c)
+                if c.session_id == "native-session" && c.connection_id == connection =>
+            {
+                assert!(current.replace(c).is_none());
+            }
+            SnapshotItem::Stream(stream)
+                if stream.session_id == "native-session"
+                    && stream.connection_id.as_deref() == Some(connection) =>
+            {
+                streams.push(stream);
+            }
+            _ => {}
+        }
+    }
+    streams.sort_by(|a, b| a.stream_id.cmp(&b.stream_id));
+    let current = current.expect("installed connection");
+    assert!(current.stream_revision.is_some());
+    (current, streams)
+}
+
+// The signed SDK receipt binds the exact participant, descriptor and trigger.
+// Verify that the same record is still installed after a replay or refusal.
+fn assert_current(f: &Fixture, receipt: &OperationUpdated) {
+    let result = receipt.result.as_ref().unwrap();
+    let origin = f
+        .server
+        .store
+        .held_origin_for_test("native-session", "codec-target")
+        .unwrap();
+    assert_eq!(result["connection_generation"], origin.generation());
+    assert_eq!(result["by_participant"], origin.participant_id());
+    assert_eq!(
+        origin.session_advertisement_current(receipt.record_id.as_ref().unwrap().as_str(), result),
+        Some(true)
+    );
+}
+
 pub(super) async fn next_advertisement(client: &mut CanonicalClient, algorithm: &str) -> Envelope {
     for _ in 0..128 {
         let frame = client.receive().await.unwrap();
@@ -53,7 +106,12 @@ pub(super) async fn barrier_without_advertisement(client: &mut CanonicalClient) 
         assert!(
             matches!(
                 frame.kind(),
-                "connection.ready" | "stream.opened" | "stream.closed" | "connection.quality"
+                "connection.ready"
+                    | "stream.opened"
+                    | "stream.closed"
+                    | "connection.quality"
+                    // The consultant joined the public call before the talk.
+                    | "session.participant.joined"
             ),
             "unexpected publication: {:?}",
             frame.original()
@@ -77,19 +135,16 @@ async fn production_native_capability_delivery_uses_the_recipient_physical_write
             .await
             .unwrap();
         assert_eq!(receipt.state, OperationState::Completed);
-        assert_eq!(
-            scene.clients[1]
-                .advertise_native_capabilities(
-                    scope(&scene.cid, "delivery-latest", 2),
-                    &pid,
-                    latest.clone(),
-                    "network-adapt"
-                )
-                .await
-                .unwrap()
-                .state,
-            OperationState::Completed
-        );
+        let newest = scene.clients[1]
+            .advertise_native_capabilities(
+                scope(&scene.cid, "delivery-latest", 2),
+                &pid,
+                latest.clone(),
+                "network-adapt",
+            )
+            .await
+            .unwrap();
+        assert_eq!(newest.state, OperationState::Completed);
         let own_operation = scene.clients[0]
             .operation_get(
                 "delivery-source-offer",
@@ -132,14 +187,11 @@ async fn production_native_capability_delivery_uses_the_recipient_physical_write
                 .result,
             receipt.result
         );
-        for _ in 0..3 {
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            barrier_without_advertisement(&mut scene.clients[0]).await;
-        }
-        assert_eq!(
-            readiness(&scene.f)["advertised_capabilities"]["capabilities"],
-            latest
-        );
+        // Drain both edges of the original replay exclusion window.
+        barrier_without_advertisement(&mut scene.clients[0]).await;
+        tokio::time::sleep(Duration::from_millis(240)).await;
+        barrier_without_advertisement(&mut scene.clients[0]).await;
+        assert_current(&scene.f, &newest);
         assert_audio_reaches_other_participant(&mut scene.clients, scene.sh, &[scene.th], 91000)
             .await;
         scene.clients.swap(0, 1);
@@ -199,19 +251,16 @@ async fn production_native_capability_gain_negotiates_new_codec_and_withdrawal_p
             .unwrap();
         assert_eq!(first.state, OperationState::Completed, "{first:?}");
         let gained_scope = scope(&s.cid, "caps-declared-pcma", 2);
-        assert_eq!(
-            s.clients[1]
-                .advertise_native_capabilities(
-                    gained_scope.clone(),
-                    &pid,
-                    pcma.clone(),
-                    "endpoint-change"
-                )
-                .await
-                .unwrap()
-                .state,
-            OperationState::Completed
-        );
+        let gained = s.clients[1]
+            .advertise_native_capabilities(
+                gained_scope.clone(),
+                &pid,
+                pcma.clone(),
+                "endpoint-change",
+            )
+            .await
+            .unwrap();
+        assert_eq!(gained.state, OperationState::Completed);
         assert_eq!(
             s.clients[1]
                 .advertise_native_capabilities(first_scope, &pid, pcmu, "endpoint-change")
@@ -220,10 +269,7 @@ async fn production_native_capability_gain_negotiates_new_codec_and_withdrawal_p
                 .result,
             first.result
         );
-        assert_eq!(
-            readiness(&s.f)["advertised_capabilities"]["capabilities"],
-            pcma
-        );
+        assert_current(&s.f, &gained);
         // Declaration and historical replay do not alter the original RTP path.
         assert_audio_reaches_other_participant(&mut s.clients, s.sh, &[s.th], 86000).await;
         let changed_scope = scope(&s.cid, "caps-gained-pcma", 2);
@@ -242,19 +288,16 @@ async fn production_native_capability_gain_negotiates_new_codec_and_withdrawal_p
         assert_eq!(done.original()["payload"]["result"]["stream_revision"], 3);
         codecs::decoded_pcma(&mut s.clients, s.sh, changed, 87000).await;
         codecs::decoded_return(&mut s.clients, s.sh, changed, 88000).await;
-        assert_eq!(
-            s.clients[1]
-                .advertise_native_capabilities(
-                    scope(&s.cid, "caps-withdraw", 3),
-                    &pid,
-                    json!({}),
-                    "network-adapt"
-                )
-                .await
-                .unwrap()
-                .state,
-            OperationState::Completed
-        );
+        let withdrawn = s.clients[1]
+            .advertise_native_capabilities(
+                scope(&s.cid, "caps-withdraw", 3),
+                &pid,
+                json!({}),
+                "network-adapt",
+            )
+            .await
+            .unwrap();
+        assert_eq!(withdrawn.state, OperationState::Completed);
         // A late replay must not restore the old future-negotiation snapshot.
         assert_eq!(
             s.clients[1]
@@ -264,10 +307,7 @@ async fn production_native_capability_gain_negotiates_new_codec_and_withdrawal_p
                 .state,
             OperationState::Completed
         );
-        assert_eq!(
-            readiness(&s.f)["advertised_capabilities"]["capabilities"],
-            json!({})
-        );
+        assert_current(&s.f, &withdrawn);
         let refused = s.clients[1]
             .request_value(
                 "connection.update",
@@ -323,7 +363,7 @@ async fn production_native_capability_receipt_replay_preserves_newer_descriptor_
             codecs::setup_started(f, (), "capability-target-offer", "capability-source-offer")
                 .await;
         let pid = participant(&s.f, "codec-target");
-        let before = readiness(&s.f);
+        let before = readiness(&s.f, &s.cid, "codec-target");
         let first_scope = scope(&s.cid, "capability-first", 2);
         let descriptor = json!({"audio_codecs":[{"name":"g.711-mu","params":{"sample_rate":8000}}],"identity_assurance_offered":"identified","future":{"exact":[1,true]}});
         let first = s.clients[1]
@@ -338,19 +378,16 @@ async fn production_native_capability_receipt_replay_preserves_newer_descriptor_
         assert_eq!(first.state, OperationState::Completed);
         assert_eq!(first.result.as_ref().unwrap()["connection_generation"], 1);
         let latest = json!({"audio_codecs":[],"data_protocols":["future-protocol"],"future":{"latest":"exact"}});
-        assert_eq!(
-            s.clients[1]
-                .advertise_native_capabilities(
-                    scope(&s.cid, "capability-latest", 2),
-                    &pid,
-                    latest.clone(),
-                    "network-adapt"
-                )
-                .await
-                .unwrap()
-                .state,
-            OperationState::Completed
-        );
+        let newest = s.clients[1]
+            .advertise_native_capabilities(
+                scope(&s.cid, "capability-latest", 2),
+                &pid,
+                latest.clone(),
+                "network-adapt",
+            )
+            .await
+            .unwrap();
+        assert_eq!(newest.state, OperationState::Completed);
         let replay = s.clients[1]
             .advertise_native_capabilities(
                 first_scope.clone(),
@@ -361,15 +398,11 @@ async fn production_native_capability_receipt_replay_preserves_newer_descriptor_
             .await
             .unwrap();
         assert_eq!(first.result, replay.result);
-        let mut after = readiness(&s.f);
-        let stored = after
-            .as_object_mut()
-            .unwrap()
-            .remove("advertised_capabilities")
-            .unwrap();
+        assert_current(&s.f, &newest);
+        let stored = newest.result.as_ref().unwrap();
         assert_eq!(stored["capabilities"], latest);
         assert_eq!(stored["by_participant"], pid);
-        assert_eq!(after, before);
+        assert_eq!(readiness(&s.f, &s.cid, "codec-target"), before);
         let changed = s.clients[1]
             .advertise_native_capabilities(first_scope, &pid, descriptor, "operator-policy")
             .await;
@@ -384,10 +417,7 @@ async fn production_native_capability_receipt_replay_preserves_newer_descriptor_
             .await
             .unwrap();
         assert_eq!(false_assurance.state, OperationState::Failed);
-        assert_eq!(
-            readiness(&s.f)["advertised_capabilities"]["capabilities"],
-            latest
-        );
+        assert_current(&s.f, &newest);
         let wrong = s.clients[1]
             .advertise_native_capabilities(
                 scope(&s.cid, "capability-wrong-member", 2),
@@ -435,10 +465,7 @@ async fn production_native_capability_receipt_replay_preserves_newer_descriptor_
         assert!(
             matches!(error,ClientError::Application(e) if matches!(e.code.as_str(),"unsupported-media-profile"|"unsupported-command"))
         );
-        assert_eq!(
-            readiness(&s.f)["advertised_capabilities"]["capabilities"],
-            latest
-        );
+        assert_current(&s.f, &newest);
         assert_audio_reaches_other_participant(&mut s.clients, s.sh, &[s.th], 83000).await;
         s.clients.swap(0, 1);
         assert_audio_reaches_other_participant(&mut s.clients, s.th, &[s.sh], 84000).await;
@@ -448,33 +475,178 @@ async fn production_native_capability_receipt_replay_preserves_newer_descriptor_
         s.f.server.shutdown().await.unwrap();
     }
 }
-#[tokio::test]
-async fn production_native_capability_journal_failure_keeps_metadata_atomic_and_recovery_releases_source_readers(
+#[test]
+fn production_native_capability_journal_failure_keeps_metadata_atomic_and_recovery_releases_source_readers(
 ) {
+    use tracing_subscriber::prelude::*;
+
+    // Recovery emits one warning after the first unsuccessful writer reply.
+    // Observe only this fixture's runtime, including native control's blocking
+    // workers. A Committing notice alone precedes the attempted SQLite write.
+    struct Refusal(std::sync::Arc<tokio::sync::Notify>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Refusal {
+        fn on_event(&self, _: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+            self.0.notify_one();
+        }
+    }
+    thread_local! {
+        static PROBE: std::cell::RefCell<Option<tracing::dispatcher::DefaultGuard>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let refused = std::sync::Arc::new(tokio::sync::Notify::new());
+    let probe =
+        Refusal(refused.clone()).with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+            meta.target() == "connect_service::canonical_native::running::settlement"
+                && *meta.level() == tracing::Level::WARN
+        }));
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(probe));
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            PROBE.with(|slot| {
+                slot.replace(Some(tracing::dispatcher::set_default(&dispatch)));
+            });
+        })
+        .on_thread_stop(|| PROBE.with(|slot| drop(slot.take())))
+        .build()
+        .unwrap()
+        .block_on(capability_writer_recovery(refused));
+}
+
+async fn capability_writer_recovery(refused: std::sync::Arc<tokio::sync::Notify>) {
     let mut s = codecs::setup().await;
     let pid = participant(&s.f, "codec-target");
     let c = rusqlite::Connection::open(&s.f.config.database).unwrap();
-    c.execute_batch("CREATE TRIGGER controlled_capability_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='capability-recover' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled capability recording failure'); END;").unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER controlled_capability_record_failure BEFORE INSERT ON durable_journal_facts
+         WHEN NEW.subject_kind=13 AND NEW.kind=5
+           AND json_extract(CAST(NEW.body AS TEXT),'$.change.Device.Result.state')='Succeeded'
+           AND EXISTS(SELECT 1 FROM durable_journal_facts AS original
+                      WHERE original.seq=NEW.original_seq AND original.mutation_id='capability-recover')
+         BEGIN SELECT RAISE(ABORT,'controlled capability recording failure'); END;",
+    )
+    .unwrap();
+    let journal = || -> (u64, u64) {
+        c.query_row(
+            "SELECT count(*) FILTER (WHERE fact.kind=4 AND fact.attempt_seq=fact.seq),
+                    count(*) FILTER (WHERE fact.kind=5 AND
+                      json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.state')='Succeeded')
+             FROM durable_journal_facts AS fact
+             JOIN durable_journal_facts AS original ON original.seq=fact.original_seq
+             WHERE original.mutation_id='capability-recover' AND fact.subject_kind=13",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
     let command = scope(&s.cid, "capability-recover", 2);
     let descriptor = json!({"audio_codecs":[{"name":"pcmu","params":{}}]});
-    let pending = s.clients[1]
-        .advertise_native_capabilities(command.clone(), &pid, descriptor.clone(), "endpoint-change")
+    let payload =
+        json!({"by_participant":pid,"capabilities":descriptor,"trigger":"endpoint-change"});
+    // Leave the original signed request outstanding until its result commits.
+    let request = s.clients[1]
+        .send_value("capability.advertise", payload.clone(), command.clone())
         .await
         .unwrap();
-    assert_eq!(pending.state, OperationState::Preparing);
-    assert!(readiness(&s.f).get("advertised_capabilities").is_none());
+    tokio::time::timeout(Duration::from_secs(5), refused.notified())
+        .await
+        .expect("writer rejected the catalog result");
+    let status_scope = CommandScope {
+        conversation_id: command.conversation_id.clone(),
+        session_id: command.session_id.clone(),
+        connection_id: command.connection_id.clone(),
+        ..Default::default()
+    };
+    let mut http = CanonicalHttpClient::open(canonical_http_config(&s.f))
+        .await
+        .unwrap();
+    let pending = http
+        .operation_get("capability-recover", status_scope.clone())
+        .await
+        .unwrap();
+    assert_eq!(pending.state, OperationState::Committing);
+    assert!(pending.result.is_none());
+    assert_eq!(journal(), (1, 0));
+    let record = pending.record_id.as_ref().unwrap().as_str();
+    let origin =
+        s.f.server
+            .store
+            .held_origin_for_test("native-session", "codec-target")
+            .unwrap();
+    assert_eq!(
+        origin.session_advertisement_current(record, &payload),
+        Some(false)
+    );
     assert_audio_reaches_other_participant(&mut s.clients, s.sh, &[s.th], 85000).await;
     barrier_without_advertisement(&mut s.clients[0]).await;
+    // The signed request owns an identity Read through its reply. Its
+    // temporary metadata read shares that same scope set. An identity Write
+    // cannot distinguish the two while the operation is still Committing.
     let store = s.f.server.store.clone();
-    let identity = s.f.client.identity_id.clone();
+    let scope = connect_store::AuthorityScope::identity(
+        &s.f.client.identity_id,
+        connect_store::AuthorityMode::Write,
+    )
+    .unwrap();
+    assert!(!store
+        .try_raw_exclusive_authority_probe_for_test(&scope)
+        .unwrap());
+    c.execute_batch("DROP TRIGGER controlled_capability_record_failure")
+        .unwrap();
+    let done = tokio::time::timeout(Duration::from_secs(5), async {
+        let update = s.clients[1].receive_control().await.unwrap();
+        let rvoip_uctp::v2::Payload::OperationUpdated(done) = update.payload() else {
+            panic!("expected original catalog outcome, got {}", update.kind())
+        };
+        let ack = s.clients[1].receive_control().await.unwrap();
+        assert_eq!(ack.kind(), "ack");
+        for frame in [&update, &ack] {
+            let wire = frame.original();
+            assert_eq!(wire["in_reply_to"], request);
+            assert_eq!(wire["operation_id"], "capability-recover");
+            assert_eq!(wire["cid"], s.cid);
+            assert_eq!(wire["sid"], "native-session");
+            assert_eq!(wire["connid"], "codec-target");
+        }
+        done.clone()
+    })
+    .await
+    .expect("original signed request completed after releasing the writer");
+    assert_eq!(done.state, OperationState::Completed);
+    assert_eq!(done.operation_id.as_str(), "capability-recover");
+    assert_eq!(done.expected_revision, Some(2));
+    assert_eq!(done.record_id, pending.record_id);
+    assert!(done.revision > pending.revision);
+    assert_current(&s.f, &done);
+    assert_eq!(journal(), (1, 1));
+    let status = s.clients[1]
+        .operation_get("capability-recover", status_scope)
+        .await
+        .unwrap();
+    assert_eq!(status.state, done.state);
+    assert_eq!(status.record_id, done.record_id);
+    assert_eq!(status.revision, done.revision);
+    assert_eq!(status.result, done.result);
+    let recovered = s.clients[1]
+        .advertise_native_capabilities(command, &pid, descriptor.clone(), "endpoint-change")
+        .await
+        .unwrap();
+    assert_eq!(recovered.state, done.state);
+    assert_eq!(recovered.record_id, done.record_id);
+    assert_eq!(recovered.revision, done.revision);
+    assert_eq!(recovered.result, done.result);
+    assert_current(&s.f, &recovered);
+    let delivered = next_advertisement(&mut s.clients[0], "EdDSA").await;
+    assert_eq!(delivered.original()["payload"]["capabilities"], descriptor);
+    barrier_without_advertisement(&mut s.clients[0]).await;
+    assert_eq!(journal(), (1, 1));
+    // The original reply and the one disclosure have now crossed their
+    // actual writers. No source reader may survive recovery or replay.
     tokio::task::spawn_blocking(move || {
         store
             .acquire_authority(
-                &[connect_store::AuthorityScope::identity(
-                    &identity,
-                    connect_store::AuthorityMode::Write,
-                )
-                .unwrap()],
+                &[scope],
                 &connect_store::AuthorityWait::new(Duration::from_secs(2)),
             )
             .map(drop)
@@ -482,45 +654,7 @@ async fn production_native_capability_journal_failure_keeps_metadata_atomic_and_
     .await
     .unwrap()
     .unwrap();
-    c.execute_batch("DROP TRIGGER controlled_capability_record_failure")
-        .unwrap();
     drop(c);
-    let until = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        let value = s.clients[1]
-            .operation_get(
-                "capability-recover",
-                CommandScope {
-                    conversation_id: Some(s.cid.clone()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        if value.state == OperationState::Completed {
-            break;
-        }
-        assert!(tokio::time::Instant::now() < until);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(
-        s.clients[1]
-            .advertise_native_capabilities(command, &pid, descriptor.clone(), "endpoint-change")
-            .await
-            .unwrap()
-            .state,
-        OperationState::Completed
-    );
-    assert_eq!(
-        readiness(&s.f)["advertised_capabilities"]["capabilities"],
-        descriptor
-    );
-    let delivered = next_advertisement(&mut s.clients[0], "EdDSA").await;
-    assert_eq!(delivered.original()["payload"]["capabilities"], descriptor);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    barrier_without_advertisement(&mut s.clients[0]).await;
-    let effects:u64=rusqlite::Connection::open(&s.f.config.database).unwrap().query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='capability-recover'",[],|r|r.get(0)).unwrap();
-    assert_eq!(effects, 1);
     for client in s.clients {
         client.shutdown().await.unwrap();
     }
@@ -566,7 +700,7 @@ async fn production_native_capability_advertisement_requires_its_named_permissio
     let count: u64 = rusqlite::Connection::open(&f.config.database)
         .unwrap()
         .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='capability-limited'",
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE mutation_id='capability-limited'",
             [],
             |r| r.get(0),
         )

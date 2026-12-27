@@ -17,7 +17,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
         let expiry = chrono::Utc::now().timestamp() + 600;
@@ -181,7 +182,11 @@ fn membership_self_leave_receipt_does_not_revive_after_readmission() {
 #[test]
 fn membership_original_manager_epoch_fences_old_add_receipt() {
     let f = Fixture::new();
-    let add = f.add();
+    let mut add = f.add();
+    if let MembershipAction::Add { role, .. } = &mut add.change {
+        // Only a manager can add the creator back.
+        *role = "manager".into();
+    }
     f.store
         .execute_membership(&f.owner_key, add.clone())
         .unwrap();
@@ -195,7 +200,7 @@ fn membership_original_manager_epoch_fences_old_add_receipt() {
         .unwrap();
     f.store
         .execute_membership(
-            &f.peer_key,
+            &f.owner_key,
             f.req(
                 "remove-owner",
                 MembershipAction::Remove {
@@ -465,7 +470,7 @@ fn membership_business_rejection_is_retained_but_receipt_storage_failure_rolls_b
         .unwrap();
     assert_eq!(failed.state, OperationState::Failed);
     let connection = rusqlite::Connection::open(f.store.path()).unwrap();
-    connection.execute_batch("CREATE TRIGGER fail_membership_receipt BEFORE INSERT ON operation_control_receipts WHEN NEW.operation_record_id IN (SELECT record_id FROM operations WHERE operation_id='add') BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END").unwrap();
+    connection.execute_batch("CREATE TRIGGER fail_membership_receipt BEFORE INSERT ON durable_journal_facts WHEN NEW.mutation_id='add' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END").unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let add = f.add();
     assert_eq!(
@@ -489,7 +494,7 @@ fn membership_business_rejection_is_retained_but_receipt_storage_failure_rolls_b
     );
     let count: i64 = connection
         .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='add'",
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE mutation_id='add'",
             [],
             |r| r.get(0),
         )
@@ -538,7 +543,7 @@ fn membership_concurrent_retry_is_one_receipt_and_restart_keeps_removal_reason_a
         .execute_membership(&f.owner_key, remove.clone())
         .unwrap();
     drop(store);
-    let reopened = Store::open(&path, Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert_eq!(
         reopened.execute_membership(&f.owner_key, remove).unwrap(),
         expected

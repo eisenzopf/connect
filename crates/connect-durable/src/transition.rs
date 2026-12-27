@@ -167,6 +167,12 @@ impl Tx<'_> {
         let _journal_scope = crate::statement_probe::JournalScope::on(self.sql);
         match (append.write)(self.sql, entries) {
             Ok(count) if count == entries.len() => {
+                if let Some(high) = self.keys.ordinary_high {
+                    let Some(next) = high.checked_add(count as i64) else {
+                        return self.poison(Error::Storage);
+                    };
+                    self.keys.ordinary_high = Some(next);
+                }
                 // Count variable bodies too. A single large outcome can spend
                 // the group budget even when there is only one journal row.
                 self.bytes = entries

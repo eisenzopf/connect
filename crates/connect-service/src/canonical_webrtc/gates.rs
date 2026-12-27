@@ -1,7 +1,6 @@
 //! Gates on original confirmed RTC bindings, under the signed command lease.
 use super::*;
 use crate::canonical_media::streams::RtcGatePlan;
-use connect_store::NativeStreamProjection;
 use rvoip_core::{
     ids::StreamId,
     stream_lifecycle::{Medium, StreamDirection, StreamGateAction},
@@ -9,11 +8,11 @@ use rvoip_core::{
 use rvoip_uctp::v2::payloads::{ConnectionUpdateAction, Payload};
 use std::collections::BTreeSet;
 impl Runtime {
-    pub(super) fn rtc_gate_plan(
+    pub(crate) fn rtc_gate_plan(
         &self,
         a: &AuthorizedEnvelope,
         id: &ConnectionId,
-        source: &NativeStreamProjection,
+        stream_revision: u64,
     ) -> Result<RtcGatePlan> {
         let Payload::ConnectionUpdate(update) = a.envelope().payload() else {
             return Err(Error::forbidden());
@@ -28,7 +27,7 @@ impl Runtime {
             .get()
             .and_then(|h| h.adapter().staged_controller(id))
             .ok_or_else(Error::forbidden)?;
-        if expected != source.stream_revision || controller.revision() != expected {
+        if expected != stream_revision || controller.revision() != expected {
             return Err(Error::new("conflict", "RTC gate revision conflicts"));
         }
         let bindings = controller.active_bindings();

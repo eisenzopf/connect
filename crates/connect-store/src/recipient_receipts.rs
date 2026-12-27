@@ -23,19 +23,6 @@ pub(crate) fn preferences(c: &Connection, actor: &Actor, cid: &str) -> Result<Re
         read: flags.1,
     })
 }
-pub(crate) fn set_preferences(
-    c: &Connection,
-    actor: &Actor,
-    cid: &str,
-    delivery: bool,
-    read: bool,
-) -> Result<Outcome> {
-    let mut pref = preferences(c, actor, cid)?;
-    c.execute("INSERT INTO receipt_preferences VALUES(?1,?2,?3,?4) ON CONFLICT(participant_id,membership_epoch) DO UPDATE SET delivery=excluded.delivery,read=excluded.read",params![pref.participant_id,pref.membership_epoch,delivery,read]).map_err(|_|Error::storage())?;
-    pref.delivery = delivery;
-    pref.read = read;
-    Ok(Outcome::ReceiptPreferences(pref))
-}
 /// Shared admission before mutation receipt replay. A read share is insufficient.
 pub(crate) fn acknowledge_authority(
     c: &Connection,
@@ -56,98 +43,6 @@ pub(crate) fn acknowledge_authority(
         actor.identity_id.clone(),
         sender.ok_or_else(Error::forbidden)?,
     ])
-}
-pub(crate) fn acknowledge(
-    c: &Connection,
-    actor: &Actor,
-    cid: &str,
-    message: &str,
-    state: ClientReceiptState,
-    store: &Store,
-) -> Result<Outcome> {
-    let members = acknowledge_authority(c, actor, cid, message)?;
-    let pref = preferences(c, actor, cid)?;
-    let recorded = match state {
-        ClientReceiptState::Read if pref.read => Some(DeliveryState::Read),
-        _ if pref.delivery => Some(DeliveryState::Delivered),
-        _ => None,
-    };
-    let result = ReceiptAcknowledgement {
-        conversation_id: cid.into(),
-        message_id: message.into(),
-        participant_id: pref.participant_id.clone(),
-        membership_epoch: pref.membership_epoch,
-        recorded,
-    };
-    let Some(recorded) = recorded else {
-        return Ok(Outcome::ReceiptAcknowledged(result));
-    };
-    let rank = if recorded == DeliveryState::Read {
-        5
-    } else {
-        4
-    };
-    let old:i64=c.query_row("SELECT COALESCE(MAX(rank),-1) FROM receipt_facts WHERE message_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND channel='native'",params![message,pref.participant_id,pref.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if rank <= old {
-        return Ok(Outcome::ReceiptAcknowledged(result));
-    }
-    let timestamp = crate::now();
-    // A read report includes client receipt, but never creates a response Message.
-    for kind in [
-        Some("delivered"),
-        if recorded == DeliveryState::Read {
-            Some("read")
-        } else {
-            None
-        },
-    ]
-    .into_iter()
-    .flatten()
-    {
-        c.execute("INSERT OR IGNORE INTO message_receipts(message_id,participant_id,membership_epoch,channel,delivery_id,kind,provenance,observed_at) VALUES(?1,?2,?3,'native',?2,?4,'client_reported',?5)",params![message,pref.participant_id,pref.membership_epoch,kind,timestamp]).map_err(|_|Error::storage())?;
-    }
-    let receipt = RecipientReceipt {
-        conversation_id: cid.into(),
-        message_id: message.into(),
-        participant_id: pref.participant_id,
-        membership_epoch: pref.membership_epoch,
-        channel: "native".into(),
-        delivery_id: result.participant_id.clone(),
-        state: recorded,
-        provenance: "client_reported".into(),
-        observed_at: timestamp,
-    };
-    // Only the original sender and this recipient receive a hint. Current ACLs
-    // and preferences are checked again on every replay and query.
-    let data = serde_json::to_string(
-        &serde_json::json!({"source_kind":"message","source_id":message,"receipt":receipt}),
-    )
-    .map_err(|_| Error::storage())?;
-    let mut rows = Vec::with_capacity(members.len());
-    for identity in &members {
-        let original:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM message_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 WHERE a.message_id=?1 AND p.identity_id=?2)",params![message,identity],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if original
-            && audience::visible_to_identity(c, identity, cid, ContentKind::Message, message)?
-        {
-            rows.push(crate::journal_append::JournalRow {
-                data_json: Some(data.clone()),
-                ..crate::journal_append::JournalRow::new(
-                    uuid::Uuid::new_v4().to_string(),
-                    identity,
-                    cid,
-                    "message_receipt",
-                )
-            });
-        }
-    }
-    if !rows.is_empty() && !crate::conversations::capacity(c, rows.len() as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Receipt journal capacity exceeded",
-        ));
-    }
-    crate::journal_append::append_all(c, &rows)?;
-    Ok(Outcome::ReceiptAcknowledged(result))
 }
 
 pub(crate) fn page(

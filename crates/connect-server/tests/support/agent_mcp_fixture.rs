@@ -152,6 +152,11 @@ impl Fixture {
         self._temp.path().join("state/server.toml")
     }
 
+    /// The configuration this installation runs with, for a changed restart.
+    pub fn server_config(&self) -> ServerConfig {
+        self.config.clone()
+    }
+
     /// The local operator manages a separate identity without sharing its key.
     pub fn issue_as_operator(&self, identity: &ClientConfig, scope: Scope) -> ClientConfig {
         let issued = self
@@ -179,6 +184,11 @@ impl Fixture {
             client.endpoint = self.server.address;
         }
         self
+    }
+
+    /// The running server and the directory it lives in, for a restart.
+    pub fn into_installation(self) -> (tempfile::TempDir, RunningServer) {
+        (self._temp, self.server)
     }
 
     pub async fn close(self) {

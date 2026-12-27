@@ -277,6 +277,16 @@ export class Operations extends TaskOperations {
             call_id,
         });
     }
+    /** End the hold on a call that another copy of the installation accepted. */
+    callRelease(request_id, conversation_id, call_id, release) {
+        return this.data("call", {
+            op: "call_release",
+            request_id,
+            conversation_id,
+            call_id,
+            release,
+        });
+    }
     sessionInvite(request_id, conversation_id, participant_id, media) {
         return this.data("session", {
             op: "session_invite",
@@ -349,6 +359,17 @@ export class Operations extends TaskOperations {
             request_id,
             conversation_id,
             sip_leg_id,
+        });
+    }
+    /** End the hold on a SIP leg that another copy of the installation
+     * accepted, or that a restart of this server left uncertain. */
+    sipRelease(request_id, conversation_id, sip_leg_id, release) {
+        return this.data("sip_leg", {
+            op: "sip_release",
+            request_id,
+            conversation_id,
+            sip_leg_id,
+            release,
         });
     }
     contextView(conversation_id, limit = 100) {

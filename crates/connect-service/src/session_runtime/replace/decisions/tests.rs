@@ -38,6 +38,7 @@ fn decision() -> Evidence {
         requested: true,
         digest: [7; 32],
         at: 1234,
+        release: None,
     }
 }
 
@@ -62,6 +63,12 @@ async fn private_decision_is_one_insert_after_one_held_check_and_restores_the_sa
     .await;
     assert!(matches!(denied, Err(Storage::Forbidden(_))));
     assert_eq!(seen.load(Ordering::Relaxed), 1);
+    let absent = db
+        .read(|r| r.session_mutation_absent(1, 1, "withdraw"))
+        .await
+        .unwrap();
+    assert!(absent.value);
+    assert_eq!(absent.cost, connect_durable::Cost::default());
     assert!(db
         .read(|r| r.session_original(1, 1, "withdraw"))
         .await
@@ -88,6 +95,12 @@ async fn private_decision_is_one_insert_after_one_held_check_and_restores_the_sa
     assert_eq!(seen.load(Ordering::Relaxed), 2);
     assert_eq!(cost.data_statements(), 1);
     assert!(cost.vm_steps > 0);
+    let committed = db
+        .read(|r| r.session_mutation_absent(1, 1, "withdraw"))
+        .await
+        .unwrap();
+    assert!(!committed.value);
+    assert_eq!(committed.cost, connect_durable::Cost::default());
     Arc::try_unwrap(db).ok().unwrap().close();
     let world = world.reopen();
     let db = Arc::new(durable_open::open_for_store(&world.store, true).unwrap());
@@ -301,6 +314,7 @@ async fn busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay() {
         Arc::new(membership_journal::Catalog::load(&db).await.unwrap()),
         Default::default(),
         Default::default(),
+        Default::default(),
     );
     let caller = Caller {
         tenant: saved.tenant.clone(),
@@ -311,6 +325,7 @@ async fn busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay() {
         may_replace: true,
         may_read_operation: true,
         may_cancel_operation: true,
+        may_release: true,
         expires_at: None,
     };
     let claim = PeerOperationClaim {

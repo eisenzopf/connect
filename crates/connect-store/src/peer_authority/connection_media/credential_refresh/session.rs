@@ -14,7 +14,28 @@ const STOPPED: u8 = 5;
 #[derive(Default)]
 pub(super) struct Token(AtomicU8);
 
+/// A private projection can outlive the worker that prepared it. Its
+/// issuer must still own the reservation, or have published that signer.
+pub(super) struct Permit {
+    token: Arc<Token>,
+}
+
+impl Permit {
+    pub(super) fn current(&self) -> bool {
+        matches!(
+            self.token.0.load(Ordering::Acquire),
+            RESERVED | STARTED | PUBLISHING | APPLIED
+        )
+    }
+}
+
 impl Token {
+    pub(super) fn permit(self: &Arc<Self>) -> Permit {
+        Permit {
+            token: self.clone(),
+        }
+    }
+
     fn advance(&self, previous: u8, next: u8) -> Result<()> {
         self.0
             .compare_exchange(previous, next, Ordering::AcqRel, Ordering::Acquire)
@@ -86,6 +107,59 @@ impl NativeCredentialRefreshPlan {
     }
 }
 
+impl NativeCredentialRefreshAttempt {
+    /// Negative witness for retained SIP directions. It grants no route
+    /// and can never escape as a readable projected origin.
+    pub fn retained_telephone_credential(
+        &self,
+        store: &Store,
+        plan: &NativeCredentialRefreshPlan,
+        proof: &PeerAuthorityGuard,
+        previous: &Arc<NativeMediaOrigin>,
+        successor: &Arc<NativeMediaOrigin>,
+    ) -> Result<Arc<dyn Fn() -> bool + Send + Sync>> {
+        self.validate_credential_stage(store, None, plan, proof)?;
+        if !plan
+            .targets()
+            .iter()
+            .any(|t| Arc::ptr_eq(t.original(), previous) && Arc::ptr_eq(t.next(), successor))
+            || !previous.same_session_lease(successor)
+            || !previous.session_offer_current()
+        {
+            return Err(Error::forbidden());
+        }
+        let origin = self.rtp_origin(plan, successor)?;
+        let owner = current_owner(store, &origin)?;
+        if !owner
+            .session_offers
+            .lookup(previous.session_id(), previous.connection_id())?
+            .is_some_and(|registered| Arc::ptr_eq(&registered, previous))
+            || origin.session_active().is_none_or(|active| {
+                active.actor().credential_id != proof.metadata.actor.credential_id
+            })
+        {
+            return Err(Error::forbidden());
+        }
+        // Only weak lifetime pins and the original token survive staging.
+        // The route must not keep the predecessor, payload or owner alive.
+        let installation = Arc::downgrade(&owner);
+        // A retained receiver need not keep its original speaker role, but
+        // a suspended membership must temporarily fence both directions.
+        let guard = Arc::downgrade(origin.session_active().ok_or_else(Error::forbidden)?);
+        let permit = self
+            .session
+            .as_ref()
+            .ok_or_else(Error::forbidden)?
+            .token
+            .permit();
+        Ok(Arc::new(move || {
+            permit.current()
+                && guard.upgrade().is_some_and(|a| a.data_ready())
+                && installation.upgrade().is_some_and(|o| o.current())
+        }))
+    }
+}
+
 impl Attempt {
     pub(super) fn prepared(&self, plan: &NativeCredentialRefreshPlan) -> Result<()> {
         if !plan
@@ -126,13 +200,40 @@ impl Attempt {
 
     pub(super) fn stop(&self, uncertain: bool) -> Result<()> {
         self.token
-            .advance(if uncertain { STARTED } else { RESERVED }, STOPPED)
+            .advance(if uncertain { STARTED } else { RESERVED }, STOPPED)?;
+        // Previously issued direction witnesses can be retained separately
+        // from the private projection. Fence their exact unpublished signer.
+        for (_, next, _) in &self.pairs {
+            next.retire_unpublished_credential();
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_rtp_permit_fails_after_either_credential_rollback() {
+        for uncertain in [false, true] {
+            let token = Arc::new(Token::default());
+            token.advance(ADMITTED, RESERVED).unwrap();
+            let retained = token.permit();
+            let attempt = Attempt {
+                token,
+                pairs: vec![],
+            };
+            assert!(retained.current());
+            if uncertain {
+                attempt.token.advance(RESERVED, STARTED).unwrap();
+                assert!(retained.current());
+            }
+            attempt.stop(uncertain).unwrap();
+            drop(attempt);
+            assert!(!retained.current());
+        }
+    }
 
     #[test]
     fn credential_receipt_never_reissues_or_publishes_after_an_uncertain_effect() {

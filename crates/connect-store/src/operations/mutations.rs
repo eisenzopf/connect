@@ -21,45 +21,13 @@ pub(super) fn apply(
         Operation::SessionControl { .. } | Operation::SessionDecision { .. } => {
             Err(invalid("Session commands require the installation runtime"))
         }
-        Operation::Membership { request } => {
-            crate::membership::control::apply(c, actor, request, store).map(Outcome::Membership)
-        }
-        Operation::MessageReceipt {
-            conversation_id,
-            message_id,
-            state,
-            ..
-        } => crate::recipient_receipts::acknowledge(
-            c,
-            actor,
-            conversation_id,
-            message_id,
-            *state,
-            store,
-        ),
-        Operation::ReceiptPreferencesSet {
-            conversation_id,
-            delivery,
-            read,
-            ..
-        } => {
-            crate::recipient_receipts::set_preferences(c, actor, conversation_id, *delivery, *read)
-        }
-        Operation::ContactPairingStart {
-            peer_identity_id,
-            expires_at,
-            ..
-        } => crate::contacts::start(c, actor, peer_identity_id, *expires_at),
-        Operation::ContactPairingComplete {
-            pairing_id,
-            challenge,
-            ..
-        } => crate::contacts::complete(c, actor, pairing_id, challenge),
-        Operation::ContactPairingRevoke { pairing_id, .. } => {
-            crate::contacts::revoke(c, actor, pairing_id)
-        }
-        Operation::SipDial { .. }
+        Operation::ContactPairingStart { .. }
+        | Operation::ContactPairingComplete { .. }
+        | Operation::ContactPairingRevoke { .. }
+        | Operation::SipDial { .. }
         | Operation::SipEnd { .. }
+        | Operation::SipRelease { .. }
+        | Operation::CallRelease { .. }
         | Operation::CallStart { .. }
         | Operation::CallEnd { .. } => Err(connect_protocol::Error::storage()),
         Operation::SessionInvite { .. }
@@ -77,34 +45,17 @@ pub(super) fn apply(
             ..
         } => crate::availability::set(c, actor, state, preferred_route.as_deref(), *expires_at)
             .map(Outcome::Availability),
-        Operation::Create { request, .. } => crate::conversation_control::create(
-            c,
-            actor,
-            create_id.ok_or_else(connect_protocol::Error::forbidden)?,
-            request,
-            resources,
-            store,
-        )
-        .map(Outcome::Conversation),
-        Operation::Send {
-            conversation_id,
-            message,
-            ..
-        } => {
-            let id = crate::messages::write(c, actor, conversation_id, message.clone(), store)?;
-            Ok(Outcome::Accepted {
-                receipt: None,
-                request_id: request_id.into(),
-                message_id: id,
-                conversation_id: conversation_id.clone(),
-            })
-        }
-        Operation::Close {
-            conversation_id,
-            options,
-            ..
-        } => crate::conversation_control::close(c, actor, conversation_id, options, store)
-            .map(Outcome::Conversation),
+        // These commit through their journal owners. Nothing here may write
+        // the retired conversation, membership or message tables.
+        Operation::Create { .. }
+        | Operation::Membership { .. }
+        | Operation::Send { .. }
+        | Operation::MessageReceipt { .. }
+        | Operation::ReceiptPreferencesSet { .. } => Err(connect_protocol::Error::storage()),
+        Operation::Close { .. } => Err(connect_protocol::Error::new(
+            "unavailable",
+            "Use the installed Conversation owner",
+        )),
         _ => Err(invalid("Unsupported mutation")),
     }
 }

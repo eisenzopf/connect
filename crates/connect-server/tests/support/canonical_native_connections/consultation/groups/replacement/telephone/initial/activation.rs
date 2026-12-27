@@ -21,7 +21,7 @@ async fn activation(algorithm: &str, payload: u8, stall_connected: bool) {
     ready_endpoint(&f).await;
     let db = rusqlite::Connection::open(&f.config.database).unwrap();
     if stall_connected {
-        db.execute_batch("CREATE TRIGGER reject_initial_connected BEFORE UPDATE OF connected_at ON initial_telephone_answers WHEN NEW.connected_at IS NOT NULL BEGIN SELECT RAISE(ABORT,'isolated connected record failure'); END;").unwrap();
+        db.execute_batch("CREATE TRIGGER reject_initial_connected BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=39 AND json_extract(CAST(NEW.body AS TEXT),'$.sip.action.ready') IS NOT NULL BEGIN SELECT RAISE(ABORT,'isolated connected record failure'); END;").unwrap();
     }
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut input =
@@ -45,23 +45,34 @@ async fn activation(algorithm: &str, payload: u8, stall_connected: bool) {
         by_participant: None,
         expected_revision: None,
         action: connect_protocol::session_control::Action::Invite {
-            participants: vec![target],
+            participants: vec![target.clone()],
             medium: "voice".into(),
             intent: "call".into(),
             capabilities: json!({"audio":["g.711-mu","g.711-a"]}),
         },
     };
-    let receipt = client.session_command(request.clone()).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(12),async {
-        loop {
-            let ready:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM initial_telephone_answers WHERE accepted=1 AND (?1=1 OR connected_at IS NOT NULL))",[stall_connected],|r|r.get(0)).unwrap();
-            if ready {break;}
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }).await.unwrap();
-    assert_eq!(phase(&db), "accepted");
+    let admission = journal::Admission::arm(&f, &room.id, "native-session");
+    let invited = signed_invite(&mut client, &request).await;
+    let receipt = invited.receipt;
+    if stall_connected {
+        admission.answered(&db).await;
+    } else {
+        let connected = admission.wait(&db, false).await;
+        assert_eq!(connected.participant, target);
+    }
+    // The app hears that the phone answered without asking again.
+    let codec = if payload == 8 { "g.711-a" } else { "g.711-mu" };
+    acceptance_relay(
+        &mut client,
+        &request,
+        &target,
+        &json!({"audio":[codec]}),
+        vec![invited.request],
+    )
+    .await;
+    assert_eq!(phase(&f), "accepted");
     assert_eq!(
-        starts(&db),
+        starts(&db, &room.id).len(),
         0,
         "SIP alone cannot cover the accepted native Participant"
     );
@@ -71,7 +82,7 @@ async fn activation(algorithm: &str, payload: u8, stall_connected: bool) {
     ])).await;
     wait_native_operation(&f, &f.client.credential, &room.id, "mixed-native-offer").await;
     assert_eq!(
-        phase(&db),
+        phase(&f),
         "accepted",
         "native negotiation alone is not ready flow"
     );
@@ -79,32 +90,28 @@ async fn activation(algorithm: &str, payload: u8, stall_connected: bool) {
         .as_u64()
         .unwrap() as u16;
     crate::canonical_native_connections::participants::flow(&client, handle, 1).await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while db
-            .query_row(
-                "SELECT COUNT(*) FROM native_connection_flow_facts",
-                [],
-                |r| r.get::<_, u64>(0),
-            )
-            .unwrap()
-            != 1
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
+    let (_, flows, _) = tokio::time::timeout(
+        Duration::from_secs(5),
+        f.server
+            .service
+            .session_activation_for_test(&room.id, "native-session", 1),
+    )
     .await
+    .unwrap()
     .unwrap();
+    assert!(flows.iter().any(|flow| flow.connid == "mixed-native"));
     if stall_connected {
-        assert_eq!(phase(&db),"accepted","actual SIP admission with an unrecorded ready observation cannot be fabricated from provisional metadata");
-        assert_eq!(starts(&db), 0);
-        assert_eq!(db.query_row("SELECT COUNT(*) FROM initial_telephone_answers WHERE accepted=1 AND connected_at IS NULL",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+        assert_eq!(phase(&f),"accepted","actual SIP admission with an unrecorded ready observation cannot be fabricated from provisional metadata");
+        assert_eq!(starts(&db, &room.id).len(), 0);
+        admission.answered(&db).await;
+        assert!(admission.read(&db).is_none());
         db.execute_batch("DROP TRIGGER reject_initial_connected;")
             .unwrap();
         // The existing SIP controller and ready observation must be recorded.
         // Send no further native datagrams and never request another SIP call.
     }
     tokio::time::timeout(Duration::from_secs(8), async {
-        while phase(&db) != "active" {
+        while phase(&f) != "active" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -133,12 +140,9 @@ async fn activation(algorithm: &str, payload: u8, stall_connected: bool) {
     .await
     .unwrap();
     assert_eq!(started.original()["signature"]["alg"], algorithm);
-    let fact = f
-        .server
-        .store
-        .session_started_template(&room.id, "native-session")
-        .unwrap()
-        .0;
+    let mut recorded = starts(&db, &room.id);
+    assert_eq!(recorded.len(), 1);
+    let fact = recorded.pop().unwrap();
     assert_eq!(fact.participants_present.len(), 2);
     assert_eq!(fact.active_connections.len(), 2);
     assert_eq!(
@@ -171,26 +175,11 @@ async fn activation(algorithm: &str, payload: u8, stall_connected: bool) {
         );
     }
     assert_eq!(client.session_command(request).await.unwrap(), receipt);
-    assert_eq!(
-        f.server
-            .store
-            .session_started_template(&room.id, "native-session")
-            .unwrap()
-            .0,
-        fact
-    );
-    assert_eq!(starts(&db), 1);
+    assert_eq!(starts(&db, &room.id), [fact]);
     assert_eq!(peer.unique(), 1);
-    assert_eq!(
-        db.query_row(
-            "SELECT COUNT(*) FROM initial_telephone_operations WHERE signaling_started=1",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(db.query_row("SELECT COUNT(*) FROM external_operation_effects WHERE provider='sip-initial' AND attempt=1 AND state='confirmed'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    // One allocation, one signalling attempt and one confirmed answer.
+    let connected = admission.wait(&db, false).await;
+    assert!(journal::submitted_once(&db, &connected.call));
     if let Some(path) = std::env::var_os("CONNECT_G6_MIXED_ACTIVATION_SAMPLES") {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
@@ -204,17 +193,18 @@ async fn activation(algorithm: &str, payload: u8, stall_connected: bool) {
     f.server.shutdown().await.unwrap();
     assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
 }
-fn phase(db: &rusqlite::Connection) -> String {
-    db.query_row(
-        "SELECT state FROM sessions WHERE id='native-session'",
-        [],
-        |r| r.get(0),
-    )
-    .unwrap()
+fn phase(f: &Fixture) -> String {
+    session_now(f).state
 }
-fn starts(db: &rusqlite::Connection) -> u64 {
-    db.query_row("SELECT COUNT(*) FROM session_started_facts", [], |r| {
-        r.get(0)
-    })
-    .unwrap()
+pub(super) fn starts(
+    db: &rusqlite::Connection,
+    conversation: &str,
+) -> Vec<connect_protocol::events::SessionStarted> {
+    crate::canonical_native_connections::participants::observed_lifecycle(db, conversation)
+        .into_iter()
+        .filter_map(|event| match event {
+            connect_protocol::events::JournalData::SessionStarted(start) => Some(start),
+            _ => None,
+        })
+        .collect()
 }

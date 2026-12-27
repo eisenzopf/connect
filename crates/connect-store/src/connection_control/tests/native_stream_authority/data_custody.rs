@@ -57,24 +57,20 @@ fn native_data_admission_atomically_keeps_one_message_and_original_audience_with
         accepted
     );
     let c = f.store.connection().unwrap();
-    let stored: (String, String, String) = c
-        .query_row(
-            "SELECT id,body,label FROM messages WHERE id='application-message'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+    let (_, message) = crate::messages::journal::lookup(&c, &f.cid, "application-message")
+        .unwrap()
         .unwrap();
     assert_eq!(
-        stored,
         (
-            "application-message".into(),
-            "{\"hello\":true}".into(),
-            "application".into()
-        )
+            message.id.as_str(),
+            message.body.as_str(),
+            message.label.as_str()
+        ),
+        ("application-message", "{\"hello\":true}", "application")
     );
     let source: (String, u64) = c
         .query_row(
-            "SELECT participant_id,membership_epoch FROM native_data_recipients",
+            "SELECT participant_id,membership_epoch FROM current_native_data_recipients",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -119,7 +115,7 @@ fn native_data_queue_receipt_is_local_admission_without_stream_revision_or_deliv
     );
     assert_eq!(f.count("messages"), 1);
     let c = f.store.connection().unwrap();
-    let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id='connection-native'",[],|r|r.get(0)).unwrap();
+    let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM current_native_connections WHERE id='connection-native'",[],|r|r.get(0)).unwrap();
     assert_eq!(revision, 1);
 }
 #[test]
@@ -165,17 +161,13 @@ fn native_data_journal_failure_rolls_back_message_audience_and_root_then_same_id
     let (f, request, _) = data_request(true);
     let proof = admit(&f, &request).unwrap();
     let before = counts(&f);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_native_data_accept BEFORE INSERT ON journal WHEN NEW.kind='operation_accepted' AND EXISTS(SELECT 1 FROM operations o WHERE o.record_id=NEW.operation_record_id AND o.command_type='message.send') BEGIN SELECT RAISE(ABORT,'controlled native message admission failure'); END;").unwrap();
+    f.fail_native_facts();
     assert!(f
         .store
         .accept_native_stream_with_peer(&f.keys[0], &proof)
         .is_err());
     assert_eq!(counts(&f), before);
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fail_native_data_accept")
-        .unwrap();
+    f.restore_native_facts();
     assert_eq!(
         f.store
             .accept_native_stream_with_peer(&f.keys[0], &proof)
@@ -198,7 +190,7 @@ fn native_data_all_replay_keeps_original_epoch_snapshots_after_presence_changes(
         .accept_native_stream_with_peer(&f.keys[0], &proof)
         .unwrap();
     drop(proof);
-    f.change_fixture().execute("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1",[&f.pids[1]]).unwrap();
+    f.leave_session(1);
     let proof = admit(&f, &request).unwrap();
     let projection = f
         .store
@@ -261,30 +253,19 @@ fn native_data_captured_queue_receipt_recovers_after_cancel_and_storage_failure_
     drop(proof);
     cancel_data(&f);
     assert_eq!(status(&f).state, OperationState::Unknown);
-    {
-        let c = f.change_fixture();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1",
-            [parent],
-        )
-        .unwrap();
-        c.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE id='connection-native'",[]).unwrap();
-        c.execute_batch("CREATE TRIGGER fail_native_data_complete BEFORE INSERT ON journal WHEN NEW.kind='operation_updated' BEGIN SELECT RAISE(ABORT,'controlled native outcome recording failure'); END;").unwrap();
-    }
+    f.retire_connection("connection-native");
+    f.fail_native_facts();
     assert!(f.store.complete_native_stream(&receipt).is_err());
     assert_eq!(status(&f).state, OperationState::Unknown);
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fail_native_data_complete")
-        .unwrap();
+    f.restore_native_facts();
     let complete = f.store.complete_native_stream(&receipt).unwrap();
     assert_eq!(complete.state, OperationState::Completed);
     assert!(complete.cancel_requested);
     assert_eq!(complete.effects[0].id, started.effects[0].id);
     let c = f.store.connection().unwrap();
-    let (state,revision):(String,u64)=c.query_row("SELECT state,json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id='connection-native'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    assert_eq!((state.as_str(), revision), ("retired", 1));
+    let (state,revision):(String,Option<u64>)=c.query_row("SELECT state,json_extract(readiness_json,'$.stream_revision') FROM current_native_connections WHERE id='connection-native'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    // The late receipt is history; the retired slot keeps no readiness.
+    assert_eq!((state.as_str(), revision), ("retired", None));
 }
 #[test]
 fn native_data_attempt_cannot_be_completed_as_a_subscription() {
@@ -388,7 +369,7 @@ fn native_data_message_does_not_enqueue_an_ambient_provider_route() {
     f.store
         .accept_native_stream_with_peer(&f.keys[0], &proof)
         .unwrap();
-    assert_eq!(f.count("provider_jobs"), 0);
+    assert!(f.store.claim_provider_job().unwrap().is_none());
     drop(proof);
     // The route is eligible: an ordinary conversation message still enqueues
     // it through the shared writer's normal provider policy.
@@ -404,7 +385,7 @@ fn native_data_message_does_not_enqueue_an_ambient_provider_route() {
             },
         )
         .unwrap();
-    assert_eq!(f.count("provider_jobs"), 1);
+    assert!(f.store.claim_provider_job().unwrap().is_some());
 }
 #[test]
 fn native_data_capacity_refusal_leaves_no_partial_message_or_identity() {
@@ -430,6 +411,30 @@ fn native_data_capacity_refusal_leaves_no_partial_message_or_identity() {
     );
 }
 #[test]
+fn journaled_native_data_charges_its_body_once_and_refuses_at_the_shared_byte_ceiling() {
+    let (mut f, request, _) = data_request(true);
+    f.install_signal_writer();
+    let (table, journaled) = f.store.audit_message_bytes();
+    let body = "{\"hello\":true}".len() as u64;
+    let proof = admit(&f, &request).unwrap();
+    f.store.limits.message_storage_bytes = table + journaled + body - 1;
+    assert_eq!(
+        f.store
+            .accept_native_stream_with_peer(&f.keys[0], &proof)
+            .unwrap_err()
+            .code,
+        "capacity-exceeded"
+    );
+    assert_eq!(f.store.audit_message_bytes(), (table, journaled));
+    f.store.limits.message_storage_bytes += 1;
+    for _ in 0..2 {
+        f.store
+            .accept_native_stream_with_peer(&f.keys[0], &proof)
+            .unwrap();
+        assert_eq!(f.store.audit_message_bytes(), (table, journaled + body));
+    }
+}
+#[test]
 fn native_data_successor_preserves_uncertainty_message_and_original_effect_without_resubmission() {
     let (f, request, _) = data_request(true);
     let proof = admit(&f, &request).unwrap();
@@ -445,8 +450,14 @@ fn native_data_successor_preserves_uncertainty_message_and_original_effect_witho
     let path = f.store.path.clone();
     let credential = f.keys[0].clone();
     drop(proof);
+    // A lease keeps its acceptance witness, and so its installation.
+    drop(f.offers);
     drop(f.store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    // The test Session host's reader also holds this installation. Its
+    // Sessions survive the restart as a durable journal restore.
+    let saved = f._session_host.unwrap().stop_for_restart();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let _host = successor.restored_session_host_for_test(saved, &credential);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 1);
     let proof = successor
         .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
@@ -465,15 +476,13 @@ fn native_data_successor_preserves_uncertainty_message_and_original_effect_witho
         successor.complete_native_stream(&receipt).unwrap_err().code,
         "forbidden"
     );
+    assert_eq!(stored(&successor, "messages"), 1);
     let c = successor.connection().unwrap();
-    let messages: u64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM messages WHERE id='application-message'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(messages, 1);
+    assert!(
+        crate::messages::journal::lookup(&c, &f.cid, "application-message")
+            .unwrap()
+            .is_some()
+    );
 }
 #[test]
 fn native_data_preflight_and_replay_have_capacity_with_all_conversation_readers_held() {

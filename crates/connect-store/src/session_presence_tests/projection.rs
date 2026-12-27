@@ -5,7 +5,9 @@ use super::*;
 #[test]
 fn a_fresh_store_cannot_manufacture_a_session_appearance_from_sql() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("presence.sqlite"), Limits::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("presence.sqlite"), Limits::default())
+            .unwrap();
     store.load_runtime_memberships().unwrap();
     let c = store.connection().unwrap();
     for name in [

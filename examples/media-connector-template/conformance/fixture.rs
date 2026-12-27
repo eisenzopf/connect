@@ -67,6 +67,9 @@ impl connect_connector_api::dispatch::Authority for AlwaysCurrent {
     fn deadline(&self) -> std::time::Instant {
         self.0
     }
+    fn ended(&self) -> tokio_util::sync::CancellationToken {
+        Default::default()
+    }
 }
 #[async_trait::async_trait]
 impl Fixture for BrokenCustody {

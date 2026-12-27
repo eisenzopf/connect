@@ -1,5 +1,5 @@
 //! Latest routing-only journal hints own no idle permission or native grant.
-use crate::canonical_delivery_wait::Delivery;
+use crate::canonical_delivery_wait::{with_release, Delivery, Releases};
 use crate::{
     canonical_media::Connection,
     canonical_runtime::{Physical, Runtime},
@@ -11,7 +11,7 @@ use rvoip_uctp::v2::{
 };
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -192,7 +192,6 @@ impl Queue {
                 result,
                 Err(DispatchError::Closed
                     | DispatchError::Capacity
-                    | DispatchError::AuthorityBusy
                     | DispatchError::AuthorityUnavailable)
             ) && flight.queued.listener.current()
                 && flight.queued.at.elapsed() < Duration::from_secs(5)
@@ -213,7 +212,11 @@ impl Queue {
         if state.flight.is_some() {
             return Ok(Delivery::Wait);
         }
-        while let Some(id) = state.order.pop_front() {
+        let mut releases = Releases::default();
+        for _ in 0..state.order.len() {
+            let Some(id) = state.order.pop_front() else {
+                break;
+            };
             let Some(queued) = state.items.remove(&id) else {
                 continue;
             };
@@ -221,9 +224,18 @@ impl Queue {
                 continue;
             }
             if !queued.listener.origin.ready() {
+                let listener = queued.listener.clone();
+                let deadline = queued.at + Duration::from_secs(5);
+                releases.push(async move {
+                    tokio::select! {
+                        _ = listener.physical.cancelled() => {}
+                        _ = listener.origin.initial_released_or_retired() => {}
+                        _ = tokio::time::sleep_until(deadline) => {}
+                    }
+                });
                 state.order.push_back(id.clone());
                 state.items.insert(id, queued);
-                return Ok(Delivery::Recheck(Duration::from_millis(10)));
+                continue;
             }
             let payload = serde_json::to_value(&queued.hint)
                 .map_err(|_| DispatchError::StorageUnavailable)?;
@@ -264,7 +276,7 @@ impl Queue {
             });
             return Ok(Delivery::Ready(delivery));
         }
-        Ok(Delivery::Wait)
+        Ok(releases.waiting())
     }
     pub(crate) async fn next(
         self: &Arc<Self>,
@@ -328,30 +340,21 @@ impl Policy {
                 return Err(DispatchError::Authority);
             }
             let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
-            let (read, hint) = loop {
-                if !self.listener.current() || runtime.stop.is_cancelled() {
-                    return Err(DispatchError::Closed);
-                }
-                match runtime
-                    .media
-                    .store
-                    .try_native_reconciliation_hint_read(&self.listener.entry.origin, &self.record)
-                {
-                    Ok(value) => break value,
-                    Err(error)
-                        if matches!(
-                            error.code.as_str(),
-                            "authority-busy" | "storage-unavailable"
-                        ) =>
-                    {
-                        tokio::select! {_=runtime.stop.cancelled()=>return Err(DispatchError::Closed),_=self.listener.physical.cancelled()=>return Err(DispatchError::Closed),_=tokio::time::sleep(Duration::from_millis(5))=>()}
+            let (read, hint) = with_release(
+                &runtime.media.store,
+                &runtime.stop,
+                &self.listener.physical,
+                || {
+                    if !self.listener.current() {
+                        return Err(Error::forbidden());
                     }
-                    Err(error) => {
-                        tracing::debug!(target:"connect_service::canonical_reconciliation_delivery",code=%error.code,"Routing hint current owner read refused");
-                        return Err(DispatchError::Authority);
-                    }
-                }
-            };
+                    runtime.media.store.try_native_reconciliation_hint_read(
+                        &self.listener.entry.origin,
+                        &self.record,
+                    )
+                },
+            )
+            .await?;
             if serde_json::to_value(&hint).map_err(|_| DispatchError::StorageUnavailable)?
                 != *payload
             {

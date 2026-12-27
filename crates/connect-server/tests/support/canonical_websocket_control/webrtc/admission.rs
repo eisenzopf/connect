@@ -49,6 +49,20 @@ fn same_completed_receipt(
     body.causal_event_ids = before.causal_event_ids.clone();
     assert_eq!(&body, before);
 }
+/// Facts the Session journal holds about one offer, its release included.
+fn journaled(f: &Fixture, operation: &str) -> u64 {
+    let journal = rusqlite::Connection::open(&f.config.database).unwrap();
+    journal
+        .query_row(
+            "SELECT count(*) FROM durable_journal_facts AS fact
+             JOIN durable_journal_facts AS original ON original.seq=fact.original_seq
+             WHERE original.mutation_id=?1",
+            [operation],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 async fn scenario(revoke: bool) {
     let f = configured("EdDSA", 8, None).await;
     let host = SignalingHost::new(audio_config(), 1).unwrap();
@@ -125,7 +139,7 @@ async fn scenario(revoke: bool) {
     .await
     .expect("actual primary RTP and fresh control complete the original offer");
     let record = status(&f);
-    assert_eq!(record.effects.len(), 1);
+    nothing_stored(&record);
     assert_eq!(
         record.connection_id.as_deref(),
         Some("wss-webrtc-connection")
@@ -174,6 +188,7 @@ async fn scenario(revoke: bool) {
     same_completed_receipt(&record, &status(&f));
     assert_eq!(controller.revision(), 1);
     assert_eq!(host.adapter().total_allocations(), 1);
+    let before = journaled(&f, "wss-webrtc-offer");
     if revoke {
         let store = f.server.store.clone();
         let admin = store.authenticate(&f.admin).unwrap().credential_id;
@@ -215,9 +230,8 @@ async fn scenario(revoke: bool) {
             {
                 // Core route removal precedes the original custodian's durable
                 // retirement write. Both must settle within the SAME cutoff.
-                let observed = status(&f);
-                if observed.causal_event_ids.len() >= record.causal_event_ids.len() + 1 {
-                    break observed;
+                if journaled(&f, "wss-webrtc-offer") > before {
+                    break status(&f);
                 }
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -227,8 +241,8 @@ async fn scenario(revoke: bool) {
     .expect("original RTC, port, Core quota and retirement journal settle before reuse");
     same_completed_receipt(&record, &retired);
     assert_eq!(
-        retired.causal_event_ids.len(),
-        record.causal_event_ids.len() + 1,
+        journaled(&f, "wss-webrtc-offer"),
+        before + 1,
         "one new original-retirement journal fact is retained"
     );
     assert!(controller.active_bindings().is_empty());

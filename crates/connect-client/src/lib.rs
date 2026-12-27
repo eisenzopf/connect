@@ -24,6 +24,7 @@
 //! The earlier `ConnectClient`/`ClientConfig` facade and its media/application
 //! consumers still await migration. They do not accept fresh signed configs.
 pub mod application;
+mod audio_clock;
 pub mod canonical;
 mod client;
 mod config;

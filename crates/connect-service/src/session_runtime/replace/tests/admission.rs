@@ -100,15 +100,47 @@ async fn target_resolves_the_accepted_record_only_during_its_live_window() {
     assert_eq!(id, original);
     assert_eq!(key, submit("record-check", 60_000).key);
     assert_eq!(slot, r.slot);
+    let name = format!("replacement_{}", accepted.record_id);
+    assert!(r.replacer.reserves_connection(&name));
+    assert!(!r.replacer.reserves_connection(&accepted.record_id));
+    assert!(!r.replacer.reserves_connection("replacement_foreign-record"));
     r.replacer.cancel(slot, &id);
     assert!(r.replacer.find_record(&accepted.record_id).is_none());
+    // An ordinary connection cannot take the name of a cancelled move.
+    assert!(r.replacer.reserves_connection(&name));
     eventually("cancel settled", || finished(&r, "record-check").is_some()).await;
     r.replacer.forget(&id);
     assert!(r.replacer.find(&key).is_none());
     assert!(r.replacer.find_record(&accepted.record_id).is_none());
+    assert!(!r.replacer.reserves_connection(&name));
     assert_eq!(
         r.replacer.stored(&key).unwrap().unwrap().accepted.record_id,
         accepted.record_id
     );
     r.stop.cancel();
+}
+
+#[tokio::test]
+async fn a_chosen_connection_name_stays_reserved_until_its_move_completes() {
+    for completes in [false, true] {
+        let r = rig();
+        let mut command = submit("chosen", 60_000);
+        command.scope.candidate = Some("my-device".into());
+        r.replacer.submit(r.slot, &grant(), command).unwrap();
+        assert!(r.replacer.reserves_connection("my-device"));
+        assert!(!r.replacer.reserves_connection("another-device"));
+        prepared(&r, "chosen").await;
+        if completes {
+            let plan = ready_and_cut(&r, "chosen").await;
+            publish_observation(&r, &plan.attempt);
+        } else {
+            r.replacer.cancel(r.slot, &o("chosen"));
+        }
+        eventually("settled", || finished(&r, "chosen").is_some()).await;
+        // The new connection holds the name itself once the move completed.
+        assert_eq!(r.replacer.reserves_connection("my-device"), !completes);
+        r.replacer.forget(&o("chosen"));
+        assert!(!r.replacer.reserves_connection("my-device"));
+        r.stop.cancel();
+    }
 }

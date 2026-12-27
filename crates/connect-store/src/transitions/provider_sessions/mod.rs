@@ -111,6 +111,7 @@ pub struct ProviderSessionVoiceDispatch {
     quarantine: Option<quarantine::Ticket>,
     admission: DispatchAdmission,
     expires: i64,
+    began: std::time::Instant,
     owner: Arc<InstallationOwnership>,
     manager: Arc<crate::authority_fences::Manager>,
     worker: Arc<ProviderSessionVoiceWorker>,
@@ -124,6 +125,7 @@ pub struct ProviderSessionVoiceCapture {
     ended_reason: Option<String>,
     observation: Observation,
     quarantine: Option<quarantine::Ticket>,
+    began: std::time::Instant,
     _owner: Arc<InstallationOwnership>,
     manager: Arc<crate::authority_fences::Manager>,
     worker: Arc<ProviderSessionVoiceWorker>,
@@ -426,8 +428,30 @@ impl Store {
                 source.invitation_record_id, target
             )))
         );
-        if let Some(saved) = journal::get(&tx, &id)? {
-            let owner = self.require_runtime_owner()?;
+        let owner = self.require_runtime_owner()?;
+        let snapshot = if let Some(writer) = owner.session_writer.get() {
+            crate::authority_facts::used_process_state();
+            writer.voice.admission_snapshot(&id)?
+        } else {
+            // Unmounted bootstrap stores have no recovered provider index.
+            let historical = tx.query_row(
+                "SELECT caller_credential_id,source_json,policy_json,expires_at FROM provider_session_voice WHERE id=?1",
+                [&id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+            ).optional().map_err(|_| Error::storage())?;
+            let (total, active) = if historical.is_some() {
+                (0, 0)
+            } else {
+                tx.query_row("SELECT COUNT(*),COALESCE(SUM(closed_at IS NULL),0) FROM provider_session_voice",
+                    [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|_| Error::storage())?
+            };
+            journal::AdmissionSnapshot {
+                historical,
+                saved: None,
+                total,
+                active,
+            }
+        };
+        if let Some(saved) = snapshot.saved {
             let mut origin = saved.origin(&owner, self);
             if origin.direction != ProviderCallDirection::Outbound {
                 return Err(conflict());
@@ -438,7 +462,7 @@ impl Store {
             saved.exact(&origin).map_err(|_| conflict())?;
             return Ok(origin);
         }
-        let old:Option<(String,String,String,i64)>=tx.query_row("SELECT caller_credential_id,source_json,policy_json,expires_at FROM provider_session_voice WHERE id=?1",[&id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+        let old = snapshot.historical;
         let expires = if let Some((saved_credential, saved_source, saved_policy, expires)) = old {
             if saved_credential != credential
                 || serde_json::from_str::<Source>(&saved_source).map_err(|_| Error::storage())?
@@ -451,10 +475,8 @@ impl Store {
             }
             expires
         } else {
-            let (total,active):(u64,u64)=tx.query_row("SELECT COUNT(*),COALESCE(SUM(closed_at IS NULL),0) FROM provider_session_voice",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
-            let (retained, pending) = journal::counts(&tx)?;
-            if total.saturating_add(retained) >= self.limits.operation_receipts
-                || active.saturating_add(pending) >= self.limits.connections as u64
+            if snapshot.total >= self.limits.operation_receipts
+                || snapshot.active >= self.limits.connections as u64
             {
                 return Err(Error::new(
                     "capacity-exceeded",
@@ -464,7 +486,6 @@ impl Store {
             let projection = Projection::new(id.clone(), State::Voice(VoiceState::Starting))
                 .map_err(|_| invalid())?;
             let expires = (crate::now() + i64::from(policy.timeout_seconds)).min(expiry);
-            let owner = self.require_runtime_owner()?;
             if owner.session_writer.get().is_some() {
                 let origin = ProviderSessionVoiceOrigin {
                     owner: Arc::downgrade(&owner),

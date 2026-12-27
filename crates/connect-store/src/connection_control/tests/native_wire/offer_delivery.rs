@@ -69,8 +69,9 @@ mod collision;
 mod epochs;
 mod first_flow;
 mod history;
-mod issuer;
+pub(super) mod issuer;
 mod publication;
+mod streams;
 use issuer::original;
 
 #[tokio::test]
@@ -97,6 +98,11 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
         .operations
         .retain(|action| action != "session_get");
     let restricted = scoped(no_session);
+    // A cursor belongs to what its own credential may read.
+    let narrow = [only_host, only_guest, restricted].map(|key| {
+        let cursor = cursor(&f, &key);
+        (key, cursor)
+    });
     let write = |rollback| {
         let ids = db.ids().clone();
         let audience = audience.clone();
@@ -104,10 +110,7 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
         let guard = f.store.runtime_journal_unit().unwrap();
         db.write_retained(move |tx| {
             let outcome = br#"{"streams":["audio"],"stream_revision":5,"participant_revision":2}"#;
-            let row = tx.finish_kept(&handle, d::Outcome::Succeeded(Some(outcome)))?;
-            tx.settle_effect(effect, d::Settlement::Confirmed, None)?;
-            let entries = audience.connection_events(&ids, &row, None).unwrap();
-            tx.append_transition_journal(&entries)?;
+            let row = issuer::settle(tx, &ids, &audience, &handle, effect, Some(outcome))?;
             if rollback {
                 return Err(d::Error::Storage);
             }
@@ -145,7 +148,7 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
             (1, 1, Some(5))
         );
     }
-    for key in [&only_host, &only_guest, &restricted] {
+    for (key, _) in &narrow {
         assert!(observed(&f, key).is_empty());
     }
     assert!(f
@@ -157,17 +160,21 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
             "absent-source"
         )
         .is_err());
-    assert_eq!(f.count("journal"), before + 4);
+    // The caller's own result, and one fact addressed to each recipient.
+    assert_eq!(f.count("journal"), before + 2);
     assert_eq!(f.count("connections"), 0);
     let record_id = db.ids().encode(row.op);
     let ready = audience.connection_events(db.ids(), &row, None).unwrap();
     assert_eq!(ready.len(), 4);
     assert!(f.store.append_runtime_journal(&ready).is_err());
-    assert!(matches!(
-        db.write(move |tx| tx.append_transition_journal(&ready))
-            .await,
-        Err(d::Error::Conflict(_))
-    ));
+    let repeated = db
+        .write(move |tx| tx.append_transition_journal(&ready))
+        .await;
+    assert!(
+        matches!(repeated, Err(d::Error::Invalid(_))),
+        "{:?}",
+        repeated.err()
+    );
     let mut conflicting = row.clone();
     conflicting.operation_id.push(b'x');
     assert!(audience
@@ -189,9 +196,16 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
         .iter()
         .any(|item| item.state == "ready"));
     let guard = f.store.runtime_journal_unit().unwrap();
-    db.write(move |tx| tx.append_transition_journal(&retired))
-        .await
-        .unwrap();
+    let original = row.clone();
+    db.write(move |tx| {
+        assert!(matches!(
+            tx.retire_device(&original, 2, 2, retired.len())?,
+            d::device_ledger::Retirement::Append
+        ));
+        tx.append_transition_journal(&retired)
+    })
+    .await
+    .unwrap();
     drop(guard);
     for key in &f.keys {
         let observed = observed(&f, key);
@@ -232,16 +246,22 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
             assert_eq!(fact.endpoint_id, f.endpoints[1]);
         }
     }
-    for key in [only_host, only_guest, restricted] {
+    for (key, cursor) in narrow {
         assert!(observed(&f, &key).is_empty());
-        assert!(events(&f, &key, &cursors[2]).is_empty());
+        assert!(events(&f, &key, &cursor).is_empty());
     }
     let c = f.store.connection().unwrap();
-    let unlinked: i64 = c.query_row(
-        "SELECT count(*) FROM journal WHERE kind IN ('connection_ready','connection_retired') AND operation_record_id IS NULL",
-        [], |row| row.get(0)
-    ).unwrap();
-    assert_eq!(unlinked, 8);
+    // Ready and Retired each reach four recipients from the ordered journal.
+    // Neither is mirrored into the Store's own journal.
+    let one = |sql: &str| c.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(
+        one("SELECT count(*) FROM durable_journal_deliveries WHERE projection=2"),
+        8
+    );
+    assert_eq!(
+        one("SELECT count(*) FROM journal WHERE kind IN ('connection_ready','connection_retired')"),
+        0
+    );
     assert!(c
         .prepare("PRAGMA foreign_key_check")
         .unwrap()
@@ -251,5 +271,5 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
         .unwrap()
         .is_none());
     drop(c);
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }

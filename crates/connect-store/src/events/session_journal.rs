@@ -87,13 +87,16 @@ mod tests {
                  observed_at INTEGER NOT NULL);
              -- The tables the append reads to derive what the writer omitted.
              CREATE TABLE participants(conversation_id TEXT, identity_id TEXT, participant_id TEXT, membership_epoch INTEGER, active INTEGER);
+             CREATE VIEW connect_current_participants_v161 AS SELECT * FROM participants;
              CREATE TABLE message_receipts(message_id TEXT, participant_id TEXT, membership_epoch INTEGER, channel TEXT, delivery_id TEXT);
              CREATE TABLE sessions(id TEXT, state_revision INTEGER);
              CREATE TABLE artifacts(id TEXT, state_revision INTEGER);
              CREATE TABLE voice_calls(id TEXT, state_revision INTEGER);
              CREATE TABLE sip_legs(id TEXT, state_revision INTEGER);
              CREATE TABLE context_deliveries(id TEXT, state_revision INTEGER);
-             CREATE TABLE conversations(id TEXT, revision INTEGER);
+             CREATE TABLE conversations(id TEXT, revision INTEGER, conversation_k INTEGER);
+             INSERT INTO conversations VALUES('room',1,1);
+             CREATE TABLE identities(id TEXT PRIMARY KEY);
              CREATE TABLE operations(record_id TEXT, owner_id TEXT, operation_id TEXT);
              CREATE TABLE journal_context(singleton INTEGER, actor TEXT, operation_id TEXT);",
         ).unwrap();
@@ -102,6 +105,19 @@ mod tests {
             .rev()
             .map(|id| format!("identity-{id}"))
             .collect();
+        for (i, id) in identities.iter().enumerate() {
+            db.execute("INSERT INTO identities VALUES(?1)", [id])
+                .unwrap();
+            // The append accepts a named member only at an epoch it has.
+            if i % 2 == 0 {
+                db.execute(
+                    "INSERT INTO participants VALUES('room',?1,'member',?2,1)",
+                    rusqlite::params![id, i + 1],
+                )
+                .unwrap();
+            }
+        }
+        crate::membership::journal::register_bindings(&db, &std::sync::Weak::new()).unwrap();
         let owner = identities[JOURNAL_WRITE_BATCH + 2].as_str();
         let event = SessionJournal {
             conversation: "room",
@@ -117,8 +133,8 @@ mod tests {
             db.trace(Some(count_inserts));
         }
         let tx = db.transaction().unwrap();
-        event
-            .append(
+        crate::runtime_journal::as_ordered(|| {
+            event.append(
                 &tx,
                 identities.iter().enumerate().map(|(i, identity)| {
                     let binding = if i % 2 == 0 {
@@ -130,7 +146,8 @@ mod tests {
                 }),
                 Some((owner, "private-operation")),
             )
-            .unwrap();
+        })
+        .unwrap();
         tx.commit().unwrap();
         #[cfg(feature = "test-support")]
         assert_eq!(

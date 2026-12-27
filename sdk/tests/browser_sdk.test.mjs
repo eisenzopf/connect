@@ -82,6 +82,8 @@ function scenario(run,{path='wss-webrtc',algorithm='EdDSA',fault}={}) {
     const admission=frame.type==='session.invite'?{record_id:'record-'+frame.operation_id,expected_revision:frame.expected_revision??null}:{};
     r={operation_id:frame.operation_id,command_type:frame.type,...admission,state:'completed',revision:1,result};records.set(frame.operation_id,r);
    }
+   // A person can answer before the caller's own receipt is written.
+   if(mode==='answered-first'&&frame.type==='session.invite')await peer.emit('session.accept',{by:'callee',capabilities_answer:{data:['reliable-ordered']}},frame.id,responseScope);
    const payload=frame.type==='session.invite'?r:{state:r.state,revision:r.revision,result:r.result};
    return reply('operation.updated',{...payload,operation_id:mode==='foreign-ack'?'foreign':r.operation_id});
   }
@@ -105,6 +107,11 @@ for(const path of ['webtransport','wss-webrtc'])test(`typed browser ${path} muta
  const restored=client.operations.restore(operation.referenceJson(),browserOperationKinds.session_invite);const completion=await restored.wait(opts);assert.equal(completion.value.id,'session');assert.equal(completion.value.conversationId,'room');assert.equal(completion.snapshot.state,'completed');assert.equal(completion.value.receiptSnapshot.state,'invited');
  assert.equal((await completion.value.refresh(opts)).id,'session');assert.equal(f.sent.filter(x=>x.type==='session.invite').length,1);assert.throws(()=>restored.reference.scope.sessionId='foreign');
 },{path}));
+for(const path of ['webtransport','wss-webrtc'])test(`typed browser ${path} answer before the invitation's own reply does not disturb it`,()=>scenario(async({f,client})=>{
+ const room=client.conversations.byId(id('room'));
+ const operation=await room.sessions.invite({sessionId:id('session'),to:[id('callee')],medium:'text-chat',intent:'synthetic',capabilities:{data:['reliable-ordered']}},{...opts,operationId:id('original')});
+ assert.equal((await operation.wait(opts)).value.id,'session');assert.equal(f.sent.filter(v=>v.type==='session.invite').length,1);
+},{path,fault:'answered-first'}));
 for(const action of ['accept','reject'])test(`typed incoming invitation supplies scoped Session for ${action} after current-authorized refresh`,()=>scenario(async({f,client,peer})=>{
  const incoming=client.incomingInvitations(opts);await peer().emit('session.invite',{from:'caller',to:['callee'],medium:'text-chat',intent:'synthetic',capabilities_offer:{data:['reliable-ordered']}},undefined,{cid:'room',sid:'session',operation_id:'original-invite'});
  const hint=(await incoming.next()).value;assert.equal(hint.session.id,'session');assert.equal(hint.session.conversationId,'room');assert.equal(hint.to,'callee');assert.equal(hint.source.correlationId,'original-invite');assert.throws(()=>hint.capabilities.data.push('foreign'));

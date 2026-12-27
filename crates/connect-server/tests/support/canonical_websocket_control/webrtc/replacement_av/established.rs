@@ -173,7 +173,7 @@ pub(super) async fn verify(
         result?;
         AssertUnwindSafe(async {
             let store = f.server.store.clone();
-            let admin = store.revalidate(&f.admin).unwrap();
+            let admin = store.authenticate(&f.admin).unwrap();
             tokio::task::spawn_blocking(move || store.revoke(&admin, &revoked))
                 .await
                 .unwrap()

@@ -1,0 +1,113 @@
+diff --git a/crates/foundation/rvoip-core/src/participant_transitions.rs b/crates/foundation/rvoip-core/src/participant_transitions.rs
+index 17cf327..57ab2d1 100644
+--- a/crates/foundation/rvoip-core/src/participant_transitions.rs
++++ b/crates/foundation/rvoip-core/src/participant_transitions.rs
+@@ -322,6 +322,20 @@ impl ParticipantSession {
+         Ok(())
+     }
+ 
++    /// An appearance left over from an earlier membership of the same
++    /// identity, which no connection uses any more. Somebody who was removed
++    /// and admitted again starts a new appearance: the old one can never be
++    /// current again, and nothing of it is carried over.
++    fn superseded(&self, member: &Membership) -> bool {
++        self.participants
++            .get(member.participant())
++            .is_some_and(|presence| {
++                presence.identity == *member.identity()
++                    && presence.appearance.membership_epoch() < member.epoch()
++                    && presence.connections.is_empty()
++            })
++    }
++
+     pub fn prepare_admission(
+         &self,
+         member: &Membership,
+@@ -334,7 +348,11 @@ impl ParticipantSession {
+             return Err(ParticipantTransitionError::Ended);
+         }
+         self.check_admission_capacity(member.participant(), &connection)?;
+-        let appearance = match self.participants.get(member.participant()) {
++        let present = self
++            .participants
++            .get(member.participant())
++            .filter(|_| !self.superseded(member));
++        let appearance = match present {
+             Some(presence) => {
+                 presence.appearance.require_current(member)?;
+                 if role_override
+@@ -520,8 +538,10 @@ impl ParticipantSession {
+                     return Err(ParticipantTransitionError::Conflict);
+                 }
+                 ready.appearance.require_current(target)?;
++                let superseded = self.superseded(target);
+                 let expected_role = role_override.as_ref().unwrap_or_else(|| {
+                     self.role(target.participant())
++                        .filter(|_| !superseded)
+                         .unwrap_or_else(|| target.default_role())
+                 });
+                 if ready.appearance.role() != expected_role {
+@@ -546,6 +566,9 @@ impl ParticipantSession {
+                     }
+                 }
+                 let role = ready.appearance.role().clone();
++                if superseded {
++                    self.participants.remove(target.participant());
++                }
+                 let joining = !self.participants.contains_key(target.participant());
+                 let presence = self
+                     .participants
+diff --git a/crates/foundation/rvoip-core/src/participant_transitions/tests.rs b/crates/foundation/rvoip-core/src/participant_transitions/tests.rs
+index 8b3a17d..37b48f4 100644
+--- a/crates/foundation/rvoip-core/src/participant_transitions/tests.rs
++++ b/crates/foundation/rvoip-core/src/participant_transitions/tests.rs
+@@ -585,6 +585,49 @@ fn carried_admission_passes_changes_of_others_but_not_its_own() {
+     );
+ }
+ 
++#[test]
++fn readmitted_member_starts_a_new_appearance_once_the_old_connections_ended() {
++    let mut s = session("sess_test");
++    let (mut alice, a) = member("tenant_test", "alice");
++    let (bob, b) = member("tenant_test", "bob");
++    let (alice_ep, bob_ep) = (endpoint(&a, "alice"), endpoint(&b, "bob"));
++    join(&mut s, &bob, &bob_ep, "conn_bob");
++    join(&mut s, &alice, &alice_ep, "conn_old");
++    let supervisor = mutation(
++        &s,
++        &alice,
++        "supervisor",
++        ParticipantChange::SetSessionRole {
++            role: ParticipantRole::Supervisor,
++        },
++    );
++    s.apply(&bob, &alice, supervisor, None, None).unwrap();
++    let before = alice.clone();
++    alice.remove(alice.revision()).unwrap();
++    alice.readmit(&a, alice.revision()).unwrap();
++    assert_eq!(alice.epoch(), before.epoch() + 1);
++    // While a connection of the earlier membership lives, nothing changes.
++    assert_eq!(
++        s.prepare_admission(&alice, &alice_ep, ConnectionId::from_string("conn_new"), None)
++            .err(),
++        Some(ParticipantTransitionError::OwnerMismatch)
++    );
++    s.connection_ended(&ConnectionId::from_string("conn_old"))
++        .unwrap();
++    let joined = join(&mut s, &alice, &alice_ep, "conn_new");
++    assert_eq!(joined.kind, ParticipantObservationKind::Joined);
++    assert_eq!(joined.membership_epoch, alice.epoch());
++    // The role of the earlier appearance is gone with it.
++    assert_eq!(joined.role, ParticipantRole::Agent);
++    assert_eq!((s.participant_count(), s.connection_count()), (2, 2));
++    // The earlier membership can't use the new appearance.
++    assert_eq!(
++        s.prepare_admission(&before, &alice_ep, ConnectionId::from_string("conn_back"), None)
++            .err(),
++        Some(ParticipantTransitionError::OwnerMismatch)
++    );
++}
++
+ #[test]
+ fn exhausted_capacity_keeps_receipts_and_retired_connection_tombstones() {
+     let (m, b) = member("tenant_test", "alice");

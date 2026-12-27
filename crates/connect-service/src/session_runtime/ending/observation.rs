@@ -19,7 +19,10 @@ impl Observation {
         key: &OperationKey,
         record: String,
         row: &durable::OperationRecord,
+        ids: &durable::IdCodec,
     ) -> Result<Box<Self>> {
+        let effects = crate::session_runtime::effect_entry::entries(ids, &record, row)
+            .map_err(|_| Error::storage())?;
         let (source, issuer) = super::source(row).map_err(|_| Error::storage())?;
         if row.owner.tenant().get() != key.keys.tenant
             || row.owner.get() != key.keys.principal
@@ -94,8 +97,9 @@ impl Observation {
             problem: row.code.map(
                 |c| serde_json::json!({"code":crate::session_runtime::offer_journal::failure(c)}),
             ),
-            effects: Vec::new(),
+            effects,
             causal_event_ids: vec![format!("rt-{}-{}-0", scope.record, row.accepted_revision)],
+            custody: None,
             events_omitted: 0,
         };
         Ok(Box::new(Self { scope, record }))

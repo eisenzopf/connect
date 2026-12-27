@@ -302,6 +302,14 @@ export class Vp8Assembler {
         if (frame) this.fragments -= frame.fragments.size;
         this.pending.delete(key);
     }
+    /** Only incomplete frames need a wake. The bounded duplicate history
+     * is checked and aged on the next packet, with no decoder work due. */
+    get nextExpiry(): number {
+        let at = Infinity;
+        for (const partial of this.pending.values())
+            at = Math.min(at, partial.created + MEDIA_LIMITS.assemblyMs);
+        return at;
+    }
     expire(now = performance.now()): number {
         let expired = 0;
         for (const [key, frame] of this.pending)

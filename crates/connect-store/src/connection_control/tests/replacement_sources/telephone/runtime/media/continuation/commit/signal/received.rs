@@ -1,5 +1,6 @@
 //! Actual committed-origin authority/custody fixtures; no physical IO claim.
 use super::*;
+use crate::changed_rows::Changed as _;
 mod refresh;
 use crate::{NativeDtmfRecipient, ReceivedDtmfBatch, ReceivedDtmfPreparation, SipSignalOrigin};
 use connect_protocol::{
@@ -177,7 +178,7 @@ fn established_received_dtmf_original_input_replay_rechecks_route_ceiling_withou
         "UPDATE credentials SET recipients=?2 WHERE id=?1",
         params![s.route, json!([s.phone.snapshot().identity_id]).to_string()],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert!(prepare(&s, original.clone()).is_err());
     fixture_change(&s.f, &[&s.route])
@@ -185,7 +186,7 @@ fn established_received_dtmf_original_input_replay_rechecks_route_ceiling_withou
             "UPDATE credentials SET recipients=?2 WHERE id=?1",
             params![s.route, json!(["*"]).to_string()],
         )
-        .unwrap();
+        .changed();
     let ReceivedDtmfPreparation::Replay(restored) = prepare(&s, original).unwrap() else {
         panic!()
     };
@@ -307,7 +308,8 @@ fn established_received_dtmf_successor_preserves_reserved_unknown_and_never_repl
         let reader = s.reader.clone();
         drop(s.f.signal_writer);
         drop(s.f.store);
-        let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+        let successor =
+            Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 1);
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 0);
         let status = successor

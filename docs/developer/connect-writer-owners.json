@@ -127,6 +127,7 @@
     "responsibility": "The ordered worker and confirmed topology publisher share one sequence and one append function. The worker also flushes replacement, device and private receipt batches. Only committed facts and addressed deliveries advance the reader. Recovery rebuilds Rust state before serving projections.",
     "owners": [
       "S/session_runtime/durable_open#open_for_store",
+      "D/session_journal/consultation#append_consultation_join",
       "D/session_journal#append_session_facts",
       "D/session_journal#append_session_batch",
       "D/session_journal#write_batch",
@@ -208,19 +209,23 @@
       "TX-026",
       "TX-027"
     ],
-    "responsibility": "Hold the current issuer, exact membership epoch and recipient set. The Session owner stages a proposal, joins physical release for end and publishes only after the correlated commit. Withdrawal fences access immediately.",
+    "responsibility": "Hold the current issuer, exact membership epoch and recipient set. The Session owner stages a proposal, joins physical release for end and publishes only after the correlated commit. Withdrawal fences access immediately. A private End issue freezes its audience and any delegated Task draft. Release must be proven before settlement, including at restart. Disclosure checks the caller again.",
     "owners": [
       "S/canonical_sessions#run_member_command",
       "S/session_runtime/membership_journal#execute_ordered",
       "S/session_runtime/membership_journal/host#join_end",
       "S/session_runtime/membership_journal/receipt#submit",
+      "S/session_runtime/membership_journal/receipt#submit_group",
       "S/session_runtime/membership_journal/withdrawal#withdraw",
       "S/session_runtime/membership_journal/topology#install_topology_adapter",
       "runtime_membership/topology#stage_confirmed_topology",
       "runtime_membership/topology#PendingMovement::commit",
       "runtime_membership/load#publish_runtime_roster",
       "runtime_membership/load#withdraw_runtime_roster",
-      "S/session_runtime/membership_journal/end_attempt#issue",
+      "S/session_runtime/membership_journal/end_attempt#issue_bound",
+      "S/session_runtime/membership_journal/end_attempt#settle_bound",
+      "S/session_runtime/membership_journal/end_attempt#Fold::recovered_settlements",
+      "S/session_runtime/membership_journal/catalog#load_installed_with",
       "S/canonical_sessions#run_admitted_member_command",
       "S/session_runtime/membership_journal/routed#install_routed_adapter",
       "S/session_runtime/membership_journal#execute_with_task"
@@ -232,7 +237,8 @@
       "events/session_inbox#project",
       "runtime_membership/journal_audience#register",
       "S/session_runtime/membership_journal/catalog#load_registered",
-      "tasks/effects/journal#is_task_session_receipt"
+      "tasks/effects/journal#is_task_session_receipt",
+      "S/session_runtime/membership_journal/end_attempt#Fold::observe"
     ],
     "tables": [],
     "subject": "SUBJECT_SESSION"
@@ -423,10 +429,11 @@
     ],
     "responsibility": "Historical installations retain Conversation and grant rows. WR-043 owns mounted openings, idle expiry, appearances and history decisions. WR-036 resolves stored participant references.",
     "owners": [
-      "conversation_control#create",
+      "conversation_control#create_authority",
+      "conversation_control#create_plan",
       "membership#execute_membership",
-      "membership/mutations#apply",
-      "membership/mutations#emit",
+      "membership/journal/command#stage",
+      "membership/journal/events#prepared",
       "S/idle_policy#run_idle_policy",
       "conversation_control/idle#check_idle_conversation_waiting",
       "authority_fences#Manager::try_idle_writer",
@@ -437,7 +444,8 @@
       "conversation_control#list_conversations",
       "conversation_control/idle#idle_deadlines_after",
       "events/snapshots#read_sources",
-      "events/journal#project"
+      "events/journal#project",
+      "membership/mutations#shared_sources"
     ],
     "tables": [
       "conversations",
@@ -461,10 +469,10 @@
     ],
     "responsibility": "Historical message and audience references remain available to Store queries. Installed message, receipt and artifact transactions use the addressed subjects in WR-038 through WR-041. Recheck current membership and the original recipient on delivery.",
     "owners": [
-      "messages#write_members",
+      "messages/journal/command#prepare_message",
       "artifacts#begin",
-      "recipient_receipts#acknowledge",
-      "recipient_receipts#set_preferences",
+      "messages/journal/command#commit_message",
+      "messages/journal#State::apply",
       "artifacts/command#mutate"
     ],
     "readers": [
@@ -472,7 +480,9 @@
       "recipient_receipts#page",
       "events/journal#project",
       "events/snapshots#visible",
-      "artifacts/journal#Registry::metadata"
+      "artifacts/journal#Registry::metadata",
+      "recipient_receipts#acknowledge_authority",
+      "recipient_receipts#preferences"
     ],
     "tables": [
       "artifact_audiences",
@@ -657,17 +667,20 @@
       "TX-020",
       "TX-022"
     ],
-    "responsibility": "Legacy received-tone recovery can still update a stored outcome. The native DTMF tables have no remaining direct writer in the serving code. Follow WR-032 for new native and received signal admissions.",
+    "responsibility": "Legacy received-tone recovery can still update a stored outcome. The native DTMF tables have no remaining direct writer in the serving code. Follow WR-032 for new native and received signal admissions. Native data stages its addressed message in WR-038 and binds history to the native command. Observation restrictions belong to the Installation owner for one runtime epoch. Pruning routes preserves the delivery binding and strengthened activity requirements across Store handles.",
     "owners": [
-      "transitions/native_streams/data#accept",
+      "transitions/native_streams/data#stage",
       "peer_authority/connection_media/data_writes#finish",
       "transitions/received_dtmf#finish",
-      "events/observations/work#contract"
+      "events/observations/work#contract",
+      "events/observations/work#Contracts::bind"
     ],
     "readers": [
       "transitions/received_dtmf#aggregate",
       "events/observations#session_observations",
-      "events/observations#session_observations_held"
+      "events/observations#session_observations_held",
+      "events/observations/work#current",
+      "events/observations/work#check_correlation"
     ],
     "tables": [
       "agent_observation_contracts",
@@ -726,7 +739,7 @@
       "TX-011",
       "TX-025"
     ],
-    "responsibility": "Hold the private audience, leg and return evidence separately from the public Conversation.",
+    "responsibility": "Hold the private audience, leg and return evidence separately from the public Conversation. The new signed join binds its invitation, acceptance and private parent in the same Session batch. The historical native_consultation_joins table has no runtime writer.",
     "owners": [
       "transitions/native_consultations#begin_native_consultation",
       "transitions/native_consultations#complete_native_consultation",
@@ -802,15 +815,12 @@
       "TX-024",
       "TX-025"
     ],
-    "responsibility": "Pairing and installation SMS evidence can change delivery permissions. WR-064 owns incoming decisions, and WR-065 owns installed grant and control changes. No installed contact decision writes an ordinary contact table.",
+    "responsibility": "Keep historical contact and SMS parents available for installation checks. WR-064 owns incoming decisions. WR-065 owns mounted pairing, consent and control changes. No mounted pairing decision writes these tables.",
     "owners": [
-      "contacts#complete",
-      "contacts#revoke",
       "sms_eligibility#refresh_sms_grants",
       "sms_eligibility#receive_sms_control"
     ],
     "readers": [
-      "contacts#state",
       "incoming_contacts#incoming_contact",
       "sms_eligibility#eligible"
     ],
@@ -1263,13 +1273,19 @@
     "owners": [
       "messages/journal/command#commit_message",
       "messages/journal/command#stage_send",
-      "messages/journal#Change::fact"
+      "messages/journal#Change::fact",
+      "messages/journal/native#stage",
+      "messages/journal/native#Pending::publish",
+      "messages/journal/rule#submit",
+      "messages/journal/rule#admit_staged",
+      "messages/journal/rule#Pending<'_>::commit"
     ],
     "readers": [
       "messages/journal#Index::recover",
       "messages/journal/read#history",
       "messages/journal/read#event",
-      "messages/journal/recall#recall_page"
+      "messages/journal/recall#recall_page",
+      "messages/journal/rule#restore"
     ],
     "tables": [],
     "subject": "SUBJECT_MESSAGE"
@@ -1287,12 +1303,15 @@
     "responsibility": "Keep the original delivery identity and the recipient preference in Rust. Protect read timestamps and suppress reports that exceed the recorded audience.",
     "owners": [
       "messages/journal/command#commit_message",
-      "messages/journal#State::apply"
+      "messages/journal#State::apply",
+      "messages/journal/rule#preferences",
+      "messages/journal/rule#admit"
     ],
     "readers": [
       "messages/journal/reports#State::check_report",
       "messages/journal/read#preference",
-      "messages/journal/read#receipt_page"
+      "messages/journal/read#receipt_page",
+      "messages/journal/rule#restore"
     ],
     "tables": [],
     "subject": "SUBJECT_RECEIPT_STATE"
@@ -1394,7 +1413,13 @@
       "conversation_control/idle#check_idle_conversation_waiting",
       "membership/journal/idle_rule#admit",
       "membership/journal/idle#commit",
-      "membership/journal/idle#Expiry::apply"
+      "membership/journal/idle#Expiry::apply",
+      "membership/journal/opening_rule#admit",
+      "membership/journal/opening_rule#Creating<'_>::commit",
+      "membership/journal/events#prepared",
+      "membership/journal/member_rule#prepare",
+      "membership/journal/member_rule#admit",
+      "membership/journal/member_rule#Changing::commit"
     ],
     "readers": [
       "membership/journal#Index::recover",
@@ -1407,7 +1432,9 @@
       "conversation_control/idle#schedule",
       "messages/journal#last_activity",
       "membership/journal/idle#restore",
-      "membership/journal/idle#project"
+      "membership/journal/idle#project",
+      "membership/journal/opening_rule#restore",
+      "membership/journal/member_rule#restore"
     ],
     "tables": [],
     "subject": "SUBJECT_MEMBERSHIP"
@@ -1522,7 +1549,7 @@
     ],
     "responsibility": "Group each source notice with its original sharing decision. Validate the exact content and appearance tuple before disclosing history.",
     "owners": [
-      "membership/journal/events#facts",
+      "membership/journal/events#extend_history",
       "membership/journal/command#stage"
     ],
     "readers": [
@@ -1549,7 +1576,7 @@
       "TX-026",
       "TX-027"
     ],
-    "responsibility": "Commit a delegated effect and its ordered private events with the enclosing decision. Bind each Session success to the exact Session fact. A definitive refusal retains a private failed effect. Replay verifies the signed parent link, lifecycle and original request.",
+    "responsibility": "Commit a delegated effect and its ordered private events with the enclosing decision. Bind each Session success to the exact Session fact. A definitive refusal retains a private failed effect. Replay verifies the signed parent link, lifecycle and original request. Session End seals the private draft at issue. The terminal pair shares one append after live release or authenticated restart recovery.",
     "owners": [
       "tasks/effects/journal#stage_at",
       "tasks/effects/journal#PendingEffect::commit",
@@ -1557,7 +1584,9 @@
       "tasks/effects/journal/session#run",
       "tasks/effects/journal/session#RuntimeTaskSession::stage",
       "tasks/effects/journal/session#RuntimeTaskSession::publish",
-      "tasks/effects/journal/session#commit_refusal"
+      "tasks/effects/journal/session#commit_refusal",
+      "tasks/effects/journal/session#RuntimeTaskSession::settle_end",
+      "tasks/effects/journal/session#RuntimeTaskSession::recover_end"
     ],
     "readers": [
       "tasks/effects/journal#EffectIndex::fold",
@@ -1643,7 +1672,7 @@
       "messages/journal/providers#Routes::fold",
       "messages/journal/providers/early#EarlyFinals::fold",
       "messages/journal/providers#message_jobs",
-      "messages/journal/providers#Routes::load_historical_rooms",
+      "messages/journal/providers#Routes::restore_history",
       "messages/journal/providers#status",
       "providers#status"
     ],
@@ -2010,7 +2039,7 @@
     "subject": "SUBJECT_INCOMING_CONTACT"
   },
   "WR-065": {
-    "title": "Installation routing, consent and availability",
+    "title": "Installation routing, pairing, consent and availability",
     "storage": "Rust and facts",
     "transactions": [
       "TX-001",
@@ -2031,7 +2060,7 @@
       "TX-026",
       "TX-027"
     ],
-    "responsibility": "Install route, manifest, endpoint and consent parents once. Publish sealed policy changes and availability receipts after commit. Read current membership, endpoint and slot generations in Rust. Unchanged grant sets renew a local lease without appending. An effective STOP cancels earlier pending SMS jobs even after START. Restart restores the cancellations and expires leases.",
+    "responsibility": "Install route, manifest, endpoint and consent parents once. Publish sealed policy changes and availability receipts after commit. Read current membership, endpoint and slot generations in Rust. Unchanged grant sets renew a local lease without appending. An effective STOP cancels earlier pending SMS jobs even after START. Restart restores the cancellations and expires leases. One private routing fact contains each new pairing decision and its receipt. Restore pairing state from the same decisions. A current issuer may recover a pending challenge only by replaying its exact original start.",
     "owners": [
       "connector_registry#persist_extension_manifest",
       "providers#configure_route",
@@ -2042,7 +2071,10 @@
       "participant_routes/bindings/journal#commit",
       "participant_routes/bindings/journal#stage_availability",
       "participant_routes/bindings/journal#Decision::apply",
-      "messages/journal/providers#cancel_before"
+      "messages/journal/providers#cancel_before",
+      "participant_routes/bindings/journal#stage_pairing",
+      "contacts#Proof::reduce",
+      "participant_routes/bindings/journal#publish_pairing"
     ],
     "readers": [
       "participant_routes/bindings#Directory::bootstrap",
@@ -2060,7 +2092,10 @@
       "events/snapshots/connections#revalidate",
       "availability#get",
       "messages/journal/providers#recover_stops",
-      "participant_routes/bindings/policy#first_stop_after"
+      "participant_routes/bindings/policy#first_stop_after",
+      "contacts#state",
+      "contacts#check_receipt",
+      "contacts#retry_start"
     ],
     "tables": [],
     "subject": "SUBJECT_ROUTING"

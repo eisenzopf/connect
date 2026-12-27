@@ -1,0 +1,456 @@
+diff --git a/crates/foundation/rvoip-core/src/adapter.rs b/crates/foundation/rvoip-core/src/adapter.rs
+index 1639a1b..a17f6fb 100644
+--- a/crates/foundation/rvoip-core/src/adapter.rs
++++ b/crates/foundation/rvoip-core/src/adapter.rs
+@@ -463,6 +463,33 @@ pub fn legacy_normalized_event_receiver(
+ pub type ReplacementRouteLoss =
+     std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
+ 
++/// A borrowed capability, available before the adapter owns a route.
++/// The returned future must own only the observation of this exact route.
++pub trait ReplacementRouteObserver: Send + Sync {
++    /// Arm under the same route identity used by is_connection_live.
++    /// Resolve once on irreversible loss, even if it precedes the first
++    /// await. An event stream or an attempted cleanup is insufficient.
++    /// Return None if this exact route cannot be observed.
++    fn subscribe_route_loss(&self, id: &ConnectionId) -> Option<ReplacementRouteLoss>;
++}
++
++/// Keep capability discovery and Core admission on the same predicate.
++/// The blanket implementation also covers dynamically registered adapters.
++pub trait DeviceReplacementSupport: ConnectionAdapter {
++    /// Dormant outbound replacement only. The caller independently checks
++    /// the lifecycle guarantees and transport required by its own operation.
++    fn supports_observed_device_replacement(&self) -> bool {
++        self.supports_device_replacement_preparation()
++            && self.replacement_route_observer().is_some()
++    }
++
++    /// Missing observers and missing physical routes both refuse a move.
++    fn replacement_route_loss(&self, id: &ConnectionId) -> Option<ReplacementRouteLoss> {
++        self.replacement_route_observer()?.subscribe_route_loss(id)
++    }
++}
++impl<T: ConnectionAdapter + ?Sized> DeviceReplacementSupport for T {}
++
+ /// The cross-transport adapter contract. Every transport-specific crate
+ /// (rvoip-sip, rvoip-webrtc, rvoip-quic, rvoip-webtransport, rvoip-websocket)
+ /// implements this so the [`crate::Orchestrator`] can dispatch generically.
+@@ -526,6 +553,8 @@ pub trait ConnectionAdapter: Send + Sync {
+     /// Opt in only for exact Core-reserved, synchronous dormant replacement
+     /// allocation. No signaling, callbacks, events or detached work is allowed
+     /// before this hook returns. Failure cleanup must cover partial allocation.
++    /// This is the allocation hook alone. Advertise replacement through
++    /// [DeviceReplacementSupport::supports_observed_device_replacement].
+     fn supports_device_replacement_preparation(&self) -> bool {
+         false
+     }
+@@ -589,11 +618,9 @@ pub trait ConnectionAdapter: Send + Sync {
+         Ok(())
+     }
+ 
+-    /// Arm under the same route identity used by is_connection_live.
+-    /// Resolve once on irreversible loss, even if it precedes the first
+-    /// await. An event stream or an attempted cleanup is insufficient.
+-    /// A transport without this guarantee cannot join a replacement.
+-    fn replacement_route_loss(&self, _conn: &ConnectionId) -> Option<ReplacementRouteLoss> {
++    /// Supply the actual observer before claiming replacement support.
++    /// Discovery never allocates a connection or probes a synthetic ID.
++    fn replacement_route_observer(&self) -> Option<&dyn ReplacementRouteObserver> {
+         None
+     }
+ 
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+index ffdcecd..432e300 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+@@ -1,5 +1,6 @@
+ //! Owned make-before-break preparation and one managed model/media publication.
+ use super::*;
++use crate::adapter::DeviceReplacementSupport;
+ use crate::participant_transitions::{
+     EndpointConfirmationObservation, ParticipantReplacementMutation,
+     ParticipantReplacementObservation, PreparedParticipantReplacement,
+@@ -617,7 +618,11 @@ impl Orchestrator {
+                 .collect::<ControlResult<Vec<_>>>()?;
+             self.validate_connection_lifecycles(&source_lifecycles)?;
+             for id in [&intent.source, &intent.retained] {
+-                if !self.adapter_for(id)?.is_connection_live(id) {
++                let adapter = self.adapter_for(id)?;
++                if adapter.replacement_route_observer().is_none() {
++                    return Err(ParticipantControlError::Unsupported);
++                }
++                if !adapter.is_connection_live(id) {
+                     return Err(ParticipantTransitionError::NotReady.into());
+                 }
+             }
+@@ -2020,7 +2025,7 @@ impl Orchestrator {
+         if matches!(
+             adapter.transport(),
+             Transport::Quic | Transport::WebTransport | Transport::WebSocket | Transport::WebRtc
+-        ) || !adapter.supports_device_replacement_preparation()
++        ) || !adapter.supports_observed_device_replacement()
+             || !capabilities.authoritative_liveness
+             || !capabilities.staged_outbound_activation
+         {
+@@ -2139,7 +2144,7 @@ impl Orchestrator {
+         let authority = control.current(&request)?;
+         check_authority(&request, &authority)?;
+         let adapter = self.adapter_for(&p.intent.replacement)?;
+-        if !adapter.supports_device_replacement_preparation()
++        if !adapter.supports_observed_device_replacement()
+             || !adapter.lifecycle_capabilities().staged_outbound_activation
+             || adapter.transport() != authority.endpoint.transport()
+         {
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
+index 3fe3dea..6d9e58d 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
+@@ -1,6 +1,7 @@
+ //! Core-owned native route IDs and quota, reserved before adapter allocation.
+ //! Preparation is local and dormant; it is not media readiness or presence.
+ use super::*;
++use crate::adapter::DeviceReplacementSupport;
+ use crate::connection::ConnectionState;
+ use crate::{
+     peer_admission::{PeerAdmission, PeerAdmissionError},
+@@ -414,6 +415,7 @@ impl Orchestrator {
+         } else {
+             adapter.supports_peer_native_preparation()
+         }) || !adapter.lifecycle_capabilities().authoritative_liveness
++            || (replacement_nonce.is_some() && adapter.replacement_route_observer().is_none())
+         {
+             return Err(PeerNativeError::Unsupported);
+         }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+index b608f4f..b363191 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+@@ -54,6 +54,25 @@ impl ManagedRoute {
+         })
+     }
+ }
++impl crate::adapter::ReplacementRouteObserver for ManagedRoute {
++    fn subscribe_route_loss(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<crate::adapter::ReplacementRouteLoss> {
++        let mut losses = self.losses.lock().unwrap();
++        if !self.is_connection_live(id) {
++            return None;
++        }
++        Some(Box::pin(
++            losses
++                .entry(id.clone())
++                .or_default()
++                .clone()
++                .cancelled_owned(),
++        ))
++    }
++}
++
+ #[async_trait::async_trait]
+ impl ConnectionAdapter for ManagedRoute {
+     fn supports_device_replacement_preparation(&self) -> bool {
+@@ -121,21 +140,8 @@ impl ConnectionAdapter for ManagedRoute {
+             .install(sink)
+             .map_err(|_| RvoipError::InvalidState("fixture duplicate lifecycle"))
+     }
+-    fn replacement_route_loss(
+-        &self,
+-        id: &ConnectionId,
+-    ) -> Option<crate::adapter::ReplacementRouteLoss> {
+-        let mut losses = self.losses.lock().unwrap();
+-        if !self.is_connection_live(id) {
+-            return None;
+-        }
+-        Some(Box::pin(
+-            losses
+-                .entry(id.clone())
+-                .or_default()
+-                .clone()
+-                .cancelled_owned(),
+-        ))
++    fn replacement_route_observer(&self) -> Option<&dyn crate::adapter::ReplacementRouteObserver> {
++        Some(self)
+     }
+     fn is_connection_live(&self, id: &ConnectionId) -> bool {
+         self.live.lock().unwrap().contains(id)
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+index 80d73b5..8be3bfc 100644
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -4216,6 +4216,27 @@ impl Drop for SipAdapter {
+     }
+ }
+ 
++impl rvoip_core::adapter::ReplacementRouteObserver for SipAdapter {
++    fn subscribe_route_loss(
++        &self,
++        conn: &ConnectionId,
++    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
++        let _mapping = self.mapping_lock.lock().unwrap_or_else(|p| p.into_inner());
++        let binding = self.by_connection.get(conn)?;
++        if let Some(route) = self.outbound_routes.get(conn) {
++            // Prepared -> admitted retains the same outbound route.
++            return Some(Box::pin(route.ended()));
++        }
++        let mut removed = binding
++            .removed
++            .get_or_init(|| watch::channel(false).0)
++            .subscribe();
++        Some(Box::pin(async move {
++            wait_for_route_cancel(&mut removed).await
++        }))
++    }
++}
++
+ #[async_trait::async_trait]
+ impl ConnectionAdapter for SipAdapter {
+     fn transport(&self) -> Transport {
+@@ -4273,23 +4294,10 @@ impl ConnectionAdapter for SipAdapter {
+             .map_err(|_| RvoipError::InvalidState("SIP lifecycle sink already installed"))
+     }
+ 
+-    fn replacement_route_loss(
++    fn replacement_route_observer(
+         &self,
+-        conn: &ConnectionId,
+-    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
+-        let _mapping = self.mapping_lock.lock().unwrap_or_else(|p| p.into_inner());
+-        let binding = self.by_connection.get(conn)?;
+-        if let Some(route) = self.outbound_routes.get(conn) {
+-            // Prepared -> admitted retains the same outbound route.
+-            return Some(Box::pin(route.ended()));
+-        }
+-        let mut removed = binding
+-            .removed
+-            .get_or_init(|| watch::channel(false).0)
+-            .subscribe();
+-        Some(Box::pin(async move {
+-            wait_for_route_cancel(&mut removed).await
+-        }))
++    ) -> Option<&dyn rvoip_core::adapter::ReplacementRouteObserver> {
++        Some(self)
+     }
+     fn is_connection_live(&self, conn: &ConnectionId) -> bool {
+         let _mapping = self
+diff --git a/crates/sip/rvoip-sip/src/profiled_adapter.rs b/crates/sip/rvoip-sip/src/profiled_adapter.rs
+index e1de7c9..20df0e6 100644
+--- a/crates/sip/rvoip-sip/src/profiled_adapter.rs
++++ b/crates/sip/rvoip-sip/src/profiled_adapter.rs
+@@ -645,6 +645,19 @@ fn adapter_event_connection_id(event: &AdapterEvent) -> Option<&ConnectionId> {
+     }
+ }
+ 
++impl rvoip_core::adapter::ReplacementRouteObserver for ProfiledSipAdapter {
++    fn subscribe_route_loss(
++        &self,
++        connection_id: &ConnectionId,
++    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
++        self.owner(connection_id)
++            .ok()?
++            .adapter()
++            .replacement_route_observer()?
++            .subscribe_route_loss(connection_id)
++    }
++}
++
+ #[async_trait]
+ impl ConnectionAdapter for ProfiledSipAdapter {
+     fn transport(&self) -> Transport {
+@@ -691,14 +704,10 @@ impl ConnectionAdapter for ProfiledSipAdapter {
+             .map_err(|_| RvoipError::InvalidState("profiled SIP lifecycle sink already installed"))
+     }
+ 
+-    fn replacement_route_loss(
++    fn replacement_route_observer(
+         &self,
+-        connection_id: &ConnectionId,
+-    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
+-        self.owner(connection_id)
+-            .ok()?
+-            .adapter()
+-            .replacement_route_loss(connection_id)
++    ) -> Option<&dyn rvoip_core::adapter::ReplacementRouteObserver> {
++        Some(self)
+     }
+     fn is_connection_live(&self, connection_id: &ConnectionId) -> bool {
+         self.owner(connection_id)
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native.rs b/crates/uctp/rvoip-uctp/src/v2/native.rs
+index 7301ee0..d575e5d 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native.rs
+@@ -2492,6 +2492,15 @@ impl CanonicalNativeAdapter {
+         Ok(route.physical.clone())
+     }
+ }
++impl rvoip_core::adapter::ReplacementRouteObserver for CanonicalNativeAdapter {
++    fn subscribe_route_loss(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
++        Some(Box::pin(self.route_removal(id)?))
++    }
++}
++
+ #[async_trait::async_trait]
+ impl ConnectionAdapter for CanonicalNativeAdapter {
+     async fn send_dtmf_native_authorized(
+@@ -2629,11 +2638,10 @@ impl ConnectionAdapter for CanonicalNativeAdapter {
+     fn staged_controller(&self, id: &ConnectionId) -> Option<Arc<StreamController>> {
+         self.media_controller(id).ok()
+     }
+-    fn replacement_route_loss(
++    fn replacement_route_observer(
+         &self,
+-        id: &ConnectionId,
+-    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
+-        Some(Box::pin(self.route_removal(id)?))
++    ) -> Option<&dyn rvoip_core::adapter::ReplacementRouteObserver> {
++        Some(self)
+     }
+     fn is_connection_live(&self, id: &ConnectionId) -> bool {
+         self.routes.contains_key(id)
+diff --git a/crates/uctp/rvoip-uctp/tests/support/canonical_media/guarded_mixer/replacement/adapter.rs b/crates/uctp/rvoip-uctp/tests/support/canonical_media/guarded_mixer/replacement/adapter.rs
+index 5da4ef0..09ed8eb 100644
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/guarded_mixer/replacement/adapter.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/guarded_mixer/replacement/adapter.rs
+@@ -28,6 +28,7 @@ struct Adapter {
+     live: tokio::sync::watch::Sender<bool>,
+     activated: AtomicBool,
+     lose_receipt: AtomicBool,
++    observable: AtomicBool,
+     supported: AtomicBool,
+     starts: AtomicUsize,
+     controller: Mutex<Option<Arc<StreamController>>>,
+@@ -48,6 +49,7 @@ impl Adapter {
+             live: tokio::sync::watch::channel(false).0,
+             activated: AtomicBool::new(false),
+             lose_receipt: AtomicBool::new(true),
++            observable: AtomicBool::new(true),
+             supported: AtomicBool::new(false),
+             starts: AtomicUsize::new(0),
+             controller: Default::default(),
+@@ -98,6 +100,25 @@ impl StagedMediaAdapter for Adapter {
+         Ok(())
+     }
+ }
++impl rvoip_core::adapter::ReplacementRouteObserver for Adapter {
++    fn subscribe_route_loss(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
++        if self.id.lock().unwrap().as_ref() != Some(id) {
++            return None;
++        }
++        let mut live = self.live.subscribe();
++        let lifetime = self.lifetime.lock().unwrap().clone();
++        Some(Box::pin(async move {
++            tokio::select! {
++                _ = live.wait_for(|current| !*current) => {}
++                _ = lifetime.cancelled() => {}
++            }
++        }))
++    }
++}
++
+ #[async_trait]
+ impl ConnectionAdapter for Adapter {
+     fn transport(&self) -> Transport {
+@@ -165,21 +186,13 @@ impl ConnectionAdapter for Adapter {
+         }
+         Some(context.principal.clone())
+     }
+-    fn replacement_route_loss(
++    fn replacement_route_observer(
+         &self,
+-        id: &ConnectionId,
+-    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
+-        if self.id.lock().unwrap().as_ref() != Some(id) {
++    ) -> Option<&dyn rvoip_core::adapter::ReplacementRouteObserver> {
++        if !self.observable.load(Ordering::Acquire) {
+             return None;
+         }
+-        let mut live = self.live.subscribe();
+-        let lifetime = self.lifetime.lock().unwrap().clone();
+-        Some(Box::pin(async move {
+-            tokio::select! {
+-                _ = live.wait_for(|current| !*current) => {}
+-                _ = lifetime.cancelled() => {}
+-            }
+-        }))
++        Some(self)
+     }
+     fn is_connection_live(&self, id: &ConnectionId) -> bool {
+         self.current(id)
+@@ -371,7 +384,26 @@ impl Candidate {
+             Err(ParticipantControlError::Unsupported)
+         ));
+         assert!(!*adapter.live.borrow());
++        let registered: &dyn ConnectionAdapter = adapter.as_ref();
++        assert!(!registered.supports_observed_device_replacement());
++        // A preparation hook without an observer must be refused before
++        // consuming the reserved ID or allocating a physical resource.
+         adapter.supported.store(true, Ordering::Release);
++        adapter.observable.store(false, Ordering::Release);
++        assert!(registered.supports_device_replacement_preparation());
++        assert!(!registered.supports_observed_device_replacement());
++        assert!(matches!(
++            s.core.orch.prepare_adapter_device_replacement_with_held(
++                &pending,
++                adapter.context.clone(),
++                &g
++            ),
++            Err(ParticipantControlError::Unsupported)
++        ));
++        assert!(adapter.id.lock().unwrap().is_none());
++        assert!(!*adapter.live.borrow());
++        adapter.observable.store(true, Ordering::Release);
++        assert!(registered.supports_observed_device_replacement());
+         assert_eq!(
+             s.core
+                 .orch
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical.rs b/crates/webrtc/rvoip-webrtc/src/canonical.rs
+index f56a264..05d60d5 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical.rs
+@@ -776,6 +776,19 @@ impl CanonicalWebRtcAdapter {
+         self.allocated.load(Ordering::Acquire)
+     }
+ }
++impl rvoip_core::adapter::ReplacementRouteObserver for CanonicalWebRtcAdapter {
++    fn subscribe_route_loss(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
++        // A failed controller drain keeps the mapping. Wake only for
++        // removal of this exact route, even if another Arc survives.
++        let route = self.routes.get(id)?;
++        let removed = route.removed.get_or_init(CancellationToken::new);
++        Some(Box::pin(removed.clone().cancelled_owned()))
++    }
++}
++
+ #[async_trait::async_trait]
+ impl ConnectionAdapter for CanonicalWebRtcAdapter {
+     fn transport(&self) -> Transport {
+@@ -882,15 +895,10 @@ impl ConnectionAdapter for CanonicalWebRtcAdapter {
+             .as_ref()
+             .map(|i| i.backend.clone() as Arc<dyn StagedMediaAdapter>)
+     }
+-    fn replacement_route_loss(
++    fn replacement_route_observer(
+         &self,
+-        id: &ConnectionId,
+-    ) -> Option<rvoip_core::adapter::ReplacementRouteLoss> {
+-        // A failed controller drain keeps the mapping. Wake only for
+-        // removal of this exact route, even if another Arc survives.
+-        let route = self.routes.get(id)?;
+-        let removed = route.removed.get_or_init(CancellationToken::new);
+-        Some(Box::pin(removed.clone().cancelled_owned()))
++    ) -> Option<&dyn rvoip_core::adapter::ReplacementRouteObserver> {
++        Some(self)
+     }
+     fn is_connection_live(&self, id: &ConnectionId) -> bool {
+         self.routes.contains_key(id)

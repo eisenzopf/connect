@@ -7,7 +7,7 @@ use crate::{Limits, Store};
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
     let guards: Vec<String> = c
         .prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='external_effects' AND name LIKE 'connect_writer_%'")
@@ -292,7 +292,7 @@ fn external_effect_begin_and_settle_run_one_statement_each() {
     // removed by this fixture; report the statements each adds per fire.
     let dir = tempfile::tempdir().unwrap();
     let fresh = dir.path().join("state.sqlite3");
-    drop(Store::initialize(&fresh, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&fresh, Limits::default()).unwrap());
     let raw = Connection::open(&fresh).unwrap();
     for action in ["insert", "update"] {
         let body: String = raw

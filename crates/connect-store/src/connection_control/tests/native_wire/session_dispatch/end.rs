@@ -81,20 +81,9 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     f.store.bind_session_writer(&db).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let principal = db
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "guest")
-        })
-        .await
-        .unwrap()
-        .value;
+    let principal = f.durable_principal(&db, 1).await;
     let (lease, mut signed) = role_wake::activate_signed(&f, &db, principal, 1).await;
-    let host = db
-        .write(move |tx| tx.provision_principal(principal.tenant(), "host"))
-        .await
-        .unwrap()
-        .value;
+    let host = f.durable_principal(&db, 0).await;
     let (publisher, _) = role_wake::activate_signed(&f, &db, host, 0).await;
     let origin = lease.origin();
     let wire = Intent {
@@ -235,6 +224,16 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
             audience: Some(control.audience().clone()),
             ..original.clone()
         };
+        #[cfg(feature = "test-support")]
+        let resume = {
+            let _held = f.store.connection().unwrap();
+            f.store
+                .with_conversation_readers_held_for_test(|| {
+                    grant(&f, &request, Some(&subscription)).unwrap().unwrap()
+                })
+                .unwrap()
+        };
+        #[cfg(not(feature = "test-support"))]
         let resume = grant(&f, &request, Some(&subscription)).unwrap().unwrap();
         assert!(control
             .check_resumed(&f.store, &resume, &subscription)
@@ -356,6 +355,26 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     let mut hidden = changed.clone();
     hidden.credentials = alternate.credentials.clone();
     hidden.key_id = alternate.key_id.clone();
+    #[cfg(feature = "test-support")]
+    {
+        let _held = f.store.connection().unwrap();
+        f.store
+            .with_conversation_readers_held_for_test(|| {
+                let receipt = grant(&f, &signed, Some(&original)).unwrap().unwrap();
+                assert_eq!(receipt.offer_record(), Some("end-only"));
+                assert!(f.store.prepare_session_control(&receipt).is_err());
+                drop(receipt);
+                assert!(
+                    matches!(grant(&f, &changed, Some(&original)), Err(e) if e.code == "conflict")
+                );
+                let rejected = refuse(&changed).unwrap();
+                assert!(rejected.current() && rejected.rejected_session_control());
+                assert!(rejected.offer_record().is_none());
+                drop(rejected);
+                assert!(refuse(&hidden).is_err_and(|e| e.code == "forbidden"));
+            })
+            .unwrap();
+    }
     assert!(
         refuse(&hidden).is_err(),
         "a narrowed audience cannot learn a conflict"

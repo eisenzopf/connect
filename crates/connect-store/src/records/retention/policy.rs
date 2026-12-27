@@ -232,6 +232,7 @@ mod tests {
     #[test]
     fn installed_policy_is_private_idempotent_and_restored_before_new_terminal_snapshots() {
         let dir = tempfile::tempdir().unwrap();
+        // Exercise startup staging before binding the installation writer.
         let store = Store::initialize(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
         store
             .stage_record_retention_for_activation(&named(60))
@@ -278,7 +279,7 @@ mod tests {
         assert_eq!(probe.current().unwrap(), named(60));
         let copy = dir.path().join("backup.sqlite3");
         store.backup(&copy).unwrap();
-        let reopened = Store::open(&copy, Default::default()).unwrap();
+        let reopened = Store::open_owned_for_test(&copy, Default::default()).unwrap();
         let _recovered = crate::artifacts::bind_test_writer(&reopened, &[]);
         reopened.load_runtime_memberships().unwrap();
         assert_eq!(reopened.runtime_record_retention().unwrap(), named(90));
@@ -296,7 +297,9 @@ mod tests {
     #[test]
     fn failed_policy_append_preserves_previous_choice_and_retry_revision() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Default::default())
+                .unwrap();
         let _writer = crate::artifacts::bind_test_writer(&store, &[]);
         store.load_runtime_memberships().unwrap();
         store
@@ -343,5 +346,77 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(decode(&entries[0]).unwrap().choice.policy, p);
         assert_eq!(std::fs::read(&path).unwrap(), marker);
+    }
+
+    /// ALIGN-026 P2, P3, P5: replay rejects a correctly sealed choice that
+    /// repeats the policy, breaks the prior-seal chain, or was never clamped.
+    /// Each negative vector differs from a folding positive in one field.
+    #[test]
+    fn replay_rejects_repeated_unchained_and_unclamped_sealed_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Default::default())
+                .unwrap();
+        let writer = crate::artifacts::bind_test_writer(&store, &[]);
+        store.load_runtime_memberships().unwrap();
+        store.configure_record_retention(&named(60)).unwrap();
+        let entries =
+            connect_durable::session_journal::application_recovery(&store.connection().unwrap(), 0)
+                .unwrap();
+        let [first] = entries.as_slice() else {
+            panic!("one policy choice")
+        };
+        let sealed = |entry: &Entry, choice: Choice| {
+            let env = Envelope {
+                seal: choice.tag(&writer).unwrap(),
+                choice,
+            };
+            let mut next = entry.clone();
+            next.fact = env.fact().unwrap();
+            assert!(check(&next).is_ok(), "the vector itself is well formed");
+            next
+        };
+        let head = decode(first).unwrap();
+        let second = |policy: Policy, prior: [u8; 32]| Choice {
+            revision: 2,
+            prior,
+            at: head.choice.at + 1,
+            policy,
+        };
+        let fresh = || {
+            let probe = Journal::new(false);
+            probe.fold(first, &writer).unwrap();
+            probe
+        };
+        // P2: the same policy again, correctly chained and sealed.
+        let repeated = sealed(first, second(named(60), head.seal));
+        assert!(fresh().fold(&repeated, &writer).is_err());
+        // P3: a new policy whose prior is not the head's seal.
+        let unchained = sealed(first, second(named(90), [7; 32]));
+        assert!(fresh().fold(&unchained, &writer).is_err());
+        // Positive control: the same change chained to the head folds.
+        let probe = fresh();
+        probe
+            .fold(&sealed(first, second(named(90), head.seal)), &writer)
+            .unwrap();
+        assert_eq!(probe.current().unwrap(), named(90));
+        // P5: an ephemeral installation folds only an effective (clamped)
+        // policy. The raw request seals and decodes but is not effective.
+        let raw = named(60);
+        let clamped = effective_policy(&raw, true).unwrap();
+        assert_ne!(raw, clamped);
+        let first_choice = |policy: Policy| Choice {
+            revision: 1,
+            prior: [0; 32],
+            at: head.choice.at,
+            policy,
+        };
+        let unclamped = sealed(first, first_choice(raw));
+        assert!(Journal::new(true).fold(&unclamped, &writer).is_err());
+        let ephemeral = Journal::new(true);
+        ephemeral
+            .fold(&sealed(first, first_choice(clamped.clone())), &writer)
+            .unwrap();
+        assert_eq!(ephemeral.current().unwrap(), clamped);
     }
 }

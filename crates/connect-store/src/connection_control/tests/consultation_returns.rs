@@ -7,26 +7,87 @@ use connect_protocol::transitions::{
 };
 use std::sync::Arc;
 
-fn fixture() -> (Fixture, TransitionCommand, String, String) {
+#[test]
+fn mounted_native_roster_excludes_retired_and_foreign_ports_without_sql() {
+    use crate::transitions::native_command::installed_roster;
+    use std::collections::BTreeSet;
+    thread_local! { static SQL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    let f = Fixture::new();
+    let first = consultation_reads::ready(&f, 0);
+    let second = consultation_reads::ready(&f, 1);
+    let check = |expected: BTreeSet<String>| {
+        let mut c = f.store.connection().unwrap();
+        let runtime = f.store.runtime_epoch();
+        let session = first.session_id();
+        let reference = c
+            .prepare(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
+            .unwrap()
+            .query_map([session, runtime], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<BTreeSet<_>>>()
+            .unwrap();
+        assert_eq!(reference, expected);
+        SQL.set(0);
+        c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+        assert_eq!(
+            installed_roster(&c, session, runtime).unwrap(),
+            Some(expected)
+        );
+        assert_eq!(
+            installed_roster(&c, "another-session", runtime).unwrap(),
+            Some(BTreeSet::new())
+        );
+        assert_eq!(
+            installed_roster(&c, session, "another-runtime").unwrap(),
+            Some(BTreeSet::new())
+        );
+        c.trace(None);
+        assert_eq!(SQL.get(), 0, "signed roster lookup queried SQL");
+    };
+    check(BTreeSet::from([
+        first.connection_id().to_owned(),
+        second.connection_id().to_owned(),
+    ]));
+    f.retire_offer(&first);
+    check(BTreeSet::from([second.connection_id().to_owned()]));
+}
+
+pub(super) fn fixture() -> (Fixture, TransitionCommand, String, String) {
     let (f, command, key, parent, _) = fixture_full();
     (f, command, key, parent)
 }
-fn fixture_full() -> (
+pub(super) type ReturnFixture = (
     Fixture,
     TransitionCommand,
     String,
     String,
     Vec<Arc<NativeMediaOrigin>>,
-) {
-    let (f, mut sources, candidate, origin, execution, receipt) =
-        consultation_audiences::established_fixture();
-    f.store
-        .record_native_consultation_decoded(&receipt)
-        .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+);
+
+pub(super) fn fixture_full() -> ReturnFixture {
+    completed(consultation_audiences::established_fixture())
+}
+
+pub(super) fn completed(fixture: consultation_audiences::EstablishedFixture) -> ReturnFixture {
+    let (f, .., receipt) = &fixture;
+    f.store.record_native_consultation_decoded(receipt).unwrap();
+    f.store.complete_native_consultation(receipt).unwrap();
+    returning(fixture, 4)
+}
+
+/// The return of an applied consultation, whatever its own outcome is.
+pub(super) fn returning(
+    fixture: consultation_audiences::EstablishedFixture,
+    expected_revision: u64,
+) -> ReturnFixture {
+    returning_beside(fixture, expected_revision).0
+}
+
+/// The same, with the consultation's own receipt still in hand.
+fn returning_beside(
+    (f, mut sources, candidate, origin, execution, receipt): consultation_audiences::EstablishedFixture,
+    expected_revision: u64,
+) -> (ReturnFixture, crate::NativeConsultationApplied) {
     let actor = f.store.revalidate(&f.keys[0]).unwrap();
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
@@ -44,7 +105,7 @@ fn fixture_full() -> (
         .connection()
         .unwrap()
         .query_row(
-            "SELECT selection_json FROM native_consultation_attempts WHERE operation_record_id=?1",
+            "SELECT selection_json FROM issued_native_consultations WHERE operation_record_id=?1",
             [origin.record_id()],
             |r| r.get::<_, String>(0),
         )
@@ -62,7 +123,7 @@ fn fixture_full() -> (
             .unwrap()["connection_id"]
             .as_str()
             .map(str::to_owned),
-        expected_revision: 4,
+        expected_revision,
         intent: TransitionIntent::ConsultReturn {
             consultation_record_id: origin.record_id().into(),
             retained_connid: selection["remote"]["connection_id"]
@@ -73,7 +134,8 @@ fn fixture_full() -> (
         payload_extensions: Default::default(),
     };
     sources.push(candidate);
-    (f, command, key, origin.record_id().into(), sources)
+    let asked = (f, command, key, origin.record_id().into(), sources);
+    (asked, receipt)
 }
 #[test]
 fn native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention() {
@@ -113,24 +175,36 @@ fn native_return_new_current_permission_and_exact_original_context_precede_zero_
         .claim_transition(&f.admin, &command.operation_id, 60)
         .unwrap()
         .is_none());
+    // The installed control owns the attempt. A standalone cleanup
+    // worker cannot claim it, create an effect or release the private pair.
     assert_eq!(
         f.store
             .claim_transition_cleanup(&f.admin, &command.operation_id, 60)
             .unwrap_err()
             .code,
-        "conflict"
+        "reconciliation-required"
+    );
+    assert_eq!(
+        f.store
+            .admit_transition_command(&key, command.clone())
+            .unwrap(),
+        accepted
     );
     let c = f.store.connection().unwrap();
-    assert_eq!(c.query_row("SELECT consultation_record_id FROM native_consultation_returns WHERE operation_record_id=?1",[&accepted.record_id],|r|r.get::<_,String>(0)).unwrap(),parent);
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM native_private_content_floors WHERE is_candidate=0",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
+    let issued = crate::transitions::private_execution::issued_return(&c, &accepted.record_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(issued.target.source, parent);
+    let floor = crate::transitions::private_execution::floor::content(
+        &c,
+        command.connection_id.as_deref().unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!floor.candidate);
+    assert_eq!(floor.record, parent);
+    assert_eq!(floor.partner, issued.candidate);
+    assert_eq!(floor.audience, issued.target.audience);
 }
 #[test]
 fn native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation() {
@@ -165,6 +239,24 @@ fn native_return_changed_primary_context_revision_and_original_epoch_refuse_befo
         assert_eq!(f.count("operations"), count);
         assert_eq!(f.count("native_consultation_returns"), 0);
     }
+}
+/// The completion of the switch moves the Session on. A return that was let in
+/// before it could never be completed itself.
+#[test]
+fn a_return_before_the_completion_of_the_recorded_switch_is_asked_again() {
+    let ((f, mut command, key, parent, _), receipt) =
+        returning_beside(consultation_audiences::established_fixture(), 3);
+    let refused = f.store.admit_transition_command(&key, command.clone());
+    assert_eq!(refused.unwrap_err().code, "not-ready");
+    f.store.complete_native_consultation(&receipt).unwrap();
+    // Nobody has to be heard first. Nothing was kept under the refused name,
+    // so the same operation is asked again.
+    let refused = f.store.admit_transition_command(&key, command.clone());
+    assert!(refused.is_err(), "the revision before the completion");
+    command.expected_revision = 4;
+    let admitted = f.store.admit_transition_command(&key, command).unwrap();
+    assert_eq!(admitted.state, OperationState::Accepted);
+    assert_ne!(admitted.record_id, parent);
 }
 #[test]
 fn native_return_cancelled_before_submission_keeps_private_floor_and_current_authority_on_replay() {
@@ -215,20 +307,7 @@ fn native_return_known_original_remote_departure_is_admitted_as_intent_without_c
 ) {
     let (f, command, key, _) = fixture();
     let remote = command.intent.retained();
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [remote],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [remote],
-        )
-        .unwrap();
-    }
+    f.retire_connection(remote);
     let accepted = f.store.admit_transition_command(&key, command).unwrap();
     assert_eq!(accepted.state, OperationState::Accepted);
     assert!(accepted.effects.is_empty());
@@ -240,32 +319,29 @@ fn native_return_primary_departure_requires_original_retirement_observation_befo
     for observed in [false, true] {
         let (f, command, key, _) = fixture();
         let primary = command.connection_id.clone().unwrap();
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [&primary],
-        )
-        .unwrap();
         if observed {
-            c.execute(
-                "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
+            f.retire_connection(&primary);
+        } else {
+            // The signed retirement is the only record of a departure. While
+            // it cannot be written, the connection is still the live primary.
+            f.fail_native_facts();
+            assert!(f.try_retire_connection(&primary).is_err());
+            f.restore_native_facts();
+        }
+        let receipt = f.store.admit_transition_command(&key, command).unwrap();
+        assert_eq!(receipt.state, OperationState::Accepted);
+        assert!(receipt.effects.is_empty() && receipt.result.is_none());
+        let state: String = f
+            .store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM current_native_connections WHERE id=?1",
                 [&primary],
+                |r| r.get(0),
             )
             .unwrap();
-        }
-        drop(c);
-        drop(writer);
-        let before = f.count("operations");
-        let result = f.store.admit_transition_command(&key, command);
-        if observed {
-            let receipt = result.unwrap();
-            assert_eq!(receipt.state, OperationState::Accepted);
-            assert!(receipt.effects.is_empty() && receipt.result.is_none());
-        } else {
-            assert_eq!(result.unwrap_err().code, "not-ready");
-            assert_eq!(f.count("operations"), before);
-        }
+        assert_eq!(state, if observed { "retired" } else { "ready" });
     }
 }
 
@@ -275,14 +351,21 @@ pub(super) fn return_plan(
     sources: &[Arc<NativeMediaOrigin>],
 ) -> Value {
     let c = f.store.connection().unwrap();
-    let context:Value=c.query_row("SELECT context_selection_json FROM native_consultation_returns WHERE operation_record_id=?1",[origin.record_id()],|r|r.get::<_,String>(0)).map(|s|serde_json::from_str(&s).unwrap()).unwrap();
+    let context: Value = c
+        .query_row(
+            "SELECT context_selection_json FROM issued_native_returns WHERE operation_record_id=?1",
+            [origin.record_id()],
+            |r| r.get::<_, String>(0),
+        )
+        .map(|s| serde_json::from_str(&s).unwrap())
+        .unwrap();
     let revisions=sources.iter().map(|s|{
-        let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",[s.connection_id()],|r|r.get(0)).unwrap();
+        let revision:u64=c.query_row("SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1",[s.connection_id()],|r|r.get(0)).unwrap();
         (s.runtime_connection_id().to_owned(),json!(revision))
     }).collect::<serde_json::Map<_,_>>();
     json!({"operation_id":origin.record_id(),"consultation_record_id":origin.consultation_record_id(),"restore":true,"known_departed_connections":[],"audience_revision":1,"private_connections":context["private"].as_array().unwrap().iter().map(|s|s["runtime_connection_id"].clone()).collect::<Vec<_>>(),"activate_muted":null,"receivers":{},"expected_receiver_revisions":revisions})
 }
-fn prepared(
+pub(super) fn prepared(
     f: &Fixture,
     command: TransitionCommand,
     key: &str,
@@ -403,6 +486,22 @@ fn native_return_reservation_refuses_contended_sql_or_authority_without_effect()
 fn native_return_single_attempt_and_captured_recording_lifts_only_primary_floor_after_revocation() {
     let (f, command, key, parent, sources) = fixture_full();
     let (lease, origin) = prepared(&f, command.clone(), &key, &sources);
+    // A signed return and its original consultation are different subjects.
+    // Neither a crossed id nor a spent attempt may be looked up via SQL.
+    let check_binding = || {
+        use crate::transitions::private_execution::issued_return;
+        thread_local! { static SQL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+        let mut c = f.store.connection().unwrap();
+        SQL.set(0);
+        c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+        let issued = issued_return(&c, origin.record_id()).unwrap().unwrap();
+        assert!(matches!(issued_return(&c, &parent), Err(e) if e.code == "forbidden"));
+        c.trace(None);
+        assert_eq!(SQL.get(), 0, "signed return lookup queried SQL");
+        assert_eq!(issued.target.source, parent);
+        assert_eq!(issued.candidate, sources[3].connection_id());
+    };
+    check_binding();
     let plan = lease.plan().unwrap();
     let duplicate = f
         .store
@@ -455,6 +554,7 @@ fn native_return_single_attempt_and_captured_recording_lifts_only_primary_floor_
         .record_native_consultation_return_applied(&receipt)
         .unwrap();
     assert_eq!(recorded.effects.len(), 1);
+    check_binding();
     assert_eq!(
         f.store
             .record_native_consultation_return_applied(&receipt)
@@ -462,16 +562,23 @@ fn native_return_single_attempt_and_captured_recording_lifts_only_primary_floor_
         recorded
     );
     let c = f.store.connection().unwrap();
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM native_private_content_floors WHERE operation_record_id=?1 AND is_candidate=0",[&parent],|r|r.get::<_,u64>(0)).unwrap(),0);
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM native_private_content_floors WHERE operation_record_id=?1 AND is_candidate=1",[&parent],|r|r.get::<_,u64>(0)).unwrap(),1);
-    assert!(c
-        .query_row(
-            "SELECT restored_at FROM native_private_lifetimes WHERE operation_record_id=?1",
-            [&parent],
-            |r| r.get::<_, Option<i64>>(0)
-        )
-        .unwrap()
-        .is_some());
+    {
+        use crate::transitions::private_execution::{floor, links};
+        let lifetime = links::applied_lifetime(&c, &parent, true).unwrap().unwrap();
+        assert!(lifetime.restored);
+        assert_eq!(lifetime.primary, sources[0].connection_id());
+        assert_eq!(lifetime.candidate, sources[3].connection_id());
+        assert!(floor::restrictions(&c, &lifetime.primary)
+            .unwrap()
+            .is_empty());
+        let restrictions = floor::restrictions(&c, &lifetime.candidate).unwrap();
+        assert_eq!(restrictions.len(), 1);
+        let candidate = &restrictions[0];
+        assert!(candidate.candidate);
+        assert_eq!(candidate.record, parent);
+        assert_eq!(candidate.partner, lifetime.primary);
+        assert_eq!(candidate.audience, lifetime.audience);
+    }
     drop(c);
     assert!(f
         .store
@@ -486,20 +593,7 @@ fn native_return_single_attempt_and_captured_recording_lifts_only_primary_floor_
         .complete_native_consultation_return(&receipt)
         .unwrap()
         .is_none());
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [sources[3].connection_id()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [sources[3].connection_id()],
-        )
-        .unwrap();
-    }
+    f.retire_offer(&sources[3]);
     let completed = f
         .store
         .complete_native_consultation_return(&receipt)
@@ -536,9 +630,18 @@ fn native_return_uncertainty_and_cancel_never_lift_private_floor_or_allow_second
         .begin_native_consultation_return(lease, read)
         .unwrap();
     drop(read);
+    // Nobody can tell whether the agent is back with the customer. The
+    // consultant must not go on hearing the agent on the old switch.
+    let pair = || {
+        use crate::connection_control::private_consultation::active;
+        let c = f.store.connection().unwrap();
+        active::current_switched(&f.store, &c, &parent).map(|pair| pair.is_some())
+    };
+    assert!(pair().unwrap());
     f.store
         .native_consultation_return_uncertain(&attempt)
         .unwrap();
+    assert_eq!(pair().unwrap_err().code, "forbidden");
     let replay = f.store.admit_transition_command(&key, command).unwrap();
     assert_eq!(replay.state, OperationState::Unknown);
     assert!(f
@@ -594,6 +697,133 @@ fn native_return_duplicate_private_ports_and_changed_plan_revisions_refuse_befor
     }
 }
 
+/// A Session lease does not have a native preparation or an N+1 retirement
+/// record. Its signed admission must still fence the departed endpoint.
+#[tokio::test]
+async fn native_return_session_lease_departure_preserves_only_the_original_verified_endpoint() {
+    for held in [1, 0] {
+        let mut f = Fixture::with_identity_kinds(
+            vec!["audio".into(), "video".into()],
+            [IdentityKind::Ai, IdentityKind::Human, IdentityKind::System],
+        );
+        for index in 0..3 {
+            let actor = f.store.revalidate(&f.keys[index]).unwrap();
+            let mut scope = Scope::collaboration(vec!["*".into()]);
+            scope.operations.push("stream.subscribe".into());
+            if index == 0 {
+                scope
+                    .operations
+                    .extend(["session.consult".into(), "operation.cancel".into()]);
+            }
+            f.keys[index] = f
+                .store
+                .issue(&actor.identity_id, scope, crate::now() + 600)
+                .unwrap()
+                .id;
+        }
+        let mut request = f.native_request_for(held, 600, "held-port");
+        let crate::PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
+            unreachable!()
+        };
+        offer.expected_revision = None;
+        let lease = f
+            .store
+            .register_offer_for_test(&f.keys[held], &request, true)
+            .await;
+        let sources = (0..3)
+            .map(|i| {
+                if i == held {
+                    lease.origin().clone()
+                } else {
+                    consultation_reads::ready(&f, i)
+                }
+            })
+            .collect::<Vec<_>>();
+        let consult = TransitionCommand {
+            operation_id: "held-consultation".into(),
+            conversation_id: f.cid.clone(),
+            session_id: "session".into(),
+            connection_id: Some(sources[0].connection_id().into()),
+            expected_revision: f.runtime_session().session.topology_revision,
+            intent: TransitionIntent::Consult {
+                retained_connid: sources[1].connection_id().into(),
+                private_participants: vec![f.pids[0].clone(), f.pids[2].clone()],
+                hold_treatment: connect_protocol::transitions::HoldTreatment::Silence,
+            },
+            payload_extensions: Default::default(),
+        };
+        let actor = f.store.revalidate(&f.keys[0]).unwrap();
+        let execution = f
+            .store
+            .issue(&actor.identity_id, actor.scope.clone(), crate::now() + 600)
+            .unwrap()
+            .id;
+        f.store
+            .admit_transition_command(&execution, consult.clone())
+            .unwrap();
+        let parent = f
+            .store
+            .native_consultation_origin(&execution, consult)
+            .unwrap();
+        let candidate = consultation_audiences::candidate(&f, &parent);
+        let (receipt, ()) = consultation_audiences::establish(
+            &f,
+            &sources,
+            &candidate,
+            &parent,
+            |_, _, _, _, _| (),
+        );
+        let (f, command, key, _, mut sources) =
+            completed((f, sources, candidate, parent, execution, receipt));
+        let admitted = f
+            .store
+            .admit_transition_command(&key, command.clone())
+            .unwrap();
+        assert!(admitted.effects.is_empty());
+        let departed = sources.remove(held);
+        lease.retire();
+        let origin = f
+            .store
+            .native_consultation_return_origin(&key, command.clone())
+            .unwrap();
+        {
+            let read = f
+                .store
+                .try_native_return_read(&origin, &sources, &[])
+                .unwrap();
+            assert!(read.current());
+            assert!(read.media(departed.connection_id(), None).is_none());
+            let mut plan = return_plan(&f, &origin, &sources);
+            plan["known_departed_connections"] = json!([departed.runtime_connection_id()]);
+            thread_local! { static SQL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+            let mut c = f.store.connection().unwrap();
+            SQL.set(0);
+            c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+            read.selection().validate_plan(&f.store, &c, &plan).unwrap();
+            plan["known_departed_connections"] = json!([]);
+            assert!(read.selection().validate_plan(&f.store, &c, &plan).is_err());
+            c.trace(None);
+            assert_eq!(SQL.get(), 0, "departed Session port lookup queried SQL");
+        }
+        let effects = f.count("operation_effects");
+        f.store
+            .execute_provisioning(
+                &f.admin,
+                ProvisioningCommand::RevokeEndpoint {
+                    operation_id: "withdraw-retired-port".into(),
+                    endpoint_id: f.endpoints[held].clone(),
+                    expected_revision: 1,
+                },
+            )
+            .unwrap();
+        assert!(f
+            .store
+            .native_consultation_return_origin(&key, command)
+            .is_err());
+        assert_eq!(f.count("operation_effects"), effects);
+    }
+}
+
 #[test]
 fn native_return_original_remote_departure_after_admission_uses_only_surviving_physical_authority()
 {
@@ -610,24 +840,56 @@ fn return_after_source_departure(index: usize) {
         .admit_transition_command(&key, command.clone())
         .unwrap();
     let remote = sources.remove(index);
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [remote.connection_id()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [remote.connection_id()],
-        )
-        .unwrap();
-    }
+    f.retire_offer(&remote);
     let origin = f
         .store
         .native_consultation_return_origin(&key, command)
         .unwrap();
+    {
+        use crate::transitions::native_command::{captured_port, CapturedPort};
+        thread_local! { static SQL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+        let mut c = f.store.connection().unwrap();
+        let runtime = f.store.runtime_epoch();
+        let request = origin.request();
+        let describe = |leg: &NativeMediaOrigin| {
+            json!({
+                "connection_id": leg.connection_id(),
+                "runtime_connection_id": leg.runtime_connection_id(),
+                "participant_id": leg.participant_id(),
+                "membership_epoch": leg.membership_epoch(),
+                "generation": leg.generation(),
+            })
+        };
+        let mut retired = describe(&remote);
+        let live = describe(&sources[0]);
+        SQL.set(0);
+        c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+        for leg in [&remote, &sources[0]] {
+            assert!(!crate::peer_authority::held_port_ended(
+                &c,
+                &request.session_id,
+                leg.connection_id(),
+                leg.runtime_connection_id(),
+            )
+            .unwrap());
+        }
+        assert!(matches!(
+            captured_port(&c, request, runtime, &retired),
+            Ok(Some(CapturedPort::Retired))
+        ));
+        assert!(matches!(
+            captured_port(&c, request, runtime, &live),
+            Ok(Some(CapturedPort::Live))
+        ));
+        assert!(captured_port(&c, request, "other-runtime", &retired).is_err());
+        retired["generation"] = json!(remote.generation() + 1);
+        assert!(captured_port(&c, request, runtime, &retired).is_err());
+        retired["generation"] = json!(remote.generation());
+        retired["runtime_connection_id"] = live["runtime_connection_id"].clone();
+        assert!(captured_port(&c, request, runtime, &retired).is_err());
+        c.trace(None);
+        assert_eq!(SQL.get(), 0, "captured native port lookup queried SQL");
+    }
     let mut plan = return_plan(&f, &origin, &sources);
     plan["known_departed_connections"] = json!([remote.runtime_connection_id()]);
     let read = f
@@ -661,20 +923,7 @@ fn return_after_source_departure(index: usize) {
         .record_native_consultation_return_applied(&receipt)
         .unwrap();
     let candidate = sources.last().unwrap();
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [candidate.connection_id()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [candidate.connection_id()],
-        )
-        .unwrap();
-    }
+    f.retire_offer(candidate);
     let completed = f
         .store
         .complete_native_consultation_return(&receipt)
@@ -693,7 +942,16 @@ fn return_after_source_departure(index: usize) {
         .iter()
         .any(|id| id == remote.connection_id()));
     let c = f.store.connection().unwrap();
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM native_private_content_floors WHERE operation_record_id=?1 AND is_candidate=0",[parent],|r|r.get::<_,u64>(0)).unwrap(),0);
+    let lifetime =
+        crate::transitions::private_execution::links::applied_lifetime(&c, &parent, true)
+            .unwrap()
+            .unwrap();
+    assert!(lifetime.restored);
+    assert!(
+        crate::transitions::private_execution::floor::restrictions(&c, &lifetime.primary)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -731,10 +989,8 @@ fn native_return_restart_preserves_private_floor_and_never_reuses_predecessor_re
                 (None, receipt)
             }
         };
-        let path = f.store.path().to_path_buf();
-        let Fixture { _dir, store, .. } = f;
-        drop(store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let next = f.restart();
+        let successor = &next.store;
         let state = successor
             .execute_operation_action(
                 &key,
@@ -787,11 +1043,11 @@ fn native_return_restart_preserves_private_floor_and_never_reuses_predecessor_re
             )
             .unwrap();
         assert_eq!(floors, 2, "{stage}: restart cannot invent restoration");
-        let observed: bool = c.query_row("SELECT applied_json IS NOT NULL FROM native_consultation_returns WHERE consultation_record_id=?1", [&parent], |r|r.get(0)).unwrap();
+        let observed: bool = c.query_row("SELECT applied_json IS NOT NULL FROM issued_native_returns WHERE consultation_record_id=?1", [&parent], |r|r.get(0)).unwrap();
         assert!(!observed);
         let live: u64 = c
             .query_row(
-                "SELECT COUNT(*) FROM native_connection_lifetimes WHERE runtime_epoch=?1 AND retired=0",
+                "SELECT COUNT(*) FROM current_native_lifetimes WHERE runtime_epoch=?1 AND retired=0",
                 [successor.runtime_epoch()],
                 |r| r.get(0),
             )
@@ -804,8 +1060,6 @@ fn native_return_restart_preserves_private_floor_and_never_reuses_predecessor_re
         for source in &sources {
             assert!(successor.try_native_media_read(source, None).is_err());
         }
-        drop(successor);
-        drop(_dir);
     }
 }
 
@@ -867,7 +1121,7 @@ fn native_return_cut_consumes_reads_and_preserves_same_unknown_attempt_through_m
         "authority-busy"
     );
     let exact: (bool,u64,String) = f.store.connection().unwrap().query_row(
-        "SELECT n.started,e.attempt,e.state FROM native_consultation_returns n JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
+        "SELECT n.started,e.attempt,e.state FROM issued_native_returns n JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
         [origin.record_id()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).unwrap();
     assert_eq!(exact, (true, 1, "submitting".into()));
@@ -904,7 +1158,7 @@ fn native_return_cut_consumes_reads_and_preserves_same_unknown_attempt_through_m
         .unwrap();
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), recorded);
     let state: (String,u64,String) = f.store.connection().unwrap().query_row(
-        "SELECT o.state,e.attempt,e.state FROM native_consultation_returns n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
+        "SELECT o.state,e.attempt,e.state FROM issued_native_returns n JOIN private_execution_operations o ON o.record_id=n.operation_record_id JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
         [origin.record_id()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).unwrap();
     assert_eq!(state, ("unknown".into(), 1, "unknown".into()));
@@ -913,59 +1167,55 @@ fn native_return_cut_consumes_reads_and_preserves_same_unknown_attempt_through_m
 #[test]
 fn native_return_get_recovers_only_under_fresh_writer_and_keeps_current_and_terminal_get_read_only()
 {
+    use crate::runtime_membership::topology::attempts::control;
+    use connect_protocol::transitions::EffectState;
+
     let (f, command, key, _, sources) = fixture_full();
+    let clock = crate::test_clock::Clock::at(crate::now());
     let (lease, _) = prepared(&f, command.clone(), &key, &sources);
-    let owner = f.store.revalidate(&key).unwrap().identity_id;
+    let owner = f.store.revalidate(&key).unwrap();
+    assert!(owner.expires_at > lease.expires_at());
     let scopes = [
-        crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Read).unwrap(),
+        crate::AuthorityScope::identity(&owner.identity_id, crate::AuthorityMode::Read).unwrap(),
         crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap(),
     ];
     let get = OperationAction::Get {
         operation_id: command.operation_id.clone(),
     };
+    let snapshot = || {
+        let row = control::row(&f.store.connection().unwrap(), lease.record_id(), true)
+            .unwrap()
+            .unwrap();
+        (
+            row.record,
+            row.lease_until,
+            f.count("operations"),
+            f.count("operation_effects"),
+            f.count("journal"),
+            f.count("durable_journal_facts"),
+        )
+    };
     let read = f.store.try_acquire_authority(&scopes).unwrap();
+    let before = snapshot();
+    assert_eq!(before.1, Some(lease.expires_at()));
     let current = f
         .store
         .execute_operation_action_with_authority(&key, get.clone(), &read)
         .unwrap();
     assert_eq!(current.state, OperationState::Preparing);
-    drop(read);
-    f.change_fixture()
-        .execute(
-            "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
-            params![lease.record_id(), crate::now() - 1],
-        )
-        .unwrap();
-    let read = f.store.try_acquire_authority(&scopes).unwrap();
-    let before = (
-        f.count("operations"),
-        f.count("operation_effects"),
-        f.count("journal"),
-    );
+    assert_eq!(current.effects.len(), 1);
+    assert_eq!(current.effects[0].state, EffectState::Prepared);
+    assert_eq!(snapshot(), before);
+
+    // Cross the signed lease boundary while retaining the original reader.
+    // Only a new admission may acquire the writer for the recovery fact.
+    clock.set(lease.expires_at());
     let refused = f
         .store
         .execute_operation_action_with_authority(&key, get.clone(), &read)
         .unwrap_err();
     assert_eq!(refused.code, "authority-busy");
-    assert_eq!(
-        before,
-        (
-            f.count("operations"),
-            f.count("operation_effects"),
-            f.count("journal")
-        )
-    );
-    let state: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT state FROM operations WHERE record_id=?1",
-            [lease.record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "preparing");
+    assert_eq!(snapshot(), before);
     drop(read);
     let recovered = f.store.execute_operation_action(&key, get.clone()).unwrap();
     assert_eq!(recovered.record_id, lease.record_id());
@@ -973,26 +1223,76 @@ fn native_return_get_recovers_only_under_fresh_writer_and_keeps_current_and_term
     assert_eq!(recovered.effects.len(), 1);
     assert_eq!(recovered.effects[0].id, current.effects[0].id);
     assert_eq!(recovered.effects[0].attempt, current.effects[0].attempt);
+    assert_eq!(recovered.effects[0].state, EffectState::Cancelled);
     let read = f.store.try_acquire_authority(&scopes).unwrap();
-    let after = (
-        f.count("operations"),
-        f.count("operation_effects"),
-        f.count("journal"),
-    );
+    let after = snapshot();
+    assert_eq!(after.0.state, OperationState::Failed);
+    assert_eq!(after.5, before.5 + 1);
     assert_eq!(
         f.store
             .execute_operation_action_with_authority(&key, get, &read)
             .unwrap(),
         recovered
     );
+    assert_eq!(snapshot(), after);
+}
+
+#[test]
+fn native_return_capture_drains_current_reader_without_holding_sql_or_reissuing() {
+    let (f, command, key, _, sources) = fixture_full();
+    let (lease, _) = prepared(&f, command, &key, &sources);
+    let read = f
+        .store
+        .native_consultation_return_attempt_read(&lease)
+        .unwrap();
+    let (attempt, cut) = f
+        .store
+        .begin_native_consultation_return(lease, read)
+        .unwrap();
+    drop(cut);
+    let observed = observation(&attempt.plan().unwrap());
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    let scope = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap();
+    let store = &f.store;
+    let reader = store.try_acquire_authority(&[scope.clone()]).unwrap();
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let saved = std::thread::scope(|threads| {
+        let original = &receipt;
+        let writer = threads.spawn(move || {
+            crate::authority_fences::with_waited_lock_probe(
+                move || entered.send(()).unwrap(),
+                || store.record_native_consultation_return_applied(original),
+            )
+        });
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("historical writer reserved the admission gate");
+        drop(
+            store
+                .try_connection()
+                .expect("SQL free while old reader drains"),
+        );
+        assert!(
+            matches!(store.try_acquire_authority(&[scope]), Err(e) if e.code == "authority-busy")
+        );
+        drop(reader);
+        writer.join().unwrap().unwrap()
+    });
+    assert_eq!(saved.effects.len(), 1);
+    assert_eq!(saved.effects[0].attempt, 1);
     assert_eq!(
-        after,
-        (
-            f.count("operations"),
-            f.count("operation_effects"),
-            f.count("journal")
-        )
+        saved.effects[0].state,
+        connect_protocol::transitions::EffectState::Confirmed
     );
+    let snapshot = Store::inspect_snapshot(store.path()).unwrap();
+    assert_eq!(
+        store
+            .record_native_consultation_return_applied(&receipt)
+            .unwrap(),
+        saved
+    );
+    assert_eq!(Store::inspect_snapshot(store.path()).unwrap(), snapshot);
 }
 
 #[test]
@@ -1062,4 +1362,153 @@ fn native_return_metadata_keeps_identity_readers_through_reservation_begin_and_c
         "original unrelated identity reader was never consumed or upgraded"
     );
     drop(reader);
+}
+
+/// A return names a consultation. The Store reads from its own record where
+/// that consultation stands, refuses a mismatch before anything is saved, and
+/// opens again in each of these states.
+#[test]
+fn the_record_says_where_a_consultation_stands_and_every_state_opens_again() {
+    use crate::transitions::private_execution::standing::{recorded, Floor};
+    let standing = |f: &Fixture, id: &str| recorded(&f.store.connection().unwrap(), id).unwrap();
+
+    // Before its audience is applied.
+    let (f, _, _, origin, _) =
+        consultation_audiences::unprepared_fixture(IdentityKind::Human, false);
+    assert_eq!(standing(&f, origin.record_id()), Some(Floor::Reserving));
+    f.restart();
+    let ((f, _, _, origin, _, _), started) = consultation_audiences::capture_started_fixture(
+        IdentityKind::Human,
+        |f, _, _, attempt, _| standing(f, attempt.record_id()),
+    );
+    assert_eq!(started, Some(Floor::Publishing));
+    assert_eq!(standing(&f, origin.record_id()), Some(Floor::Private));
+    f.restart();
+
+    for (stage, stands) in [
+        ("none", Floor::Private),
+        ("admitted", Floor::Private),
+        ("prepared", Floor::Private),
+        ("started", Floor::Restoring),
+        ("uncertain", Floor::Restoring),
+        ("applied", Floor::Public),
+    ] {
+        let (f, command, key, parent, sources) = fixture_full();
+        if stage == "admitted" {
+            f.store
+                .admit_transition_command(&key, command.clone())
+                .unwrap();
+        } else if stage != "none" {
+            let (lease, _) = prepared(&f, command.clone(), &key, &sources);
+            if stage != "prepared" {
+                let plan = lease.plan().unwrap();
+                let read = f
+                    .store
+                    .native_consultation_return_attempt_read(&lease)
+                    .unwrap();
+                let (attempt, read) = f
+                    .store
+                    .begin_native_consultation_return(lease, read)
+                    .unwrap();
+                drop(read);
+                if stage == "uncertain" {
+                    f.store
+                        .native_consultation_return_uncertain(&attempt)
+                        .unwrap();
+                } else if stage == "applied" {
+                    let seen = observation(&plan);
+                    let media =
+                        crate::native_stream_projection::unchanged_audience_metadata_for_test(
+                            &seen,
+                        );
+                    let receipt = attempt.applied(seen, media).unwrap();
+                    f.store
+                        .record_native_consultation_return_applied(&receipt)
+                        .unwrap();
+                }
+            }
+        }
+        assert_eq!(standing(&f, &parent), Some(stands), "{stage}");
+        if stands != Floor::Private {
+            let mut second = command;
+            second.operation_id = "a-second-return".into();
+            let before = Store::inspect_snapshot(f.store.path()).unwrap();
+            assert!(
+                f.store.admit_transition_command(&key, second).is_err(),
+                "{stage}"
+            );
+            assert_eq!(
+                Store::inspect_snapshot(f.store.path()).unwrap(),
+                before,
+                "{stage}: the refusal saved something"
+            );
+        }
+        let next = f.restart();
+        assert!(next.store.connection().is_ok(), "{stage}");
+    }
+}
+
+/// That a consultation was already returned is its state. A party of the
+/// talk is told so; another member who holds its record ID and may return
+/// consultations is refused like any stranger.
+#[test]
+fn a_finished_return_is_told_only_to_a_party_of_the_talk() {
+    let (f, command, key, _, sources) = fixture_full();
+    let (lease, _) = prepared(&f, command.clone(), &key, &sources);
+    let plan = lease.plan().unwrap();
+    let read = f
+        .store
+        .native_consultation_return_attempt_read(&lease)
+        .unwrap();
+    let (attempt, read) = f
+        .store
+        .begin_native_consultation_return(lease, read)
+        .unwrap();
+    drop(read);
+    let receipt = attempt
+        .applied(
+            (observation(&plan)).clone(),
+            crate::native_stream_projection::unchanged_audience_metadata_for_test(
+                &(observation(&plan)),
+            ),
+        )
+        .unwrap();
+    f.store
+        .record_native_consultation_return_applied(&receipt)
+        .unwrap();
+    let mut again = command.clone();
+    again.operation_id = "return-again".into();
+    assert_eq!(
+        f.store
+            .admit_transition_command(&key, again.clone())
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    let own = f.store.revalidate(&key).unwrap().identity_id;
+    let mut others = 0;
+    for other in &f.keys {
+        let identity = f.store.revalidate(other).unwrap().identity_id;
+        if identity == own {
+            continue;
+        }
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.push("session.consult.return".into());
+        let outsider = f
+            .store
+            .issue(&identity, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        again.operation_id = format!("return-by-another-{others}");
+        assert_eq!(
+            f.store
+                .admit_transition_command(&outsider, again.clone())
+                .unwrap_err()
+                .code,
+            "forbidden",
+            "{identity}"
+        );
+        others += 1;
+    }
+    assert!(others >= 2, "{others}");
 }

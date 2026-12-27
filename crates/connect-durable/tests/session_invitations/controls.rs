@@ -10,13 +10,14 @@ async fn same_epoch_reissue_uses_only_the_later_source_and_cannot_change_the_off
     let path = db("reinvited");
     let d = open(&path);
     let f = Context::new(&d, 4).await;
-    let first = exercise(&d, &f.open(), 2).await;
+    let request = f.on_accepted_session(&d).await;
+    let first = exercise(&d, &request, 2).await;
     let mut pending = targets(&first);
     let old = pending.remove(0);
     let decline = f.request(
         "decline",
         1,
-        Some(0),
+        Some(1),
         Action::Decline {
             source: old.source.clone(),
             reason: reason(486, "busy"),
@@ -26,7 +27,7 @@ async fn same_epoch_reissue_uses_only_the_later_source_and_cannot_change_the_off
     let reissue = f.request(
         "reinvite",
         2,
-        Some(1),
+        Some(2),
         issue("sinv_again", vec![old.member.clone()]),
     );
     for field in 0..4 {
@@ -48,19 +49,19 @@ async fn same_epoch_reissue_uses_only_the_later_source_and_cannot_change_the_off
         refused(&d, &changed).await;
     }
     let second = exercise(&d, &reissue, 2).await;
-    assert_eq!(second.revision, 2);
+    assert_eq!(second.revision, 3);
     let fresh = targets(&second).remove(0);
     assert_eq!(fresh.member, old.member);
     assert_eq!(fresh.source.issuer, f.people[2]);
     assert_eq!(fresh.source.operation_id, b"reinvite");
     pending.insert(0, old.clone());
-    refused(&d, &f.cancel(2, pending.clone())).await;
+    refused(&d, &f.cancel(3, pending.clone())).await;
     refused(
         &d,
         &f.request(
             "wrong-decline",
             1,
-            Some(2),
+            Some(3),
             Action::Decline {
                 source: old.source,
                 reason: reason(486, "busy"),
@@ -71,8 +72,21 @@ async fn same_epoch_reissue_uses_only_the_later_source_and_cannot_change_the_off
     pending[0] = fresh;
     // The later issuer still has their own pending original.
     assert_eq!(pending[1].source.invitation_id, "sinv_original");
-    let current = f.cancel(2, pending);
+    refused(&d, &f.cancel(3, pending.clone())).await;
+    let now = f.request(
+        "fresh-decline",
+        1,
+        Some(3),
+        Action::Decline {
+            source: pending[0].source.clone(),
+            reason: reason(486, "busy"),
+        },
+    );
+    assert!(!exercise(&d, &now, 2).await.ended);
+    let (other, targets) = f.pending_session(&d).await;
+    let current = other.cancel(0, targets);
     let original = exercise(&d, &current, 2).await;
+    assert!(original.ended);
     d.close();
     let d = open(&path);
     assert_eq!(read(&d, &current).await.unwrap(), Some(original.clone()));
@@ -92,7 +106,8 @@ async fn same_epoch_reissue_uses_only_the_later_source_and_cannot_change_the_off
         Err(Error::Conflict(_))
     ));
     assert_eq!(read(&d, &current).await.unwrap(), Some(original));
-    assert_eq!(invitation_facts(&path), 4);
+    assert_eq!(exercise(&d, &current, 0).await.revision, 1);
+    assert_eq!(invitation_facts(&path), 7);
 }
 
 #[tokio::test]

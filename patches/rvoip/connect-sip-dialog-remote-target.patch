@@ -1,0 +1,381 @@
+diff --git a/crates/sip/sip-dialog/src/dialog/dialog_impl.rs b/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
+--- a/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
++++ b/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
+@@ -62,6 +62,11 @@ pub struct Dialog {
+     /// Remote target URI (where to send requests)
+     pub remote_target: Uri,
+ 
++    /// Where the last reliable provisional response points: its Contact and
++    /// route set. Only its PRACK goes there.
++    #[serde(skip)]
++    pub(crate) early_target: Option<(Uri, Vec<Uri>)>,
++
+     /// End-to-end SIPS confidentiality requirement inherited from the
+     /// dialog-forming request. This survives Contact target refreshes so a
+     /// later `sip:` Contact cannot silently downgrade an established secure
+@@ -194,6 +199,7 @@ impl Dialog {
+         );
+         Self {
+             invite_write_authority: None,
++            early_target: None,
+             id: DialogId::new(),
+             state: DialogState::Initial,
+             call_id,
+@@ -400,6 +406,7 @@ impl Dialog {
+ 
+         Some(Self {
+             invite_write_authority: None,
++            early_target: None,
+             id: DialogId::new(),
+             state: DialogState::Confirmed,
+             call_id,
+@@ -518,6 +525,7 @@ impl Dialog {
+ 
+         Some(Self {
+             invite_write_authority: None,
++            early_target: None,
+             id: DialogId::new(),
+             state: DialogState::Early,
+             call_id,
+diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+--- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
++++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+@@ -1722,6 +1722,17 @@ fn finalize_request_for_candidate(
+     Ok(request)
+ }
+ 
++/// The Contact and the reversed Record-Route of a reliable provisional
++/// response (RFC 3261 section 12.1.2).
++fn early_target(response: &Response) -> Option<(rvoip_sip_core::Uri, Vec<rvoip_sip_core::Uri>)> {
++    let TypedHeader::Contact(contacts) = response.header(&HeaderName::Contact)? else {
++        return None;
++    };
++    let target = extract_uri_from_contact(contacts.0.first()?).ok()?;
++    let routes = crate::dialog::dialog_impl::route_set_from_response_for_uac(response);
++    Some((target, routes))
++}
++
+ fn planned_initial_invite_routes(
+     outbound_proxy_uri: Option<&rvoip_sip_core::types::uri::Uri>,
+     service_routes: &[rvoip_sip_core::types::uri::Uri],
+@@ -2548,9 +2559,7 @@ impl DialogManager {
+             let mut request = request;
+             // The remote Contact is the current target. Dialog identity URIs
+             // remain From/To identities, and must not become the next hop.
+-            if method == Method::Invite {
+-                request.uri = template.target_uri.clone();
+-            }
++            request.uri = template.target_uri.clone();
+             // RFC 3262: advertise or demand the `100rel` extension on outgoing
+             // INVITEs per dialog config. Applies to both initial and re-INVITE.
+             if method == Method::Invite {
+@@ -7301,6 +7310,7 @@ impl DialogManager {
+                         }
+                         _ => {
+                             dialog.last_rseq_acked = Some(rseq_value);
++                            dialog.early_target = early_target(&response);
+                             true
+                         }
+                     }
+@@ -8000,10 +8010,19 @@ impl DialogManager {
+             // Increment local CSeq for the PRACK (it's a new transaction).
+             dialog.local_cseq += 1;
+             let prack_cseq = dialog.local_cseq;
+-            let route_set = dialog.route_set.clone();
++            // RFC 3262 section 4: a reliable provisional response makes an
++            // early dialog, and its PRACK goes where that response points.
++            let (target_uri, learned) = dialog
++                .early_target
++                .clone()
++                .unwrap_or_else(|| (dialog.remote_target.clone(), Vec::new()));
++            let route_set = if learned.is_empty() {
++                dialog.route_set.clone()
++            } else {
++                learned
++            };
+             let call_id = dialog.call_id.clone();
+             let local_uri = dialog.local_uri.to_string();
+-            let target_uri = dialog.remote_uri.clone();
+             let remote_uri = dialog.remote_uri.to_string();
+             let local_address = self.local_address_for_target_and_routes(&target_uri, &route_set);
+ 
+@@ -8028,6 +8047,8 @@ impl DialogManager {
+                 context: None,
+             })?;
+ 
++            let mut request = request;
++            request.uri = target_uri;
+             let next_hop =
+                 crate::transaction::transport::multiplexed::exact_next_hop_uri_for_request(
+                     &request,
+diff --git a/crates/sip/sip-dialog/tests/dialog_requests.rs b/crates/sip/sip-dialog/tests/dialog_requests.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/sip-dialog/tests/dialog_requests.rs
+@@ -0,0 +1,56 @@
++//! RFC 3261 section 12.2.1.1: a request inside a call goes to the target that
++//! the peer named, not to the address that was dialled.
++
++#[path = "support/phones.rs"]
++mod phones;
++
++use phones::{contact, Caller, Phone};
++use rvoip_sip_core::Method;
++
++#[tokio::test]
++async fn every_request_follows_the_contact_of_the_answer() {
++    let (caller, phone, other) = (
++        Caller::start(|config| config).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (id, _) = caller.answered(&phone, &other).await;
++    other.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++    for method in [Method::Update, Method::Info, Method::Invite, Method::Bye] {
++        caller.ask(&id, method.clone()).await;
++        let (request, from) = other.request(method.clone()).await;
++        assert_eq!(
++            request.uri.to_string(),
++            format!("sip:phone@{}", other.address())
++        );
++        other
++            .answer(&request, from, "200 OK", &[contact(other.address())])
++            .await;
++    }
++    caller.stop().await;
++}
++
++/// RFC 3262 section 4: a reliable provisional answer makes an early dialog
++/// with a target of its own.
++#[tokio::test]
++async fn a_prack_follows_the_contact_of_the_provisional_answer() {
++    let (caller, phone, other) = (
++        Caller::start(|config| config).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (_, invite, from) = caller.dial(&phone).await;
++    let reliable = [
++        contact(other.address()),
++        "Require: 100rel".into(),
++        "RSeq: 7".into(),
++    ];
++    phone.answer(&invite, from, "183 Progress", &reliable).await;
++    let (prack, _) = other.request(Method::Prack).await;
++    assert_eq!(
++        prack.uri.to_string(),
++        format!("sip:phone@{}", other.address())
++    );
++    caller.stop().await;
++}
+diff --git a/crates/sip/sip-dialog/tests/support/phones.rs b/crates/sip/sip-dialog/tests/support/phones.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/sip-dialog/tests/support/phones.rs
+@@ -0,0 +1,205 @@
++//! Real UDP sockets that play phones, and the caller under test.
++#![allow(dead_code)]
++
++use rvoip_sip_core::{parse_message, HeaderName, Message, Method, Request};
++use rvoip_sip_dialog::{
++    api::unified::UnifiedDialogApi,
++    config::{unified::HybridConfigBuilder, DialogManagerConfig},
++    transaction::{
++        transport::{TransportManager, TransportManagerConfig},
++        TransactionManager,
++    },
++    DialogId, DialogState,
++};
++use std::{net::SocketAddr, sync::Arc, time::Duration};
++use tokio::{net::UdpSocket, time::timeout};
++
++pub const SDP: &str = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\n\
++    t=0 0\r\nm=audio 40000 RTP/AVP 0\r\n";
++pub const QUIET: Duration = Duration::from_millis(400);
++
++pub struct Phone(pub UdpSocket);
++
++impl Phone {
++    pub async fn on(ip: &str) -> Self {
++        Self(UdpSocket::bind((ip, 0)).await.unwrap())
++    }
++
++    pub fn address(&self) -> SocketAddr {
++        self.0.local_addr().unwrap()
++    }
++
++    pub async fn next_within(&self, wait: Duration) -> Option<(Message, SocketAddr)> {
++        let mut buffer = vec![0; 65536];
++        let (length, from) = timeout(wait, self.0.recv_from(&mut buffer))
++            .await
++            .ok()?
++            .unwrap();
++        Some((parse_message(&buffer[..length]).unwrap(), from))
++    }
++
++    /// The next request with this method; others are passed over.
++    pub async fn request(&self, method: Method) -> (Request, SocketAddr) {
++        loop {
++            let (message, from) = self
++                .next_within(Duration::from_secs(5))
++                .await
++                .unwrap_or_else(|| panic!("no {method} arrived"));
++            if let Message::Request(request) = message {
++                if request.method() == method {
++                    return (request, from);
++                }
++            }
++        }
++    }
++
++    pub async fn hears_nothing(&self) {
++        if let Some((message, _)) = self.next_within(QUIET).await {
++            panic!(
++                "an address outside the call got {}",
++                String::from_utf8_lossy(&message.to_bytes())
++            );
++        }
++    }
++
++    pub async fn answer(&self, request: &Request, to: SocketAddr, status: &str, more: &[String]) {
++        self.0
++            .send_to(answer(request, status, "phone", more).as_bytes(), to)
++            .await
++            .unwrap();
++    }
++}
++
++pub fn header(request: &Request, name: HeaderName) -> String {
++    request
++        .headers
++        .iter()
++        .filter(|header| header.name() == name)
++        .map(|header| format!("{header}\r\n"))
++        .collect()
++}
++
++pub fn answer(request: &Request, status: &str, tag: &str, more: &[String]) -> String {
++    let mut to = header(request, HeaderName::To);
++    if request.to().unwrap().tag().is_none() {
++        to = format!("{};tag={tag}\r\n", to.trim_end());
++    }
++    let mut text = format!(
++        "SIP/2.0 {status}\r\n{}{}{to}{}{}",
++        header(request, HeaderName::Via),
++        header(request, HeaderName::From),
++        header(request, HeaderName::CallId),
++        header(request, HeaderName::CSeq),
++    );
++    for line in more {
++        text.push_str(line);
++        text.push_str("\r\n");
++    }
++    text + "Content-Length: 0\r\n\r\n"
++}
++
++pub fn contact(address: SocketAddr) -> String {
++    format!("Contact: <sip:phone@{address}>")
++}
++
++pub struct Caller {
++    pub api: UnifiedDialogApi,
++    pub transactions: Arc<TransactionManager>,
++    pub address: SocketAddr,
++}
++
++impl Caller {
++    pub async fn start(configure: impl FnOnce(HybridConfigBuilder) -> HybridConfigBuilder) -> Self {
++        let (mut transport, events) = TransportManager::new(TransportManagerConfig {
++            enable_udp: true,
++            enable_tcp: false,
++            enable_ws: false,
++            enable_tls: false,
++            bind_addresses: vec!["127.0.0.1:0".parse().unwrap()],
++            ..Default::default()
++        })
++        .await
++        .unwrap();
++        transport.initialize().await.unwrap();
++        let address = transport
++            .default_transport()
++            .await
++            .unwrap()
++            .local_addr()
++            .unwrap();
++        let (transactions, events) =
++            TransactionManager::with_transport_manager(transport, events, Some(32))
++                .await
++                .unwrap();
++        let transactions = Arc::new(transactions);
++        let api = UnifiedDialogApi::with_global_events(
++            transactions.clone(),
++            events,
++            configure(
++                DialogManagerConfig::hybrid(address)
++                    .with_from_uri("sip:connect@127.0.0.1")
++                    .with_domain("127.0.0.1"),
++            )
++            .build(),
++        )
++        .await
++        .unwrap();
++        api.start().await.unwrap();
++        Self {
++            api,
++            transactions,
++            address,
++        }
++    }
++
++    /// Dial the phone and give back the INVITE it got.
++    pub async fn dial(&self, phone: &Phone) -> (DialogId, Request, SocketAddr) {
++        let call = self
++            .api
++            .make_call(
++                "sip:connect@127.0.0.1",
++                &format!("sip:phone@{}", phone.address()),
++                None,
++            )
++            .await
++            .unwrap();
++        let (invite, from) = phone.request(Method::Invite).await;
++        (call.dialog().id().clone(), invite, from)
++    }
++
++    pub async fn answered(&self, phone: &Phone, target: &Phone) -> (DialogId, Request) {
++        let (id, invite, from) = self.dial(phone).await;
++        phone
++            .answer(&invite, from, "200 OK", &[contact(target.address())])
++            .await;
++        (id, invite)
++    }
++
++    pub async fn confirmed(&self, id: &DialogId) {
++        for _ in 0..100 {
++            if self.state(id) == Some(DialogState::Confirmed) {
++                return;
++            }
++            tokio::time::sleep(Duration::from_millis(20)).await;
++        }
++        panic!("the call was never confirmed");
++    }
++
++    pub fn state(&self, id: &DialogId) -> Option<DialogState> {
++        let manager = self.api.dialog_manager().inner_manager();
++        manager.get_dialog(id).ok().map(|dialog| dialog.state)
++    }
++
++    pub async fn ask(&self, id: &DialogId, method: Method) {
++        let body = (method == Method::Invite).then(|| SDP.into());
++        self.api
++            .send_request_in_dialog(id, method, body)
++            .await
++            .unwrap();
++    }
++
++    pub async fn stop(self) {
++        self.api.stop().await.unwrap();
++        self.transactions.shutdown().await;
++    }
++}

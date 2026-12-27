@@ -56,6 +56,15 @@ background reconciliation cannot silently resubscribe it. A new explicit selecti
 can clear the corresponding exclusions. A readmitted membership requires a new
 explicit selection.
 
+A signed offer addresses the members of the Session at that time, so it cannot name
+somebody who joins later. Two members may still select each other's public media
+when only the later one's offer addresses the other. Joining later counts from a
+member's first public offer: moving to another device neither ends nor creates this
+permission, and a codec change keeps the selections made under it. Every other
+refusal stays: a receiver whom neither offer addresses, a private consultation's
+connections, a source that only listens, and a member whom the receiver's offer
+names under an earlier membership epoch.
+
 Hosts enable non-audio future selection with `enable_native_subscriptions` after
 actual signed negotiation. A scene wake hint causes a fresh catalog read, shared
 negotiation-slot reservation and `NativeSubscriptionPolicy::reconcile` call. The

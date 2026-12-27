@@ -5,6 +5,25 @@ pub(super) struct Slot {
     pub(super) cid: ConversationId,
     pub(super) reader: tokio::sync::Mutex<Reader>,
     pub(super) stop: CancellationToken,
+    /// The current parked wait. A cancel by reader ID ends just this wait.
+    wait: std::sync::Mutex<Option<(u64, CancellationToken)>>,
+    waits: std::sync::atomic::AtomicU64,
+}
+
+/// Clears the registered wait when that wait ends or its bridge is dropped.
+pub(super) struct Parked<'a>(&'a Slot, u64, CancellationToken);
+impl Parked<'_> {
+    pub(super) fn cancelled(&self) -> tokio_util::sync::WaitForCancellationFuture<'_> {
+        self.2.cancelled()
+    }
+}
+impl Drop for Parked<'_> {
+    fn drop(&mut self) {
+        let mut wait = self.0.wait.lock().unwrap_or_else(|e| e.into_inner());
+        if wait.as_ref().is_some_and(|(current, _)| *current == self.1) {
+            wait.take();
+        }
+    }
 }
 
 pub(super) struct Reader {
@@ -26,6 +45,8 @@ impl Slot {
         Ok(Self {
             cid: cid.clone(),
             stop: CancellationToken::new(),
+            wait: Default::default(),
+            waits: Default::default(),
             reader: tokio::sync::Mutex::new(Reader {
                 client: client.clone(),
                 cid,
@@ -37,6 +58,27 @@ impl Slot {
                 stream,
             }),
         })
+    }
+
+    /// Register before the wait begins, so a cancel sent at any later point
+    /// reaches it. The slot's reader lock already admits one wait at a time.
+    pub(super) fn park(&self) -> Parked<'_> {
+        let token = self.stop.child_token();
+        let id = self
+            .waits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *self.wait.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, token.clone()));
+        Parked(self, id, token)
+    }
+
+    /// True when a parked wait existed and was cancelled.
+    pub(super) fn cancel_wait(&self) -> bool {
+        self.wait
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .inspect(|(_, token)| token.cancel())
+            .is_some()
     }
 
     pub(super) async fn close(&self, until: Instant) -> Result<()> {

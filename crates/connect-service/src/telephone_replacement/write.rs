@@ -5,7 +5,7 @@ use rvoip_sip_core::{Message, Method};
 use rvoip_sip_dialog::transaction::egress::{
     ClientRequestWriteAuthority, ClientRequestWriteFuture, ClientRequestWriteScope,
 };
-use std::sync::{OnceLock, Weak};
+use std::sync::OnceLock;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct InviteAuthority {
@@ -15,6 +15,7 @@ pub(crate) struct InviteAuthority {
     pub initial_from: OnceLock<String>,
     pub cancelled: CancellationToken,
     pub deadline: tokio::time::Instant,
+    pub ringing: crate::invite_expiry::Ringing,
 }
 fn denied() -> rvoip_sip_transport::Error {
     rvoip_sip_transport::Error::InvalidState("telephone submission authority refused".into())
@@ -49,8 +50,7 @@ impl InviteAuthority {
                         .map(str::to_owned)
                         .as_ref()
                         != self.initial_from.get()
-                    || request.uri.host_port() != expected.host_port()
-                    || request.uri.scheme != expected.scheme
+                    || !crate::telephone_target::admits(request, &expected)
                     || runtime.stop.is_cancelled()
                 {
                     return Err(denied());
@@ -172,5 +172,8 @@ impl ClientRequestWriteAuthority for InviteAuthority {
         io: ClientRequestWriteFuture<'_>,
     ) -> rvoip_sip_transport::Result<rvoip_sip_transport::TransportRoute> {
         self.write_body(scope, io).await
+    }
+    fn initial_invite_expires(&self) -> Option<u32> {
+        Some(self.ringing.stated())
     }
 }

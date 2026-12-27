@@ -22,20 +22,8 @@ pub(super) async fn case(
     let create = match observed {
         Ok(Some(body)) => body,
         other => {
-            let c = rusqlite::Connection::open(&f.config.database).unwrap();
-            let mut q=c.prepare("SELECT command_type,state,COALESCE(json_extract(problem_json,'$.code'),'') FROM operations WHERE command_type IN ('session.consult','connection.offer') ORDER BY created_at,operation_id").unwrap();
-            let facts = q
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                })
-                .unwrap()
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .unwrap();
-            panic!("provider create was not observed: {other:?}; bridge={:?}; runtime={:?}; operations={facts:?}",bridge.status(),f.server.service.canonical_runtime_snapshot());
+            let facts = live::operation(f, &credential.id, &command.operation_id).await;
+            panic!("provider create was not observed: {other:?}; bridge={:?}; runtime={:?}; operation={facts:?}",bridge.status(),f.server.service.canonical_runtime_snapshot());
         }
     };
     assert_eq!(create["assistantId"], "private-fixture-assistant");
@@ -68,8 +56,7 @@ pub(super) async fn case(
             let export = match observed {
                 Ok(Some(body)) => body,
                 other => {
-                    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-                    let facts:(String,bool,bool,bool,bool,bool,String,Option<i64>,Option<i64>)=c.query_row("SELECT o.state,p.started,p.provider_ref IS NOT NULL,p.export_started,p.uncertain,p.export_uncertain,d.state,p.creation_expires_at,p.export_expires_at FROM private_provider_contexts p JOIN operations o ON o.record_id=p.operation_record_id JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.operation_record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).unwrap();
+                    let facts = live::phases(f, record);
                     panic!("provider export was not observed: {other:?}; bridge={:?}; phases={facts:?}; now={}; runtime={:?}",bridge.status(),chrono::Utc::now().timestamp(),f.server.service.canonical_runtime_snapshot());
                 }
             };
@@ -106,20 +93,16 @@ pub(super) async fn case(
         // Cancellation records intent while an already submitted authorized
         // export can still acknowledge. It must forbid the next native effect,
         // rather than inventing cancellation of the earlier provider write.
-        client
-            .request_value(
-                "operation.cancel",
-                cancel_body.clone(),
-                cancel_scope.clone(),
-            )
-            .await
-            .unwrap()
-            .ack()
-            .unwrap();
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let pending:(String,bool,bool,bool)=c.query_row("SELECT o.state,o.cancel_requested,p.delivered_at IS NOT NULL,p.closed_at IS NOT NULL FROM operations o JOIN private_provider_contexts p ON p.operation_record_id=o.record_id WHERE o.record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-        assert_eq!(pending, ("unknown".into(), true, false, false));
-        drop(c);
+        live::cancel(&mut client, &cancel_body, &cancel_scope).await;
+        let pending = live::operation(f, &credential.id, &command.operation_id).await;
+        assert!(pending.cancel_requested);
+        assert_eq!(
+            pending.state,
+            connect_protocol::transitions::OperationState::Preparing,
+            "the owner of the possible provider still reports its end"
+        );
+        let phases = live::phases(f, record);
+        assert!(!phases.delivered && !phases.closed);
         let deleting = if mode == Case::AutomaticCancelRecordExport {
             // Mutation is independently authorized by the installation operator.
             // The pending export still retains its original record custody.
@@ -150,13 +133,16 @@ pub(super) async fn case(
             // Probe all current members so ordering cannot hide its reservation
             // on an earlier identity behind the retained export reader.
             let readers = {
-                let c = rusqlite::Connection::open(&f.config.database).unwrap();
-                let mut q = c.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id").unwrap();
-                q.query_map([cid], |r| r.get::<_, String>(0))
+                f.server
+                    .store
+                    .membership_snapshot(&credential.id, cid)
                     .unwrap()
-                    .map(|id| {
+                    .participants
+                    .into_iter()
+                    .filter(|p| p.active)
+                    .map(|p| {
                         connect_store::AuthorityScope::identity(
-                            &id.unwrap(),
+                            &p.identity_id,
                             connect_store::AuthorityMode::Read,
                         )
                         .unwrap()
@@ -193,12 +179,18 @@ pub(super) async fn case(
             clients.swap(0, 1);
             assert_eq!(provider.creations.load(Ordering::SeqCst), 1);
             assert_eq!(provider.exports.load(Ordering::SeqCst), 0);
-            let c = rusqlite::Connection::open(&f.config.database).unwrap();
-            let captured:bool=c.query_row("SELECT provider_ref IS NOT NULL FROM private_provider_contexts WHERE operation_record_id=?1",[record],|r|r.get(0)).unwrap();
-            assert!(!captured);
-            c.execute_batch("DROP TRIGGER hold_private_created_receipt")
-                .unwrap();
+            assert!(!live::phases(f, record).created);
+            live::accept_observations(f, "hold_private_created_receipt");
         } else {
+            if mode != Case::AutomaticCancelRecordExport {
+                // The provider still holds the request and its owner still
+                // holds its reader. The caller's audio goes on without a gap.
+                clocked_audio(clients, sh, th, 121200, remote_clock, 50).await;
+                clients.swap(0, 1);
+                clocked_audio(clients, th, sh, 122100, primary_clock, 50).await;
+                clients.swap(0, 1);
+                assert!(!live::phases(f, record).closed);
+            }
             provider.release_ack.notify_one();
         }
         if let Some(deleting) = deleting {
@@ -207,16 +199,7 @@ pub(super) async fn case(
                 .unwrap()
                 .unwrap();
         }
-        client
-            .request_value(
-                "operation.cancel",
-                cancel_body.clone(),
-                cancel_scope.clone(),
-            )
-            .await
-            .unwrap()
-            .ack()
-            .unwrap();
+        live::cancel(&mut client, &cancel_body, &cancel_scope).await;
     }
     assert!(
         tokio::time::timeout(Duration::from_secs(12), bridge.context_ready())
@@ -226,10 +209,15 @@ pub(super) async fn case(
     );
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
     let facts = loop {
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let facts:(String,bool,bool,bool,bool,bool,u64)=c.query_row("SELECT o.state,o.cancel_requested,p.started,p.provider_ref IS NOT NULL,p.delivered_at IS NOT NULL,p.closed_at IS NOT NULL,(SELECT COUNT(*) FROM native_consultation_attempts n WHERE n.operation_record_id=o.record_id) FROM operations o JOIN private_provider_contexts p ON p.operation_record_id=o.record_id WHERE o.record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).unwrap();
+        let current = live::operation(f, &credential.id, &command.operation_id).await;
+        let facts = (
+            current.state,
+            current.cancel_requested,
+            live::phases(f, record),
+        );
         if matches!(bridge.status(), PrivateVapiStatus::Stopped { .. })
-            && (mode == Case::AutomaticLostCreationResponse || facts.0 == "cancelled")
+            && (mode == Case::AutomaticLostCreationResponse
+                || facts.0 == connect_protocol::transitions::OperationState::Cancelled)
         {
             break facts;
         }
@@ -252,7 +240,18 @@ pub(super) async fn case(
         );
         assert_eq!(
             facts,
-            ("cancelled".into(), true, true, true, exported, true, 0)
+            (
+                connect_protocol::transitions::OperationState::Cancelled,
+                true,
+                live::Phases {
+                    started: true,
+                    created: true,
+                    export_started: exported,
+                    delivered: exported,
+                    closed: true,
+                    ..Default::default()
+                }
+            )
         );
         assert_eq!(
             provider.exports.load(Ordering::SeqCst),
@@ -262,26 +261,24 @@ pub(super) async fn case(
     } else {
         assert_eq!(
             facts,
-            ("unknown".into(), false, true, false, false, false, 0)
+            (
+                connect_protocol::transitions::OperationState::Unknown,
+                false,
+                live::Phases {
+                    started: true,
+                    uncertain: true,
+                    ..Default::default()
+                }
+            )
         );
         assert_eq!(provider.exports.load(Ordering::SeqCst), 0);
         assert_eq!(provider.ended.load(Ordering::SeqCst), 0);
-        client
-            .request_value("operation.cancel", cancel_body, cancel_scope)
-            .await
-            .unwrap()
-            .ack()
-            .unwrap();
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let state: String = c
-            .query_row(
-                "SELECT state FROM operations WHERE record_id=?1",
-                [record],
-                |r| r.get(0),
-            )
-            .unwrap();
+        live::cancel(&mut client, &cancel_body, &cancel_scope).await;
         assert_eq!(
-            state, "unknown",
+            live::operation(f, &credential.id, &command.operation_id)
+                .await
+                .state,
+            connect_protocol::transitions::OperationState::Unknown,
             "a lost creation response cannot prove cancellation"
         );
     }
@@ -299,16 +296,7 @@ pub(super) async fn case(
     }
     assert_eq!(provider.creations.load(Ordering::SeqCst), 1);
     assert_eq!(provider.private_audio.load(Ordering::SeqCst), 0);
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let count: u64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM private_provider_contexts WHERE operation_record_id=?1",
-            [record],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 1);
-    drop(c);
+    assert_eq!(live::contexts(f, record), 1);
     clocked_audio_reaches(clients, sh, th, 123100, remote_clock).await;
     clients.swap(0, 1);
     clocked_audio_reaches(clients, th, sh, 124100, primary_clock).await;

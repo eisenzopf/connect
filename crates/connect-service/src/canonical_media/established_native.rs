@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct NativeQuicBindings {
     ordinary: AtomicBool,
+    pub(super) post_cut_video: bool,
     alive: Arc<AtomicBool>,
     routes: Published<Routes>,
     replacement_cut: ArcSwapOption<CutVisibility>,
@@ -217,7 +218,7 @@ pub(crate) struct NativeQuicCut {
 }
 
 struct StagedRoute {
-    target: Weak<Connection>,
+    target: crate::back_reference::BackRef<Connection>,
     source: Option<ConnectionId>,
     ports: BTreeSet<StreamId>,
     route: Route,
@@ -425,7 +426,7 @@ impl NativeQuicCutPlan {
                     .map(|port| port.binding.transport_id.clone())
                     .collect::<BTreeSet<_>>();
                 cut.routes.push(StagedRoute {
-                    target: Arc::downgrade(&pair.target),
+                    target: Arc::downgrade(&pair.target).into(),
                     source: source.clone(),
                     ports: ports.clone(),
                     route: route.clone(),
@@ -708,9 +709,28 @@ impl NativeQuicBindings {
         })
     }
 
+    pub(super) fn for_post_cut_video(view: &PeerConnectionProjection) -> Option<Self> {
+        if !matches!(
+            view.endpoint_transport,
+            EndpointTransport::Quic | EndpointTransport::Webtransport
+        ) || !established_view(view)
+        {
+            return None;
+        }
+        Some(Self {
+            post_cut_video: true,
+            ..Self::new(false)
+        })
+    }
+
+    fn accepts_selection(&self, medium: Medium) -> bool {
+        self.is_ordinary() || (self.post_cut_video && medium == Medium::Video)
+    }
+
     fn new(ordinary: bool) -> Self {
         Self {
             ordinary: AtomicBool::new(ordinary),
+            post_cut_video: false,
             alive: Arc::new(AtomicBool::new(true)),
             routes: Default::default(),
             replacement_cut: ArcSwapOption::empty(),
@@ -720,7 +740,10 @@ impl NativeQuicBindings {
     pub(super) fn credential_successor(&self) -> Self {
         // Service publishes this successor only alongside its privately
         // staged selected routes and the exact Core credential witness.
-        Self::new(self.is_ordinary())
+        Self {
+            post_cut_video: self.post_cut_video,
+            ..Self::new(self.is_ordinary())
+        }
     }
 
     pub(super) fn is_ordinary(&self) -> bool {
@@ -1250,7 +1273,11 @@ impl Connection {
             ),
         >,
     ) -> connect_protocol::Result<Option<StagedOrdinaryRtp>> {
-        let Some(target) = self.established_quic.as_ref().filter(|s| s.is_ordinary()) else {
+        let Some(target) = self
+            .established_quic
+            .as_ref()
+            .filter(|s| s.is_ordinary() || s.post_cut_video)
+        else {
             return Ok(None);
         };
         let mut staged = StagedOrdinaryRtp {
@@ -1259,6 +1286,9 @@ impl Connection {
             committed: false,
         };
         for publisher in publishers {
+            if !target.accepts_selection(publisher.binding.negotiated.requested.medium) {
+                continue;
+            }
             let selection = RtpRouteSelection::Publish(vec![publisher.clone()]);
             staged.inserted.extend(target.install_selected(
                 store,
@@ -1269,10 +1299,19 @@ impl Connection {
             )?);
         }
         for (source, read, edge) in sources {
-            let Some(state) = source.established_quic.as_ref().filter(|s| s.is_ordinary()) else {
+            let medium = edge.target.binding.negotiated.requested.medium;
+            if !target.accepts_selection(medium) {
+                continue;
+            }
+            let Some(state) = source
+                .established_quic
+                .as_ref()
+                .filter(|s| s.accepts_selection(medium))
+            else {
                 continue;
             };
-            if edge.source.connection.as_str() != source.origin.runtime_connection_id()
+            if edge.source.binding.negotiated.requested.medium != medium
+                || edge.source.connection.as_str() != source.origin.runtime_connection_id()
                 || edge.source.binding.connection_generation != source.origin.generation()
             {
                 return Err(connect_protocol::Error::forbidden());
@@ -1299,6 +1338,12 @@ impl Connection {
         } else {
             Ok(false)
         }
+    }
+
+    pub(super) fn stages_control_rtp(&self) -> bool {
+        self.established_quic
+            .as_ref()
+            .is_some_and(|s| s.is_ordinary() || s.post_cut_video)
     }
 
     pub(crate) fn has_ordinary_established_rtp(&self) -> bool {
@@ -1336,7 +1381,10 @@ impl Policy {
         id: &ConnectionId,
     ) -> ControlResult<Option<Arc<Connection>>> {
         let replacements = self.replacement_targets.snapshot().map_err(denied)?;
-        let Some(target) = replacements.get(id).and_then(crate::back_reference::BackRef::upgrade) else {
+        let Some(target) = replacements
+            .get(id)
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
             return Ok(None);
         };
         Ok(target
@@ -1359,6 +1407,7 @@ impl Policy {
         scope: &MediaScope<'_>,
         transport: Transport,
         binding: &ReadyMediaBinding,
+        camera_owner: Option<&Arc<Connection>>,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         let source = match scope.purpose {
             MediaPurpose::Publish => None,
@@ -1395,10 +1444,22 @@ impl Policy {
                 provisional.as_ref()?
             }
         };
-        let established = target
-            .established_quic
-            .as_ref()
-            .filter(|route| route.is_ordinary())?;
+        let medium = binding.negotiated.requested.medium;
+        let established = target.established_quic.as_ref()?;
+        // Such an entry keeps only a camera here. Audio between it and somebody
+        // outside its programme belongs to their ordinary route.
+        let audio_route = medium == Medium::Audio && camera_owner.is_none() && source.is_some();
+        if established.post_cut_video && audio_route {
+            return None;
+        }
+        if camera_owner.is_some_and(|owner| !Arc::ptr_eq(owner, target))
+            || (established.post_cut_video && camera_owner.is_none())
+        {
+            return Some(Err(StreamControlError::Authority));
+        }
+        if !established.accepts_selection(medium) {
+            return None;
+        }
         let source_origin = if let Some(source) = source {
             let provisional;
             let selected;
@@ -1429,17 +1490,25 @@ impl Policy {
                     entry
                 }
             };
-            source_entry
-                .established_quic
-                .as_ref()
-                .filter(|route| route.is_ordinary())?;
+            let sender = source_entry.established_quic.as_ref()?;
+            if sender.post_cut_video && audio_route {
+                return None;
+            }
+            if sender.post_cut_video && camera_owner.is_none()
+                || camera_owner.is_some() && sender.post_cut_video == established.post_cut_video
+            {
+                return Some(Err(StreamControlError::Authority));
+            }
+            if !sender.accepts_selection(medium) {
+                return None;
+            }
             Some(source_entry.origin.clone())
         } else {
             None
         };
-        let admitted = self.scope(scope, target).and_then(|()| {
-            established.admit(source, source_origin.as_ref(), transport, binding)
-        });
+        let admitted = self
+            .scope(scope, target)
+            .and_then(|()| established.admit(source, source_origin.as_ref(), transport, binding));
         Some(admitted.and_then(|lease| {
             if self.owner_fences(target, source_origin.as_deref()) {
                 Err(StreamControlError::Authority)
@@ -1452,11 +1521,7 @@ impl Policy {
     /// RT-6 step 5 dual check: the Store admitted this packet; the owner's
     /// current route table may still fence its sender or receiver. Only
     /// attachments the owner knows can be fenced.
-    fn owner_fences(
-        &self,
-        target: &super::Connection,
-        source: Option<&NativeMediaOrigin>,
-    ) -> bool {
+    fn owner_fences(&self, target: &super::Connection, source: Option<&NativeMediaOrigin>) -> bool {
         let Some(view) = target.owner_view.get() else {
             return false;
         };
@@ -1469,7 +1534,11 @@ impl Policy {
             }
         };
         if fenced {
-            if let Some(owner) = self.session_owner.get().and_then(std::sync::Weak::upgrade) {
+            if let Some(owner) = self
+                .session_owner
+                .get()
+                .and_then(crate::back_reference::BackRef::upgrade)
+            {
                 owner.agreement.record_fence(target_id, table.version);
             }
         }

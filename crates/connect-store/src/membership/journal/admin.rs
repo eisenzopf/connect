@@ -29,13 +29,11 @@ impl AdminGrant {
                     membership_epoch,
                 },
             ) => {
-                let kind: String = c
-                    .query_row(
-                        "SELECT kind FROM identities WHERE id=?1 AND revoked=0",
-                        [identity_id],
-                        |row| row.get(0),
-                    )
-                    .map_err(storage)?;
+                let person = crate::identity::directory::lookup(c, identity_id)?;
+                if person.revoked {
+                    return Err(Error::forbidden());
+                }
+                let kind = person.kind;
                 result.members.push(Appearance {
                     member: MemberView {
                         identity_id: identity_id.clone(),
@@ -57,45 +55,43 @@ impl AdminGrant {
                 }
             }
             (ProvisioningCommand::RevokeIdentity { identity_id, .. }, _) => {
-                let rows = crate::authority_facts::all(
-                    c,
-                    "SELECT conversation_id,participant_id,kind,role,membership_epoch,joined_at
-                    FROM participants WHERE identity_id=?1 AND active=1 ORDER BY conversation_id",
-                    params![identity_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                            row.get::<_, u64>(4)?,
-                            row.get::<_, i64>(5)?,
-                        ))
-                    },
-                )?;
-                for (conversation_id, participant_id, kind, role, membership_epoch, joined) in rows
-                {
-                    result.members.push(Appearance {
-                        member: MemberView {
-                            identity_id: identity_id.clone(),
-                            conversation_id,
-                            participant_id,
-                            membership_epoch,
-                            role,
-                            active: false,
-                            removal_reason: None,
-                            kind: serde_json::from_value(serde_json::Value::String(kind))
-                                .map_err(storage)?,
-                        },
-                        joined,
-                        removed: Some(at),
-                    });
+                let grants = index(c).ok_or_else(Error::storage)?;
+                let state = grants.0.read().map_err(storage)?;
+                for key in state.by_member.get(identity_id).into_iter().flatten() {
+                    let cid = state.by_address.get(key).ok_or_else(Error::storage)?;
+                    let current = state
+                        .rooms
+                        .get(cid)
+                        .and_then(|room| room.members.get(identity_id))
+                        .ok_or_else(Error::storage)?;
+                    if current.member.active {
+                        let mut withdrawn = current.clone();
+                        withdrawn.member.active = false;
+                        withdrawn.member.removal_reason = None;
+                        withdrawn.removed = Some(at);
+                        result.members.push(withdrawn);
+                    }
                 }
-                result.cancelled=crate::authority_facts::all(c,"SELECT conversation_id,sequence,id,identity_id,inviter_id,kind,role,expires_at,created_at
-                    FROM membership_invitations WHERE state='pending' AND (identity_id=?1 OR inviter_id=?1) ORDER BY sequence",
-                    params![identity_id],|row|Ok((row.get(0)?,Invite{sequence:row.get(1)?,id:row.get(2)?,identity:row.get(3)?,
-                        inviter:row.get(4)?,kind:row.get(5)?,role:row.get(6)?,expires:row.get(7)?,created:row.get(8)?,
-                        state:"cancelled".into(),joined:None})))?;
+                result
+                    .members
+                    .sort_by(|a, b| a.member.conversation_id.cmp(&b.member.conversation_id));
+                // A principal can appear on both sides of an invitation.
+                // Each pending sequence owns exactly one cancellation.
+                let pending: BTreeMap<_, _> = [&state.by_invitee, &state.by_inviter]
+                    .into_iter()
+                    .filter_map(|index| index.get(identity_id))
+                    .flat_map(|entries| entries.iter())
+                    .collect();
+                for (cid, id) in pending.into_values() {
+                    let mut invite = state
+                        .rooms
+                        .get(cid)
+                        .and_then(|room| room.invites.get(id))
+                        .ok_or_else(Error::storage)?
+                        .clone();
+                    invite.state = "cancelled".into();
+                    result.cancelled.push((cid.clone(), invite));
+                }
             }
             _ => return Ok(None),
         }
@@ -125,12 +121,7 @@ impl AdminGrant {
             room.advances = room.advances.checked_add(1).ok_or_else(Error::storage)?;
         }
         for (cid, inv) in &self.cancelled {
-            state
-                .rooms
-                .entry(cid.clone())
-                .or_default()
-                .invites
-                .insert(inv.id.clone(), inv.clone());
+            state.install_invite(cid, inv.clone())?;
         }
         Ok(())
     }

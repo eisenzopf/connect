@@ -1,4 +1,6 @@
 //! Own configured telephone agent, using the original canonical Session invite.
+mod answer;
+mod changes;
 pub(crate) mod policy;
 mod private_candidate;
 mod write;
@@ -23,6 +25,9 @@ use tokio_util::sync::CancellationToken;
 pub struct InitialTelephoneRoute {
     pub policy: InitialTelephonePolicy,
     pub originate: SipOriginateContext,
+    /// The operator's check of a trunk: no answer is recorded, so none is
+    /// acknowledged either.
+    pub withhold_ack: bool,
 }
 impl std::fmt::Debug for InitialTelephoneRoute {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -49,8 +54,110 @@ pub(crate) struct Host {
     state: Mutex<State>,
     capacity: usize,
 }
+fn enrollment_error(error: StreamControlError) -> Error {
+    match error {
+        StreamControlError::NotReady | StreamControlError::MetadataBusy => {
+            Error::new("authority-busy", "Telephone media metadata is busy")
+        }
+        _ => Error::forbidden(),
+    }
+}
+/// Repeat one metadata step of an owned call when the lock that refused it is
+/// released. Only contention repeats; any other refusal ends the step. The
+/// step never redials, admits or publishes.
+async fn contended<T>(
+    store: &connect_store::Store,
+    stops: [&CancellationToken; 2],
+    deadline: tokio::time::Instant,
+    mut step: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let mut events = crate::canonical_consultation::MovementWait::new(store);
+    loop {
+        events.arm()?;
+        let error = match events.turn_sync(&mut step) {
+            Ok(value) => return Ok(value),
+            Err(error) if error.code == "authority-busy" => error,
+            Err(error) => return Err(error),
+        };
+        tokio::select! { biased;
+            _ = stops[0].cancelled() => return Err(Error::forbidden()),
+            _ = stops[1].cancelled() => return Err(Error::forbidden()),
+            _ = tokio::time::sleep_until(deadline) => return Err(error),
+            _ = events.changed(true) => {}
+        }
+    }
+}
+/// Repeat after a named wake, and exactly once more when the deadline arrives.
+struct LastAttempt {
+    deadline: tokio::time::Instant,
+    last: bool,
+}
+impl LastAttempt {
+    fn new(deadline: tokio::time::Instant) -> Self {
+        Self {
+            deadline,
+            last: false,
+        }
+    }
+    /// False once the attempt at the deadline has failed too.
+    async fn next(&mut self, woken: impl std::future::Future<Output = ()>) -> bool {
+        if self.last {
+            return false;
+        }
+        tokio::select! { biased;
+            _ = tokio::time::sleep_until(self.deadline) => self.last = true,
+            _ = woken => {}
+        }
+        true
+    }
+}
+/// Repeat one durable write of an owned call. Unavailable storage waits for the
+/// next commit or release. Storage can also recover without either, so the
+/// deadline makes one last attempt. The step never dials or admits.
+async fn until_stored<T: Send + 'static>(
+    store: &Arc<connect_store::Store>,
+    stops: [&CancellationToken; 2],
+    deadline: tokio::time::Instant,
+    step: impl Fn(&connect_store::Store) -> Result<T> + Send + Sync + 'static,
+) -> Result<T> {
+    let step = Arc::new(step);
+    let mut events = crate::canonical_consultation::MovementWait::new(store);
+    let mut attempts = LastAttempt::new(deadline);
+    loop {
+        events.arm()?;
+        let scope = events.release_scope();
+        let (store, step) = (store.clone(), step.clone());
+        let (result, mut turn) = crate::canonical_consultation::store_call(move || {
+            Ok(crate::canonical_consultation::in_scope(scope, || {
+                connect_store::Store::contended_attempt(|| step(&store))
+            }))
+        })
+        .await?;
+        let error = match result {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        if !matches!(
+            error.code.as_str(),
+            "storage-unavailable" | "capacity-exceeded" | "authority-busy"
+        ) {
+            return Err(error);
+        }
+        let woken = async {
+            tokio::select! { biased;
+                _ = turn.released(), if turn.blocked() => {}
+                _ = events.changed(true) => {}
+            }
+        };
+        tokio::select! { biased;
+            _ = stops[0].cancelled() => return Err(Error::forbidden()),
+            _ = stops[1].cancelled() => return Err(Error::forbidden()),
+            again = attempts.next(woken) => if !again { return Err(error) },
+        }
+    }
+}
 struct Active {
-    host: Weak<Host>,
+    host: crate::back_reference::BackRef<Host>,
     key: String,
     done: tokio::sync::watch::Sender<bool>,
 }
@@ -105,7 +212,11 @@ impl Service {
             }
             profiles.push(Profile {
                 identity: actor.identity_id,
-                route,
+                route: InitialTelephoneRoute {
+                    originate: crate::telephone_target::bounded(route.originate),
+                    policy: route.policy,
+                    withhold_ack: route.withhold_ack,
+                },
             });
         }
         let mut installed = runtime.telephone.lock().map_err(|_| Error::storage())?;
@@ -150,7 +261,7 @@ impl Service {
         self.install_session_initializer("initial-telephone", Arc::new(Initializer(host.clone())))?;
         runtime
             .initial_telephone_host
-            .set(Arc::downgrade(&host))
+            .set(Arc::downgrade(&host).into())
             .map_err(|_| Error::new("conflict", "Initial telephone host already installed"))
     }
 }
@@ -181,10 +292,12 @@ impl Initializer {
             let Action::Invite { .. } = &invocation.request.action else {
                 return Ok(());
             };
-            let members = runtime
-                .media
-                .store
-                .initial_telephone_invitees(&invocation.credential_id, &invocation.request)?;
+            let store = runtime.media.store.clone();
+            let source = invocation.clone();
+            let members = crate::canonical_consultation::store_call(move || {
+                store.initial_telephone_invitees(&source.credential_id, &source.request)
+            })
+            .await?;
             for profile in &host.profiles {
                 let Some(member) = members.iter().find(|m| m.identity_id == profile.identity)
                 else {
@@ -226,7 +339,7 @@ impl Initializer {
                 );
                 state.active.insert(key.clone(), job);
                 let active = Active {
-                    host: Arc::downgrade(host),
+                    host: Arc::downgrade(host).into(),
                     key,
                     done,
                 };
@@ -374,10 +487,12 @@ impl Runner {
                 return Ok(None);
             };
             let attempt = Arc::new(attempt);
-            let read = runtime
-                .media
-                .store
-                .initial_telephone_allocation_read(&attempt)?;
+            let store = runtime.media.store.clone();
+            let original = attempt.clone();
+            let read = crate::canonical_consultation::store_call(move || {
+                store.initial_telephone_allocation_read(&original)
+            })
+            .await?;
             let target = policy::target(runtime, &read)?;
             Ok(Some((attempt, target)))
         }
@@ -417,6 +532,7 @@ impl Runner {
             media: OnceLock::new(),
             cancel: cancel.clone(),
             deadline,
+            ringing: crate::invite_expiry::Ringing::stating(origin.ring_limit(), deadline),
         });
         let context = route.originate.with_request_write_authority(writer.clone());
         let prepared = runtime
@@ -462,7 +578,7 @@ impl Runner {
             .map_err(|_| Error::forbidden())?;
         let leg = Arc::new_cyclic(|weak| policy::Leg {
             _packet_observers: packet_observers,
-            self_ref: weak.clone(),
+            self_ref: weak.clone().into(),
             registry: OnceLock::new(),
             runtime: Arc::downgrade(&runtime).into(),
             signal: signal.clone(),
@@ -487,11 +603,21 @@ impl Runner {
             .media
             .register_initial_telephone(&leg)
             .map_err(|_| Error::forbidden())?;
+        // From before the INVITE until the call is over: also an answer that
+        // crosses a cancel is recorded before the library acknowledges it.
+        let recorder = answer::Recorder::start(
+            &runtime.media.store,
+            observer.hold_answer().map_err(|_| Error::forbidden())?,
+            signal.clone(),
+            route.withhold_ack,
+            leg.cancel.clone(),
+        );
         let result = self
             .call(
                 &runtime,
                 prepared,
                 observer.clone(),
+                &recorder,
                 leg.clone(),
                 writer,
                 deadline,
@@ -499,13 +625,27 @@ impl Runner {
                 ready,
             )
             .await;
+        // A phone that no longer answers takes its time to confirm the BYE.
+        // Whoever stays in the call waits for none of that: the phone is refused
+        // every packet, leaves the call's audio and is reported gone first.
+        leg.cancel.cancel();
+        let source = leg.signal.origin().source();
+        let session = SessionId::from_string(source.session_id.clone());
+        runtime
+            .core
+            .detach_session_connection(&session, &leg.connection());
+        if let Err(error) = runtime.consultation_call_ended(source, &leg.connection()) {
+            tracing::warn!(target:"connect_service::initial_telephone",code=%error.code,"The Session was not told that a telephone call has ended");
+        }
         let cleanup = self.adapter.end(leg.connection(), EndReason::Normal).await;
         let _ = runtime
             .core
             .end_connection(leg.connection(), EndReason::Normal)
             .await;
+        let refused = recorder.finish().await;
         let absent = Absence {
             observer: observer.clone(),
+            refused,
         };
         let store = runtime.media.store.clone();
         let signal = signal.clone();
@@ -531,6 +671,7 @@ impl Runner {
         runtime: &Arc<Runtime>,
         prepared: rvoip_core::orchestrator::PreparedOutboundConnection,
         observer: Arc<SipInitialCallObservation>,
+        recorder: &answer::Recorder,
         leg: Arc<policy::Leg>,
         writer: Arc<write::InviteAuthority>,
         deadline: tokio::time::Instant,
@@ -571,6 +712,12 @@ impl Runner {
             ).await
         }
             .map_err(|error| { tracing::debug!(target:"connect_service::initial_telephone",?error,"Owned initial activation refused"); Error::forbidden() })?;
+        let answer::Stored {
+            accepted: recorded,
+            codec: planned,
+        } = recorder.stored(deadline, &cancel).await?;
+        // The ACK was allowed after that write. Only then does the library
+        // report the answer and start the media.
         let answer = observer
             .wait_answered(deadline, cancel.clone())
             .await
@@ -583,18 +730,9 @@ impl Runner {
         let codec = observer
             .negotiated_audio_codec()
             .map_err(|_| Error::forbidden())?;
-        let capture = leg
-            .signal
-            .capture_answer(answer.external_reference().expose_secret(), &codec.name)?;
-        let store = runtime.media.store.clone();
-        let recorded = crate::canonical_consultation::store_call(move || {
-            if private {
-                store.record_private_initial_telephone_answer(&capture)
-            } else {
-                store.record_initial_telephone_answer(&capture)
-            }
-        })
-        .await?;
+        if !codec.name.eq_ignore_ascii_case(&planned) {
+            return Err(Error::forbidden());
+        }
         let origin = recorded.media.ok_or_else(|| {
             Error::new(
                 &recorded
@@ -610,38 +748,27 @@ impl Runner {
         let revision = runtime
             .participant_revision_until(&sid, deadline, &cancel)
             .await?;
-        let admission_read = loop {
-            if let Err(error) = leg.enroll_snapshot_route(&runtime.media.store, None) {
-                if matches!(
-                    error,
-                    StreamControlError::NotReady | StreamControlError::MetadataBusy
-                ) && tokio::time::Instant::now() < deadline
-                    && !cancel.is_cancelled()
-                    && !runtime.stop.is_cancelled()
-                {
-                    tokio::time::sleep(Duration::from_millis(2)).await;
-                    continue;
-                }
-                return Err(Error::forbidden());
-            }
-            match leg.current_media_read() {
-                Ok(read) => break Arc::new(read),
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "storage-unavailable" | "authority-busy"
-                    ) && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::select! {biased;
-                        _=runtime.stop.cancelled()=>return Err(Error::forbidden()),
-                        _=leg.cancel.cancelled()=>return Err(Error::forbidden()),
-                        _=tokio::time::sleep_until(deadline)=>return Err(error),
-                        _=tokio::time::sleep(Duration::from_millis(10))=>{},
-                    }
-                }
-                Err(error) => return Err(error),
-            }
-        };
+        // Answered but not yet admitted. Unavailable storage ends this attempt
+        // and its cleanup owns the call; contention waits for its release.
+        contended(
+            &runtime.media.store,
+            [&runtime.stop, &cancel],
+            deadline,
+            || {
+                leg.enroll_snapshot_route(&runtime.media.store, None)
+                    .map_err(enrollment_error)
+            },
+        )
+        .await?;
+        let admission_read = Arc::new(
+            contended(
+                &runtime.media.store,
+                [&runtime.stop, &leg.cancel],
+                deadline,
+                || leg.current_media_read(),
+            )
+            .await?,
+        );
         let callback_read = admission_read.clone();
         let callback_cancel = cancel.clone();
 
@@ -720,56 +847,54 @@ impl Runner {
         leg.admitted.set(joined).map_err(|_| Error::forbidden())?;
         // Core admission is already observed. Retain this exact owned leg and
         // retry only its durable metadata, never originate/admit a second call.
-        loop {
-            let store = runtime.media.store.clone();
-            let saved = origin.clone();
-            let ready = policy::Ready { leg: leg.clone() };
-            match crate::canonical_consultation::store_call(move || {
+        // The call is live here, so this waits for the storage.
+        let ready_leg = policy::Ready { leg: leg.clone() };
+        let saved = origin.clone();
+        until_stored(
+            &runtime.media.store,
+            [&runtime.stop, &leg.cancel],
+            deadline,
+            move |store| {
                 if private {
-                    store.record_private_initial_telephone_connected(saved, &ready)
+                    store.record_private_initial_telephone_connected(saved.clone(), &ready_leg)
                 } else {
-                    store.record_initial_telephone_connected(saved, &ready)
+                    store.record_initial_telephone_connected(saved.clone(), &ready_leg)
                 }
-            })
-            .await
-            {
-                Ok(_) => break,
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "storage-unavailable" | "capacity-exceeded" | "authority-busy"
-                    ) && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::select! { biased;
-                        _=runtime.stop.cancelled()=>return Err(Error::forbidden()),
-                        _=leg.cancel.cancelled()=>return Err(Error::forbidden()),
-                        _=tokio::time::sleep_until(deadline)=>return Err(error),
-                        _=tokio::time::sleep(Duration::from_millis(50))=>{},
-                    }
-                }
-                Err(error) => return Err(error),
-            }
-        }
+            },
+        )
+        .await?;
         if !private {
+            // NotReady may mean that Core has not selected a publisher yet.
+            // Its selection hint is registered before each attempt.
+            let selection = runtime
+                .core
+                .staged_media_selection_clock(&sid)
+                .map_err(|_| Error::forbidden())?
+                .notifier();
+            let mut events = crate::canonical_consultation::MovementWait::new(&runtime.media.store);
             loop {
-                match runtime.media.enroll_selected_route(
-                    &runtime.core,
-                    &sid,
-                    &leg.connection(),
-                    None,
-                ) {
+                let selected = selection.notified();
+                tokio::pin!(selected);
+                selected.as_mut().enable();
+                events.arm()?;
+                match events.turn_sync(|| {
+                    runtime.media.enroll_selected_route(
+                        &runtime.core,
+                        &sid,
+                        &leg.connection(),
+                        None,
+                    )
+                }) {
                     Ok(()) => break,
-                    Err(StreamControlError::NotReady | StreamControlError::MetadataBusy)
-                        if tokio::time::Instant::now() < deadline =>
-                    {
-                        tokio::select! { biased;
-                            _ = runtime.stop.cancelled() => return Err(Error::forbidden()),
-                            _ = cancel.cancelled() => return Err(Error::forbidden()),
-                            _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
-                            _ = tokio::time::sleep(Duration::from_millis(5)) => {},
-                        }
-                    }
+                    Err(StreamControlError::NotReady | StreamControlError::MetadataBusy) => {}
                     Err(_) => return Err(Error::forbidden()),
+                }
+                tokio::select! { biased;
+                    _ = runtime.stop.cancelled() => return Err(Error::forbidden()),
+                    _ = cancel.cancelled() => return Err(Error::forbidden()),
+                    _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
+                    _ = selected => {},
+                    _ = events.changed(true) => {},
                 }
             }
         }
@@ -789,164 +914,238 @@ impl Runner {
         let mut projected = std::collections::BTreeSet::new();
         // Core has already installed this selection. Only its durable observation may be retried.
         let mut pending_projection: Option<(String, u64)> = None;
+        let mut changes = changes::CallChanges::new(runtime, &sid, leg.admitted_dialog_ended());
         loop {
+            changes.arm()?;
             if leg.cancel.is_cancelled() || runtime.stop.is_cancelled() {
                 return Ok(());
             }
             if !leg.admitted_dialog_is_live() {
                 return Ok(());
             }
-            match leg.ordinary_lifetime_is_current(&origin, || {
-                runtime
-                    .media
-                    .store
-                    .try_initial_telephone_media_read(origin.clone())
-                    .map(|read| read.current())
-            }) {
-                Ok(true) => {
-                    #[cfg(feature = "test-support")]
-                    leg.watcher_turns
-                        .fetch_add(1, std::sync::atomic::Ordering::Release);
+            let turn = changes.turn(self.established_turn(
+                runtime,
+                &leg,
+                &origin,
+                &mut projected,
+                &mut pending_projection,
+                &mut received,
+            ));
+            let Some(open) = turn.await? else {
+                return Ok(());
+            };
+            let input = async {
+                match received.as_mut() {
+                    Some(subscription) => subscription.recv().await,
+                    None => std::future::pending().await,
                 }
-                Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => {
-                    // Named signal authority is independent of media/codec
-                    // permission. Keeping this existing physical call alive
-                    // grants no RTP; every packet still uses its media guard.
-                    let mut alive = false;
-                    let mut busy = false;
-                    for direction in [
-                        connect_store::InitialTelephoneSignalDirection::FromTelephone,
-                        connect_store::InitialTelephoneSignalDirection::ToTelephone,
-                    ] {
-                        match runtime
-                            .media
-                            .store
-                            .try_initial_telephone_signal_read(origin.clone(), direction)
-                        {
-                            Ok(read) => alive |= read.current(),
-                            Err(e) => {
-                                busy |= !matches!(e.code.as_str(), "forbidden" | "unauthorized")
-                            }
-                        }
-                    }
-                    if !alive && !busy {
-                        tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,"Current initial telephone media and signal authority withdrawn");
-                        return Ok(());
-                    }
-                }
-                // The packet owner enforces its own grant during a control refresh.
-                Err(_) => {}
-                Ok(false) => return Ok(()),
-            }
-            if leg.installed_routes().needs_refresh() {
-                leg.enrollment.invalidate();
-            }
-            runtime.enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment);
-            if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
-                for source in &leg.signal.origin().source().audience {
-                    if source.participant_id == leg.signal.origin().source().target.participant_id
-                        || projected.contains(&source.participant_id)
-                    {
-                        continue;
-                    }
-                    let participant = &source.participant_id;
-                    let before = if let Some((pending, before)) = &pending_projection {
-                        if pending != participant {
-                            continue;
-                        }
-                        *before
-                    } else {
-                        if runtime
-                            .media
-                            .enroll_initial_receive_participant(&leg, participant)
-                            .is_err()
-                        {
-                            continue;
-                        }
-                        let before = controller.revision();
-                        let selection = rvoip_core::staged_streams::audio_subscriptions::AudioSubscription::Participant(
-                            ParticipantId::from_string(participant.clone()),
-                        );
-                        let result = runtime.core.change_staged_audio_subscriptions(
-                            &sid, &leg.connection(), before,
-                            rvoip_core::staged_streams::audio_subscriptions::AudioSubscriptionChange::Subscribe(vec![selection]),
-                            tokio::time::Instant::now() + Duration::from_secs(2), leg.cancel.clone(), None,
-                        ).await;
-                        match result {
-                            Ok(after) if after == before + 1 => before,
-                            Err(_) if controller.revision() == before => continue,
-                            _ => {
-                                return Err(Error::new(
-                                    "reconciliation-required",
-                                    "Initial receive projection is uncertain",
-                                ))
-                            }
-                        }
-                    };
-                    let store = runtime.media.store.clone();
-                    let saved = origin.clone();
-                    let selected = participant.clone();
-                    let ready = policy::Ready { leg: leg.clone() };
-                    let recorded = crate::canonical_consultation::store_call(move || {
-                        store.record_initial_telephone_receive_projection(
-                            saved, &selected, before, &ready,
-                        )
-                    })
-                    .await;
-                    match recorded {
-                        Ok(()) => {
-                            pending_projection = None;
-                            projected.insert(participant.clone());
-                        }
-                        Err(error)
-                            if matches!(
-                                error.code.as_str(),
-                                "authority-busy" | "storage-unavailable" | "capacity-exceeded"
-                            ) =>
-                        {
-                            tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,before,"Initial telephone receive projection awaits durable recording");
-                            pending_projection = Some((participant.clone(), before));
-                            break;
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-            }
-            if received.is_none() {
-                if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
-                    match self.adapter.subscribe_managed_dtmf_source(
-                        &runtime.core,
-                        leg.connection(),
-                        &controller,
-                        leg.target.principal.clone(),
-                    ) {
-                        Ok(subscription) => received = Some(subscription),
-                        Err(_) => (), // Metadata-only retry; this never redials or grants media.
-                    }
-                }
-            }
-            if let Some(subscription) = received.as_mut() {
-                tokio::select! {biased;
-                    _ = runtime.stop.cancelled() => return Ok(()),
-                    _ = leg.cancel.cancelled() => return Ok(()),
-                    input = subscription.recv() => match input {
-                        Some(observed) => if let Err(error) = runtime.enqueue_received_dtmf(crate::canonical_sip_signal::SipLeg::Initial(leg.clone()), observed) {
-                            tracing::debug!(code=%error.code, "Received SIP signal refused before journal admission");
-                        },
-                        None => received = None,
+            };
+            tokio::select! { biased;
+                _ = runtime.stop.cancelled() => return Ok(()),
+                _ = leg.cancel.cancelled() => return Ok(()),
+                input = input => match input {
+                    Some(observed) => if let Err(error) = runtime.enqueue_received_dtmf(crate::canonical_sip_signal::SipLeg::Initial(leg.clone()), observed) {
+                        tracing::debug!(code=%error.code, "Received SIP signal refused before journal admission");
                     },
-                    _ = tokio::time::sleep(Duration::from_millis(25)) => {},
-                }
-            } else {
-                tokio::select! {biased;_ = runtime.stop.cancelled()=>return Ok(()),_ = leg.cancel.cancelled()=>return Ok(()),_ = tokio::time::sleep(Duration::from_millis(25))=>{}}
+                    None => received = None,
+                },
+                _ = changes.changed(open) => {}
             }
         }
+    }
+
+    /// One pass over an established public call. `None` means its authority is
+    /// withdrawn and the call must end; anything unfinished is in `Open`.
+    #[allow(clippy::too_many_arguments)]
+    async fn established_turn(
+        &self,
+        runtime: &Arc<Runtime>,
+        leg: &Arc<policy::Leg>,
+        origin: &Arc<connect_store::InitialTelephoneMediaOrigin>,
+        projected: &mut std::collections::BTreeSet<String>,
+        pending_projection: &mut Option<(String, u64)>,
+        received: &mut Option<rvoip_core::orchestrator::dtmf_routing::DtmfSourceSubscription>,
+    ) -> Result<Option<changes::Open>> {
+        let mut open = changes::Open::default();
+        let sid = SessionId::from_string(leg.signal.origin().source().session_id.clone());
+        let mut read_expires = None;
+        match leg.ordinary_lifetime_is_current(origin, || {
+            runtime
+                .media
+                .store
+                .try_initial_telephone_media_read(origin.clone())
+                .map(|read| {
+                    read_expires = Some(read.expires_at());
+                    read.current()
+                })
+        }) {
+            Ok(true) => {
+                #[cfg(feature = "test-support")]
+                leg.watcher_turns
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
+            Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => {
+                // Named signal authority is independent of media/codec
+                // permission. Keeping this existing physical call alive
+                // grants no RTP; every packet still uses its media guard.
+                let mut alive = false;
+                for direction in [
+                    connect_store::InitialTelephoneSignalDirection::FromTelephone,
+                    connect_store::InitialTelephoneSignalDirection::ToTelephone,
+                ] {
+                    match runtime
+                        .media
+                        .store
+                        .try_initial_telephone_signal_read(origin.clone(), direction)
+                    {
+                        Ok(read) => {
+                            alive |= read.current();
+                            open.until(read.expires_at());
+                        }
+                        Err(e) => {
+                            open.busy |= !matches!(e.code.as_str(), "forbidden" | "unauthorized")
+                        }
+                    }
+                }
+                if !alive && !open.busy {
+                    tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,"Current initial telephone media and signal authority withdrawn");
+                    return Ok(None);
+                }
+            }
+            // The packet owner enforces its own grant during a control refresh.
+            Err(_) => open.busy = true,
+            Ok(false) => return Ok(None),
+        }
+        if let Some(expires) = read_expires {
+            open.until(expires);
+        }
+        if leg.installed_routes().needs_refresh() {
+            leg.enrollment.invalidate();
+        }
+        open.busy |= runtime
+            .try_enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment)
+            .is_err();
+        if let Some(expires) = leg.installed_routes().next_expiry() {
+            open.until(expires);
+        }
+        if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
+            for source in &leg.signal.origin().source().audience {
+                if source.participant_id == leg.signal.origin().source().target.participant_id
+                    || projected.contains(&source.participant_id)
+                {
+                    continue;
+                }
+                let participant = &source.participant_id;
+                let before = if let Some((pending, before)) = &*pending_projection {
+                    if pending != participant {
+                        continue;
+                    }
+                    *before
+                } else {
+                    if runtime
+                        .media
+                        .enroll_initial_receive_participant(leg, participant)
+                        .is_err()
+                    {
+                        open.busy = true;
+                        continue;
+                    }
+                    // Listen before the attempt that needs the publication.
+                    open.publication = leg.snapshot_changes();
+                    let before = controller.revision();
+                    let selection =
+                        rvoip_core::staged_streams::audio_subscriptions::AudioSubscription::Participant(
+                            ParticipantId::from_string(participant.clone()),
+                        );
+                    let result = runtime.core.change_staged_audio_subscriptions(
+                        &sid, &leg.connection(), before,
+                        rvoip_core::staged_streams::audio_subscriptions::AudioSubscriptionChange::Subscribe(vec![selection]),
+                        tokio::time::Instant::now() + Duration::from_secs(2), leg.cancel.clone(), None,
+                    ).await;
+                    match result {
+                        Ok(after) if after == before + 1 => before,
+                        Err(_) if controller.revision() == before => {
+                            open.busy = true;
+                            continue;
+                        }
+                        _ => {
+                            return Err(Error::new(
+                                "reconciliation-required",
+                                "Initial receive projection is uncertain",
+                            ))
+                        }
+                    }
+                };
+                let store = runtime.media.store.clone();
+                let saved = origin.clone();
+                let selected = participant.clone();
+                let ready = policy::Ready { leg: leg.clone() };
+                // One capture serves one attempt.
+                let held = runtime.media.store.release_scope();
+                let attempt = held.clone();
+                let (recorded, turn) = crate::canonical_consultation::store_call(move || {
+                    Ok(crate::canonical_consultation::in_scope(
+                        Some(attempt),
+                        || {
+                            connect_store::Store::contended_attempt(|| {
+                                store.record_initial_telephone_receive_projection(
+                                    saved, &selected, before, &ready,
+                                )
+                            })
+                        },
+                    ))
+                })
+                .await?;
+                match recorded {
+                    Ok(()) => {
+                        *pending_projection = None;
+                        projected.insert(participant.clone());
+                    }
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "authority-busy" | "storage-unavailable" | "capacity-exceeded"
+                        ) =>
+                    {
+                        tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,before,"Initial telephone receive projection awaits durable recording");
+                        *pending_projection = Some((participant.clone(), before));
+                        open.recording = Some(held);
+                        open.journal_turn = Some(turn);
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if received.is_none() {
+            if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
+                if open.publication.is_none() {
+                    open.publication = leg.snapshot_changes();
+                }
+                match self.adapter.subscribe_managed_dtmf_source(
+                    &runtime.core,
+                    leg.connection(),
+                    &controller,
+                    leg.target.principal.clone(),
+                ) {
+                    Ok(subscription) => *received = Some(subscription),
+                    // Metadata only; this never redials or grants media.
+                    Err(_) => open.busy = true,
+                }
+            }
+        }
+        Ok(Some(open))
     }
 }
 struct Absence {
     observer: Arc<SipInitialCallObservation>,
+    /// The refusal the SIP library received for this dial, if any.
+    refused: Option<u16>,
 }
 impl connect_store::TelephoneConnectionRuntimeObservation for Absence {
+    fn refused(&self) -> Option<u16> {
+        self.refused
+    }
     fn observe_absent(&self, id: &str, generation: u64) -> Result<()> {
         if id == self.observer.connection().as_str()
             && generation == 1
@@ -961,3 +1160,5 @@ impl connect_store::TelephoneConnectionRuntimeObservation for Absence {
         }
     }
 }
+#[cfg(test)]
+mod contended_tests;

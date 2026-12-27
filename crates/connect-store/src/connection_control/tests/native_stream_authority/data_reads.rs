@@ -24,42 +24,7 @@ pub(super) fn fixture(actor: usize, receive: bool) -> Data {
         panic!()
     };
     offer.offer = json!({"substrate":"quic","capabilities":{"data_protocols":["json"],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_offered":[{"id":"application-in","kind":"data","direction":"recvonly","codec_preferences":["json"]}]});
-    let proof = f.admit(&target);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let target = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    // Preparation owns an actual Read. Release it before independent
-    // controlled readiness setup; retained origins/writer tokens are metadata.
-    drop(proof);
-    {
-        let setup_writer = f.controlled_conversation_writer(actor);
-        let c = f.store.connection_with_authority(&setup_writer).unwrap();
-        c.execute(
-            "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-            [lease.effect_id()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE operations SET state='completed',revision=revision+1 WHERE record_id=?1",
-            [lease.record_id()],
-        )
-        .unwrap();
-        c.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,readiness_json=?3 WHERE id=?1",params![target.connection_id(),f.store.runtime_epoch(),json!({"streams":["application-in"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-        c.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch(),lease.generation()]).unwrap();
-    }
+    let (_, target) = f.observed_offer(actor, &target);
     let PeerCommand::NativeStream(wire) = &mut request.command else {
         panic!()
     };
@@ -122,6 +87,38 @@ fn native_data_read_requires_one_begun_original_message_and_has_no_writer_effect
     assert!(read.current());
     assert_eq!(read.media().target().connection.participant_id, d.f.pids[1]);
     assert_eq!(d.f.count("native_data_writes"), before);
+}
+/// Withdrawing Data leaves the people connected. A message in delivery and
+/// the next one both stop, whoever lost the right.
+#[test]
+fn native_data_read_ends_when_data_is_withdrawn_while_both_people_stay_connected() {
+    for lost in ["session", "offer", "sender", "receiver"] {
+        let d = fixture(1, true);
+        let (_, proof) = d.begin();
+        drop(proof);
+        let read = d.fresh().unwrap();
+        assert!(read.current());
+        publish_session(&d.f, |r| match lost {
+            "session" => r.session.media.retain(|medium| medium != "data"),
+            "offer" => {
+                let offered = r.session.capabilities_offer.as_mut().unwrap();
+                offered.as_object_mut().unwrap().remove("data").unwrap();
+            }
+            person => {
+                let person = if person == "sender" {
+                    &d.source
+                } else {
+                    &d.target
+                };
+                let answer = accepted(r, person.participant_id());
+                answer.as_object_mut().unwrap().remove("data").unwrap();
+            }
+        });
+        assert!(!read.current(), "{lost}");
+        assert!(read.media().current(), "{lost} also ended the connection");
+        drop(read);
+        assert!(d.fresh().is_err(), "{lost}");
+    }
 }
 #[test]
 fn native_data_read_connection_creation_does_not_grant_subscription_permission() {
@@ -193,40 +190,19 @@ fn native_data_read_current_target_permission_presence_and_data_floor_are_indepe
         let (_, proof) = d.begin();
         drop(proof);
         assert!(d.fresh().is_ok());
-        let c = d.f.change_fixture();
-        match mode {
-            0 => {
-                c.execute(
-                    "UPDATE credentials SET revoked=1 WHERE id=?1",
-                    [&d.f.keys[1]],
-                )
-                .unwrap();
-            }
-            1 => {
-                c.execute("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1",[&d.f.pids[1]]).unwrap();
-            }
-            2 => {
-                c.execute("UPDATE session_presence_capabilities SET capabilities_json='{}' WHERE session_id='session' AND participant_id=?1",[&d.f.pids[1]]).unwrap();
-            }
-            _ => {
-                c.execute(
-                    "UPDATE credentials SET operations=?2 WHERE id=?1",
-                    params![
-                        d.f.keys[1],
-                        serde_json::to_string(
-                            &Scope::collaboration(vec!["*".into()])
-                                .operations
-                                .into_iter()
-                                .filter(|s| s != "history")
-                                .collect::<Vec<_>>()
-                        )
-                        .unwrap()
-                    ],
-                )
-                .unwrap();
-            }
+        if mode == 1 {
+            // Session presence belongs to the runtime host.
+            d.f.leave_session(1);
+            assert!(d.fresh().is_err(), "case {mode}");
+            continue;
         }
-        drop(c);
+        match mode {
+            0 => d.f.revoke_key(&d.f.keys[1]),
+            2 => {
+                publish_session(&d.f, |r| *accepted(r, &d.f.pids[1]) = json!({}));
+            }
+            _ => d.f.drop_operation(&d.f.keys[1], "history"),
+        }
         assert!(d.fresh().is_err(), "case {mode}");
     }
 }
@@ -248,12 +224,7 @@ fn native_data_read_cancellation_and_source_revocation_stop_queued_delivery_with
                 )
                 .unwrap();
         } else {
-            d.f.change_fixture()
-                .execute(
-                    "UPDATE credentials SET revoked=1 WHERE id=?1",
-                    [&d.f.keys[0]],
-                )
-                .unwrap();
+            d.f.revoke_key(&d.f.keys[0]);
         }
         assert!(d.fresh().is_err());
         assert_eq!(d.f.count("native_data_messages"), 1);

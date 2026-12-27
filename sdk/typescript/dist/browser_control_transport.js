@@ -2,6 +2,9 @@
 import { ConnectError } from "./errors.js";
 const maximumEnvelope = 1_048_576;
 const maximumQueuedBytes = 4 * (maximumEnvelope + 4);
+/** This transport refused an envelope before sending any of it. */
+export class UnsentEnvelope extends ConnectError {
+}
 export class WebTransportControl {
     transport;
     ready;
@@ -109,15 +112,15 @@ export class WebSocketControl {
         this.writable = new WritableStream({
             write: (bytes) => {
                 if (this.finished || this.socket.readyState !== WebSocket.OPEN)
-                    throw new ConnectError("closed", "Canonical WebSocket is closed");
+                    throw new UnsentEnvelope("closed", "Canonical WebSocket is closed");
                 const length = bytes.byteLength;
                 if (length < 5 ||
                     length > maximumEnvelope + 4 ||
                     new DataView(bytes.buffer, bytes.byteOffset, length).getUint32(0) !==
                         length - 4)
-                    throw new ConnectError("protocol", "Canonical WebSocket requires one bounded envelope");
+                    throw new UnsentEnvelope("protocol", "Canonical WebSocket requires one bounded envelope");
                 if (this.socket.bufferedAmount + length - 4 > maximumEnvelope)
-                    throw new ConnectError("backpressure", "Canonical WebSocket send budget exceeded");
+                    throw new UnsentEnvelope("backpressure", "Canonical WebSocket send budget exceeded");
                 // Completing send means local admission only. Only the original
                 // correlated canonical receipt can establish a mutation outcome.
                 let text;
@@ -125,7 +128,7 @@ export class WebSocketControl {
                     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(4));
                 }
                 catch {
-                    throw new ConnectError("protocol", "Canonical WebSocket requires valid UTF-8");
+                    throw new UnsentEnvelope("protocol", "Canonical WebSocket requires valid UTF-8");
                 }
                 this.socket.send(text);
             },

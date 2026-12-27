@@ -13,9 +13,12 @@ struct Fixture {
     store: Arc<Store>,
     scope: VconScope,
     credential: String,
+    // Session commands run in the installed Rust runtime host. The Service
+    // owns that host; release it before another process writes.
+    service: Option<Arc<crate::Service>>,
 }
 impl Fixture {
-    fn new() -> Self {
+    async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
@@ -29,6 +32,7 @@ impl Fixture {
                 chrono::Utc::now().timestamp() + 3600,
             )
             .unwrap();
+        let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let Outcome::Conversation(conversation) = store
             .execute(
                 &credential.id,
@@ -59,6 +63,7 @@ impl Fixture {
         };
         Self {
             credential: credential.id,
+            service: Some(service),
             dir,
             store,
             scope: VconScope::new(
@@ -66,6 +71,12 @@ impl Fixture {
                 ConversationId::from_string(conversation.id),
                 SessionId::from_string(session.id),
             ),
+        }
+    }
+    /// Stop the runtime host so no runtime owns the installation.
+    async fn release(&mut self) {
+        if let Some(service) = self.service.take() {
+            service.drain_canonical_runtime().await.unwrap();
         }
     }
     fn records(&self) -> Records {
@@ -102,9 +113,9 @@ fn redaction(handle: &VconHandle, record: &VconRecord, operation: &str) -> VconR
     )
     .unwrap()
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_record_reopens_exact_bytes_manifest_and_local_selector_scope() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let records = f.records();
     let original = value("private-record-canary");
     let handle = records.put(&f.scope, original.clone()).await.unwrap();
@@ -118,10 +129,20 @@ async fn durable_record_reopens_exact_bytes_manifest_and_local_selector_scope() 
     );
     let backup = f.dir.path().join("backup.sqlite3");
     let snapshot = f.store.backup(&backup).unwrap();
-    let reopened = Records::new(Arc::new(
-        Store::open_administration(&backup, Limits::default()).unwrap(),
-    ));
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), snapshot);
+    // A backup carries the journal's private installation file beside its
+    // database. Serve the copy from its own runtime, as a restore does.
+    let binding = crate::durable_installation_for_backup(f.store.path())
+        .unwrap()
+        .unwrap();
+    std::fs::copy(
+        binding,
+        f.dir.path().join("backup.sqlite3.durable-installation"),
+    )
+    .unwrap();
+    let restored = Arc::new(Store::open(&backup, Limits::default()).unwrap());
+    let _restored = crate::session_runtime::durable_open::test_session_host(restored.clone()).await;
+    let reopened = Records::new(restored);
     let read = reopened.get(&f.scope, &handle).await.unwrap().unwrap();
     assert_eq!(read.body(), original.body());
     assert_eq!(
@@ -182,9 +203,9 @@ async fn durable_record_reopens_exact_bytes_manifest_and_local_selector_scope() 
         1
     );
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_redaction_and_deletion_recover_original_facts_without_resurrection() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let records = f.records();
     let original = value("private-record-canary");
     let first = records.put(&f.scope, original.clone()).await.unwrap();
@@ -202,7 +223,7 @@ async fn durable_redaction_and_deletion_recover_original_facts_without_resurrect
     assert!(records.put(&f.scope, original.clone()).await.is_err());
     assert!(records.list_for_session(&f.scope).await.unwrap().is_empty());
     let reopened = Records::new(Arc::new(
-        Store::open_administration(f.store.path(), Limits::default()).unwrap(),
+        Store::open(f.store.path(), Limits::default()).unwrap(),
     ));
     assert_eq!(
         reopened
@@ -250,15 +271,15 @@ async fn durable_redaction_and_deletion_recover_original_facts_without_resurrect
         .await
         .is_err());
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_record_read_fences_other_handle_writer_while_independent_record_proceeds() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let records = f.records();
     let first = records.put(&f.scope, value("delivery")).await.unwrap();
     let other = records.put(&f.scope, value("independent")).await.unwrap();
     let held = records.get(&f.scope, &first).await.unwrap().unwrap();
     let independent = Records::new(Arc::new(
-        Store::open_administration(f.store.path(), Limits::default()).unwrap(),
+        Store::open(f.store.path(), Limits::default()).unwrap(),
     ));
     let remove = VconDeletion::new("blocked_delete".into(), first.clone()).unwrap();
     let scope = f.scope.clone();
@@ -276,9 +297,9 @@ async fn durable_record_read_fences_other_handle_writer_while_independent_record
         .is_some());
     assert!(records.get(&f.scope, &first).await.unwrap().is_none());
 }
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Subprocess helper invoked by the cross-process custody test"]
-fn record_delete_process_helper() {
+async fn record_delete_process_helper() {
     let Some(path) = std::env::var_os("CONNECT_RECORD_CHILD_PATH") else {
         return;
     };
@@ -286,84 +307,103 @@ fn record_delete_process_helper() {
         serde_json::from_str(&std::env::var("CONNECT_RECORD_CHILD_SCOPE").unwrap()).unwrap();
     let expected: durable::RecordHandle =
         serde_json::from_str(&std::env::var("CONNECT_RECORD_CHILD_HANDLE").unwrap()).unwrap();
-    let store = Store::open_administration(std::path::Path::new(&path), Limits::default()).unwrap();
-    std::fs::write(
-        std::env::var_os("CONNECT_RECORD_CHILD_READY").unwrap(),
-        b"ready",
-    )
-    .unwrap();
-    store
-        .mutate_record(
-            &durable::RecordScope {
-                tenant_id: scope[0].clone(),
-                conversation_id: scope[1].clone(),
-                session_id: scope[2].clone(),
-            },
-            "child_delete",
-            durable::RecordMutationKind::Delete,
-            "delete-v1",
-            &expected,
-            |_| Ok(None),
+    let report = |outcome: &str| {
+        std::fs::write(
+            std::env::var_os("CONNECT_RECORD_CHILD_RESULT").unwrap(),
+            outcome,
         )
-        .unwrap()
         .unwrap();
+    };
+    let store = match Store::open(std::path::Path::new(&path), Limits::default()) {
+        Ok(store) => Arc::new(store),
+        Err(error) => return report(&error.code),
+    };
+    let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
+    let deleted = store.mutate_record(
+        &durable::RecordScope {
+            tenant_id: scope[0].clone(),
+            conversation_id: scope[1].clone(),
+            session_id: scope[2].clone(),
+        },
+        "child_delete",
+        durable::RecordMutationKind::Delete,
+        "delete-v1",
+        &expected,
+        |_| Ok(None),
+    );
+    service.drain_canonical_runtime().await.unwrap();
+    report(match &deleted {
+        Ok(tombstone) => {
+            assert!(tombstone.is_some());
+            "deleted"
+        }
+        Err(error) => &error.code,
+    });
 }
-#[tokio::test]
+/// Another process can write records only as the installation's one runtime.
+/// Once this runtime has stopped, an outstanding delivery read still keeps the
+/// next process from erasing the record it is reading.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_read_retains_cross_process_custody_until_delivery_drop() {
-    let mut f = Fixture::new();
-    let handle = f.records().put(&f.scope, value("delivery")).await.unwrap();
-    // Another process may write only while no runtime owns the installation;
-    // otherwise it is correctly refused as `installation-busy`. Release this
-    // runtime so the child's writer can wait only on the delivery read fence.
-    f.store = Arc::new(Store::open_administration(f.store.path(), Limits::default()).unwrap());
-    let records = f.records();
-    let read = records.get(&f.scope, &handle).await.unwrap().unwrap();
-    let ready = f.dir.path().join("child-ready");
-    let child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "canonical_records::tests::record_delete_process_helper",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env("CONNECT_RECORD_CHILD_PATH", f.store.path())
-        .env("CONNECT_RECORD_CHILD_READY", &ready)
-        .env(
-            "CONNECT_RECORD_CHILD_SCOPE",
-            serde_json::to_string(&vec![
-                f.scope.tenant_id().to_string(),
-                f.scope.conversation_id().to_string(),
-                f.scope.session_id().to_string(),
+    let mut f = Fixture::new().await;
+    let original = value("delivery");
+    let handle = f.records().put(&f.scope, original.clone()).await.unwrap();
+    let read = f.records().get(&f.scope, &handle).await.unwrap().unwrap();
+    let path = f.store.path().to_owned();
+    let result = f.dir.path().join("child-result");
+    let scope = serde_json::to_string(&vec![
+        f.scope.tenant_id().to_string(),
+        f.scope.conversation_id().to_string(),
+        f.scope.session_id().to_string(),
+    ])
+    .unwrap();
+    let selected = serde_json::to_string(&expected(&handle)).unwrap();
+    let delete = || {
+        let _ = std::fs::remove_file(&result);
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "canonical_records::tests::record_delete_process_helper",
+                "--ignored",
+                "--nocapture",
             ])
-            .unwrap(),
-        )
-        .env(
-            "CONNECT_RECORD_CHILD_HANDLE",
-            serde_json::to_string(&expected(&handle)).unwrap(),
-        )
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut child = child;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while !ready.exists() {
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(child.try_wait().unwrap().is_none());
+            .env("CONNECT_RECORD_CHILD_PATH", &path)
+            .env("CONNECT_RECORD_CHILD_RESULT", &result)
+            .env("CONNECT_RECORD_CHILD_SCOPE", &scope)
+            .env("CONNECT_RECORD_CHILD_HANDLE", &selected)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        std::fs::read_to_string(&result).unwrap()
+    };
+    assert_eq!(delete(), "installation-busy");
+    f.release().await;
+    let Fixture {
+        dir, store, scope, ..
+    } = f;
+    drop(store);
+    // The installation is free. Only the delivery's record fence remains.
+    assert_eq!(delete(), "authority-busy");
+    assert_eq!(read.body(), original.body());
     drop(read);
-    let status = tokio::task::spawn_blocking(move || child.wait().unwrap())
-        .await
-        .unwrap();
-    assert!(status.success());
-    assert!(records.get(&f.scope, &handle).await.unwrap().is_none());
+    assert_eq!(delete(), "deleted");
+    let store = Arc::new(Store::open(&path, Limits::default()).unwrap());
+    let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
+    let records = Records::new(store);
+    assert!(records.get(&scope, &handle).await.unwrap().is_none());
+    let tombstone = records.tombstone(&scope, &handle.url).await.unwrap();
+    assert_eq!(tombstone.unwrap().operation_id(), "child_delete");
+    service.drain_canonical_runtime().await.unwrap();
+    drop(dir);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_failed_transform_and_wrong_digests_preserve_original_record_and_snapshot() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let records = f.records();
     let original = value("original");
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
@@ -415,9 +455,9 @@ async fn durable_failed_transform_and_wrong_digests_preserve_original_record_and
     assert_ne!(Store::inspect_snapshot(f.store.path()).unwrap(), after);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_session_without_core_or_media_recovers_one_original_metadata_outcome() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     f.store
         .execute(
             &f.credential,
@@ -436,7 +476,7 @@ async fn terminal_session_without_core_or_media_recovers_one_original_metadata_o
         .unwrap()
         .is_empty());
     // Reopen as a fresh Service; no Core runtime or captured media exists.
-    let reopened = Arc::new(Store::open_administration(f.store.path(), Limits::default()).unwrap());
+    let reopened = Arc::new(Store::open(f.store.path(), Limits::default()).unwrap());
     let service = crate::Service::new(reopened.clone());
     let batch = service.finalize_record_outcomes(1).await.unwrap();
     assert_eq!((batch.examined, batch.stored, batch.failed), (1, 1, 0));
@@ -493,11 +533,11 @@ async fn terminal_session_without_core_or_media_recovers_one_original_metadata_o
     assert!(records.get(&f.scope, &handle).await.unwrap().is_none());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn frozen_named_metadata_retention_expires_canonical_outcome_and_never_resurrects_on_restart()
 {
     use connect_protocol::record_retention::{Lifetime, Policy};
-    let f = Fixture::new();
+    let mut f = Fixture::new().await;
     f.store
         .configure_record_retention(&Policy {
             name: "one-second-test".into(),
@@ -518,7 +558,16 @@ async fn frozen_named_metadata_retention_expires_canonical_outcome_and_never_res
     f.store
         .configure_record_retention(&Policy::default())
         .unwrap();
-    let service = crate::Service::new(f.store.clone());
+    // Rehydrate the terminal Session before any Record has been created.
+    // Replaying the new default here would lose the frozen deadline.
+    let ids = f.store.pending_record_intents(2).unwrap();
+    assert_eq!(ids.len(), 1);
+    f.release().await;
+    let path = f.store.path().to_path_buf();
+    drop(f.store);
+    f.store = Arc::new(Store::open(&path, Limits::default()).unwrap());
+    let service = crate::session_runtime::durable_open::test_session_host(f.store.clone()).await;
+    assert_eq!(f.store.pending_record_intents(2).unwrap(), ids);
     assert_eq!(service.finalize_record_outcomes(1).await.unwrap().stored, 1);
     let records = f.records();
     let handle = records
@@ -545,14 +594,18 @@ async fn frozen_named_metadata_retention_expires_canonical_outcome_and_never_res
         panic!("frozen deadline")
     };
     drop(read);
-    while chrono::Utc::now() < at {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    if let Ok(wait) = (at - chrono::Utc::now()).to_std() {
+        tokio::time::sleep(wait).await;
     }
     let batch = service.expire_record_outcomes(32).await.unwrap();
     assert_eq!((batch.examined, batch.stored, batch.failed), (1, 1, 0));
     assert!(records.get(&f.scope, &handle).await.unwrap().is_none());
-    let reopened = Arc::new(Store::open_administration(f.store.path(), Limits::default()).unwrap());
-    let service = crate::Service::new(reopened.clone());
+    service.drain_canonical_runtime().await.unwrap();
+    drop(service);
+    drop(records);
+    drop(f.store);
+    let reopened = Arc::new(Store::open(&path, Limits::default()).unwrap());
+    let service = crate::session_runtime::durable_open::test_session_host(reopened.clone()).await;
     assert_eq!(
         service.finalize_record_outcomes(32).await.unwrap().stored,
         0
@@ -565,14 +618,14 @@ async fn frozen_named_metadata_retention_expires_canonical_outcome_and_never_res
         .is_none());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pending_content_expiry_keeps_original_selection_then_separately_erases_expired_source_metadata(
 ) {
     use rvoip_core::records::{
         RecordAudience, RecordCategory, RecordRetention, RecordSource, RecordSourceState,
         RecordTarget,
     };
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let now = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap();
     let metadata_deadline = now + chrono::Duration::seconds(2);
     let mut id = *uuid::Uuid::new_v4().as_bytes();
@@ -664,27 +717,40 @@ async fn context_record_fixture(f: &Fixture) -> (Arc<crate::Service>, String) {
     assert_eq!(service.finalize_record_outcomes(1).await.unwrap().stored, 1);
     (service, uuid)
 }
+/// Repeat a call that the Store answered with its retryable refusal while the
+/// Session owner publishes the roster of a membership change.
+fn settled<T>(call: impl Fn() -> connect_protocol::Result<T>) -> connect_protocol::Result<T> {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match call() {
+            Err(e) if e.code == "authority-busy" && std::time::Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            answer => return answer,
+        }
+    }
+}
 fn context_view(f: &Fixture, credential: &str) -> connect_protocol::ContextView {
-    match f
-        .store
-        .execute(
+    match settled(|| {
+        f.store.execute(
             credential,
             &Operation::ContextView {
                 conversation_id: f.scope.conversation_id().to_string(),
                 limit: 100,
             },
         )
-        .unwrap()
+    })
+    .unwrap()
     {
         Outcome::ContextView(view) => view,
         _ => panic!("context view"),
     }
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn record_context_selection_has_exact_projection_and_independent_permission_and_task_ceiling()
 {
     use connect_protocol::tasks::*;
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let (_service, uuid) = context_record_fixture(&f).await;
     let view = context_view(&f, &f.credential);
     let item = view.items.iter().find(|i| i.source_id == uuid).unwrap();
@@ -836,9 +902,9 @@ async fn record_context_selection_has_exact_projection_and_independent_permissio
         }
     }
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn record_context_deleted_bytes_invalidate_copied_selection_before_export() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let (_service, uuid) = context_record_fixture(&f).await;
     let Outcome::Session(original) = f
         .store
@@ -930,29 +996,335 @@ fn context_membership(
     operation: &str,
     change: connect_protocol::membership::MembershipAction,
 ) -> connect_protocol::membership::MembershipOutcome {
-    f.store
-        .execute_membership(
+    settled(|| {
+        f.store.execute_membership(
             &f.credential,
             connect_protocol::membership::MembershipRequest {
                 operation_id: operation.into(),
                 conversation_id: f.scope.conversation_id().to_string(),
                 expected_revision: f
                     .store
-                    .membership_snapshot(&f.credential, f.scope.conversation_id().as_str())
-                    .unwrap()
+                    .membership_snapshot(&f.credential, f.scope.conversation_id().as_str())?
                     .revision,
-                change,
+                change: change.clone(),
+            },
+        )
+    })
+    .unwrap_or_else(|error| panic!("{operation}: {error:?}"))
+}
+
+/// A member added after the fixture's Session, who may read context and records.
+fn late_reader(f: &Fixture) -> (String, String, String) {
+    let late = f.store.create_identity("late-reader").unwrap().id;
+    let credential = f
+        .store
+        .issue(
+            &late,
+            connect_store::Scope {
+                operations: vec![
+                    "context_view".into(),
+                    "record_get".into(),
+                    "conversation.history.share".into(),
+                ],
+                recipients: vec!["*".into()],
+            },
+            chrono::Utc::now().timestamp() + 300,
+        )
+        .unwrap();
+    let participant = add_reader(f, "late-add", &late);
+    (late, credential.id, participant)
+}
+fn add_reader(f: &Fixture, operation: &str, identity: &str) -> String {
+    use connect_protocol::membership::*;
+    let MembershipOutcome::Participant { participant, .. } = context_membership(
+        f,
+        operation,
+        MembershipAction::Add {
+            identity_id: identity.into(),
+            kind: connect_protocol::provisioning::IdentityKind::Human,
+            role: "member".into(),
+        },
+    ) else {
+        panic!("participant")
+    };
+    participant.participant_id
+}
+fn share_session(f: &Fixture, participant: &str) {
+    use connect_protocol::membership::*;
+    context_membership(
+        f,
+        "session-share",
+        MembershipAction::ShareHistory {
+            resources: vec![ContentRef {
+                kind: ContentKind::Session,
+                id: f.scope.session_id().to_string(),
+            }],
+            participants: vec![participant.into()],
+            provenance: "Explicit record context fixture consent".into(),
+        },
+    );
+}
+/// Passing a record on needs the right to read it, and nothing else checks it.
+fn passes_on(
+    f: &Fixture,
+    credential: &str,
+    target: &str,
+    uuid: &str,
+) -> std::result::Result<(), String> {
+    use connect_protocol::membership::*;
+    settled(|| {
+        f.store.execute_membership(
+            credential,
+            MembershipRequest {
+                operation_id: format!("pass-on-{uuid}"),
+                conversation_id: f.scope.conversation_id().to_string(),
+                expected_revision: f
+                    .store
+                    .membership_snapshot(&f.credential, f.scope.conversation_id().as_str())?
+                    .revision,
+                change: MembershipAction::ShareHistory {
+                    resources: vec![ContentRef {
+                        kind: ContentKind::Record,
+                        id: uuid.into(),
+                    }],
+                    participants: vec![target.into()],
+                    provenance: "Explicit record context fixture consent".into(),
+                },
+            },
+        )
+    })
+    .map(|_| ())
+    .map_err(|e| e.code)
+}
+/// Both ways a person can reach a record: named in context, or fetched directly.
+fn reaches_record(f: &Fixture, credential: &str, session: &str, uuid: &str) -> (bool, bool) {
+    let named = context_view(f, credential)
+        .items
+        .iter()
+        .any(|i| i.source_id == uuid);
+    let intent = connect_store::records::RecordFetchIntent {
+        conversation_id: f.scope.conversation_id().to_string(),
+        session_id: session.into(),
+        uuid: Some(uuid.into()),
+        url: None,
+    };
+    let fetched = settled(|| {
+        let wait = connect_store::AuthorityWait::new(Duration::from_secs(1));
+        let held = f.store.record_read_authority(credential, &intent, &wait)?;
+        f.store.record_read_policy(&held, credential, &intent)
+    });
+    (named, fetched.is_ok_and(|(_, policy)| policy.is_some()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn record_context_names_a_changed_record_once_and_only_to_its_readers() {
+    use connect_protocol::record_mutations::*;
+    let f = Fixture::new().await;
+    let (service, uuid) = context_record_fixture(&f).await;
+    let (_, late, _) = late_reader(&f);
+    let eraser = f
+        .store
+        .issue(
+            &f.store.revalidate(&f.credential).unwrap().identity_id,
+            connect_store::Scope {
+                operations: vec![
+                    "record_get".into(),
+                    "record_redact".into(),
+                    "record_delete".into(),
+                ],
+                recipients: vec!["*".into()],
+            },
+            chrono::Utc::now().timestamp() + 300,
+        )
+        .unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let (service, store_scope, uuid_ref, key) = (&service, &f.scope, &uuid, &eraser.id);
+    let change = |operation: &'static str, expected_revision, action: Action| async move {
+        loop {
+            let answer = service
+                .mutate_record(
+                    key.clone(),
+                    Request {
+                        operation_id: operation.into(),
+                        conversation_id: store_scope.conversation_id().to_string(),
+                        session_id: store_scope.session_id().to_string(),
+                        uuid: uuid_ref.clone(),
+                        expected_revision,
+                        action: action.clone(),
+                    },
+                )
+                .await;
+            match answer {
+                Err(e) if e.code == "authority-busy" && std::time::Instant::now() < end => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                answer => return answer,
+            }
+        }
+    };
+    let named = |credential: &str| {
+        let view = context_view(&f, credential);
+        view.items
+            .into_iter()
+            .filter(|i| i.source_id == uuid)
+            .collect::<Vec<_>>()
+    };
+    let sources = vec![Source {
+        target: Target::SessionOutcome,
+        mode: Mode::Content,
+    }];
+    change("context-redact", 1, Action::Redact { sources })
+        .await
+        .unwrap();
+    let items = named(&f.credential);
+    assert_eq!(items.len(), 1);
+    let reference = items[0].record.as_ref().unwrap();
+    assert_eq!(reference.revision, 2);
+    assert!(named(&late).is_empty());
+    change("context-delete", 2, Action::Delete).await.unwrap();
+    let items = named(&f.credential);
+    assert_eq!(items.len(), 1);
+    assert!(items[0].body.is_empty());
+    let reference = items[0].record.as_ref().unwrap();
+    assert_eq!(
+        reference.state,
+        connect_protocol::ContextRecordState::Deleted
+    );
+    assert!(reference.content_hash.is_none());
+    // The explanation names the record, so it stays with the record's readers.
+    assert!(named(&late).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_share_never_reaches_the_record_of_another_session() {
+    let f = Fixture::new().await;
+    let end = |request: &str, session: String| {
+        f.store
+            .execute(
+                &f.credential,
+                &Operation::SessionCancel {
+                    request_id: request.into(),
+                    conversation_id: f.scope.conversation_id().to_string(),
+                    session_id: session,
+                },
+            )
+            .unwrap();
+    };
+    let shared = f.scope.session_id().to_string();
+    let Outcome::Session(first) = f
+        .store
+        .execute(
+            &f.credential,
+            &Operation::SessionGet {
+                conversation_id: f.scope.conversation_id().to_string(),
+                session_id: shared.clone(),
             },
         )
         .unwrap()
+    else {
+        panic!("session")
+    };
+    end("cancel-shared", shared.clone());
+    let covered = f.store.pending_record_intents(1).unwrap().pop().unwrap();
+    let Outcome::Session(second) = f
+        .store
+        .execute(
+            &f.credential,
+            &Operation::SessionInvite {
+                request_id: "second-session".into(),
+                conversation_id: f.scope.conversation_id().to_string(),
+                participant_id: first.participant_id,
+                media: vec!["audio".into()],
+            },
+        )
+        .unwrap()
+    else {
+        panic!("second session")
+    };
+    end("cancel-second", second.id.clone());
+    let other = f
+        .store
+        .pending_record_intents(8)
+        .unwrap()
+        .into_iter()
+        .find(|id| *id != covered)
+        .unwrap();
+    let (_, late, participant) = late_reader(&f);
+    share_session(&f, &participant);
+    let service = crate::Service::new(f.store.clone());
+    assert_eq!(service.finalize_record_outcomes(8).await.unwrap().stored, 2);
+    assert_eq!(reaches_record(&f, &late, &shared, &covered), (true, true));
+    assert_eq!(
+        reaches_record(&f, &late, &second.id, &other),
+        (false, false)
+    );
+    // Naming the shared Session does not carry the other Session's record.
+    assert_eq!(reaches_record(&f, &late, &shared, &other), (false, false));
+    assert_eq!(
+        reaches_record(&f, &f.credential, &second.id, &other),
+        (true, true)
+    );
+    assert_eq!(
+        passes_on(&f, &late, &participant, &other),
+        Err("forbidden".into())
+    );
+    assert_eq!(passes_on(&f, &late, &participant, &covered), Ok(()));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_share_never_reaches_a_record_finished_after_its_reader_left() {
+    use connect_protocol::membership::*;
+    let f = Fixture::new().await;
+    let session = f.scope.session_id().to_string();
+    f.store
+        .execute(
+            &f.credential,
+            &Operation::SessionCancel {
+                request_id: "context-cancel".into(),
+                conversation_id: f.scope.conversation_id().to_string(),
+                session_id: session.clone(),
+            },
+        )
+        .unwrap();
+    let uuid = f.store.pending_record_intents(1).unwrap().pop().unwrap();
+    let (identity, late, participant) = late_reader(&f);
+    share_session(&f, &participant);
+    context_membership(
+        &f,
+        "late-remove",
+        MembershipAction::Remove {
+            participant_id: participant,
+            reason: None,
+        },
+    );
+    let service = crate::Service::new(f.store.clone());
+    assert_eq!(service.finalize_record_outcomes(1).await.unwrap().stored, 1);
+    let refused = settled(|| {
+        f.store.execute(
+            &late,
+            &Operation::ContextView {
+                conversation_id: f.scope.conversation_id().to_string(),
+                limit: 100,
+            },
+        )
+    });
+    assert_eq!(refused.unwrap_err().code, "forbidden");
+    // A new appearance of the same person does not inherit the old share.
+    let again = add_reader(&f, "late-again", &identity);
+    assert_eq!(reaches_record(&f, &late, &session, &uuid), (false, false));
+    assert_eq!(passes_on(&f, &late, &again, &uuid), Err("forbidden".into()));
+    assert_eq!(
+        reaches_record(&f, &f.credential, &session, &uuid),
+        (true, true)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn record_context_shares_ready_and_future_records_with_original_revocation_and_no_new_mutation_rights(
 ) {
     use connect_protocol::membership::*;
     for mode in ["record", "session-ready", "session-pending"] {
-        let f = Fixture::new();
+        let f = Fixture::new().await;
         f.store
             .execute(
                 &f.credential,
@@ -1063,9 +1435,9 @@ async fn record_context_shares_ready_and_future_records_with_original_revocation
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn record_context_chat_custody_blocks_erasure_and_changed_record_starts_fresh_memory() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let (_service, uuid) = context_record_fixture(&f).await;
     let unrelated = value("unrelated-record");
     let unrelated_id = unrelated.uuid().to_string();

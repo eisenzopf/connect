@@ -10,14 +10,9 @@ struct Usage {
 
 impl Book {
     fn usage(&self, c: &Connection) -> durable::Result<Usage> {
-        let usage = self.occupancy().map_err(|_| durable::Error::Storage)?;
-        let events = match usage {
-            Some((events, _)) => events,
-            // Bootstrap and a foreign writer epoch require reconstruction
-            // under the same exclusive writer interval as this reservation.
-            None if self.activated() => self.activate(c).map_err(|_| durable::Error::Storage)?.0,
-            None => crate::tasks::budget::journal_usage(c).map_err(|_| durable::Error::Storage)?,
-        };
+        // Bootstrap and a foreign writer epoch require reconstruction
+        // under the same exclusive writer interval as this reservation.
+        let (events, _) = self.activate(c).map_err(|_| durable::Error::Storage)?;
         Ok(Usage { events })
     }
 }
@@ -114,6 +109,7 @@ impl Totals {
         let mandatory = self
             .charged
             .checked_sub(self.covered)
+            .and_then(|held| held.checked_add(self.sessions.promised.rows))
             .ok_or(durable::Error::Storage)?;
         let available = limit
             .checked_sub(usage.events)

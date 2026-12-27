@@ -54,7 +54,16 @@ fn withdrawn_intent_rolls_back_and_a_lost_ack_keeps_the_original_without_recheck
 #[test]
 fn one_lost_accept_ack_is_confirmed_without_a_second_insert_or_another_executor() {
     let f = fixture();
-    let mut original = record("ack-lost", DIGEST);
+    confirm_lost_accept(&f, record("ack-lost", DIGEST));
+}
+
+#[test]
+fn a_lost_telephone_admission_receipt_keeps_the_same_journal_original() {
+    let f = fixture();
+    confirm_lost_accept(&f, telephone_record("phone-ack-lost"));
+}
+
+fn confirm_lost_accept(f: &Fixture, mut original: AcceptRecord) {
     original.expires_at = Some(1_999_999_999_000);
     let ticket = Reservation::default();
     let before = f.sink.spent();

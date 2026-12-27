@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Backend worker fixtures, independent of the retired public call dialect.
 #![allow(clippy::unwrap_used)]
 use async_trait::async_trait;
@@ -128,6 +129,8 @@ impl Fixture {
             )
             .unwrap()
             .id;
+        let service = Service::new(store.clone());
+        service.install_connector_journal().unwrap();
         let Outcome::Conversation(c) = store
             .execute(
                 &key,
@@ -140,8 +143,6 @@ impl Fixture {
         else {
             panic!("room")
         };
-        let service = Service::new(store.clone());
-        service.install_connector_journal().unwrap();
         store
             .configure_voice_route(
                 &key,
@@ -573,19 +574,53 @@ async fn cancelling_pending_voice_request_records_uncertainty_and_joins_before_r
     assert_eq!(d.inner.starts.load(Ordering::SeqCst), 1);
     assert!(f.projection(&id).external_id.is_none());
 }
+fn interrupt_voice_recording(f: &Fixture) -> rusqlite::Connection {
+    let c = rusqlite::Connection::open(f.service.store.path()).unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER fail_capture BEFORE INSERT ON durable_journal_facts
+         WHEN NEW.subject_kind=50 AND NEW.revision>=3
+         BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+    )
+    .unwrap();
+    c
+}
+
+fn recorded_voice_results(c: &rusqlite::Connection) -> u64 {
+    // The fixture has one call. The first two facts enqueue and claim it.
+    c.query_row(
+        "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=50 AND revision>=3",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn assert_single_voice_request(d: &PendingDriver) {
+    assert_eq!(d.inner.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(d.inner.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(d.inner.ends.load(Ordering::SeqCst), 0);
+    assert_eq!(d.inner.discoveries.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn captured_voice_worker_retries_only_metadata_through_record_outage_and_revoke() {
     let f = Fixture::new();
+    let other = f.service.store.create_identity("unrelated").unwrap();
     let id = f.start();
-    let c = rusqlite::Connection::open(f.service.store.path()).unwrap();
-    c.execute_batch("CREATE TRIGGER fail_capture BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=50 AND NEW.revision>=3 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    let c = interrupt_voice_recording(&f);
     let d = PendingDriver::new();
     let worker = Worker::with_driver(f.service.clone(), d.clone()).unwrap();
     tokio::time::timeout(Duration::from_secs(3), d.entered.notified())
         .await
         .unwrap();
+    let mut changed = f.service.store.voice_changes().unwrap();
     d.release.notify_one();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), changed.changed())
+            .await
+            .is_err(),
+        "an aborted result was published"
+    );
     let store = f.service.store.clone();
     let actor = store.revalidate(&f.key).unwrap();
     let key = f.key.clone();
@@ -593,17 +628,81 @@ async fn captured_voice_worker_retries_only_metadata_through_record_outage_and_r
         .await
         .unwrap()
         .unwrap();
+    assert!(f.service.store.revalidate(&f.key).is_err());
+    let (pending, evidence) = f.service.store.voice_evidence(&id).unwrap();
+    assert_eq!(pending.state, "starting");
+    assert!(pending.provider_id.is_none() && evidence.is_none());
+    assert_eq!(recorded_voice_results(&c), 0);
     c.execute_batch("DROP TRIGGER fail_capture").unwrap();
+    // DDL on the external fault injector has no in-process release owner.
+    // A real, acknowledged sibling commit gives the retained capture a turn.
+    let issued = f
+        .service
+        .store
+        .issue(
+            &other.id,
+            Scope::messaging(vec![]),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    assert_eq!(
+        f.service.store.revalidate(&issued.id).unwrap().identity_id,
+        other.id
+    );
     raw_state(&f, &id, "in-progress").await;
     worker.shutdown().await.unwrap();
-    assert_eq!(d.inner.starts.load(Ordering::SeqCst), 1);
+    assert_single_voice_request(&d);
+    assert!(f.service.store.revalidate(&f.key).is_err());
+    assert_eq!(recorded_voice_results(&c), 1);
+    let projection = f.projection(&id);
     assert_eq!(
-        serde_json::to_value(f.projection(&id)).unwrap()["events"]
+        projection.external_id.as_deref(),
+        Some("12345678-1234-1234-1234-123456789015")
+    );
+    assert_eq!(
+        serde_json::to_value(projection).unwrap()["events"]
             .as_object()
             .unwrap()
             .len(),
         1
     );
+}
+
+#[tokio::test]
+async fn captured_voice_worker_without_storage_progress_reports_uncertainty_without_redial() {
+    let f = Fixture::new();
+    let id = f.start();
+    let c = interrupt_voice_recording(&f);
+    let d = PendingDriver::new();
+    let worker = Worker::with_driver(f.service.clone(), d.clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), d.entered.notified())
+        .await
+        .unwrap();
+    let released = tokio::time::Instant::now();
+    d.release.notify_one();
+    tokio::time::timeout(Duration::from_secs(6), f.service.readiness.failed())
+        .await
+        .expect("unconfirmed capture did not wake supervision");
+    assert!(released.elapsed() >= Duration::from_secs(4));
+    let error = worker.shutdown().await.unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("Captured voice result not committed"));
+    assert_single_voice_request(&d);
+    let (pending, evidence) = f.service.store.voice_evidence(&id).unwrap();
+    assert_eq!(pending.state, "starting");
+    assert!(pending.provider_id.is_none() && evidence.is_none());
+    assert_eq!(recorded_voice_results(&c), 0);
+
+    // Custody expired. Recovery has only the original durable claim.
+    c.execute_batch("DROP TRIGGER fail_capture").unwrap();
+    let restarted = Worker::with_driver(f.service.clone(), d.clone()).unwrap();
+    raw_state(&f, &id, "uncertain").await;
+    restarted.shutdown().await.unwrap();
+    let (recovered, evidence) = f.service.store.voice_evidence(&id).unwrap();
+    assert!(recovered.provider_id.is_none() && evidence.is_none());
+    assert_eq!(recorded_voice_results(&c), 1);
+    assert_single_voice_request(&d);
 }
 
 #[tokio::test]

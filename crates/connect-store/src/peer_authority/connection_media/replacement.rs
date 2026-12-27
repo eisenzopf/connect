@@ -131,6 +131,13 @@ pub struct NativeReplacementPreparationRead {
     expires_at: i64,
 }
 impl NativeReplacementPreparationRead {
+    pub(crate) fn watch_media(&self, watch: &mut crate::media_authorization::Watch) {
+        use crate::media_authorization::SnapshotFacts;
+        self.retained.watch(watch);
+        if let Some(source) = self.source.native() {
+            source.watch(watch);
+        }
+    }
     pub(crate) fn selection(&self) -> &NativeReplacementSelection {
         &self.selection
     }

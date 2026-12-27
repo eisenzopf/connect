@@ -10,6 +10,8 @@ use durable::{Error, OpKey, ServerKey, TransitionCapacity};
 use rusqlite::TransactionBehavior::Immediate;
 use std::cell::Cell;
 
+mod capacity;
+
 struct Fixture {
     store: Store,
     writer: Connection,
@@ -23,7 +25,7 @@ impl Fixture {
     fn new(spare: u64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("budget.sqlite3");
-        let mut store = Store::initialize(&path, Default::default()).unwrap();
+        let mut store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
         let key = store
@@ -59,22 +61,25 @@ impl Fixture {
             1,
             None,
         );
-        let writer = Connection::open(&path).unwrap();
+        let used = durable_usage(&store);
+        store.limits.journal_events = used.0 + spare;
+        store.limits.operation_receipts = used.1 + 2;
+        let store = store.reopened_for_test();
+        Self::over(store, dir, member, row)
+    }
+    fn over(
+        store: Store,
+        dir: tempfile::TempDir,
+        member: connect_protocol::membership::MemberView,
+        row: RuntimeJournalEntry,
+    ) -> Self {
+        let writer = Connection::open(store.path()).unwrap();
         assert!(register_runtime_journal_writer(&writer));
         crate::membership::journal::register(
             &writer,
             &std::sync::Arc::downgrade(&store.require_runtime_owner().unwrap()),
         )
         .unwrap();
-        let used: u64 = writer
-            .query_row(
-                "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        store.limits.journal_events = used + spare;
-        store.limits.operation_receipts = 3;
         let limits = Limits::new(&store).unwrap();
         Self {
             store,
@@ -84,6 +89,24 @@ impl Fixture {
             row,
             _dir: dir,
         }
+    }
+    /// Rebuild from journal bytes, with no previous in-process totals.
+    fn restart(self) -> Self {
+        let Self {
+            store,
+            writer,
+            limits,
+            member,
+            row,
+            _dir: dir,
+        } = self;
+        let (path, configured) = (store.path().to_owned(), store.limits().clone());
+        drop((limits, writer, store));
+        let store = Store::open_owned_for_test(&path, configured).unwrap();
+        Self::over(store, dir, member, row)
+    }
+    fn db(&self) -> Arc<durable::Durable> {
+        self.store.test_writer().unwrap()
     }
 }
 
@@ -117,6 +140,8 @@ fn warm_permits_cover_both_holds_and_the_single_immediate_append_without_sql() {
     let mut f = Fixture::new(10);
     f.writer.trace(Some(|_| SQL.set(SQL.get() + 1)));
     let b = &f.limits;
+    // The fixture's own admissions have already built the shared budget.
+    b.book.invalidate_occupancy();
     let tx = f.writer.transaction_with_behavior(Immediate).unwrap();
     SQL.set(0);
     b.reserve_replace(&tx, OpKey::from_raw(1), 1, 3, 1).unwrap();
@@ -131,6 +156,8 @@ fn warm_permits_cover_both_holds_and_the_single_immediate_append_without_sql() {
     assert_eq!(b.append(&tx, 1, &[], None).unwrap(), 0);
     assert_eq!(SQL.get(), 0, "warm holds and acceptance need no SQL reads");
     assert_eq!(append_runtime_journal_in(&tx, &[f.row]).unwrap(), 1);
+    // The ordered writer reports each inserted row to the shared budget.
+    b.record_ordinary(1).unwrap();
     let address: (String, u64) = tx
         .query_row(
             "SELECT recipient_participant_id, recipient_epoch FROM journal WHERE id='offer-accept'",
@@ -239,14 +266,15 @@ fn installed_counters_transfer_once_and_unwind_both_rollback_boundaries() {
 fn dropped_application_group_restores_the_exact_delivery_and_receipt_allowance() {
     let mut f = Fixture::new(3);
     let _config = config(&f.store);
-    f.store.limits.operation_receipts = crate::tasks::budget::restore(&f.writer).unwrap().1 + 1;
+    let used = durable_usage(&f.store);
+    f.store.limits.operation_receipts = used.1 + 1;
     let mut writer = f.store.connection_for_local_mutation().unwrap();
     for _ in 0..2 {
         let tx =
             durable::MovementTransaction::new(writer.transaction_with_behavior(Immediate).unwrap());
         let receipt = f.store.reserve_application_receipt(&tx).unwrap();
         let deliveries = f.store.reserve_journal_deliveries(&tx, 3).unwrap();
-        assert_eq!(pending(&tx), (3, 1));
+        assert_eq!(pending(&tx), (used.0 + 3, used.1 + 1));
         assert_eq!(
             f.store.reserve_application_receipt(&tx).err().unwrap().code,
             "capacity-exceeded"
@@ -262,7 +290,7 @@ fn dropped_application_group_restores_the_exact_delivery_and_receipt_allowance()
         drop(tx);
         drop(deliveries);
         drop(receipt);
-        assert_eq!(pending(&writer), (0, 0));
+        assert_eq!(pending(&writer), used);
     }
 }
 
@@ -369,9 +397,12 @@ fn permits_cannot_be_lent_to_another_installation_or_an_ownerless_handle() {
         .is_err());
     assert_eq!(first.limits.book.totals().charged, 2);
     assert_eq!(other.limits.book.totals().charged, 0);
-    durable::Durable::open(first.store.path(), setup)
-        .unwrap()
-        .close();
+    // The same configuration reaches its own installation, whose one writer
+    // is already open.
+    assert!(matches!(
+        durable::Durable::open(first.store.path(), setup),
+        Err(Error::Busy)
+    ));
 }
 
 #[test]
@@ -411,7 +442,7 @@ fn memory_writer_requires_the_exact_private_uri_and_live_owner() {
 async fn owner_retirement_after_charging_rolls_back_the_group_and_fences_warm_permits() {
     let mut f = Fixture::new(8);
     let setup = config(&f.store);
-    let db = durable::Durable::open(f.store.path(), setup.clone()).unwrap();
+    let db = f.db();
     let tx = f.writer.transaction_with_behavior(Immediate).unwrap();
     f.limits
         .reserve_replace(&tx, OpKey::from_raw(1), 1, 3, 1)
@@ -459,9 +490,11 @@ async fn owner_retirement_after_charging_rolls_back_the_group_and_fences_warm_pe
         Err(Error::Forbidden(_))
     ));
     tx.rollback().unwrap();
-    db.close();
+    let path = f.store.path().to_owned();
+    drop(db);
+    drop(f.store);
     assert!(matches!(
-        durable::Durable::open(f.store.path(), setup),
+        durable::Durable::open(&path, setup),
         Err(Error::Forbidden(_))
     ));
 }
@@ -469,8 +502,9 @@ async fn owner_retirement_after_charging_rolls_back_the_group_and_fences_warm_pe
 #[test]
 fn retirement_during_writer_setup_cannot_publish_the_first_period_or_activate() {
     static RETIRE: Mutex<Option<Arc<InstallationOwnership>>> = Mutex::new(None);
-    let f = Fixture::new(8);
-    *RETIRE.lock().unwrap() = Some(f.store.require_runtime_owner().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(&dir.path().join("setup.sqlite3"), Default::default()).unwrap();
+    *RETIRE.lock().unwrap() = Some(store.require_runtime_owner().unwrap());
     let journal = durable::TransitionJournal::new(
         |c| {
             let ready = register_runtime_journal_writer(c);
@@ -481,14 +515,14 @@ fn retirement_during_writer_setup_cannot_publish_the_first_period_or_activate() 
         |c, rows| append_runtime_journal_in(c, rows).map_err(|_| Error::Storage),
         RuntimeJournalEntry::bound_bytes,
     );
-    let mut setup = config(&f.store);
-    setup.transition_journal = Some(f.store.session_capacity(journal).unwrap());
+    let mut setup = config(&store);
+    setup.transition_journal = Some(store.session_capacity(journal).unwrap());
     assert!(matches!(
-        durable::Durable::open(f.store.path(), setup),
+        durable::Durable::open(store.path(), setup),
         Err(Error::Forbidden(_))
     ));
-    let periods: u64 = f
-        .writer
+    let periods: u64 = Connection::open(store.path())
+        .unwrap()
         .query_row("SELECT COUNT(*) FROM durable_journal_periods", [], |r| {
             r.get(0)
         })
@@ -615,6 +649,9 @@ impl Device {
     }
 }
 
+/// The room's own opening is addressed too: one delivery for each member.
+const ROOM: (u64, u64) = (2, 1);
+
 fn assert_addressed(f: &Fixture, addressed: u64, charged: u64) {
     let actual:u64=f.writer.query_row(
         "SELECT count(*) FROM durable_journal_deliveries d JOIN durable_journal_facts f ON f.seq=d.seq
@@ -622,19 +659,21 @@ fn assert_addressed(f: &Fixture, addressed: u64, charged: u64) {
     assert_eq!(actual, addressed);
     {
         let t = f.limits.book.totals();
-        assert_eq!((t.addressed, t.charged, t.covered), (addressed, charged, 0));
+        assert_eq!(
+            (t.addressed, t.charged, t.covered),
+            (ROOM.0 + addressed, charged, 0)
+        );
     }
     assert_eq!(
         pending(&f.store.connection().unwrap()),
-        (addressed + charged, 0)
+        (ROOM.0 + addressed + charged, ROOM.1)
     );
 }
 
 #[tokio::test]
 async fn addressed_capacity_rolls_back_a_lost_guard_and_rebuilds_exactly_once_per_writer() {
-    let f = Fixture::new(4);
-    let open = || durable::Durable::open(f.store.path(), config(&f.store));
-    let db = open().unwrap();
+    let mut f = Fixture::new(4);
+    let db = f.db();
     let device = Device::new(&f, &db).await;
     let refused = device.clone();
     assert!(matches!(
@@ -645,13 +684,14 @@ async fn addressed_capacity_rolls_back_a_lost_guard_and_rebuilds_exactly_once_pe
     assert!(!db.device_name_taken("installed-connection").unwrap());
     db.write(move |tx| device.admit(tx, true)).await.unwrap();
     assert_addressed(&f, 1, 3);
-    assert!(matches!(open(), Err(Error::Busy)));
+    assert!(matches!(
+        durable::Durable::open(f.store.path(), config(&f.store)),
+        Err(Error::Busy)
+    ));
     assert_addressed(&f, 1, 3);
-    db.close();
-    // Rebuild from journal bytes, with no previous in-process totals.
-    *f.limits.book.totals() = Default::default();
+    drop(db);
     for _ in 0..2 {
-        let db = open().unwrap();
+        f = f.restart();
         assert_addressed(&f, 1, 3);
         assert_eq!(
             f.store
@@ -660,7 +700,6 @@ async fn addressed_capacity_rolls_back_a_lost_guard_and_rebuilds_exactly_once_pe
                 .code,
             "capacity-exceeded"
         );
-        db.close();
     }
 }
 
@@ -668,8 +707,7 @@ async fn addressed_capacity_rolls_back_a_lost_guard_and_rebuilds_exactly_once_pe
 async fn only_a_registered_unknown_retains_addressed_retirement_across_restart() {
     for registered in [false, true] {
         let f = Fixture::new(4);
-        let open = || durable::Durable::open(f.store.path(), config(&f.store)).unwrap();
-        let db = open();
+        let db = f.db();
         let device = Device::new(&f, &db).await;
         let offer = device.clone();
         let h = db
@@ -708,9 +746,8 @@ async fn only_a_registered_unknown_retains_addressed_retirement_across_restart()
         .await
         .unwrap();
         assert_addressed(&f, 2, u64::from(registered));
-        db.close();
-        let db = open();
+        drop(db);
+        let f = f.restart();
         assert_addressed(&f, 2, u64::from(registered));
-        db.close();
     }
 }

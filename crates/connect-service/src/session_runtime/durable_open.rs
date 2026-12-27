@@ -265,6 +265,23 @@ pub(crate) fn test_provision(
     keys
 }
 
+/// Start the installation's Session host for a Store test fixture. Session
+/// commands run in the Rust runtime; Store routes them to the adapter that
+/// membership recovery installs. Bind the durable keys of every existing
+/// identity first. Requires a multi-thread runtime for synchronous commands.
+#[cfg(test)]
+pub(crate) async fn test_session_host(
+    store: std::sync::Arc<connect_store::Store>,
+) -> std::sync::Arc<crate::Service> {
+    let service = crate::Service::new(store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    runtime.ensure_session_owner();
+    store.prepare_runtime_identities(&runtime.durable).unwrap();
+    runtime.activate_memberships().await.unwrap();
+    service
+}
+
 /// The keys [`test_provision`] assigns on a fresh database.
 #[cfg(test)]
 pub(crate) const TEST_KEYS: super::durable_sink::DurableKeys = super::durable_sink::DurableKeys {
@@ -338,6 +355,7 @@ impl TestStore {
         use super::replace_wiring;
         self.store.prepare_runtime_identities(db).unwrap();
         self.store.load_runtime_memberships().unwrap();
+        self.store.bind_session_writer(db).unwrap();
         let observer: std::sync::Arc<dyn connect_store::RuntimeSessionMedia> =
             runtime.block_on(async {
                 let (owner, _replacer) = replace_wiring::start_owner(
@@ -345,6 +363,7 @@ impl TestStore {
                     self.store.clone(),
                     db.clone(),
                     replace_wiring::recovered_capacity(Vec::new()).unwrap(),
+                    Default::default(),
                     Default::default(),
                     Default::default(),
                     Default::default(),
@@ -370,8 +389,20 @@ impl TestStore {
         )
     }
 
+    /// An old offer may retain a Store after the server that issued it stops.
+    /// Borrow the installation as a server does so this cannot retain the lock.
+    pub(crate) fn create_for_restart(
+        path: &Path,
+    ) -> (Self, std::sync::Arc<connect_store::InstallationOwnership>) {
+        use connect_protocol::Limits;
+        use connect_store::{InstallationOwnership, Store};
+        drop(Store::initialize(path, Limits::default()).unwrap());
+        let installation = InstallationOwnership::acquire(path).unwrap();
+        let store = Store::open_with_ownership(path, Limits::default(), &installation).unwrap();
+        (Self::from_store(store), installation)
+    }
+
     fn from_store(store: connect_store::Store) -> Self {
-        use connect_protocol::{Operation, Outcome};
         let store = std::sync::Arc::new(store);
         store.load_runtime_memberships().unwrap();
         // Activation binds existing identities in (tenant, identity) order.
@@ -387,26 +418,18 @@ impl TestStore {
             .issue(&owner, connect_store::Scope::operator(), expiry)
             .unwrap()
             .id;
-        let Outcome::Conversation(conversation) = store
-            .execute(
-                &key,
-                &Operation::Create {
-                    request_id: "create".into(),
-                    request: connect_protocol::conversations::CreateRequest::persistent(vec![peer]),
-                },
-            )
-            .unwrap()
-        else {
-            panic!("conversation")
-        };
-        let conversation_k = store.conversation_key(&conversation.id).unwrap().unwrap();
+        // This fixture starts before the journal is claimed. Its only bootstrap
+        // facts must be the two identity assignments verified by after_assignments.
+        let conversation = format!("conv_{}", uuid::Uuid::new_v4());
+        store.import_prior_room_for_test(&conversation, &owner, &peer);
+        let conversation_k = store.conversation_key(&conversation).unwrap().unwrap();
         Self {
             session_view: Default::default(),
             offer_directory: Default::default(),
             store,
             owner,
             key,
-            conversation: conversation.id,
+            conversation,
             conversation_k,
         }
     }
@@ -443,6 +466,7 @@ impl TestStore {
             .find(|p| p.identity_id != self.owner)
             .unwrap();
         durable::ReplacementAuthority {
+            private_consultation: None,
             transport: Some(connect_durable::ReplacementTransport::Native),
             actor_participant_id: actor.participant_id.clone(),
             actor_epoch: actor.membership_epoch,
@@ -496,7 +520,8 @@ impl TestStore {
 
     /// The owner's operation entries after `cursor`, as a client reads them.
     pub(crate) fn operation_events(&self, cursor: &str) -> Vec<serde_json::Value> {
-        self.store
+        let page = self
+            .store
             .conversation_events(
                 &self.key,
                 &self.conversation,
@@ -506,8 +531,14 @@ impl TestStore {
                     ..Default::default()
                 },
             )
-            .unwrap()
-            .events
+            .unwrap();
+        // A rejected cursor cannot establish absence of a delivery.
+        assert!(!page.resync_required, "operation history requires resync");
+        assert!(
+            !page.has_more,
+            "fixture must inspect the complete event window"
+        );
+        page.events
             .iter()
             .filter(|e| e.kind.starts_with("operation_"))
             .map(|e| serde_json::to_value(e).unwrap())

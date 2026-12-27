@@ -1,0 +1,2023 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -5801,7 +5801,7 @@ Signal=5\r\nDuration=160\r\n";
+         assert!(context.initial_headers().is_empty());
+         assert_eq!(
+             format!("{context:?}"),
+-            "SipOriginateContext { has_profile_revision: false, has_from_uri: false, has_outbound_proxy: false, has_auth: false, initial_header_count: 0, registered_flow_route_count: 0 }"
++            "SipOriginateContext { has_profile_revision: false, has_from_uri: false, has_outbound_proxy: false, has_auth: false, has_dialog_peers: false, initial_header_count: 0, registered_flow_route_count: 0 }"
+         );
+     }
+ 
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -1999,6 +1999,11 @@ pub struct Config {
+     /// seconds. Default 90 per RFC 4028 §5.
+     pub session_timer_min_se: u32,
+ 
++    /// The addresses that calls on this listener may use. `None` follows a
++    /// peer's `Contact` and `Record-Route` anywhere. See
++    /// [`DialogPeerPolicy`](rvoip_sip_dialog::DialogPeerPolicy).
++    pub dialog_peers: Option<rvoip_sip_dialog::DialogPeerPolicy>,
++
+     /// Default Digest credentials for UAC 401/407 retry.
+     ///
+     /// This is the Digest shorthand. When a supported outbound request is
+@@ -2806,6 +2811,7 @@ impl std::fmt::Debug for Config {
+             )
+             .field("session_timer_secs", &self.session_timer_secs)
+             .field("session_timer_min_se", &self.session_timer_min_se)
++            .field("dialog_peers", &self.dialog_peers)
+             .field("credentials_configured", &self.credentials.is_some())
+             .field("auth_configured", &self.auth.is_some())
+             .field("pai_configured", &self.pai_uri.is_some())
+@@ -2988,6 +2994,7 @@ impl Config {
+             active_call_media_idle_timeout_secs: 0,
+             session_timer_secs: None,
+             session_timer_min_se: 90,
++            dialog_peers: None,
+             credentials: None,
+             auth: None,
+             pai_uri: None,
+@@ -3110,6 +3117,7 @@ impl Config {
+             active_call_media_idle_timeout_secs: 0,
+             session_timer_secs: None,
+             session_timer_min_se: 90,
++            dialog_peers: None,
+             credentials: None,
+             auth: None,
+             pai_uri: None,
+@@ -12078,6 +12086,7 @@ impl UnifiedCoordinator {
+             .with_100rel(config.use_100rel)
+             .with_session_timer(config.session_timer_secs)
+             .with_min_se(config.session_timer_min_se)
++            .with_dialog_peers(config.dialog_peers.clone())
+             .with_dialog_config(|mut dialog| {
+                 dialog.advertised_local_address = config.sip_advertised_addr;
+                 dialog.local_contact_uri = config.contact_uri.clone();
+diff --git a/crates/sip/rvoip-sip/src/lib.rs b/crates/sip/rvoip-sip/src/lib.rs
+--- a/crates/sip/rvoip-sip/src/lib.rs
++++ b/crates/sip/rvoip-sip/src/lib.rs
+@@ -517,6 +517,8 @@ pub use adapter::{
+     SipInboundContextPolicyError, SipInitialAnswer, SipInitialCallObservation,
+     SipInitialParticipantContext,
+ };
++pub use rvoip_sip_dialog::{DialogPeerPolicy, InvalidPeerNetwork, PeerNetwork};
++
+ pub use originate::{
+     SipInitialHeaders, SipInitialHeadersError, SipOriginateContext, SipOriginateContextError,
+     SipProfileRevision, SipProfileRevisionError, MAX_SIP_INITIAL_HEADERS,
+diff --git a/crates/sip/rvoip-sip/src/originate.rs b/crates/sip/rvoip-sip/src/originate.rs
+--- a/crates/sip/rvoip-sip/src/originate.rs
++++ b/crates/sip/rvoip-sip/src/originate.rs
+@@ -15,6 +15,9 @@ use crate::api::headers::policy::{classify, HeaderRole};
+ use crate::auth::SipClientAuth;
+ use rvoip_sip_core::types::headers::HeaderName;
+ use rvoip_sip_core::types::Method;
++use rvoip_sip_dialog::transaction::egress::{
++    ClientRequestWriteAuthority, ClientRequestWriteFuture, ClientRequestWriteScope,
++};
+ use std::fmt;
+ use std::str::FromStr;
+ use thiserror::Error;
+@@ -323,6 +326,31 @@ pub enum SipOriginateContextError {
+     InvalidRegisteredFlowRoutes,
+ }
+ 
++/// Carries the addresses that a call may use along with the application's own
++/// policy for its INVITEs.
++struct CallAuthority {
++    application: Option<std::sync::Arc<dyn ClientRequestWriteAuthority>>,
++    peers: rvoip_sip_dialog::DialogPeerPolicy,
++}
++
++#[async_trait::async_trait]
++impl ClientRequestWriteAuthority for CallAuthority {
++    fn dialog_peers(&self) -> Option<rvoip_sip_dialog::DialogPeerPolicy> {
++        Some(self.peers.clone())
++    }
++
++    async fn write(
++        &self,
++        scope: &ClientRequestWriteScope<'_>,
++        io: ClientRequestWriteFuture<'_>,
++    ) -> rvoip_sip_transport::Result<rvoip_sip_transport::TransportRoute> {
++        match &self.application {
++            Some(application) => application.write(scope, io).await,
++            None => io.await,
++        }
++    }
++}
++
+ /// SIP-specific options carried opaquely by an outbound originate request.
+ ///
+ /// Use this value with [`rvoip_core::OriginateRequest::with_context`]. The SIP
+@@ -339,6 +367,7 @@ pub struct SipOriginateContext {
+     request_write_authority: Option<
+         std::sync::Arc<dyn rvoip_sip_dialog::transaction::egress::ClientRequestWriteAuthority>,
+     >,
++    dialog_peers: Option<rvoip_sip_dialog::DialogPeerPolicy>,
+ }
+ 
+ impl SipOriginateContext {
+@@ -359,12 +388,29 @@ impl SipOriginateContext {
+         self.request_write_authority = Some(authority);
+         self
+     }
++
++    /// Hold this call to the addresses that the policy allows, in place of the
++    /// adapter's own policy.
++    pub fn with_dialog_peers(mut self, peers: rvoip_sip_dialog::DialogPeerPolicy) -> Self {
++        self.dialog_peers = Some(peers);
++        self
++    }
++
++    /// The policy that this call brings, if any.
++    pub fn dialog_peers(&self) -> Option<&rvoip_sip_dialog::DialogPeerPolicy> {
++        self.dialog_peers.as_ref()
++    }
++
+     pub(crate) fn request_write_authority(
+         &self,
+     ) -> Option<
+         std::sync::Arc<dyn rvoip_sip_dialog::transaction::egress::ClientRequestWriteAuthority>,
+     > {
+-        self.request_write_authority.clone()
++        let application = self.request_write_authority.clone();
++        match self.dialog_peers.clone() {
++            Some(peers) => Some(std::sync::Arc::new(CallAuthority { application, peers })),
++            None => application,
++        }
+     }
+ 
+     /// Select one exact server-installed SIP profile revision.
+@@ -546,6 +592,7 @@ impl SipOriginateContext {
+         Self {
+             profile_revision: None,
+             request_write_authority: None,
++            dialog_peers: None,
+             from_uri,
+             outbound_proxy_uri: None,
+             auth,
+@@ -568,6 +615,7 @@ impl fmt::Debug for SipOriginateContext {
+             .field("has_from_uri", &self.from_uri.is_some())
+             .field("has_outbound_proxy", &self.outbound_proxy_uri.is_some())
+             .field("has_auth", &self.auth.is_some())
++            .field("has_dialog_peers", &self.dialog_peers.is_some())
+             .field("initial_header_count", &self.initial_headers.len())
+             .field(
+                 "registered_flow_route_count",
+diff --git a/crates/sip/rvoip-sip/tests/dialog_target.rs b/crates/sip/rvoip-sip/tests/dialog_target.rs
+--- a/crates/sip/rvoip-sip/tests/dialog_target.rs
++++ b/crates/sip/rvoip-sip/tests/dialog_target.rs
+@@ -4,7 +4,7 @@
+ use std::net::SocketAddr;
+ use std::time::Duration;
+ 
+-use rvoip_sip::{Config, SessionHandle, StreamPeer};
++use rvoip_sip::{Config, DialogPeerPolicy, SessionHandle, StreamPeer};
+ use tokio::net::UdpSocket;
+ 
+ /// A phone on a plain UDP socket that calls the peer under test.
+@@ -116,6 +116,13 @@ async fn peer(config: Config) -> (StreamPeer, SocketAddr) {
+     (peer, SocketAddr::from(([127, 0, 0, 1], port)))
+ }
+ 
++/// Only the address that the call comes from counts.
++fn guarded(port: u16) -> Config {
++    let mut config = Config::local("alice", port);
++    config.dialog_peers = Some(DialogPeerPolicy::default());
++    config
++}
++
+ /// Section 12.2.2: an accepted re-INVITE or UPDATE moves the target.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn an_accepted_change_of_contact_moves_the_hang_up() {
+@@ -135,3 +142,36 @@ async fn an_accepted_change_of_contact_moves_the_hang_up() {
+         hang_up_reaches(call, &moved).await;
+     }
+ }
++
++/// A refused change moves nothing, and the call goes on.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_change_to_a_foreign_contact_is_refused_and_the_call_goes_on() {
++    for (port, method) in [(35_485, "UPDATE"), (35_487, "INVITE")] {
++        let (mut alice, server) = peer(guarded(port)).await;
++        let mut caller = Caller::new(server).await;
++        let call = caller.call(&mut alice).await;
++
++        let foreign = UdpSocket::bind("127.0.0.2:0").await.unwrap();
++        caller.send(method, foreign.local_addr().unwrap()).await;
++        assert_eq!(caller.status().await, 403, "{method}");
++        if method == "INVITE" {
++            let contact = caller.address();
++            caller.send("ACK", contact).await;
++        }
++        hang_up_reaches(call, &caller.sip).await;
++        let mut packet = [0; 64];
++        assert!(foreign.try_recv(&mut packet).is_err(), "{method}");
++    }
++}
++
++/// A call whose own Contact is foreign never rings.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_call_with_a_foreign_contact_never_rings() {
++    let (mut alice, server) = peer(guarded(35_489)).await;
++    let mut caller = Caller::new(server).await;
++    let foreign = UdpSocket::bind("127.0.0.2:0").await.unwrap();
++    caller.send("INVITE", foreign.local_addr().unwrap()).await;
++    assert_eq!(caller.status().await, 403);
++    let rings = tokio::time::timeout(Duration::from_millis(500), alice.wait_for_incoming());
++    assert!(rings.await.is_err());
++}
+diff --git a/crates/sip/sip-dialog/src/api/config.rs b/crates/sip/sip-dialog/src/api/config.rs
+--- a/crates/sip/sip-dialog/src/api/config.rs
++++ b/crates/sip/sip-dialog/src/api/config.rs
+@@ -285,6 +285,13 @@ pub struct DialogConfig {
+     /// Default is 90 s (the RFC's recommended minimum).
+     #[serde(default = "default_min_se")]
+     pub session_timer_min_se: u32,
++
++    /// The addresses that calls on this listener may use, beside the one that
++    /// was dialled or that called us. `None` follows a peer's `Contact` and
++    /// `Record-Route` anywhere. A call can bring its own networks with
++    /// [`ClientRequestWriteAuthority::dialog_peers`](crate::transaction::egress::ClientRequestWriteAuthority::dialog_peers).
++    #[serde(default)]
++    pub peers: Option<crate::dialog::DialogPeerPolicy>,
+ }
+ 
+ fn default_min_se() -> u32 {
+@@ -309,6 +316,7 @@ impl Default for DialogConfig {
+             use_100rel: RelUsage::default(),
+             session_timer_secs: None,
+             session_timer_min_se: default_min_se(),
++            peers: None,
+         }
+     }
+ }
+diff --git a/crates/sip/sip-dialog/src/api/errors.rs b/crates/sip/sip-dialog/src/api/errors.rs
+--- a/crates/sip/sip-dialog/src/api/errors.rs
++++ b/crates/sip/sip-dialog/src/api/errors.rs
+@@ -323,7 +323,7 @@ impl From<DialogError> for ApiError {
+             DialogError::ProtocolError { .. } => ApiError::Protocol {
+                 message: "SIP protocol operation failed".to_string(),
+             },
+-            DialogError::RoutingError { .. } => ApiError::Protocol {
++            DialogError::RoutingError { .. } | DialogError::PeerRefused => ApiError::Protocol {
+                 message: "SIP routing operation failed".to_string(),
+             },
+ 
+diff --git a/crates/sip/sip-dialog/src/config/unified.rs b/crates/sip/sip-dialog/src/config/unified.rs
+--- a/crates/sip/sip-dialog/src/config/unified.rs
++++ b/crates/sip/sip-dialog/src/config/unified.rs
+@@ -486,6 +486,15 @@ impl ClientConfigBuilder {
+         self
+     }
+ 
++    /// Hold every call to the addresses that this policy allows.
++    pub fn with_dialog_peers(
++        mut self,
++        peers: Option<crate::dialog::DialogPeerPolicy>,
++    ) -> Self {
++        self.behavior.dialog.peers = peers;
++        self
++    }
++
+     /// Build the final configuration
+     pub fn build(self) -> DialogManagerConfig {
+         DialogManagerConfig::Client(self.behavior)
+@@ -543,6 +552,15 @@ impl ServerConfigBuilder {
+         self
+     }
+ 
++    /// Hold every call to the addresses that this policy allows.
++    pub fn with_dialog_peers(
++        mut self,
++        peers: Option<crate::dialog::DialogPeerPolicy>,
++    ) -> Self {
++        self.behavior.dialog.peers = peers;
++        self
++    }
++
+     /// Build the final configuration
+     pub fn build(self) -> DialogManagerConfig {
+         DialogManagerConfig::Server(self.behavior)
+@@ -619,6 +637,15 @@ impl HybridConfigBuilder {
+         self
+     }
+ 
++    /// Hold every call to the addresses that this policy allows.
++    pub fn with_dialog_peers(
++        mut self,
++        peers: Option<crate::dialog::DialogPeerPolicy>,
++    ) -> Self {
++        self.behavior.dialog.peers = peers;
++        self
++    }
++
+     /// Build the final configuration
+     pub fn build(self) -> DialogManagerConfig {
+         DialogManagerConfig::Hybrid(self.behavior)
+diff --git a/crates/sip/sip-dialog/src/dialog/dialog_impl.rs b/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
+--- a/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
++++ b/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
+@@ -32,6 +32,10 @@ pub struct Dialog {
+     pub(crate) invite_write_authority:
+         Option<std::sync::Arc<dyn crate::transaction::egress::ClientRequestWriteAuthority>>,
+ 
++    /// The addresses this dialog may use. `None` follows the peer anywhere.
++    #[serde(skip)]
++    pub(crate) peer: Option<super::peer_policy::DialogPeer>,
++
+     /// Unique identifier for this dialog
+     pub id: DialogId,
+ 
+@@ -206,6 +210,7 @@ impl Dialog {
+             invite_write_authority: None,
+             early_target: None,
+             offered_target: None,
++            peer: None,
+             id: DialogId::new(),
+             state: DialogState::Initial,
+             call_id,
+@@ -414,6 +419,7 @@ impl Dialog {
+             invite_write_authority: None,
+             early_target: None,
+             offered_target: None,
++            peer: None,
+             id: DialogId::new(),
+             state: DialogState::Confirmed,
+             call_id,
+@@ -534,6 +540,7 @@ impl Dialog {
+             invite_write_authority: None,
+             early_target: None,
+             offered_target: None,
++            peer: None,
+             id: DialogId::new(),
+             state: DialogState::Early,
+             call_id,
+diff --git a/crates/sip/sip-dialog/src/dialog/mod.rs b/crates/sip/sip-dialog/src/dialog/mod.rs
+--- a/crates/sip/sip-dialog/src/dialog/mod.rs
++++ b/crates/sip/sip-dialog/src/dialog/mod.rs
+@@ -25,6 +25,7 @@ pub mod dialog_id;
+ pub mod dialog_impl;
+ pub mod dialog_state;
+ pub mod dialog_utils;
++pub mod peer_policy;
+ pub mod subscription_state;
+ 
+ // Re-export main types
+@@ -32,4 +33,5 @@ pub use dialog_id::DialogId;
+ pub use dialog_impl::Dialog;
+ pub use dialog_state::DialogState;
+ pub use dialog_utils::*;
++pub use peer_policy::{DialogPeerPolicy, InvalidPeerNetwork, PeerNetwork};
+ pub use subscription_state::{SubscriptionState, SubscriptionTerminationReason};
+diff --git a/crates/sip/sip-dialog/src/dialog/peer_policy.rs b/crates/sip/sip-dialog/src/dialog/peer_policy.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/sip-dialog/src/dialog/peer_policy.rs
+@@ -0,0 +1,342 @@
++//! Which addresses may take part in a dialog.
++//!
++//! The peer names the address for later requests itself, in `Contact` and
++//! `Record-Route` (RFC 3261 section 12). A stack that follows it anywhere can
++//! be pointed at machines that the operator never meant to reach. With a
++//! [`DialogPeerPolicy`] a dialog talks only to the address that answered the
++//! dial and to the networks that the operator listed.
++
++use rvoip_sip_core::types::{uri::Scheme, uri::Uri, Param};
++use rvoip_sip_transport::{resolver::ResolvedTarget, transport::TransportType};
++use serde::{Deserialize, Serialize};
++use std::{
++    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
++    str::FromStr,
++};
++
++/// One network, such as `203.0.113.0/24` or a single address.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(try_from = "String", into = "String")]
++pub struct PeerNetwork {
++    address: IpAddr,
++    prefix: u8,
++}
++
++/// The text is no network, or names nearly the whole Internet.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
++#[error("expected a network such as 203.0.113.0/24, at least /8 for IPv4 or /16 for IPv6")]
++pub struct InvalidPeerNetwork;
++
++impl FromStr for PeerNetwork {
++    type Err = InvalidPeerNetwork;
++
++    fn from_str(text: &str) -> Result<Self, Self::Err> {
++        let (address, prefix) = match text.split_once('/') {
++            Some((address, prefix)) => {
++                if prefix.is_empty() || !prefix.bytes().all(|byte| byte.is_ascii_digit()) {
++                    return Err(InvalidPeerNetwork);
++                }
++                let prefix: u8 = prefix.parse().map_err(|_| InvalidPeerNetwork)?;
++                (address, Some(prefix))
++            }
++            None => (text, None),
++        };
++        let address: IpAddr = address.parse().map_err(|_| InvalidPeerNetwork)?;
++        if address != address.to_canonical() {
++            return Err(InvalidPeerNetwork);
++        }
++        let (narrowest, widest) = if address.is_ipv4() {
++            (32, 8)
++        } else {
++            (128, 16)
++        };
++        let prefix = prefix.unwrap_or(narrowest);
++        if !(widest..=narrowest).contains(&prefix) {
++            return Err(InvalidPeerNetwork);
++        }
++        Ok(Self { address, prefix })
++    }
++}
++
++impl TryFrom<String> for PeerNetwork {
++    type Error = InvalidPeerNetwork;
++
++    fn try_from(text: String) -> Result<Self, Self::Error> {
++        text.parse()
++    }
++}
++
++impl From<PeerNetwork> for String {
++    fn from(network: PeerNetwork) -> Self {
++        format!("{}/{}", network.address, network.prefix)
++    }
++}
++
++impl PeerNetwork {
++    /// Whether this network covers `address`. A public range that happens to
++    /// surround a private one, such as `172.0.0.0/8`, doesn't cover the
++    /// private part: whoever wants that part has to name it.
++    fn covers(&self, address: IpAddr) -> bool {
++        self.contains(address)
++            && (!is_internal(address) || self.edges().into_iter().all(is_internal))
++    }
++
++    fn edges(&self) -> [IpAddr; 2] {
++        match self.address {
++            IpAddr::V4(address) => {
++                let host = u32::MAX.checked_shr(self.prefix.into()).unwrap_or(0);
++                let address = u32::from(address);
++                [address & !host, address | host].map(|edge| IpAddr::V4(edge.into()))
++            }
++            IpAddr::V6(address) => {
++                let host = u128::MAX.checked_shr(self.prefix.into()).unwrap_or(0);
++                let address = u128::from(address);
++                [address & !host, address | host].map(|edge| IpAddr::V6(edge.into()))
++            }
++        }
++    }
++
++    fn contains(&self, address: IpAddr) -> bool {
++        match (self.address, address) {
++            (IpAddr::V4(own), IpAddr::V4(other)) => {
++                (u32::from(own) ^ u32::from(other)).leading_zeros() >= u32::from(self.prefix)
++            }
++            (IpAddr::V6(own), IpAddr::V6(other)) => {
++                (u128::from(own) ^ u128::from(other)).leading_zeros() >= u32::from(self.prefix)
++            }
++            _ => false,
++        }
++    }
++}
++
++/// The addresses a dialog may use beside the one that answered the dial.
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub struct DialogPeerPolicy {
++    networks: Vec<PeerNetwork>,
++}
++
++impl DialogPeerPolicy {
++    /// Allow these networks. With none, only the dialled address counts.
++    pub fn new(networks: Vec<PeerNetwork>) -> Self {
++        Self { networks }
++    }
++
++    /// Whether the operator listed any network.
++    pub fn names_networks(&self) -> bool {
++        !self.networks.is_empty()
++    }
++
++    /// Whether `address` may take part in a dialog whose INVITE went to, or
++    /// came from, `answered`. The port may differ.
++    pub fn allows(&self, answered: Option<IpAddr>, address: IpAddr) -> bool {
++        let address = address.to_canonical();
++        if never_a_peer(address) {
++            return false;
++        }
++        answered.is_some_and(|answered| answered.to_canonical() == address)
++            || self.networks.iter().any(|network| network.covers(address))
++    }
++}
++
++/// Addresses that are no single machine.
++fn never_a_peer(address: IpAddr) -> bool {
++    address.is_unspecified() || address.is_multicast() || address == IpAddr::V4(Ipv4Addr::BROADCAST)
++}
++
++/// Loopback, link-local, private and shared addresses: machines that are
++/// reachable only from inside.
++fn is_internal(address: IpAddr) -> bool {
++    match address {
++        IpAddr::V4(address) => {
++            let [first, second, ..] = address.octets();
++            first == 0
++                || address.is_loopback()
++                || address.is_private()
++                || address.is_link_local()
++                || (first == 100 && second & 0xc0 == 64)
++        }
++        IpAddr::V6(address) => {
++            let first = address.segments()[0];
++            address.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
++        }
++    }
++}
++
++/// Whether `address` is one of our own listeners. A listener on a wildcard
++/// address owns its port on every address of this machine.
++pub(crate) fn is_own_listener(listeners: &[SocketAddr], address: SocketAddr) -> bool {
++    listeners.iter().any(|listener| {
++        let own = listener.ip().to_canonical();
++        listener.port() == address.port()
++            && (own == address.ip().to_canonical()
++                || (own.is_unspecified() && is_local(address.ip())))
++    })
++}
++
++fn is_local(address: IpAddr) -> bool {
++    // The kernel binds a socket only to an address of this machine.
++    UdpSocket::bind(SocketAddr::new(address, 0)).is_ok()
++}
++
++/// Why a dialog doesn't use an address that its peer named.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
++pub enum PeerRefusal {
++    /// The address belongs neither to the dial nor to a listed network.
++    #[error("address refused")]
++    Address(Option<IpAddr>),
++    /// The URI changes the request, or would leave the protected transport.
++    #[error("address refused")]
++    Uri,
++}
++
++/// What one dialog knows about its peer's addresses.
++#[derive(Clone, Debug)]
++pub struct DialogPeer {
++    pub(crate) policy: DialogPeerPolicy,
++    /// Where the answered INVITE went, or where the accepted one came from.
++    pub(crate) answered: Option<IpAddr>,
++    /// The checked next hop. A name is looked up once, so that its address
++    /// can't change between the check and a later request.
++    pub(crate) next_hop: Option<(Uri, ResolvedTarget)>,
++}
++
++impl DialogPeer {
++    pub(crate) fn new(policy: DialogPeerPolicy) -> Self {
++        Self {
++            policy,
++            answered: None,
++            next_hop: None,
++        }
++    }
++}
++
++/// Check the parts of a next hop that need no lookup.
++pub(crate) fn check_uri(uri: &Uri, secure: bool) -> Result<(), PeerRefusal> {
++    let changes_the_request = !uri.headers.is_empty()
++        || uri.parameters.iter().any(|parameter| match parameter {
++            Param::Method(_) => true,
++            Param::Other(name, _) => name.eq_ignore_ascii_case("method"),
++            _ => false,
++        });
++    if changes_the_request || (secure && !matches!(uri.scheme, Scheme::Sips)) {
++        return Err(PeerRefusal::Uri);
++    }
++    Ok(())
++}
++
++/// The first candidate that the policy allows.
++pub(crate) fn select(
++    policy: &DialogPeerPolicy,
++    answered: Option<IpAddr>,
++    listeners: &[SocketAddr],
++    secure: bool,
++    candidates: Vec<ResolvedTarget>,
++) -> Result<ResolvedTarget, PeerRefusal> {
++    let refused = candidates.first().map(|candidate| candidate.addr.ip());
++    candidates
++        .into_iter()
++        .find(|candidate| {
++            policy.allows(answered, candidate.addr.ip())
++                && !is_own_listener(listeners, candidate.addr)
++                && (!secure
++                    || matches!(candidate.transport, TransportType::Tls | TransportType::Wss))
++        })
++        .ok_or(PeerRefusal::Address(refused))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn policy(networks: &[&str]) -> DialogPeerPolicy {
++        DialogPeerPolicy::new(networks.iter().map(|text| text.parse().unwrap()).collect())
++    }
++
++    fn ip(text: &str) -> IpAddr {
++        text.parse().unwrap()
++    }
++
++    #[test]
++    fn only_the_answered_address_counts_without_networks() {
++        let policy = policy(&[]);
++        let answered = Some(ip("203.0.113.7"));
++        assert!(policy.allows(answered, ip("203.0.113.7")));
++        assert!(policy.allows(answered, ip("::ffff:203.0.113.7")));
++        assert!(!policy.allows(answered, ip("203.0.113.8")));
++        assert!(!policy.allows(None, ip("203.0.113.7")));
++    }
++
++    #[test]
++    fn a_listed_network_counts_and_nothing_beside_it() {
++        let policy = policy(&["203.0.113.0/25", "2001:db8:1::/48", "10.1.0.0/16"]);
++        for good in [
++            "203.0.113.127",
++            "2001:db8:1:2::3",
++            "10.1.2.3",
++            "::ffff:10.1.2.3",
++        ] {
++            assert!(policy.allows(None, ip(good)), "{good}");
++        }
++        for bad in ["203.0.113.128", "2001:db8:2::1", "10.2.0.1", "127.0.0.1"] {
++            assert!(!policy.allows(None, ip(bad)), "{bad}");
++        }
++    }
++
++    #[test]
++    fn a_public_range_does_not_open_the_private_part_inside_it() {
++        let policy = policy(&["172.0.0.0/8", "100.0.0.0/8", "169.0.0.0/8"]);
++        assert!(policy.allows(None, ip("172.99.0.1")));
++        for bad in ["172.16.0.1", "100.64.0.1", "169.254.169.254"] {
++            assert!(!policy.allows(None, ip(bad)), "{bad}");
++        }
++    }
++
++    #[test]
++    fn group_and_empty_addresses_never_count() {
++        let policy = policy(&["224.0.0.0/8", "255.0.0.0/8", "ff02::/16"]);
++        for bad in ["224.0.0.1", "255.255.255.255", "ff02::1", "0.0.0.0", "::"] {
++            assert!(!policy.allows(Some(ip(bad)), ip(bad)), "{bad}");
++        }
++    }
++
++    #[test]
++    fn a_range_that_names_everything_is_no_network() {
++        for bad in [
++            "0.0.0.0/0",
++            "0.0.0.0/7",
++            "::/0",
++            "::/15",
++            "10.0.0.0/33",
++            "10.0.0.0/",
++            "10.0.0.0/+8",
++            "carrier.example",
++            "",
++        ] {
++            assert!(bad.parse::<PeerNetwork>().is_err(), "{bad}");
++        }
++        assert_eq!(
++            String::from("192.0.2.1".parse::<PeerNetwork>().unwrap()),
++            "192.0.2.1/32"
++        );
++    }
++
++    #[test]
++    fn our_own_listener_is_no_peer() {
++        let own = ["127.0.0.1:5060".parse().unwrap()];
++        assert!(is_own_listener(&own, "127.0.0.1:5060".parse().unwrap()));
++        assert!(!is_own_listener(&own, "127.0.0.1:5061".parse().unwrap()));
++        let every = ["0.0.0.0:5060".parse().unwrap()];
++        assert!(is_own_listener(&every, "127.0.0.1:5060".parse().unwrap()));
++        assert!(!is_own_listener(&every, "192.0.2.1:5060".parse().unwrap()));
++    }
++
++    #[test]
++    fn a_uri_that_changes_the_request_or_drops_protection_is_refused() {
++        for bad in ["sip:a@192.0.2.1?Subject=x", "sip:a@192.0.2.1;method=INVITE"] {
++            assert!(check_uri(&bad.parse().unwrap(), false).is_err(), "{bad}");
++        }
++        assert!(check_uri(&"sip:a@192.0.2.1".parse().unwrap(), true).is_err());
++        assert!(check_uri(&"sips:a@192.0.2.1".parse().unwrap(), true).is_ok());
++        assert!(check_uri(&"sip:a@192.0.2.1:5070;lr".parse().unwrap(), false).is_ok());
++    }
++}
+diff --git a/crates/sip/sip-dialog/src/errors/dialog_errors.rs b/crates/sip/sip-dialog/src/errors/dialog_errors.rs
+--- a/crates/sip/sip-dialog/src/errors/dialog_errors.rs
++++ b/crates/sip/sip-dialog/src/errors/dialog_errors.rs
+@@ -30,6 +30,10 @@ pub enum DialogError {
+     /// Request routing error
+     RoutingError { message: String },
+ 
++    /// The peer names an address outside the dialog's allowed ones. Nothing
++    /// was sent.
++    PeerRefused,
++
+     /// SDP negotiation error
+     SdpError { message: String },
+ 
+@@ -58,6 +62,7 @@ impl DialogError {
+             Self::TransactionError { .. } => "transaction",
+             Self::ProtocolError { .. } => "protocol",
+             Self::RoutingError { .. } => "routing",
++            Self::PeerRefused => "peer-refused",
+             Self::SdpError { .. } => "sdp",
+             Self::InternalError { .. } => "internal",
+             Self::NetworkError { .. } => "network",
+diff --git a/crates/sip/sip-dialog/src/lib.rs b/crates/sip/sip-dialog/src/lib.rs
+--- a/crates/sip/sip-dialog/src/lib.rs
++++ b/crates/sip/sip-dialog/src/lib.rs
+@@ -138,7 +138,7 @@ pub mod config;
+ pub mod api;
+ 
+ // Re-export main types
+-pub use dialog::{Dialog, DialogId, DialogState};
++pub use dialog::{Dialog, DialogId, DialogPeerPolicy, DialogState, InvalidPeerNetwork, PeerNetwork};
+ pub use errors::{DialogError, DialogResult};
+ pub use events::{DialogEvent, SessionCoordinationEvent};
+ pub use manager::{DialogManager, UnifiedDialogManager};
+diff --git a/crates/sip/sip-dialog/src/manager/core.rs b/crates/sip/sip-dialog/src/manager/core.rs
+--- a/crates/sip/sip-dialog/src/manager/core.rs
++++ b/crates/sip/sip-dialog/src/manager/core.rs
+@@ -1108,7 +1108,7 @@ impl DialogManager {
+         let subscription_manager =
+             SubscriptionManager::new(dialogs.clone(), dialog_lookup.clone(), event_tx);
+ 
+-        Ok(Self {
++        let manager = Self {
+             transaction_manager,
+             local_address,
+             config: Arc::new(std::sync::RwLock::new(None)),
+@@ -1191,7 +1191,9 @@ impl DialogManager {
+                 crate::manager::VerificationPolicy::default(),
+             )),
+             resolver: Arc::new(std::sync::RwLock::new(None)),
+-        })
++        };
++        manager.install_peer_gate();
++        Ok(manager)
+     }
+ 
+     /// Configure the RFC 5626 §3.5.1 keep-alive interval for this
+@@ -1936,6 +1938,7 @@ impl DialogManager {
+             )),
+             resolver: Arc::new(std::sync::RwLock::new(None)),
+         };
++        manager.install_peer_gate();
+ 
+         // Transaction primary delivery is followed by this manager's own
+         // (optionally sharded) queue. Tell compact Timer J/K cleanup to retain
+diff --git a/crates/sip/sip-dialog/src/manager/dialog_peers.rs b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+@@ -0,0 +1,372 @@
++//! Keeps every request of a dialog at the addresses that its policy allows.
++
++use super::{
++    core::DialogManager, transaction_integration::InviteFailoverAttemptIndex, utils::DialogUtils,
++};
++use crate::{
++    config::DialogManagerConfig,
++    dialog::{
++        dialog_impl::{contact_uri, route_set_from_request, route_set_from_response_for_uac},
++        peer_policy::{
++            check_uri, is_own_listener, select, DialogPeer, DialogPeerPolicy, PeerRefusal,
++        },
++        Dialog, DialogId,
++    },
++    errors::{DialogError, DialogResult},
++    transaction::{
++        peer_gate::DialogPeerGate, transport::multiplexed::exact_next_hop_uri_for_request,
++        TransactionKey,
++    },
++};
++use dashmap::DashMap;
++use rvoip_sip_core::{
++    types::{headers::HeaderName, uri::Uri},
++    Method, Request, Response,
++};
++use rvoip_sip_transport::{resolver::ResolvedTarget, TransportRoute};
++use std::{
++    net::SocketAddr,
++    sync::{Arc, RwLock},
++};
++use tracing::warn;
++
++type SharedConfig = Arc<RwLock<Option<DialogManagerConfig>>>;
++
++fn listener_policy(config: &SharedConfig) -> Option<DialogPeerPolicy> {
++    let config = config.read().ok()?;
++    config.as_ref()?.dialog_config().peers.clone()
++}
++
++fn listeners(config: &SharedConfig, bound: SocketAddr) -> Vec<SocketAddr> {
++    let mut own = vec![bound];
++    if let Ok(config) = config.read() {
++        if let Some(config) = config.as_ref() {
++            own.extend(config.advertised_local_address());
++            own.extend(config.tls_local_address());
++            own.extend(config.tls_advertised_local_address());
++        }
++    }
++    own
++}
++
++/// The dialog maps that the transaction layer's gate reads.
++struct PeerGate {
++    config: SharedConfig,
++    bound: SocketAddr,
++    dialogs: Arc<DashMap<DialogId, Dialog>>,
++    dialog_lookup: Arc<DashMap<String, DialogId>>,
++    early_dialog_lookup: Arc<DashMap<String, DialogId>>,
++    transaction_to_dialog: Arc<DashMap<TransactionKey, DialogId>>,
++    /// Keeps the dialog of a dial for as long as another branch may answer.
++    dials: Arc<DashMap<Arc<TransactionKey>, InviteFailoverAttemptIndex>>,
++}
++
++impl PeerGate {
++    fn dialog_of_request(&self, request: &Request) -> Option<DialogId> {
++        let (call_id, from_tag, to_tag) = DialogUtils::extract_dialog_info(request)?;
++        let from_tag = from_tag?;
++        if let Some(to_tag) = to_tag {
++            let (ours, theirs) =
++                DialogUtils::create_bidirectional_keys(&call_id, &from_tag, &to_tag);
++            if let Some(id) = [ours, theirs]
++                .iter()
++                .find_map(|key| self.dialog_lookup.get(key).map(|id| id.clone()))
++            {
++                return Some(id);
++            }
++        }
++        let key = DialogUtils::create_early_lookup_key(&call_id, &from_tag);
++        self.early_dialog_lookup.get(&key).map(|id| id.clone())
++    }
++
++    fn dialog_of_transaction(&self, transaction: &TransactionKey) -> Option<DialogId> {
++        self.transaction_to_dialog
++            .get(transaction)
++            .map(|id| id.clone())
++            .or_else(|| {
++                self.dials
++                    .get(transaction)
++                    .map(|dial| dial.dialog_id.clone())
++            })
++    }
++
++    fn peer_of_transaction(&self, transaction: &TransactionKey) -> Option<DialogPeer> {
++        self.dialog_of_transaction(transaction)
++            .and_then(|id| self.dialogs.get(&id).and_then(|dialog| dialog.peer.clone()))
++            .or_else(|| listener_policy(&self.config).map(DialogPeer::new))
++    }
++}
++
++impl DialogPeerGate for PeerGate {
++    fn admits_request(&self, request: &Request, source: SocketAddr) -> bool {
++        let peer = self
++            .dialog_of_request(request)
++            .and_then(|id| self.dialogs.get(&id).map(|dialog| dialog.peer.clone()));
++        let admitted = match peer {
++            Some(Some(peer)) => peer.policy.allows(peer.answered, source.ip()),
++            Some(None) => true,
++            // The first INVITE of a call. Without listed networks its own
++            // source is the address that later requests are held to.
++            None if request.method() == Method::Invite => listener_policy(&self.config)
++                .is_none_or(|policy| !policy.names_networks() || policy.allows(None, source.ip())),
++            None => true,
++        };
++        if !admitted {
++            warn!(source = %source.ip(), "Refused a SIP request from an address outside its call");
++        }
++        admitted
++    }
++
++    fn answer_route(
++        &self,
++        invite: &TransactionKey,
++        request: &Request,
++        invite_route: TransportRoute,
++        wanted: TransportRoute,
++    ) -> TransportRoute {
++        let Some(peer) = self.peer_of_transaction(invite) else {
++            return wanted;
++        };
++        let own = listeners(&self.config, self.bound);
++        let answered = Some(invite_route.destination.ip());
++        let allowed = |address: SocketAddr| {
++            peer.policy.allows(answered, address.ip()) && !is_own_listener(&own, address)
++        };
++        let next_hop = exact_next_hop_uri_for_request(request).ok();
++        if let (Some(uri), Some((checked, target))) = (&next_hop, &peer.next_hop) {
++            if uri == checked {
++                return route_to(target, &invite_route);
++            }
++        }
++        // A name that wasn't looked up and checked leads nowhere.
++        let is_address = next_hop.as_ref().is_some_and(|uri| {
++            check_uri(uri, false).is_ok()
++                && crate::transaction::manager::utils::socket_addr_from_uri(uri).is_some()
++        });
++        if is_address && allowed(wanted.destination) {
++            return wanted;
++        }
++        // The transaction layer takes an answer only from where its INVITE
++        // went, so that is also where the answer came from.
++        invite_route
++    }
++}
++
++/// The route to a checked target. It keeps the connection of the INVITE when
++/// both lead to the same place.
++fn route_to(target: &ResolvedTarget, invite_route: &TransportRoute) -> TransportRoute {
++    if target.addr == invite_route.destination {
++        return invite_route.clone();
++    }
++    let mut route = TransportRoute::new(target.addr).with_transport_type(target.transport);
++    route.authority = target.authority.clone();
++    route.flow_id = target.flow_id;
++    route
++}
++
++/// The next hop that a message from the peer names: the first entry of the
++/// route set if it brings one, otherwise its Contact.
++fn named_next_hop(routes: &[Uri], contact: Option<&Uri>) -> Option<Uri> {
++    routes.first().or(contact).cloned()
++}
++
++fn refused(refusal: PeerRefusal) -> DialogError {
++    if let PeerRefusal::Address(Some(address)) = refusal {
++        warn!(%address, "The peer of a SIP call names an address outside its networks");
++    } else {
++        warn!("The peer of a SIP call names an address that can't be used");
++    }
++    DialogError::PeerRefused
++}
++
++impl DialogManager {
++    pub(crate) fn install_peer_gate(&self) {
++        self.transaction_manager
++            .install_peer_gate(Arc::new(PeerGate {
++                config: self.config.clone(),
++                bound: self.local_address,
++                dialogs: self.dialogs.clone(),
++                dialog_lookup: self.dialog_lookup.clone(),
++                early_dialog_lookup: self.early_dialog_lookup.clone(),
++                transaction_to_dialog: self.transaction_to_dialog.clone(),
++                dials: self.invite_failover_attempts.clone(),
++            }));
++    }
++
++    pub(crate) fn listener_peer_policy(&self) -> Option<DialogPeerPolicy> {
++        listener_policy(&self.config)
++    }
++
++    /// Check the next hop that a message from the peer names and, if it may be
++    /// used, keep its address for the dialog. Without a policy nothing changes.
++    pub(crate) async fn accept_peer_target(
++        &self,
++        dialog_id: &DialogId,
++        answered: Option<SocketAddr>,
++        routes: &[Uri],
++        contact: Option<&Uri>,
++    ) -> DialogResult<()> {
++        let (policy, known, secure) = {
++            let dialog = self.get_dialog(dialog_id)?;
++            let Some(peer) = &dialog.peer else {
++                return Ok(());
++            };
++            (
++                peer.policy.clone(),
++                peer.answered,
++                dialog.secure_transport_required,
++            )
++        };
++        let answered = answered.map(|address| address.ip()).or(known);
++        let checked = match named_next_hop(routes, contact) {
++            Some(uri) => {
++                let target = self
++                    .check_next_hop(&policy, answered, secure, &uri)
++                    .await
++                    .map_err(refused)?;
++                Some((uri, target))
++            }
++            None => None,
++        };
++        let mut dialog = self.get_dialog_mut(dialog_id)?;
++        if let Some(peer) = dialog.peer.as_mut() {
++            peer.answered = answered;
++            if checked.is_some() {
++                peer.next_hop = checked;
++            }
++        }
++        Ok(())
++    }
++
++    /// Check the next hop that a new call names, before anybody rings.
++    pub(crate) async fn check_new_call(
++        &self,
++        policy: &DialogPeerPolicy,
++        request: &Request,
++        source: SocketAddr,
++    ) -> DialogResult<Option<(Uri, ResolvedTarget)>> {
++        let routes = route_set_from_request(request);
++        let contact = contact_uri(request.header(&HeaderName::Contact));
++        let Some(uri) = named_next_hop(&routes, contact.as_ref()) else {
++            return Ok(None);
++        };
++        // An unspecified Contact means "answer where this came from".
++        let observed = routes.is_empty()
++            && crate::transaction::manager::utils::socket_addr_from_uri(&uri)
++                .is_some_and(|address| address.ip().is_unspecified());
++        if observed {
++            return Ok(None);
++        }
++        let secure = matches!(uri.scheme, rvoip_sip_core::types::uri::Scheme::Sips)
++            || matches!(request.uri.scheme, rvoip_sip_core::types::uri::Scheme::Sips);
++        self.check_next_hop(policy, Some(source.ip()), secure, &uri)
++            .await
++            .map(|target| Some((uri, target)))
++            .map_err(refused)
++    }
++
++    /// Check the Contact of a re-INVITE or UPDATE before anybody sees it. With
++    /// a route set the next hop stays the same, whatever the Contact says.
++    pub(crate) async fn check_offered_target(
++        &self,
++        dialog_id: &DialogId,
++        request: &Request,
++    ) -> DialogResult<()> {
++        let (peer, secure, routed) = {
++            let dialog = self.get_dialog(dialog_id)?;
++            let Some(peer) = &dialog.peer else {
++                return Ok(());
++            };
++            (
++                peer.clone(),
++                dialog.secure_transport_required,
++                !dialog.route_set.is_empty(),
++            )
++        };
++        let Some(uri) = contact_uri(request.header(&HeaderName::Contact)) else {
++            return Ok(());
++        };
++        if routed {
++            return check_uri(&uri, secure).map_err(refused);
++        }
++        self.check_next_hop(&peer.policy, peer.answered, secure, &uri)
++            .await
++            .map(|_| ())
++            .map_err(refused)
++    }
++
++    /// Check where a 2xx, or a reliable provisional answer, sends our later
++    /// requests. `sent_to` is where the request went that it answers.
++    pub(crate) async fn accept_answer_target(
++        &self,
++        dialog_id: &DialogId,
++        sent_to: Option<SocketAddr>,
++        response: &Response,
++        forms_dialog: bool,
++    ) -> DialogResult<()> {
++        let mut routes = self.get_dialog(dialog_id)?.route_set.clone();
++        if forms_dialog {
++            let learned = route_set_from_response_for_uac(response);
++            if !learned.is_empty() {
++                routes = learned;
++            }
++        }
++        let contact = contact_uri(response.header(&HeaderName::Contact));
++        if let Some(contact) = &contact {
++            // Behind a route, too, the Contact becomes our Request-URI.
++            let secure = self.get_dialog(dialog_id)?.secure_transport_required;
++            if self.get_dialog(dialog_id)?.peer.is_some() {
++                check_uri(contact, secure).map_err(refused)?;
++            }
++        }
++        let sent_to = sent_to.filter(|_| forms_dialog);
++        self.accept_peer_target(dialog_id, sent_to, &routes, contact.as_ref())
++            .await
++    }
++
++    async fn check_next_hop(
++        &self,
++        policy: &DialogPeerPolicy,
++        answered: Option<std::net::IpAddr>,
++        secure: bool,
++        uri: &Uri,
++    ) -> Result<ResolvedTarget, PeerRefusal> {
++        check_uri(uri, secure)?;
++        let candidates = self.resolve_uri_to_candidates(uri).await;
++        let own = listeners(&self.config, self.local_address);
++        select(policy, answered, &own, secure, candidates)
++    }
++
++    /// Hold a request inside a dialog to the checked address. This is the last
++    /// step before the request gets its transaction, for every method.
++    pub(crate) async fn hold_to_peer(
++        &self,
++        dialog_id: &DialogId,
++        request: &Request,
++        candidates: Vec<ResolvedTarget>,
++    ) -> DialogResult<Vec<ResolvedTarget>> {
++        let (peer, secure) = {
++            let dialog = self.get_dialog(dialog_id)?;
++            let Some(peer) = &dialog.peer else {
++                return Ok(candidates);
++            };
++            (peer.clone(), dialog.secure_transport_required)
++        };
++        let next_hop = exact_next_hop_uri_for_request(request).map_err(|_| {
++            DialogError::routing_error("Outbound request contains an unusable Route header")
++        })?;
++        if let Some((_, target)) = peer.next_hop.as_ref().filter(|(uri, _)| *uri == next_hop) {
++            return Ok(vec![target.clone()]);
++        }
++        check_uri(&next_hop, secure).map_err(refused)?;
++        let own = listeners(&self.config, self.local_address);
++        let target =
++            select(&peer.policy, peer.answered, &own, secure, candidates).map_err(refused)?;
++        if let Ok(mut dialog) = self.get_dialog_mut(dialog_id) {
++            if let Some(peer) = dialog.peer.as_mut() {
++                peer.next_hop = Some((next_hop, target.clone()));
++            }
++        }
++        Ok(vec![target])
++    }
++}
+diff --git a/crates/sip/sip-dialog/src/manager/mod.rs b/crates/sip/sip-dialog/src/manager/mod.rs
+--- a/crates/sip/sip-dialog/src/manager/mod.rs
++++ b/crates/sip/sip-dialog/src/manager/mod.rs
+@@ -14,6 +14,7 @@ pub mod unified;
+ 
+ // Helper modules for dialog operations
+ pub mod dialog_operations;
++mod dialog_peers;
+ pub mod identity_verify;
+ pub mod message_routing;
+ pub mod outbound_flow;
+diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+--- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
++++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+@@ -4237,6 +4237,7 @@ impl DialogManager {
+             .ok_or_else(|| crate::errors::DialogError::TransactionError {
+                 message: safe_operation_failure("late_invite_bye_route", "transaction_not_found"),
+             })?;
++        let invite_route = route.clone();
+         let next_hop =
+             crate::transaction::transport::multiplexed::exact_next_hop_uri_for_request(&bye)
+                 .map_err(|_| crate::errors::DialogError::TransactionError {
+@@ -4278,6 +4279,9 @@ impl DialogManager {
+             }
+         }
+ 
++        if let Some(gate) = self.transaction_manager.peer_gate() {
++            route = gate.answer_route(invite_transaction, &bye, invite_route, route);
++        }
+         let bye_transaction = self
+             .transaction_manager
+             .create_client_transaction_on_route(bye, route)
+@@ -6299,6 +6303,23 @@ impl DialogManager {
+                 "owned write policy requires INFO or an owned INVITE",
+             ));
+         }
++        let candidates = match tx_to_dialog {
++            Some(dialog_id) if is_initial_invite => {
++                // The addresses that count belong to the call from its dial.
++                let peers = write_authority
++                    .as_ref()
++                    .and_then(|authority| authority.dialog_peers())
++                    .or_else(|| self.listener_peer_policy());
++                if let Some(peers) = peers {
++                    self.get_dialog_mut(dialog_id)?
++                        .peer
++                        .get_or_insert_with(|| crate::dialog::peer_policy::DialogPeer::new(peers));
++                }
++                candidates
++            }
++            Some(dialog_id) => self.hold_to_peer(dialog_id, &request, candidates).await?,
++            None => candidates,
++        };
+         if let (true, Some(dialog_id)) = (is_initial_invite, tx_to_dialog) {
+             // Keep the retained-plan state machine off callers' concrete
+             // async frames. Several high-level state machines await this
+@@ -6871,6 +6892,38 @@ impl DialogManager {
+     ) -> DialogResult<()> {
+         info!(transaction=%crate::transaction::safe_diagnostics::SafeTransactionKey::new(transaction_id), status=response.status_code(), reason_len=response.reason_phrase().len(), dialog=%dialog_id, "Transaction received success response");
+ 
++        let forms_dialog = transaction_id.method() == &Method::Invite
++            && self.get_dialog(dialog_id)?.state != crate::dialog::DialogState::Confirmed;
++        let mut follows_contact = true;
++        if matches!(transaction_id.method(), Method::Invite | Method::Update)
++            && response.status().is_success()
++        {
++            let sent_to = self
++                .transaction_manager
++                .transaction_route(transaction_id)
++                .await
++                .map(|route| route.destination);
++            match self
++                .accept_answer_target(dialog_id, sent_to, &response, forms_dialog)
++                .await
++            {
++                Ok(()) => {}
++                Err(crate::errors::DialogError::PeerRefused) if forms_dialog => {
++                    return self
++                        .end_call_at_refused_address(
++                            dialog_id,
++                            transaction_id,
++                            &response,
++                            selected_success_delivery,
++                        )
++                        .await;
++                }
++                // A running call keeps its old address.
++                Err(crate::errors::DialogError::PeerRefused) => follows_contact = false,
++                Err(error) => return Err(error),
++            }
++        }
++
+         // Update dialog state based on successful response
+         let dialog_state_changed = {
+             let mut dialog = self.get_dialog_mut(dialog_id)?;
+@@ -6895,7 +6948,8 @@ impl DialogManager {
+             // later in-dialog requests aimed at the original Request-URI.
+             // Apply the Contact before publishing confirmation. The dialog
+             // enforces the SIPS downgrade invariant in `update_remote_target`.
+-            if response.status().is_success()
++            if follows_contact
++                && response.status().is_success()
+                 && transaction_id.method() == &rvoip_sip_core::Method::Invite
+             {
+                 match response.header(&HeaderName::Contact) {
+@@ -6931,7 +6985,8 @@ impl DialogManager {
+ 
+             // An UPDATE refreshes the target like a re-INVITE (RFC 3311
+             // section 5.1).
+-            if response.status().is_success()
++            if follows_contact
++                && response.status().is_success()
+                 && transaction_id.method() == &rvoip_sip_core::Method::Update
+             {
+                 if let Some(target) = crate::dialog::dialog_impl::contact_uri(
+@@ -7156,6 +7211,57 @@ impl DialogManager {
+         Ok(())
+     }
+ 
++    /// The answer to our dial names an address that this call may not use. Its
++    /// ACK and BYE go back to where the answer came from, so that the other
++    /// side doesn't leave the line open, and the owner learns the reason.
++    async fn end_call_at_refused_address(
++        &self,
++        dialog_id: &DialogId,
++        transaction_id: &TransactionKey,
++        response: &Response,
++        selected_success_delivery: Option<SelectedInviteSuccessDeliveryClaim>,
++    ) -> DialogResult<()> {
++        self.transaction_manager
++            .send_ack_for_2xx(transaction_id, response)
++            .await
++            .map_err(|_| crate::errors::DialogError::TransactionError {
++                message: safe_operation_failure("refused_answer_ack", "transaction_error"),
++            })?;
++        // A repeated 2xx gets its ACK again, but not a second BYE.
++        if let Some(claim) = selected_success_delivery {
++            claim.commit();
++        }
++        if let Err(error) = self
++            .start_bye_for_late_invite_success(transaction_id, response)
++            .await
++        {
++            warn!(
++                dialog=%dialog_id,
++                error_class = error.diagnostic_class(),
++                "Failed to hang up a call whose answer names a refused address"
++            );
++        }
++        self.fail_refused_dial(dialog_id, transaction_id).await
++    }
++
++    async fn fail_refused_dial(
++        &self,
++        dialog_id: &DialogId,
++        transaction_id: &TransactionKey,
++    ) -> DialogResult<()> {
++        if self.get_session_id(dialog_id).is_none() {
++            return Ok(());
++        }
++        self.notify_session_layer(SessionCoordinationEvent::RequestFailed {
++            dialog_id: Some(dialog_id.clone()),
++            transaction_id: transaction_id.clone(),
++            status_code: 502,
++            reason_phrase: "address refused".to_string(),
++            method: Method::Invite.to_string(),
++        })
++        .await
++    }
++
+     /// Handle failure responses from transactions
+     async fn handle_transaction_failure_response(
+         &self,
+@@ -7342,6 +7448,28 @@ impl DialogManager {
+                 };
+ 
+                 if should_send {
++                    let sent_to = self
++                        .transaction_manager
++                        .transaction_route(transaction_id)
++                        .await
++                        .map(|route| route.destination);
++                    let forms_dialog = self.get_dialog(dialog_id)?.state
++                        != crate::dialog::DialogState::Confirmed;
++                    let checked = self
++                        .accept_answer_target(dialog_id, sent_to, &response, forms_dialog)
++                        .await;
++                    if matches!(checked, Err(crate::errors::DialogError::PeerRefused)) {
++                        if let Ok(mut dialog) = self.get_dialog_mut(dialog_id) {
++                            dialog.early_target = None;
++                        }
++                        if !forms_dialog {
++                            return Ok(());
++                        }
++                        let ended = self.fail_refused_dial(dialog_id, transaction_id).await;
++                        self.cancel_invite_transaction_with_dialog(transaction_id)
++                            .await?;
++                        return ended;
++                    }
+                     if let Err(e) = self.send_prack(dialog_id, rseq_value).await {
+                         warn!(dialog=%dialog_id, rseq=rseq_value, error=%crate::transaction::safe_diagnostics::SafeOpaqueError::new(&e), "Auto-PRACK failed");
+                         // Roll back the ack record so a retransmit can re-trigger.
+diff --git a/crates/sip/sip-dialog/src/protocol/invite_handler.rs b/crates/sip/sip-dialog/src/protocol/invite_handler.rs
+--- a/crates/sip/sip-dialog/src/protocol/invite_handler.rs
++++ b/crates/sip/sip-dialog/src/protocol/invite_handler.rs
+@@ -243,6 +243,25 @@ impl DialogManager {
+             }
+         }
+ 
++        let mut peer = None;
++        if let Some(policy) = self.listener_peer_policy() {
++            match self.check_new_call(&policy, &request, source).await {
++                Ok(next_hop) => {
++                    let mut own = crate::dialog::peer_policy::DialogPeer::new(policy);
++                    own.answered = Some(source.ip());
++                    own.next_hop = next_hop;
++                    peer = Some(own);
++                }
++                Err(_) => {
++                    let response =
++                        response_builders::create_response(&request, StatusCode::Forbidden);
++                    self.send_unowned_final_response_classified(&transaction_id, response)
++                        .await?;
++                    return Ok(None);
++                }
++            }
++        }
++
+         // Create early dialog
+         let dialog_id = self.create_early_dialog_from_invite(&request).await?;
+         tracing::debug!("🔍 INVITE HANDLER: Created early dialog {}", dialog_id);
+@@ -282,6 +301,7 @@ impl DialogManager {
+             };
+ 
+         if let Ok(mut dialog) = self.get_dialog_mut(&dialog_id) {
++            dialog.peer = peer;
+             dialog.peer_supports_100rel = peer_supports_100rel;
+             dialog.invite_cseq = invite_cseq;
+             dialog.session_expires_secs = negotiated_session_secs;
+@@ -378,6 +398,16 @@ impl DialogManager {
+             dialog.update_remote_sequence(&request)?;
+             dialog.offer_target(&transaction_id, &request);
+         }
++        if let Err(DialogError::PeerRefused) =
++            self.check_offered_target(&dialog_id, &request).await
++        {
++            let response =
++                response_builders::create_response(&request, StatusCode::Forbidden);
++            self.send_unowned_final_response_classified(&transaction_id, response)
++                .await?;
++            self.retire_unowned_response_indexes(&dialog_id, &transaction_id);
++            return Ok(None);
++        }
+ 
+         if owner == InviteCausalOwner::AcknowledgedSession {
+             let event = SessionCoordinationEvent::ReInvite {
+diff --git a/crates/sip/sip-dialog/src/protocol/update_handler.rs b/crates/sip/sip-dialog/src/protocol/update_handler.rs
+--- a/crates/sip/sip-dialog/src/protocol/update_handler.rs
++++ b/crates/sip/sip-dialog/src/protocol/update_handler.rs
+@@ -108,6 +108,16 @@ impl DialogManager {
+         if let Ok(mut dialog) = self.get_dialog_mut(&dialog_id) {
+             dialog.offer_target(&transaction_id, &request);
+         }
++        if let Err(DialogError::PeerRefused) =
++            self.check_offered_target(&dialog_id, &request).await
++        {
++            let response =
++                response_builders::create_response(&request, StatusCode::Forbidden);
++            self.send_unowned_final_response_classified(&transaction_id, response)
++                .await?;
++            self.retire_unowned_response_indexes(&dialog_id, &transaction_id);
++            return Ok(());
++        }
+         self.pending_response_transaction_by_dialog
+             .insert(dialog_id.clone(), transaction_id.clone());
+ 
+@@ -144,7 +154,7 @@ mod exact_update_response_tests {
+             source
+                 .matches("send_unowned_final_response_classified")
+                 .count(),
+-            2
++            3
+         );
+         let dispatch_failure = source
+             .split("if self.notify_session_layer(event).await.is_err()")
+diff --git a/crates/sip/sip-dialog/src/transaction/egress.rs b/crates/sip/sip-dialog/src/transaction/egress.rs
+--- a/crates/sip/sip-dialog/src/transaction/egress.rs
++++ b/crates/sip/sip-dialog/src/transaction/egress.rs
+@@ -26,6 +26,12 @@ impl std::fmt::Debug for ClientRequestWriteScope<'_> {
+ /// between retries, or treat a prior success as a grant for another write.
+ #[async_trait]
+ pub trait ClientRequestWriteAuthority: Send + Sync {
++    /// The addresses that the dialog of this INVITE may use later. `None`
++    /// leaves that to the listener's own configuration.
++    fn dialog_peers(&self) -> Option<crate::dialog::DialogPeerPolicy> {
++        None
++    }
++
+     async fn write(
+         &self,
+         _scope: &ClientRequestWriteScope<'_>,
+@@ -93,6 +99,10 @@ struct OwnedRequestWriteAuthority {
+ }
+ #[async_trait]
+ impl ClientRequestWriteAuthority for OwnedRequestWriteAuthority {
++    fn dialog_peers(&self) -> Option<crate::dialog::DialogPeerPolicy> {
++        self.authority.dialog_peers()
++    }
++
+     async fn write(
+         &self,
+         scope: &ClientRequestWriteScope<'_>,
+diff --git a/crates/sip/sip-dialog/src/transaction/manager/handlers.rs b/crates/sip/sip-dialog/src/transaction/manager/handlers.rs
+--- a/crates/sip/sip-dialog/src/transaction/manager/handlers.rs
++++ b/crates/sip/sip-dialog/src/transaction/manager/handlers.rs
+@@ -873,6 +873,11 @@ impl TransactionManager {
+         raw_bytes: Option<bytes::Bytes>,
+         timing: Option<TransportReceiveTiming>,
+     ) -> Result<()> {
++        if let (Some(gate), Message::Request(request)) = (self.peer_gate(), &message) {
++            if !gate.admits_request(request, source) {
++                return self.refuse_foreign_request(request, ingress_context).await;
++            }
++        }
+         match message {
+             Message::Request(request) => {
+                 // Special handling for ACK to 2xx responses
+@@ -890,6 +895,29 @@ impl TransactionManager {
+         }
+     }
+ 
++    /// A request from an address outside its call gets one 403 and no
++    /// transaction. An ACK has no answer (RFC 3261 section 17).
++    async fn refuse_foreign_request(
++        &self,
++        request: &Request,
++        ingress_context: &SipRequestIngressContext,
++    ) -> Result<()> {
++        if request.method() == Method::Ack {
++            return Ok(());
++        }
++        let response = crate::transaction::utils::response_builders::create_response(
++            request,
++            rvoip_sip_core::StatusCode::Forbidden,
++        );
++        self.transport
++            .send_message_via(
++                Message::Response(response),
++                ingress_context.response_route_for_request(request),
++            )
++            .await
++            .map_err(|error| Error::transport_error(error, "Failed to refuse a foreign request"))
++    }
++
+     async fn enforce_ingress_authorization(
+         &self,
+         transaction: &Arc<dyn ServerTransaction>,
+diff --git a/crates/sip/sip-dialog/src/transaction/manager/mod.rs b/crates/sip/sip-dialog/src/transaction/manager/mod.rs
+--- a/crates/sip/sip-dialog/src/transaction/manager/mod.rs
++++ b/crates/sip/sip-dialog/src/transaction/manager/mod.rs
+@@ -2162,6 +2162,9 @@ pub struct TransactionManager {
+     /// before the transaction user sees it. `None` preserves the historical
+     /// unauthenticated-listener behavior.
+     request_ingress_authorizer: Option<Arc<dyn SipRequestIngressAuthorizer>>,
++    /// Decides which addresses may speak in a dialog. Empty without a dialog
++    /// layer above.
++    peer_gate: Arc<std::sync::OnceLock<Arc<dyn crate::transaction::peer_gate::DialogPeerGate>>>,
+     /// A proxy transaction user forwards an unmatched CANCEL statelessly
+     /// instead of applying the UAS default (481). Disabled unless the sole TU
+     /// explicitly opts into proxy semantics.
+@@ -3008,6 +3011,20 @@ impl TransactionManager {
+         self.request_ingress_authorizer = authorizer;
+     }
+ 
++    /// Install the dialog layer's rule for addresses. The first one stays.
++    pub(crate) fn install_peer_gate(
++        &self,
++        gate: Arc<dyn crate::transaction::peer_gate::DialogPeerGate>,
++    ) {
++        let _ = self.peer_gate.set(gate);
++    }
++
++    pub(crate) fn peer_gate(
++        &self,
++    ) -> Option<&Arc<dyn crate::transaction::peer_gate::DialogPeerGate>> {
++        self.peer_gate.get()
++    }
++
+     /// Return the currently installed listener authorizer.
+     pub fn request_ingress_authorizer(&self) -> Option<Arc<dyn SipRequestIngressAuthorizer>> {
+         self.request_ingress_authorizer.clone()
+@@ -4098,6 +4115,7 @@ impl TransactionManager {
+                 index_initial_capacity,
+             )),
+             request_ingress_authorizer: None,
++            peer_gate: Arc::default(),
+             forward_unmatched_cancel_to_tu: Arc::new(AtomicBool::new(false)),
+             stateful_proxy_ingress_tx: Arc::new(std::sync::Mutex::new(None)),
+             pending_inbound_principals,
+@@ -4299,6 +4317,7 @@ impl TransactionManager {
+                 index_initial_capacity,
+             )),
+             request_ingress_authorizer: None,
++            peer_gate: Arc::default(),
+             forward_unmatched_cancel_to_tu: Arc::new(AtomicBool::new(false)),
+             stateful_proxy_ingress_tx: Arc::new(std::sync::Mutex::new(None)),
+             pending_inbound_principals,
+@@ -4753,6 +4772,7 @@ impl TransactionManager {
+                 index_initial_capacity,
+             )),
+             request_ingress_authorizer,
++            peer_gate: Arc::default(),
+             forward_unmatched_cancel_to_tu: Arc::new(AtomicBool::new(false)),
+             stateful_proxy_ingress_tx: Arc::new(std::sync::Mutex::new(None)),
+             pending_inbound_principals,
+@@ -4934,6 +4954,7 @@ impl TransactionManager {
+                 index_initial_capacity,
+             )),
+             request_ingress_authorizer: None,
++            peer_gate: Arc::default(),
+             forward_unmatched_cancel_to_tu: Arc::new(AtomicBool::new(false)),
+             stateful_proxy_ingress_tx: Arc::new(std::sync::Mutex::new(None)),
+             pending_inbound_principals,
+@@ -5074,6 +5095,7 @@ impl TransactionManager {
+                 index_initial_capacity,
+             )),
+             request_ingress_authorizer: None,
++            peer_gate: Arc::default(),
+             forward_unmatched_cancel_to_tu: Arc::new(AtomicBool::new(false)),
+             stateful_proxy_ingress_tx: Arc::new(std::sync::Mutex::new(None)),
+             pending_inbound_principals: Arc::new(dashmap::DashMap::with_capacity(
+@@ -7931,6 +7953,15 @@ impl TransactionManager {
+         // preserving the authenticated transport/authority/flow selected by
+         // the original INVITE whenever its route remains the next hop.
+         rvoip_sip_core::validation::validate_wire_request(&ack_request)?;
++        let ack_route = match self.peer_gate() {
++            Some(gate) => gate.answer_route(
++                invite_tx_id,
++                &ack_request,
++                generation.route.clone(),
++                ack_route,
++            ),
++            None => ack_route,
++        };
+         Ok((ack_request, ack_route))
+     }
+ 
+diff --git a/crates/sip/sip-dialog/src/transaction/mod.rs b/crates/sip/sip-dialog/src/transaction/mod.rs
+--- a/crates/sip/sip-dialog/src/transaction/mod.rs
++++ b/crates/sip/sip-dialog/src/transaction/mod.rs
+@@ -97,6 +97,7 @@ pub mod event_sender;
+ pub mod key;
+ mod lifecycle_scheduler;
+ pub mod logic;
++pub mod peer_gate;
+ pub mod runner;
+ pub mod safe_diagnostics;
+ pub mod state;
+diff --git a/crates/sip/sip-dialog/src/transaction/peer_gate.rs b/crates/sip/sip-dialog/src/transaction/peer_gate.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/sip-dialog/src/transaction/peer_gate.rs
+@@ -0,0 +1,25 @@
++//! The place where a dialog owner decides which addresses may speak in a dialog.
++
++use super::TransactionKey;
++use rvoip_sip_core::Request;
++use rvoip_sip_transport::TransportRoute;
++use std::net::SocketAddr;
++
++/// Asked before the transaction layer acts on a request, so a refused one
++/// changes nothing. Answers need no such question: the transaction layer takes
++/// one only from the address that its request went to. The answers come from memory and never wait.
++pub trait DialogPeerGate: Send + Sync {
++    /// Whether this request may come from `source`.
++    fn admits_request(&self, request: &Request, source: SocketAddr) -> bool;
++
++    /// Where a request goes that ends the handshake of one answered INVITE:
++    /// its ACK, or the BYE for a branch that isn't kept. `invite_route` is
++    /// where the INVITE went, `wanted` where the answer points.
++    fn answer_route(
++        &self,
++        invite: &TransactionKey,
++        request: &Request,
++        invite_route: TransportRoute,
++        wanted: TransportRoute,
++    ) -> TransportRoute;
++}
+diff --git a/crates/sip/sip-dialog/tests/dialog_peers.rs b/crates/sip/sip-dialog/tests/dialog_peers.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/sip-dialog/tests/dialog_peers.rs
+@@ -0,0 +1,364 @@
++//! A call talks only to the addresses its policy allows, whatever the peer
++//! puts in Contact and Record-Route. Real UDP sockets play the peers: the
++//! dialled phone on 127.0.0.1 and other machines on 127.0.0.2 and up.
++
++#[path = "support/phones.rs"]
++mod phones;
++
++use phones::{answer, contact, header, Caller, Phone};
++use rvoip_sip_core::{HeaderName, Message, Method, Request, TypedHeader};
++use rvoip_sip_dialog::{DialogPeerPolicy, DialogState};
++use std::{net::SocketAddr, time::Duration};
++
++/// A caller whose policy lists these networks.
++async fn caller(networks: &[&str]) -> Caller {
++    let networks = networks.iter().map(|text| text.parse().unwrap());
++    let peers = DialogPeerPolicy::new(networks.collect());
++    Caller::start(|config| config.with_dialog_peers(Some(peers))).await
++}
++
++/// A request that the other side of the call `invite` sends to us.
++fn from_peer(method: &str, invite: &Request, cseq: u32, from: SocketAddr, more: &str) -> String {
++    let ours = header(invite, HeaderName::From);
++    let theirs = header(invite, HeaderName::To);
++    format!(
++        "{method} sip:connect@127.0.0.1 SIP/2.0\r\n\
++         Via: SIP/2.0/UDP {from};branch=z9hG4bK{method}{cseq}{}\r\n\
++         From: {};tag=phone\r\nTo: {}\r\n{}CSeq: {cseq} {method}\r\n\
++         Max-Forwards: 70\r\n{more}Content-Length: 0\r\n\r\n",
++        from.port(),
++        theirs.trim_end().trim_start_matches("To: "),
++        ours.trim_end().trim_start_matches("From: "),
++        header(invite, HeaderName::CallId),
++    )
++}
++
++#[tokio::test]
++async fn an_answer_that_names_a_foreign_address_ends_the_call_at_its_source() {
++    let (caller, phone, other) = (
++        caller(&[]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (_, invite, from) = caller.dial(&phone).await;
++    let named = [contact(other.address())];
++    phone.answer(&invite, from, "200 OK", &named).await;
++    phone.request(Method::Ack).await;
++    let (bye, _) = phone.request(Method::Bye).await;
++    // A repeated answer gets its ACK again, but no second BYE.
++    phone.answer(&invite, from, "200 OK", &named).await;
++    phone.request(Method::Ack).await;
++    phone.answer(&bye, from, "200 OK", &[]).await;
++    other.hears_nothing().await;
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_foreign_first_route_is_refused_and_a_private_contact_behind_a_good_one_is_not() {
++    let (caller, phone, other) = (
++        caller(&[]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (_, invite, from) = caller.dial(&phone).await;
++    let route = |address| format!("Record-Route: <sip:{address};lr>");
++    phone
++        .answer(
++            &invite,
++            from,
++            "200 OK",
++            &[route(other.address()), contact(phone.address())],
++        )
++        .await;
++    phone.request(Method::Ack).await;
++    phone.request(Method::Bye).await;
++    other.hears_nothing().await;
++
++    let (id, invite, from) = caller.dial(&phone).await;
++    phone
++        .answer(
++            &invite,
++            from,
++            "200 OK",
++            &[route(phone.address()), contact(other.address())],
++        )
++        .await;
++    phone.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++    for method in [Method::Info, Method::Update, Method::Bye] {
++        caller.ask(&id, method.clone()).await;
++        let (request, from) = phone.request(method).await;
++        assert_eq!(
++            request.uri.to_string(),
++            format!("sip:phone@{}", other.address())
++        );
++        phone.answer(&request, from, "200 OK", &[]).await;
++    }
++    other.hears_nothing().await;
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_listed_network_and_another_port_work_for_every_request() {
++    let (caller, phone, other) = (
++        caller(&["127.0.0.2/32"]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (id, _) = caller.answered(&phone, &other).await;
++    other.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++    // The refresh moves the call to a third address, and back to a new port.
++    let third = Phone::on("127.0.0.1").await;
++    let mut now = &other;
++    for next in [&third, &other] {
++        caller.ask(&id, Method::Invite).await;
++        let (request, from) = now.request(Method::Invite).await;
++        now.answer(&request, from, "200 OK", &[contact(next.address())])
++            .await;
++        next.request(Method::Ack).await;
++        caller.ask(&id, Method::Info).await;
++        let (request, from) = next.request(Method::Info).await;
++        next.answer(&request, from, "200 OK", &[]).await;
++        now = next;
++    }
++    caller.ask(&id, Method::Bye).await;
++    now.request(Method::Bye).await;
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_refresh_answered_with_a_foreign_address_keeps_the_old_one() {
++    let (caller, phone, other) = (
++        caller(&[]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (id, _) = caller.answered(&phone, &phone).await;
++    phone.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++    for method in [Method::Invite, Method::Update] {
++        caller.ask(&id, method.clone()).await;
++        let (request, from) = phone.request(method.clone()).await;
++        phone
++            .answer(&request, from, "200 OK", &[contact(other.address())])
++            .await;
++        if method == Method::Invite {
++            phone.request(Method::Ack).await;
++        }
++        tokio::time::sleep(Duration::from_millis(100)).await;
++        assert_eq!(caller.state(&id), Some(DialogState::Confirmed));
++    }
++    caller.ask(&id, Method::Bye).await;
++    phone.request(Method::Bye).await;
++    other.hears_nothing().await;
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_forged_answer_is_dropped_and_the_real_one_counts() {
++    let (caller, phone, forger) = (
++        caller(&[]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (id, invite, from) = caller.dial(&phone).await;
++    forger
++        .answer(&invite, from, "200 OK", &[contact(forger.address())])
++        .await;
++    forger.hears_nothing().await;
++    assert_ne!(caller.state(&id), Some(DialogState::Confirmed));
++    phone
++        .answer(&invite, from, "200 OK", &[contact(phone.address())])
++        .await;
++    phone.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_request_from_a_foreign_address_gets_403_and_changes_nothing() {
++    let (caller, phone, forger) = (
++        caller(&[]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (id, invite) = caller.answered(&phone, &phone).await;
++    phone.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++    for (cseq, method) in ["INVITE", "UPDATE", "INFO", "PRACK", "BYE"]
++        .iter()
++        .enumerate()
++    {
++        let more = format!("{}\r\n", contact(forger.address()));
++        let text = from_peer(method, &invite, cseq as u32 + 10, forger.address(), &more);
++        forger
++            .0
++            .send_to(text.as_bytes(), caller.address)
++            .await
++            .unwrap();
++        let (message, _) = forger
++            .next_within(Duration::from_secs(5))
++            .await
++            .expect(method);
++        let Message::Response(response) = message else {
++            panic!("{method} was not answered")
++        };
++        assert_eq!(response.status_code(), 403, "{method}");
++        assert_eq!(caller.state(&id), Some(DialogState::Confirmed), "{method}");
++    }
++    let text = from_peer("ACK", &invite, 10, forger.address(), "");
++    forger
++        .0
++        .send_to(text.as_bytes(), caller.address)
++        .await
++        .unwrap();
++    forger.hears_nothing().await;
++    // The real phone still ends its call.
++    let text = from_peer("BYE", &invite, 1, phone.address(), "");
++    phone
++        .0
++        .send_to(text.as_bytes(), caller.address)
++        .await
++        .unwrap();
++    let (message, _) = phone.next_within(Duration::from_secs(5)).await.unwrap();
++    assert!(matches!(message, Message::Response(response) if response.status_code() == 200));
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_reliable_provisional_answer_leads_its_prack_or_ends_the_dial() {
++    let (caller, phone, other) = (
++        caller(&[]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let second = Phone::on("127.0.0.1").await;
++    let reliable = |address| [contact(address), "Require: 100rel".into(), "RSeq: 7".into()];
++    let (_, invite, from) = caller.dial(&phone).await;
++    phone
++        .answer(&invite, from, "183 Progress", &reliable(second.address()))
++        .await;
++    let (prack, _) = second.request(Method::Prack).await;
++    assert_eq!(
++        prack.uri.to_string(),
++        format!("sip:phone@{}", second.address())
++    );
++
++    let (_, invite, from) = caller.dial(&phone).await;
++    phone
++        .answer(&invite, from, "183 Progress", &reliable(other.address()))
++        .await;
++    let (cancel, _) = phone.request(Method::Cancel).await;
++    assert_eq!(cancel.uri, invite.uri);
++    other.hears_nothing().await;
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn an_unreliable_provisional_or_a_redirect_moves_nothing() {
++    let (caller, phone, other) = (
++        caller(&[]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (_, invite, from) = caller.dial(&phone).await;
++    phone
++        .answer(&invite, from, "180 Ringing", &[contact(other.address())])
++        .await;
++    phone
++        .answer(&invite, from, "302 Moved", &[contact(other.address())])
++        .await;
++    phone.request(Method::Ack).await;
++    other.hears_nothing().await;
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_contact_that_changes_the_request_or_names_ourselves_is_refused() {
++    let (caller, phone) = (caller(&[]).await, Phone::on("127.0.0.1").await);
++    let address = phone.address();
++    for bad in [
++        format!("Contact: <sip:phone@{address}?Subject=x>"),
++        format!("Contact: <sip:phone@{address};method=INVITE>"),
++        contact(caller.address),
++        "Contact: <sip:phone@224.0.0.1:5060>".into(),
++        "Contact: <sip:phone@169.254.169.254:80>".into(),
++        "Contact: <sip:phone@[::ffff:127.0.0.2]:5060>".into(),
++    ] {
++        let (_, invite, from) = caller.dial(&phone).await;
++        phone.answer(&invite, from, "200 OK", &[bad.clone()]).await;
++        phone.request(Method::Ack).await;
++        let (bye, _) = phone.request(Method::Bye).await;
++        phone.answer(&bye, from, "200 OK", &[]).await;
++        assert!(bye.header(&HeaderName::Route).is_none(), "{bad}");
++    }
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_second_branch_that_answers_is_closed_where_we_dialled() {
++    let (caller, phone, other) = (
++        caller(&[]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (id, invite, from) = caller.dial(&phone).await;
++    phone
++        .answer(&invite, from, "200 OK", &[contact(phone.address())])
++        .await;
++    phone.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++    let late = answer(&invite, "200 OK", "second", &[contact(other.address())]);
++    phone.0.send_to(late.as_bytes(), from).await.unwrap();
++    phone.request(Method::Ack).await;
++    let (bye, _) = phone.request(Method::Bye).await;
++    assert_eq!(bye.to().unwrap().tag(), Some("second"));
++    phone.0.send_to(late.as_bytes(), from).await.unwrap();
++    phone.request(Method::Ack).await;
++    other.hears_nothing().await;
++    assert_eq!(caller.state(&id), Some(DialogState::Confirmed));
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_new_call_that_names_a_foreign_address_is_refused_before_it_rings() {
++    let (caller, phone, other) = (
++        caller(&["127.0.0.1/32"]).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let invite = |from: SocketAddr, named: SocketAddr, id: u32| {
++        format!(
++            "INVITE sip:connect@127.0.0.1 SIP/2.0\r\n\
++             Via: SIP/2.0/UDP {from};branch=z9hG4bKnew{id}\r\n\
++             From: <sip:a@{from}>;tag=a{id}\r\nTo: <sip:connect@127.0.0.1>\r\n\
++             Call-ID: new-{id}\r\nCSeq: 1 INVITE\r\nMax-Forwards: 70\r\n\
++             {}\r\nContent-Length: 0\r\n\r\n",
++            contact(named)
++        )
++    };
++    // From a listed address with a foreign Contact, then from a foreign one.
++    for (id, source, named) in [(1, &phone, &other), (2, &other, &phone)] {
++        let text = invite(source.address(), named.address(), id);
++        source
++            .0
++            .send_to(text.as_bytes(), caller.address)
++            .await
++            .unwrap();
++        loop {
++            let (message, _) = source.next_within(Duration::from_secs(5)).await.unwrap();
++            if let Message::Response(response) = message {
++                if response.status_code() >= 200 {
++                    assert_eq!(response.status_code(), 403);
++                    assert!(!response
++                        .headers
++                        .iter()
++                        .any(|header| matches!(header, TypedHeader::Contact(_))));
++                    break;
++                }
++            }
++        }
++    }
++    caller.stop().await;
++}

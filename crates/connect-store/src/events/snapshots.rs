@@ -254,7 +254,7 @@ fn render_page(
         let item = &entry.items[index];
         if let SnapshotItem::Connection(state) = item {
             if entry.projected.binary_search(&index).is_ok() {
-                return publications::visible(c, actor, cid, state);
+                return publications::connection_visible(c, actor, cid, state);
             }
         }
         // A captured connection immediately precedes its bounded block of
@@ -262,15 +262,23 @@ fn render_page(
         let original = if matches!(item, SnapshotItem::Stream(_)) {
             match entry.items[..index]
                 .iter()
+                .enumerate()
                 .rev()
-                .find(|item| !matches!(item, SnapshotItem::Stream(_)))
+                .find(|(_, item)| !matches!(item, SnapshotItem::Stream(_)))
             {
-                Some(SnapshotItem::Connection(parent)) => Some(parent),
+                Some((at, SnapshotItem::Connection(parent))) => Some((at, parent)),
                 _ => None,
             }
         } else {
             None
         };
+        // The Session owner, not a stored row, describes these streams.
+        if let (SnapshotItem::Stream(stream), Some((at, parent))) = (item, original) {
+            if entry.projected.binary_search(&at).is_ok() {
+                return publications::stream_visible(store, c, actor, cid, parent, stream);
+            }
+        }
+        let original = original.map(|(_, parent)| parent);
         visible(c, actor, cid, item, original)
     };
     let mut index = start;
@@ -448,20 +456,20 @@ fn visible(
 /// Capture the exact topology under the current transaction and owned guard.
 type Captured = (u64, Vec<SnapshotItem>, usize, Through, i64);
 pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
-    read_sources(c, actor, cid).map(|(capture, _)| capture)
+    read_sources(c, actor, cid, Through::capture(c)?).map(|(capture, _)| capture)
 }
 
 pub(super) fn read_sources(
     c: &Connection,
     actor: &Actor,
     cid: &str,
+    watermark: Through,
 ) -> Result<(Captured, Vec<AuthorityScope>)> {
     #[cfg(test)]
     CAPTURES.with(|count| count.set(count.get() + 1));
     let room = crate::membership::journal::room(c, cid)?;
     let (revision, closed, policy, key) = (room.revision, room.closed, room.policy, room.key);
-    let watermark = Through::capture(c)?;
-    // Read the SQL cut first. Every command that could have contributed
+    // Read the journal cut first. Every command that could have contributed
     // to this watermark keeps its receipt until the live view is installed.
     if let Some(owner) = crate::authority_facts::active_owner(c) {
         if let Some(observer) = owner.session_media.get() {
@@ -561,7 +569,7 @@ pub(super) fn visit_sources(
     mut visit: impl FnMut(SnapshotItem) -> Result<()>,
 ) -> Result<Vec<AuthorityScope>> {
     let mut bytes = 0;
-    let mut scopes = roster(c, actor, cid, |item| {
+    let (mut scopes, members) = roster(c, actor, cid, |item| {
         charge(&mut bytes, &item)?;
         visit(item)
     })?;
@@ -591,7 +599,7 @@ pub(super) fn visit_sources(
         }
         for (_, id) in rows {
             if let Some((record, dependencies)) =
-                crate::transitions::snapshot_source(c, actor, cid, &id)?
+                crate::transitions::snapshot_source(c, actor, cid, &id, members.as_deref())?
             {
                 let item = SnapshotItem::Operation(record);
                 charge(&mut bytes, &item)?;
@@ -605,19 +613,26 @@ pub(super) fn visit_sources(
 
 // The scope set includes every active identity, even a revoked or hidden
 // identity. Only an exact, visible tenant/identity join becomes a MemberView.
+// Keep the bounded member vector only until this visit finishes. A later
+// validation phase obtains its own authoritative roster and current grants.
+type SourceRoster = (
+    Vec<AuthorityScope>,
+    Option<Vec<connect_protocol::membership::MemberView>>,
+);
 fn roster(
     c: &Connection,
     actor: &Actor,
     cid: &str,
     mut visit: impl FnMut(SnapshotItem) -> Result<()>,
-) -> Result<Vec<AuthorityScope>> {
+) -> Result<SourceRoster> {
     let mut scopes = vec![
         AuthorityScope::conversation(cid, AuthorityMode::Read)?,
         AuthorityScope::identity(&actor.identity_id, AuthorityMode::Read)?,
     ];
     if crate::membership::journal::index(c).is_some() {
         let tenant = crate::membership::journal::room(c, cid)?.tenant;
-        for m in crate::membership::journal::roster(c, cid, 1022)? {
+        let members = crate::membership::journal::roster(c, cid, 1022)?;
+        for m in &members {
             scopes.push(AuthorityScope::identity(
                 &m.identity_id,
                 AuthorityMode::Read,
@@ -625,11 +640,11 @@ fn roster(
             if actor.permits_recipient(&m.identity_id) {
                 let subject = crate::identity::directory::lookup(c, &m.identity_id)?;
                 if !subject.revoked && subject.tenant_id == tenant {
-                    visit(SnapshotItem::Participant(m))?
+                    visit(SnapshotItem::Participant(m.clone()))?
                 }
             }
         }
-        return Ok(scopes);
+        return Ok((scopes, Some(members)));
     }
     let mut q = c
         .prepare_cached(
@@ -670,7 +685,7 @@ fn roster(
             },
         ))?;
     }
-    Ok(scopes)
+    Ok((scopes, None))
 }
 
 fn read_topology(

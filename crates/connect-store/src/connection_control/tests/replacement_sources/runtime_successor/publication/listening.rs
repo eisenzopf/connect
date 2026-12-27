@@ -1,0 +1,78 @@
+//! Hearing a moved call is the new device's own permission, at every step of
+//! the move. Replacing a person who listened never lends it.
+use super::handoff::install;
+use super::*;
+use crate::NativeMediaOrigin;
+
+fn hears(store: &Store, target: &NativeMediaOrigin, source: &NativeMediaOrigin) -> bool {
+    store.try_native_media_read(target, Some(source)).is_ok()
+        && install(store, target, source).is_ok_and(|route| route.admit().is_ok())
+}
+
+/// A two-person call whose connections are signed Session offers, and the
+/// first person's next device.
+async fn call() -> (Scene, Vec<crate::SessionOfferLease>) {
+    let mut f = Fixture::new();
+    for key in &mut f.keys[..2] {
+        let identity = f.store.revalidate(key).unwrap().identity_id;
+        *key = f
+            .store
+            .issue(&identity, listener(), crate::now() + 600)
+            .unwrap()
+            .id;
+    }
+    f.store.load_runtime_memberships().unwrap();
+    f.store.endpoint_directory().unwrap();
+    let mut offers = Vec::new();
+    for i in 0..2 {
+        let request = f.native_request_for(i, 600, &format!("call-{i}"));
+        offers.push(f.signed_consultation_offer(i, &request).await);
+    }
+    f.engage_session();
+    let target = (
+        key(&f),
+        endpoint(&f, vec!["audio".into()], "replacement"),
+        "move-to-a-listening-device".into(),
+    );
+    let [moving, retained] = [0, 1].map(|i| offers[i].origin().clone());
+    let scene = Scene::from_parts(f, moving, retained, listener(), target, 1);
+    (scene, offers)
+}
+
+#[tokio::test]
+async fn a_new_device_that_loses_the_listen_permission_during_its_move_never_hears_the_call() {
+    for withdrawn in ["", "before the switch", "after the switch"] {
+        let (mut scene, offers) = call().await;
+        let _watch = scene.f.store.start_media_authorization_watcher().unwrap();
+        let (old, retained) = (scene.source.clone(), scene.retained.clone());
+        assert!(hears(&scene.f.store, &old, &retained));
+        let draft = Move::accepted_after_handoff(&mut scene).await;
+        let _writer = draft.db.clone();
+        let candidate = draft.origin.clone();
+        let device = scene.request.credentials[0].clone();
+        assert!(!hears(&scene.f.store, &candidate, &retained));
+        if withdrawn == "before the switch" {
+            scene.f.drop_operation(&device, "stream.subscribe");
+            // The person's old device keeps its own permission and the call.
+            assert!(hears(&scene.f.store, &old, &retained));
+        }
+        let answer = draft.commit().await;
+        let confirmed = candidate.confirm_runtime_successor(answer);
+        offers[0].retire();
+        let store = &scene.f.store;
+        if withdrawn == "before the switch" {
+            assert!(confirmed.is_err());
+            assert!(!hears(store, &candidate, &retained), "{withdrawn}");
+            continue;
+        }
+        confirmed.unwrap();
+        let route = install(store, &candidate, &retained).unwrap();
+        route.admit().unwrap();
+        assert!(hears(store, &retained, &candidate));
+        if withdrawn == "after the switch" {
+            scene.f.drop_operation(&device, "stream.subscribe");
+            assert!(route.admit().is_err() && !route.packet_epoch().current());
+            assert!(!hears(store, &candidate, &retained), "{withdrawn}");
+        }
+    }
+}

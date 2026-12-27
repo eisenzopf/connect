@@ -483,10 +483,10 @@
         "phase": "Private RTP registration before Core publishes the consultation audience",
         "code": [
           "crates/connect-service/src/canonical_media/established_native/private_rtp.rs:663",
-          "crates/connect-service/src/canonical_media.rs:157",
+          "crates/connect-service/src/canonical_media.rs:159",
           "crates/connect-service/src/canonical_media/published.rs:32",
           "crates/connect-service/src/canonical_media/published.rs:82",
-          "crates/connect-service/src/canonical_media/established_native/private_rtp.rs:1106",
+          "crates/connect-service/src/canonical_media/established_native/private_rtp.rs:1105",
           "crates/connect-service/src/canonical_consultation.rs:420"
         ],
         "observation": "Policy::register_private_group takes the shared private_rtp writer with try_lock. A busy writer returns NotReady. When Core returns that error, canonical_consultation records the Started attempt as uncertain. A successful registration scans the alias map to prune it. Dropping its writer clones the map into an immutable ArcSwap snapshot. Packet routing loads that published snapshot.",
@@ -502,10 +502,10 @@
         ],
         "phase": "Consultation still Accepted while the candidate becomes ready",
         "code": [
-          "crates/connect-service/src/canonical_consultation.rs:36",
-          "crates/connect-service/src/canonical_consultation.rs:71",
-          "crates/connect-service/src/canonical_consultation.rs:161",
-          "crates/connect-service/src/canonical_consultation.rs:317",
+          "crates/connect-service/src/canonical_consultation.rs:38",
+          "crates/connect-service/src/canonical_consultation.rs:73",
+          "crates/connect-service/src/canonical_consultation.rs:163",
+          "crates/connect-service/src/canonical_consultation.rs:319",
           "crates/connect-service/src/canonical_consultation.rs:682"
         ],
         "observation": "Planning returns None without a candidate, and the worker exits successfully before preparing or starting the original. A readiness wake queued while its record ID is still registered is suppressed as a duplicate. Job::drop later removes the ID without remembering a wake. In the absence of another trigger, the original can remain Accepted.",

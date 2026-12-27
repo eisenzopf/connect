@@ -1,0 +1,32 @@
+{
+  "description": "Public problem to SDK error kind and certainty. Kind is chosen by reason first, then status, identically in every SDK (Rust, browser, Node, Python); each tests these rows. 'keyed' is a mutation with an operation key: a 5xx other than 501, or 409 state/reconciliation_required, is uncertain, because it may have taken effect. 'unkeyed' is a read: always read-only.",
+  "rows": [
+    {"code": 400, "category": "validation", "reason": "invalid_request", "kind": "validation", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 401, "category": "auth", "reason": "authentication_failed", "kind": "authentication", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 403, "category": "auth", "reason": "forbidden", "kind": "authentication", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 404, "category": "state", "reason": "resource_not_found", "kind": "application", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "conflict", "reason": "operation_conflict", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "reconciliation_required", "kind": "conflict", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "resync_required", "kind": "resync-required", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 410, "category": "state", "reason": "operation_gone", "kind": "receipt-unavailable", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 413, "category": "validation", "reason": "request_too_large", "kind": "validation", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 429, "category": "capacity", "reason": "capacity_exceeded", "kind": "application", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 488, "category": "media", "reason": "incompatible_capabilities", "kind": "unsupported", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 500, "category": "internal", "reason": "internal_error", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 501, "category": "unsupported", "reason": "unsupported_feature", "kind": "unsupported", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 502, "category": "provider", "reason": "upstream_failed", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 503, "category": "state", "reason": "session_unavailable", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 503, "category": "storage", "reason": "storage_unavailable", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 504, "category": "timeout", "reason": "deadline_exceeded", "kind": "deadline", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 409, "category": "conflict", "reason": "revision_conflict", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "operation_cancelled", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "resource_expired", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "conversation_closed", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "record_view_changed", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "resource_closed", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 503, "category": "authorization", "reason": "authority_unavailable", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 503, "category": "state", "reason": "temporarily_unavailable", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 503, "category": "storage", "reason": "record_delivery_unavailable", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 503, "category": "state", "reason": "operation_pending", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"}
+  ]
+}

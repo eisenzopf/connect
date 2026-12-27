@@ -130,7 +130,7 @@ for(const path of ['webtransport','wss-webrtc'])for(const algorithm of ['EdDSA',
  assert.equal((await client.operations.restore(close.referenceJson(),browserOperationKinds.conversation_close).wait(opts)).value.id,'room');
  const frame=f.sent.find(v=>v.type==='conversation.close');assert.equal(frame.expected_revision,3);assert.equal(frame.payload.reason_code,486);
  assert.equal(f.sent.filter(v=>v.type==='message.read').length,1);assert.equal(f.sent.filter(v=>v.type==='conversation.close').length,1);
- setMode('revoked');await assert.rejects(room.history({cursor:page.nextCursor},opts),{kind:'authentication',certainty:'refused'});
+ setMode('revoked');await assert.rejects(room.history({cursor:page.nextCursor},opts),{kind:'authentication',certainty:'read-only'});
 },{path,algorithm}));
 for(const fault of ['broadcast-history','history-scope','history-loop'])test('history rejects '+fault,()=>scenario(async({room})=>{
  await assert.rejects(room.history({cursor:'before'},opts),{kind:'protocol',certainty:'read-only'});

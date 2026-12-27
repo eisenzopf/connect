@@ -17,7 +17,7 @@ async fn production_initial_sip_received_respects_private_physical_audience_and_
         .await;
     }
 }
-pub(super) fn signal_scope() -> Scope {
+pub(in super::super) fn signal_scope() -> Scope {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.extend([
         "stream.subscribe".into(),
@@ -78,8 +78,10 @@ pub(super) fn summary(row: &Value) -> &Value {
 }
 pub(in super::super) async fn exercise(
     f: Fixture,
+    admission: &super::super::journal::Admission,
     peer: PeerSip,
     native: [Peer; 1],
+    mut candidate: Peer,
     cid: &str,
     algorithm: &str,
 ) {
@@ -93,18 +95,8 @@ pub(in super::super) async fn exercise(
         true,
     )
     .await;
-    let candidate = enroll_kind_with_scope(
-        &f,
-        &mut peers[0].client,
-        cid,
-        "received-private-candidate",
-        152,
-        false,
-        false,
-        IdentityKind::Human,
-        Some(signal_scope()),
-    )
-    .await;
+    // Not a public Connection name: only the private leg gives it one.
+    candidate.id = "closed-physical-152".into();
     let public_config = party_with_scope(
         &f,
         &candidate.identity,
@@ -194,13 +186,26 @@ pub(in super::super) async fn exercise(
     // before observing SIP input; no fabricated active private registration.
     probe(&mut peers, 0, &[2], "received-private-primary").await;
     probe(&mut peers, 2, &[0], "received-private-candidate").await;
-    let (same_participant, same_identity): (String, String) = db
-        .query_row(
-            "SELECT participant_id,identity_id FROM connections WHERE id=?1",
-            [&peers[2].id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+    let selected: String = live_row(
+        &f,
+        "SELECT selection_json FROM issued_native_consultations WHERE operation_record_id=?1",
+        [&group.record],
+        |r| r.get(0),
+    );
+    let selected: Value = serde_json::from_str(&selected).unwrap();
+    let own = selected["private"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|member| member["connection_id"] == peers[2].id)
         .unwrap();
+    let same_participant = own["participant_id"].as_str().unwrap().to_owned();
+    let same_identity: String = live_row(
+        &f,
+        "SELECT identity_id FROM participants WHERE participant_id=?1",
+        [&same_participant],
+        |r| r.get(0),
+    );
     assert_eq!(same_participant, peers[3].participant);
     assert_eq!(same_identity, peers[3].identity);
     let primary_id = peers[0].id.clone();
@@ -365,13 +370,5 @@ pub(in super::super) async fn exercise(
     }
     f.server.shutdown().await.unwrap();
     assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM initial_telephone_answers WHERE retired_at IS NOT NULL",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
+    assert!(admission.read(&db).unwrap().retired);
 }

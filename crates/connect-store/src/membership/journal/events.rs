@@ -9,20 +9,70 @@ struct Source {
     cid: String,
     sharing: String,
     source: ContentRef,
+    version: u64,
     original: [u8; 32],
 }
 
-pub(crate) fn facts(original: Fact) -> Result<Vec<Fact>> {
+/// gate6-event-writers.json, history-share. A link-only reference
+/// retains the grant revision when there is no resource payload.
+pub(super) fn source_revision(
+    c: &Connection,
+    cid: &str,
+    source: &ContentRef,
+    grant: u64,
+) -> Result<u64> {
+    let id = &source.id;
+    let version = match source.kind {
+        ContentKind::Message => 1,
+        ContentKind::Artifact => crate::artifacts::registry(c)?.metadata(cid, id)?.1,
+        ContentKind::Session => {
+            crate::session_control::projection(c, cid, id)?
+                .session
+                .revision
+        }
+        ContentKind::Call => {
+            u64::try_from(crate::voice::journal::source_revision(c, cid, id)?).map_err(storage)?
+        }
+        ContentKind::SipLeg => {
+            u64::try_from(crate::sip_legs::source_revision(c, cid, id)?).map_err(storage)?
+        }
+        ContentKind::ContextDelivery => u64::try_from(match id.strip_prefix("provider-job:") {
+            Some(job) => crate::messages::journal::providers::context_revision(c, cid, job)?,
+            None => crate::assistant_lifecycle::session_context::source_revision(c, cid, id)?,
+        })
+        .map_err(storage)?,
+        ContentKind::Record | ContentKind::Transcript | ContentKind::Observation => grant,
+    };
+    if version == 0 && source.kind != ContentKind::Session {
+        return Err(Error::storage());
+    }
+    Ok(version)
+}
+
+/// Decode once for both the membership guard and history notices. Neither
+/// the provisional decision nor the group is published before commit.
+pub(crate) fn prepared(original: Fact) -> Result<(Vec<Fact>, Option<member_rule::Proposal>)> {
     let mut group = vec![original];
     if group[0].subject_kind != SUBJECT_MEMBERSHIP
         || group[0].is_idle_close()
         || opening::is_opening(&group[0].body)
     {
-        return Ok(group);
+        return Ok((group, None));
     }
     let env: Envelope = serde_json::from_slice(&group[0].body).map_err(storage)?;
-    let Some(share) = env.decision.delta.share.filter(|v| v.revoked.is_none()) else {
-        return Ok(group);
+    extend_history(&mut group, &env.decision)?;
+    let proposal = member_rule::prepare(&group[0], env.decision)?;
+    Ok((group, proposal))
+}
+
+pub(super) fn extend_history(group: &mut Vec<Fact>, decision: &Decision) -> Result<()> {
+    let Some(share) = decision
+        .delta
+        .share
+        .as_ref()
+        .filter(|v| v.revoked.is_none())
+    else {
+        return Ok(());
     };
     let mut deliveries: Vec<_> = share.targets.iter().map(Address::delivery).collect();
     deliveries.sort_by_key(|d| d.recipient_k);
@@ -38,17 +88,23 @@ pub(crate) fn facts(original: Fact) -> Result<Vec<Fact>> {
         ));
     }
     let hash = Sha256::digest(&group[0].body).into();
-    for source in share.sources {
+    if !valid_versions(share) {
+        return Err(Error::storage());
+    }
+    for (source, &version) in share.sources.iter().zip(&share.versions) {
         let notice = Source {
-            cid: env.decision.request.conversation_id.clone(),
+            cid: decision.request.conversation_id.clone(),
             sharing: share.id.clone(),
-            source,
+            source: source.clone(),
+            version,
             original: hash,
         };
         let body = serde_json::to_vec(&notice).map_err(storage)?;
         let digest = Sha256::digest(&body);
         let mut row = group[0].clone();
         row.subject_kind = SUBJECT_HISTORY_SOURCE;
+        // Keep the grant revision on every envelope in this atomic group.
+        // Each notice carries its independently frozen source version.
         row.phase = Phase::Immediate {
             mutation_id: format!("share_source_{}", hex::encode(digest)),
             digest: digest.into(),
@@ -57,12 +113,16 @@ pub(crate) fn facts(original: Fact) -> Result<Vec<Fact>> {
         row.deliveries.clone_from(&deliveries);
         group.push(row);
     }
-    Ok(group)
+    Ok(())
 }
 impl Store {
     pub fn check_history_source_entry(entry: &Entry) -> Result<()> {
-        let _: Source = serde_json::from_slice(&entry.fact.body).map_err(storage)?;
-        if entry.fact.subject_kind != SUBJECT_HISTORY_SOURCE || entry.fact.deliveries.is_empty() {
+        let notice: Source = serde_json::from_slice(&entry.fact.body).map_err(storage)?;
+        if entry.fact.subject_kind != SUBJECT_HISTORY_SOURCE
+            || entry.fact.deliveries.is_empty()
+            || (notice.version == 0 && notice.source.kind != ContentKind::Session)
+            || !entry.fact.revision.is_some_and(|v| v > 0)
+        {
             return Err(Error::storage());
         }
         Ok(())
@@ -85,7 +145,7 @@ pub(crate) fn event(
     seq: i64,
     subject: i64,
     body: &[u8],
-    revision: u64,
+    mut revision: u64,
     at: i64,
 ) -> Result<Option<JournalEvent>> {
     let cid = &member.conversation_id;
@@ -94,6 +154,7 @@ pub(crate) fn event(
     }
     let mut operation_id = None;
     let mut participant_id = None;
+    let mut history = None;
     let (kind, data) = match subject {
         SUBJECT_HISTORY_SOURCE => {
             let s: Source = serde_json::from_slice(body).map_err(storage)?;
@@ -111,12 +172,21 @@ pub(crate) fn event(
                 .is_some_and(|share| {
                     share.revoked.is_none()
                         && share.targets.iter().any(|t| t.matches(member))
-                        && share.sources.contains(&s.source)
+                        && share
+                            .sources
+                            .iter()
+                            .zip(&share.versions)
+                            .any(|(source, version)| source == &s.source && *version == s.version)
                 });
             if !active || !audience::visible(c, actor, cid, s.source.kind, &s.source.id)? {
                 return Ok(None);
             }
             let id = &s.source.id;
+            revision = s.version;
+            history = Some(EventSource {
+                kind: "history-share".into(),
+                correlation_id: id.clone(),
+            });
             match s.source.kind {
                 ContentKind::Message => (
                     "history_shared",
@@ -249,10 +319,10 @@ pub(crate) fn event(
     .map_err(storage)?;
     let event_id = format!("evt_{}", hex::encode(Sha256::digest(key)));
     Ok(Some(JournalEvent {
-        source: EventSource {
+        source: history.unwrap_or_else(|| EventSource {
             kind: "connect-membership".into(),
-            correlation_id: event_id.clone(),
-        },
+            correlation_id: cid.clone(),
+        }),
         event_id,
         cursor: String::new(),
         conversation_id: cid.clone(),

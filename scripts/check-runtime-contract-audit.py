@@ -125,7 +125,9 @@ def dispatch(source, old):
     tasks = [r['properties']['action']['const'] for r in api['components']['schemas']['Input_TaskCommand']['oneOf']]
     exact([r['task_action'] for r in old['application_cases'] if r['task_action']],
           ['create', *tasks], 'task samples incl. repeated create')
-    exact([(selector(r['sample']),r['response_kind']) for r in old['application_cases'] if not r['task_action']],
+    # The first audit is a fixed record of its commit. Selectors added since are named here.
+    later = [('call_release','call'), ('sip_release','sip_leg')]  # PR 21, attested release
+    exact([(selector(r['sample']),r['response_kind']) for r in old['application_cases'] if not r['task_action']]+later,
           [(k,v) for k,v in kinds.items() if k!='task'], 'non-task examples')
     rows = []
     for key, response in kinds.items():
@@ -135,7 +137,7 @@ def dispatch(source, old):
             target += para(' · '.join(map(escape,tasks)))
         rows.append(('', [escape(key), escape(response or '—'), target,
                           bindings(operation['implementation']) if operation else 'No canonical fallback']))
-    require(len(rows)==69 and len(active)==42 and len(tasks)==16, 'Review application selector changes')
+    require(len(rows)==71 and len(active)==44 and len(tasks)==16, 'Review application selector changes')
     return table(['POST /v1/operations','Result','Transaction and task actions','Code'],rows)
 
 
@@ -155,12 +157,12 @@ def generate():
     tx = audit['transactions']
     exact(list(tx), [r[0] for r in source['tx']], 'transaction assessments')
     exact(list(audit['methods']), list(methods), 'SDK methods')
-    require(len(tx)==27 and len(methods)==28 and len(rules)==249, 'Review changed baseline')
+    require(len(tx)==27 and len(methods)==28 and len(rules)==298, 'Review changed baseline')
     require(all(r['implementation_qualified'] is False for r in methods.values()), 'Review SDK qualification')
     require(all(r['status'] in ('conflict','partial') for r in tx.values()), 'Review assessments')
     counts = Counter(r['status'] for r in tx.values())
     families = {f:key for key,_,fs,*_ in source['tx'] for f in fs.split()}
-    owners = {r['id']:families[r['family'].removeprefix('ORCH-')] for r in rules}
+    owners = {r['id']:source['ruleFlows'].get(r['id'], families[r['family'].removeprefix('ORCH-')]) for r in rules}
     chart_refs = defaultdict(set)
     for r in rules:
         for path in r['contract_paths']:
@@ -228,7 +230,8 @@ def generate():
             para('<b>SQLite path</b><br>'+escape(row['writes']))+'</div>')
         add(para('<b>Counter-test to run</b> &nbsp; '+escape(row['verify'])))
         add(para(refs(row['refs'])))
-        add(para('YAML v3 · '+(links(groups.split(),'family-') or 'Cross-cutting path without a separate chart family')))
+        selectors = [rid for rid, owner in source['ruleFlows'].items() if owner == key]
+        add(para('YAML v3 · '+(links(selectors,'rule-') or links(groups.split(),'family-') or 'Cross-cutting path without a separate chart family')))
         add('<details><summary>Target, requirements and proof IDs</summary>'+para(escape(goal+' '+budget))+
             para(' · '.join(req_ids))+para(' · '.join(cases))+'</details></article>')
     add('</section>')
@@ -253,28 +256,28 @@ def generate():
     add(table(['Recipients','Writes','Controls','Reads','Triggers','Bodies','Worker callbacks','Worker µs',
                'Fixture VM steps','Fixture µs median (range)'],rows))
     add(para(refs(['crates/connect-durable/tests/session_journal.rs:65','crates/connect-durable/tests/session_journal_design.rs:92',
-                   'crates/connect-durable/src/session_journal.rs:522','crates/connect-durable/src/session_journal.rs:538',
+                   'crates/connect-durable/src/session_journal.rs:602','crates/connect-durable/src/session_journal.rs:620',
                    'crates/connect-durable/src/meter.rs:36'])))
     add(para('<b>Complete commands cost more.</b> A native offer can update the operation and external effect, '
         'persist an outcome and append an event batch. Consultation and handoff combine a bounded movement append with other writes. '
         'The remaining Store journal also has a per-row validation trigger. The validation plan separates server observations from the isolated native movement writer. '+
-        refs(['crates/connect-durable/src/operations.rs:582','crates/connect-durable/src/external_effects.rs:218',
-              'crates/connect-store/src/transitions/native_handoffs.rs:664','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
+        refs(['crates/connect-durable/src/operations.rs:546','crates/connect-durable/src/external_effects.rs:220',
+              'crates/connect-store/src/transitions/native_handoffs.rs:670','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
     add(para('<b>Authority timing needs a race test.</b> One current-authority callback is evaluated after the provisional INSERTs. '
         'The membership shard lock and additional jobs in the same writer group can intervene before COMMIT. '
         'Route suspension and immediate withdrawal already protect important paths. Block the shard and revoke between the check and commit, then verify no stale publication. '+
-        refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179',
+        refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:197',
               'crates/connect-session-runtime/src/directory/membership.rs:134','crates/connect-durable/src/worker_receipt.rs:83',
-              'crates/connect-durable/src/worker_commit.rs:136','crates/connect-durable/src/worker_commit.rs:285',
-              'crates/connect-store/src/authority_writer_boundary/route_changes.rs:163'])))
+              'crates/connect-durable/src/worker_commit.rs:195','crates/connect-durable/src/worker_commit.rs:356',
+              'crates/connect-store/src/authority_writer_boundary/route_changes.rs:182'])))
     add('</section>')
     hits=scan(chart['events'])
     prior=read('orchestration/superseded-v2-rows.json')
     historical={r['id'] for r in prior['rows']}|set(prior['history_only'])
-    require(len(historical)==19 and historical<=owners.keys(),'Review superseded selectors')
+    require(len(historical)==35 and historical<=owners.keys(),'Review superseded selectors')
     add(section('rules','05   Executable YAML v3',
         f"{len(rules)} rows including {len(historical)} superseded selectors, {len(chart['events'])} events and {len(families)} families. "
-        'The <a href="../../crates/connect-orchestration/build.rs#L38">compiler</a> reads this chart. '
+        'The <a href="../../crates/connect-orchestration/build.rs#L44">compiler</a> reads this chart. '
         'Each row links to its transaction assessment and governing documents. '
         'The last column gives up to three literal Event or EventId symbol locations in Rust src files. '
         'Inline tests and unrelated names may match. Aliases and general selectors may be missed. A match cannot establish execution. '
@@ -291,7 +294,7 @@ def generate():
             event = r['on']
             label = ('Historical · ' if r['id'] in historical else '') + r['id'].split('/',1)[1]
             rows.append(('rule-'+r['id'],[ref('orchestration/connect.yaml:'+str(anchors[r['id']]),label)+para(escape(event))+
-                     escape(r['proof']), escape(state(r['from']))+para(escape(', '.join(r['guards']) or '—')),
+                     escape(r['proof'])+para(anchor(owners[r['id']])), escape(state(r['from']))+para(escape(', '.join(r['guards']) or '—')),
                      escape(state(r['assign']))+para(escape(', '.join(r['emit']) or '—')),
                      refs(r['contract_paths'])+para(refs(hits[event][:3]) or 'No literal match')]))
         add(table(['Rule / event / proof','Required state and guards','Assignment and emitted effects','Contract / symbol leads'],rows))
@@ -312,13 +315,13 @@ def generate():
     add('</section>')
     add(section('http','07   HTTP and other entry points',
         'All 29 registered method and path pairs are cross-checked against the server inventory. '
-        'The 100 route variants include overlapping access to the same transaction. Application fallback refusals are intentional.'))
+        'The 102 route variants include overlapping access to the same transaction. Application fallback refusals are intentional.'))
     rows=[]
     for route in source['http']:
         actions = '<br>'.join(escape(v['name'])+' → '+anchor(v['flow']) for v in route['operations'])
         rows.append(('',[escape(route['method']+' '+route['path'])+para(ref(route['openapi'].split('#')[0],route['operationId'])),
                     bindings(route['handler'])+para(bindings(route['service'])),bindings(route.get('client') or route.get('no_sdk_reason')),actions]))
-    require(sum(len(x['operations']) for x in source['http'])==100,'Review route variant changes')
+    require(sum(len(x['operations']) for x in source['http'])==102,'Review route variant changes')
     add(table(['Route / OpenAPI','Handler / service','Client','Variants'], rows))
     for other in source['extra']:
         add(para('<b>'+escape(other['transport'])+'</b> · '+bindings(other['registration'])+' · '+
@@ -326,8 +329,8 @@ def generate():
     for block in source['unsupported']:
         add(para('<b>'+escape(block['path'])+'</b> · '+escape(block['reason'])+' '+escape(', '.join(block['selectors']))))
     add('<h3>Named application dispatch</h3>')
-    add(para('The current OpenAPI and dispatch samples contain 69 selectors, including 42 supported and 27 refused. '
-             'Expanding task to 16 actions yields 84 distinct cases. The historical audit counted task.create twice in its 85 samples. '
+    add(para('The current OpenAPI and dispatch samples contain 71 selectors, including 44 supported and 27 refused. '
+             'Expanding task to 16 actions yields 86 distinct cases. The historical audit counted task.create twice in its 85 samples and precedes the two release selectors. '
              'These counts describe dispatch, without proving business admission.'))
     add(dispatch(source,old))
     add('</section>')
@@ -335,6 +338,12 @@ def generate():
     files=subprocess.check_output(['git','ls-files','contracts'],cwd=ROOT,text=True).splitlines()
     witness='contracts/sdk-api/rust/participant_surface.rs'
     artifacts[witness]={'sha256':None, 'target_owner':'Added for ALIGN-045, shared and native Rust SDK consumers'}
+    artifacts['contracts/fixtures/problem-status-kinds.json'] = {
+        'sha256': None, 'target_owner': 'Shared public problem kinds for Rust, Node, browser and Python'}
+    for name in ('call_release','sip_release'):  # PR 21, with the refused form of each
+        for folder in ('','negative/'):
+            artifacts[f'contracts/fixtures/{folder}{name}.json'] = {
+                'sha256': None, 'target_owner': 'Proof.fixture, added with the attested telephone release'}
     exact(files, list(artifacts), 'review added or removed contracts')
     changed = {name for name in files if artifacts[name]['sha256']!=digest(name)}
     add(section('inventory','08   Contract currency',
@@ -352,7 +361,7 @@ def generate():
     rows=[]
     for name in sorted(files,key=lambda p:(p not in changed,p)):
         prior=artifacts[name]
-        rows.append(('',[ref(name,name.removeprefix('contracts/')), 'New' if name==witness else 'Changed' if name in changed else 'Same digest',
+        rows.append(('',[ref(name,name.removeprefix('contracts/')), 'New' if prior['sha256'] is None else 'Changed' if name in changed else 'Same digest',
                     escape(prior['target_owner']),links(sorted(chart_refs[name])) or 'No direct row citation',
                     '<code title="'+digest(name)+'">'+digest(name)[:12]+'</code>']))
     add(table(['Artifact','vs. baseline','Prior scope','Direct v3 links','SHA-256'],rows))
@@ -410,7 +419,7 @@ def generate():
              'Current Gate 6 schema, canonical, protected, enrollment, record mutation and application-family generation checks passed.'))
     add(para('<b>December 14 corrections.</b> The SDK source verifier and the conversation, membership and event generators now follow current sources. '
              'The earlier test counts refer to the original audit scope. See the <a href="connect-journal-validation-plan.md">current plan</a> for scoped corrections.'))
-    add(para(refs(['scripts/check-gate6-sdk-contract.py:35','scripts/generate-gate6-event-reference.py:96',
+    add(para(refs(['scripts/check-gate6-sdk-contract.py:35','scripts/generate-gate6-event-reference.py:97',
                    'scripts/generate-gate6-conversation-reference.py:1','scripts/generate-gate6-membership-reference.py:1'])))
     add(para('Independent source reviews checked public bindings, host teardown, event order, codec scope, media completion order, '
              'ICE custody and signal retention. Counter-tests listed above are proposed work. No gate or matrix result changes here.'))
@@ -445,4 +454,4 @@ if __name__ == '__main__':
     if args.write:
         target.write_text(output)
     require(target.read_text()==output,'Audit is stale. Review findings and run with --write.')
-    print('21 actions, 28 SDK methods, 27 transactions, 249 chart rows, 70 envelopes, 29 HTTP pairs and 169 artifacts. Source integrity only.')
+    print('21 actions, 28 SDK methods, 27 transactions, 298 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')

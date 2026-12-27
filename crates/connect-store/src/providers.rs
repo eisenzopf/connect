@@ -49,56 +49,6 @@ pub(crate) fn route(c: &Connection, id: &str) -> Result<Route> {
     }
     c.query_row("SELECT id,identity_id,credential_id,conversation_id,connector,target,source,enabled,incoming_to_json FROM connector_routes WHERE id=?1", [id], |r| Ok(Route { id:r.get(0)?,identity_id:r.get(1)?,credential_id:r.get(2)?,conversation_id:r.get(3)?,connector:r.get(4)?,target:r.get(5)?,source:r.get(6)?,enabled:r.get(7)?,incoming_to:serde_json::from_str(&r.get::<_,String>(8)?).map_err(|_|rusqlite::Error::InvalidQuery)? })).map_err(|_|Error::forbidden())
 }
-pub(crate) fn enqueue(
-    c: &Connection,
-    message: &str,
-    conversation: &str,
-    sender: &str,
-    credential: &str,
-    store: &Store,
-) -> Result<()> {
-    let max = store.limits.operation_receipts;
-    let count: u64 = c
-        .query_row("SELECT COUNT(*) FROM provider_jobs", [], |r| r.get(0))
-        .map_err(|_| Error::storage())?;
-    let selected="SELECT r.id FROM connector_routes r JOIN participants p ON p.conversation_id=r.conversation_id AND p.identity_id=r.identity_id AND p.active=1 JOIN message_audiences a ON a.message_id=?3 AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch WHERE r.enabled=1 AND r.conversation_id=?1 AND r.identity_id!=?2";
-    let routes: u64 = c
-        .query_row(
-            &format!("SELECT COUNT(*) FROM ({selected})"),
-            params![conversation, sender, message],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if count.saturating_add(routes) > max {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Provider job capacity exceeded",
-        ));
-    }
-    let mut st = c.prepare(selected).map_err(|_| Error::storage())?;
-    let ids = st
-        .query_map(params![conversation, sender, message], |r| {
-            r.get::<_, String>(0)
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    for id in ids {
-        let job_id = uuid::Uuid::new_v4().to_string();
-        let supported:bool=c.query_row("SELECT content_type='text/plain' AND body_encoding='utf8' AND NOT EXISTS(SELECT 1 FROM message_attachments WHERE message_id=messages.id) FROM messages WHERE id=?1",[message],|r|r.get(0)).map_err(|_|Error::storage())?;
-        c.execute(
-            "INSERT INTO provider_jobs(id,route_id,message_id,credential_id,state,refusal_code) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![job_id, id, message, credential,if supported {"pending"}else{"unsupported"},if supported {None}else{Some("unsupported-message-content")}],
-        )
-        .map_err(|_| Error::storage())?;
-        c.execute(
-            "INSERT INTO provider_dispatch(job_id,state_identity) VALUES(?1,?2)",
-            params![job_id, store.authority.state_identity()],
-        )
-        .map_err(|_| Error::storage())?;
-    }
-    Ok(())
-}
 pub(crate) fn status(
     c: &Connection,
     actor: &crate::Actor,
@@ -229,12 +179,14 @@ impl Store {
                     "Route binding cannot be changed; use a new route ID",
                 ));
             }
+            crate::authority_facts::refuse_retired_write(&tx)?;
             tx.execute(
                 "UPDATE connector_routes SET enabled=?2 WHERE id=?1",
                 params![value.id, value.enabled],
             )
             .map_err(|_| Error::storage())?;
         } else {
+            crate::authority_facts::refuse_retired_write(&tx)?;
             tx.execute(
                 "INSERT INTO connector_routes VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
@@ -292,6 +244,7 @@ impl Store {
         let Some((id, rid, body, credential)) = row else {
             return Ok(None);
         };
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         let r = route(&tx, &rid)?;
         self.require_runtime_conversations(&tx, &authority, &[r.conversation_id.clone()])?;
         let original: Option<String> = tx
@@ -421,6 +374,7 @@ impl Store {
             self.connector(&r.connector)?.conversational,
             self,
         )?;
+        let context = context.map(|exported| exported.json);
         // Remote memory is not authority. A changed membership/sharing revision,
         // identity, membership epoch or credential ceiling starts fresh memory.
         let policy = crate::provider_chat_context::authority_policy(self, &tx, &credential, &r)?;
@@ -517,11 +471,14 @@ impl Store {
             if !r.enabled || conversation.closed {
                 return Err(Error::forbidden());
             }
-            if crate::tasks::provider_task_reply(&tx, &actor, &job.id, body, self, None)?.is_none()
-            {
-                self.insert_provider_reply(&tx, &r, &job.id, body)?;
-            }
+            // A reply commits with its job's settlement, which only an
+            // installed job has. Record nothing for any other job.
+            return Err(Error::new(
+                "authority-unavailable",
+                "No Session owner holds this job; nothing was recorded",
+            ));
         }
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         if state == "completed" && self.connector(&r.connector)?.conversational {
             let pid = provider_id
                 .ok_or_else(|| Error::new("invalid-request", "Missing provider chat ID"))?;
@@ -558,44 +515,6 @@ impl Store {
         }
         tx.commit().map_err(|_| Error::storage())
     }
-    pub(crate) fn insert_provider_message(
-        &self,
-        c: &Connection,
-        r: &Route,
-        body: &str,
-    ) -> Result<String> {
-        let actor = actor_from_connection(c, &r.credential_id)?;
-        actor.require("send")?;
-        if !r.enabled {
-            return Err(Error::forbidden());
-        }
-        crate::messages::write(
-            c,
-            &actor,
-            &r.conversation_id,
-            connect_protocol::messages::MessageDraft::text(r.incoming_to.clone(), body),
-            self,
-        )
-    }
-    pub(crate) fn insert_provider_reply(
-        &self,
-        c: &Connection,
-        r: &Route,
-        job: &str,
-        body: &str,
-    ) -> Result<String> {
-        let actor = actor_from_connection(c, &r.credential_id)?;
-        actor.require("send")?;
-        let (question,owner):(String,String)=c.query_row("SELECT j.message_id,m.sender FROM provider_jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=?1 AND j.route_id=?2",params![job,r.id],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|_|Error::forbidden())?;
-        let target = crate::audience::member(c, &owner, &r.conversation_id, true)?;
-        let mut draft = connect_protocol::messages::MessageDraft::text(
-            connect_protocol::messages::MessageAudience::Participants(vec![target.participant_id]),
-            body,
-        );
-        draft.in_reply_to_msg = Some(question);
-        crate::messages::write(c, &actor, &r.conversation_id, draft, self)
-    }
-
     /// Only called after HTTP verifies the raw Telnyx Ed25519 signature. Route
     /// number pairs are explicit; unrecognized senders never acquire an identity.
     pub fn receive_sms(&self, incoming: &crate::SmsObservation<'_>) -> Result<bool> {
@@ -640,7 +559,13 @@ impl Store {
         if !["delivered", "failed"].contains(&state) {
             return Err(Error::new("invalid-request", "Invalid delivery state"));
         }
-        let current = installed::sms_job(&*self.connection()?, provider_id, routes)?;
+        let (current, mounted) = {
+            let c = self.connection()?;
+            (
+                installed::sms_job(&c, provider_id, routes)?,
+                crate::messages::journal::index(&c).is_some(),
+            )
+        };
         if let Some(job) = current {
             return installed::delivery(self, &job, event_id, digest, provider_id, state, pair);
         }
@@ -649,9 +574,12 @@ impl Store {
             .transpose()
             .map_err(|_| Error::storage())?;
         let (source, target) = pair.unwrap_or(("", ""));
-        if crate::participant_routes::bindings::installed(&*self.connection()?).is_some()
-            && pair.is_some()
-        {
+        if mounted {
+            // Without a current job only a signed number pair can bind this
+            // observation. An unknown external ID cannot reserve a global final.
+            if pair.is_none() {
+                return Err(Error::forbidden());
+            }
             let mut c = self.connection()?;
             let tx = c
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -682,6 +610,12 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        if crate::messages::journal::index(&tx).is_some() {
+            return Err(Error::new(
+                "authority-unavailable",
+                "SMS ownership changed during admission",
+            ));
+        }
         self.require_runtime_query(&tx, &authority, TARGETS, &[&provider_id, &scope])?;
         let mut statement = tx.prepare("SELECT DISTINCT r.id FROM connector_routes r WHERE r.connector='telnyx' AND (?2 IS NULL OR r.id IN (SELECT value FROM json_each(?2))) AND (EXISTS(SELECT 1 FROM provider_jobs j WHERE j.route_id=r.id AND j.provider_id=?1) OR (r.source=?3 AND r.target=?4))").map_err(|_| Error::storage())?;
         let ids = statement
@@ -728,19 +662,6 @@ impl Store {
             }
         }
 
-        if let [id] = ids.as_slice() {
-            if crate::messages::journal::index(&tx).is_some() &&
-                !tx.query_row::<bool,_,_>("SELECT EXISTS(SELECT 1 FROM provider_jobs WHERE route_id=?1 AND provider_id=?2)",
-                    params![id,provider_id],|r|r.get(0)).map_err(|_|Error::storage())?{
-                if installed::sms_job(&tx,provider_id,routes)?.is_some(){
-                    return Err(Error::new("authority-unavailable","SMS dispatch was bound during admission"))
-                }
-                let tx=crate::artifacts::Transaction::new(self,tx);
-                let accepted=installed::early::admit(self,&tx,id,provider_id,event_id,digest,state)?;
-                tx.commit()?;
-                return Ok(accepted)
-            }
-        }
         if !admit_event(&tx, event_id, digest, self.limits.operation_receipts)? {
             return Ok(false);
         }
@@ -792,14 +713,22 @@ pub(crate) fn sms_final_key(
             .map_err(|_| Error::storage())?;
         bound
     };
-    Ok(if bound {
+    Ok(format!(
+        "{}:{state}",
+        sms_final_name(route, provider, bound)
+    ))
+}
+/// Bound endpoints use the exact route and external identifier. Only
+/// unbound predecessors used the provider-wide namespace.
+pub(crate) fn sms_final_name(route: &str, provider: &str, bound: bool) -> String {
+    if bound {
         format!(
-            "telnyx-final-route:{}:{state}",
+            "telnyx-final-route:{}",
             event_digest(format!("{route}\0{provider}").as_bytes())
         )
     } else {
-        format!("telnyx-final:{provider}:{state}")
-    })
+        format!("telnyx-final:{provider}")
+    }
 }
 pub(crate) fn sms_final_receipt(
     job: &str,
@@ -854,6 +783,7 @@ pub(crate) fn admit_event(c: &Connection, id: &str, digest: &str, max: u64) -> R
             "Provider event capacity exceeded",
         ));
     }
+    crate::authority_facts::refuse_retired_write(c)?;
     c.execute(
         "INSERT INTO provider_events VALUES(?1,?2)",
         params![id, digest],

@@ -189,6 +189,8 @@ def build():
  definitions.update({'ReplacementReadiness'+k:prefixed(v,'ReplacementReadiness') for k,v in readiness['$defs'].items()})
  definitions['OperationUpdated']['properties'].update(webrtc_video_receive_reservation=ref('WebRtcPublicVideoIntent'),webrtc_public_video_phase=ref('WebRtcPublicVideoPhase'))
  definitions['OperationUpdated']['properties']['webrtc_public_video_bridge']=ref('WebRtcPublicVideoBridgeSnapshot')
+ # Present while a lost telephone call is held here, and after its release.
+ definitions['OperationUpdated']['properties']['custody']={'enum':['held','released']}
  # The provisional coordinate and final presentation release use distinct profiles.
  hex_realm={'type':'string','pattern':'^[0-9a-f]{32}$'}
  wide_ordinal={'type':'string','pattern':'^(0|[1-9][0-9]{0,19})$'}
@@ -248,7 +250,12 @@ def build():
  definitions['ConnectionReplace']['oneOf']=[{'required':['endpoint_id'],'not':{'required':['candidate_connid']}},{'required':['candidate_connid'],'not':{'required':['endpoint_id']}}]
  definitions['OperationGet']=obj({'operation_id':ref('Identifier')})
  definitions['OperationCancel']=obj({'operation_id':ref('Identifier'),'reason':{'type':'string','maxLength':512}},['operation_id'])
- definitions['OperationReconcile']=obj({'operation_id':ref('Identifier'),'outcome':{'enum':['completed','cancelled','failed']},'evidence_id':ref('Identifier')})
+ # A release ends only what the server holds for a lost telephone call. The
+ # recorded outcome stays, so it is a separate choice from evidence. The limit
+ # on the text is in bytes and is the server's to check.
+ definitions['OperationRelease']={**obj({'expected_revision':{'type':'integer','minimum':0,'maximum':SAFE_INTEGER},'attestation':{'type':'string','minLength':1,'maxLength':512},'without_ring_limit':{'type':'boolean'}},['expected_revision','attestation']),'additionalProperties':False}
+ definitions['OperationReconcile']=obj({'operation_id':ref('Identifier'),'outcome':{'enum':['completed','cancelled','failed','unresolved']},'evidence_id':ref('Identifier'),'release':ref('OperationRelease')},['operation_id','outcome'])
+ definitions['OperationReconcile']['allOf']=[{'if':{'properties':{'outcome':{'const':'unresolved'}}},'then':{'required':['release'],'not':{'required':['evidence_id']}},'else':{'required':['evidence_id'],'not':{'required':['release']}}}]
  definitions['ConversationGet']=obj({'page':copy.deepcopy(TOKEN),'limit':{'type':'integer','minimum':1,'maximum':127}},[])
  definitions['ConnectionReady']['properties']['receiver_video_release']=ref('WebRtcReceiverVideoRelease')
  definitions['ConnectionReady']['allOf']=[{'if':{'required':['receiver_video_release']},'then':{'properties':{'streams':{'maxItems':1,'items':{'properties':{'kind':{'const':'video'},'direction':{'const':'recvonly'}}}}}}}]
@@ -342,6 +349,7 @@ def main():
    if name=='handoff.received':value['in_reply_to']='accepted_notice_envelope'
    if name=='handoff.presented':value['payload']['presented_track_ids']=['public-b']
   if name=='stream.active-speaker':value.pop('connid')
+  if name=='operation.reconcile':value['payload']['evidence_id']='example'
   if name=='recording.vcon-fetch':value['payload']['uuid']='00000000-0000-8000-8000-000000000001'
   if name=='recording.vcon-fetched':value['payload'].update(delivery='inline',vcon='{}',content_hash='sha512-fixture-projected-bytes')
   if name=='connection.replace':value['payload']['endpoint_id']='endpoint_example'
@@ -453,6 +461,16 @@ def main():
  vectors.append(dict(id='record-fetched-authorized-url-shape',scope='schema-only',valid=True,envelope=copy.deepcopy(url)))
  url['payload'].pop('expires_at');vectors.append(dict(id='record-fetched-url-needs-expiry',scope='schema-only',valid=False,envelope=url))
  query=next(copy.deepcopy(v['envelope']) for v in vectors if v['id']=='schema-recording.vcon-fetch');query['payload']={};vectors.append(dict(id='record-fetch-needs-local-selector',scope='schema-only',valid=False,envelope=query))
+ evidence=next(copy.deepcopy(v['envelope']) for v in vectors if v['id']=='schema-operation.reconcile')
+ lost=copy.deepcopy(evidence);lost['payload']={'operation_id':'op_lost_call','outcome':'unresolved','release':{'expected_revision':3,'attestation':'The trunk console shows no call','without_ring_limit':True}}
+ vectors.append(dict(id='operation-release-lost-call',scope='schema-only',valid=True,envelope=copy.deepcopy(lost)))
+ for label,change in [('needs-release',lambda p:p.pop('release')),('refuses-evidence',lambda p:p.update(evidence_id='obs_1')),('never-an-outcome',lambda p:p.update(outcome='completed')),('needs-revision',lambda p:p['release'].pop('expected_revision')),('needs-attestation',lambda p:p['release'].update(attestation='')),('bounds-attestation',lambda p:p['release'].update(attestation='a'*513)),('refuses-source',lambda p:p['release'].update(source='provider-status'))]:
+  invalid=copy.deepcopy(lost);change(invalid['payload'])
+  vectors.append(dict(id='operation-release-'+label,scope='schema-only',valid=False,envelope=invalid))
+ evidence['payload'].pop('evidence_id');vectors.append(dict(id='operation-reconcile-needs-evidence',scope='schema-only',valid=False,envelope=evidence))
+ held=next(copy.deepcopy(v['envelope']) for v in vectors if v['id']=='schema-operation.updated');held['payload'].update(state='unknown',custody='held')
+ vectors.append(dict(id='operation-status-held-custody',scope='schema-only',valid=True,envelope=copy.deepcopy(held)))
+ held['payload']['custody']='gone';vectors.append(dict(id='operation-status-unknown-custody',scope='schema-only',valid=False,envelope=held))
  status=next(copy.deepcopy(v['envelope']) for v in vectors if v['id']=='schema-operation.updated')
  status['payload']['record_id']='opr_record_reference'
  vectors.append(dict(id='operation-status-stable-record-reference',scope='schema-only',valid=True,envelope=status))

@@ -25,7 +25,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 
     fn write_finish(&self, original: &OriginalId, request: Request) -> DurableOutcome {
-        let (accepted, recipients, outcome, resume) = {
+        let (accepted, recipients, outcome, resume, cut_session, pin) = {
             let mut live = self.lock();
             let Some(entry) = live.get_mut(original) else {
                 return DurableOutcome::Committed;
@@ -60,8 +60,27 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             let (wake, resume) = oneshot::channel();
             entry.finish_hint = Some(wake);
             entry.finishing = true;
-            (accepted, entry.recipients.clone(), outcome, resume)
+            let cut_session = matches!(outcome, Finish::Completed { .. } | Finish::UnknownAfterCut)
+                .then(|| entry.record.session.clone());
+            (
+                accepted,
+                entry.recipients.clone(),
+                outcome,
+                resume,
+                cut_session,
+                match entry.result_json.get() {
+                    Some(operations::SealedResult::Published(_, pin)) => pin.clone(),
+                    _ => None,
+                },
+            )
         };
+        // Invalidate queued snapshots before submitting the settlement.
+        // Never wait on the receipt writer from this ordered durable lane.
+        if let (Some(sid), Some(owner)) = (cut_session.as_deref(), self.owner()) {
+            if let Some(writer) = owner.membership.get() {
+                writer.delivery.invalidate_before_cut_receipt(sid);
+            }
+        }
         // The result belongs to the operation once. Every delivery shares
         // a compact note, independent of the size of the result.
         let body: Arc<str> = match outcome.code() {
@@ -84,31 +103,61 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             let before = writer.generation();
             (writer, before)
         });
-        let written = self
-            .sink
-            .finish_published(&accepted, &outcome, &journal)
-            .map(|(record, publication)| {
-                if record.state == DurableState::Completed && record.accepted == accepted {
-                    if let (Some(owner), Some(sid)) = (
-                        self.owner.get().and_then(Weak::upgrade),
-                        record.session_id.as_deref(),
-                    ) {
+        let written = match pin.clone() {
+            Some(pin) if matches!(outcome, Finish::Completed { .. }) => self
+                .sink
+                .finish_installed(&accepted, &outcome, &journal, pin),
+            _ => self.sink.finish_published(&accepted, &outcome, &journal),
+        }
+        .map(|(record, publication)| {
+            if record.state.is_final() && record.accepted == accepted {
+                if let (Some(owner), Some(sid)) = (
+                    self.owner
+                        .get()
+                        .and_then(crate::back_reference::BackRef::upgrade),
+                    record.session_id.as_deref(),
+                ) {
+                    let id = &record.accepted.record_id;
+                    if record.state == DurableState::Completed {
                         if let Some(confirmed) = publication {
-                            owner
-                                .publications
-                                .activate(sid, &record.accepted.record_id, confirmed);
+                            owner.publications.activate(sid, id, confirmed);
                         }
-                        owner
-                            .publications
-                            .committed(sid, &record.accepted.record_id);
+                    }
+                    if record.applied_cut() {
+                        if let Some(writer) = owner.membership.get() {
+                            if let Err(error) = writer.publish_replacement(&record) {
+                                tracing::error!(
+                                    ?error,
+                                    "Applied replacement could not advance Session membership"
+                                );
+                            }
+                        }
+                    }
+                    if record.state == DurableState::Completed {
+                        // Release this record even when local projection failed.
+                        // The signed finish is final. Its cut remains visible
+                        // here and is replayed on cold membership activation.
+                        owner.publications.committed(sid, id);
+                    } else {
+                        owner.publications.discard(sid, id);
                     }
                 }
-                record
-            });
+            }
+            record
+        });
         let mut live = self.lock();
         let entry = live.get_mut(original);
         match written {
             Ok(record) => {
+                if let Some(pin) = &pin {
+                    if record.accepted == accepted && record.state == DurableState::Completed {
+                        pin.answer(true);
+                    } else {
+                        // A terminal ledger answer cannot be replaced by a
+                        // fresh stopped receipt from the physical owner.
+                        pin.abandon();
+                    }
+                }
                 let state = crate::session_runtime::replace_submit::state_of(&record.state);
                 // An unresolved physical outcome is observable immediately. It
                 // keeps its reservation and may still be reconciled later.
@@ -139,16 +188,47 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             }
             Err(error) => {
                 let Some(entry) = entry else {
+                    if let Some(pin) = pin {
+                        pin.abandon();
+                    }
                     return DurableOutcome::Refused;
                 };
-                entry.finishing = false;
                 entry.owed = Some(outcome);
-                drop(live);
+                let mut refused = None;
+                if let Some(pin) = &pin {
+                    use super::super::durable_sink::Denial;
+                    match pin.take_denial() {
+                        Some(Denial::Busy(blocked))
+                            if tokio::time::Instant::now() < pin.deadline =>
+                        {
+                            refused = Some((blocked, pin.deadline));
+                        }
+                        Some(_) if matches!(error, DurableError::Refused) => {
+                            // A proven non-commit parks only this original.
+                            // Its physical owner must prove absence first.
+                            pin.answer(false);
+                            return DurableOutcome::Deferred;
+                        }
+                        _ => {}
+                    }
+                }
+                entry.finishing = false;
+                let abandon = move || {
+                    if let Some(pin) = &pin {
+                        pin.abandon();
+                    }
+                };
                 // A stale or retired record cannot be made current by an
                 // unrelated commit. Preserve its evidence for recovery.
                 if matches!(error, DurableError::NotOpen | DurableError::Gone) {
+                    if let Some(call) = entry.telephone.as_mut() {
+                        call.turn = None;
+                    }
+                    entry.finish_hint = None;
+                    abandon();
                     return DurableOutcome::Refused;
                 }
+                drop(live);
                 if let Some(owner) = self.owner() {
                     let original = original.clone();
                     let stop = owner.stop.clone();
@@ -156,10 +236,12 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     self.runtime.spawn(async move {
                         tokio::select! {
                             biased;
-                            _ = stop.cancelled() => return,
-                            result = resume => if result.is_err() { return },
+                            _ = stop.cancelled() => return abandon(),
+                            result = resume => if result.is_err() { return abandon() },
                             _ = async {
-                                if let Some((writer, before)) = progress {
+                                if let Some((blocked, until)) = refused {
+                                    let _ = tokio::time::timeout_at(until, blocked.released()).await;
+                                } else if let Some((writer, before)) = progress {
                                     writer.after(before).await;
                                 } else {
                                     std::future::pending::<()>().await;
@@ -170,8 +252,12 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                         // write, including a retry racing shutdown.
                         if let Some(owner) = owner.upgrade().filter(|_| !stop.is_cancelled()) {
                             owner.resume_finish(original, accepted);
+                        } else {
+                            abandon();
                         }
                     });
+                } else {
+                    abandon();
                 }
                 // Only this waiter can resume the finish. The ordered
                 // lane must remain free to process unrelated Sessions.
@@ -194,16 +280,25 @@ fn refused_problem(code: &str) -> connect_media::replace::FinishProblem {
     })
 }
 
-pub(super) fn finish_for(state: &ReceiptState, result_json: Option<String>) -> Finish {
+pub(super) fn finish_for(state: &ReceiptState, result: Option<operations::SealedResult>) -> Finish {
+    use operations::SealedResult;
+    // ORCH-NOTIFY/after-cut-revoked fences the successor and omits the
+    // activation notice. A separately witnessed physical cut and retirement
+    // still settle the original movement as historical, with no live grant.
     match state {
-        ReceiptState::Published { .. } => match result_json {
-            Some(result_json) => Finish::Completed { result_json },
+        ReceiptState::Published { .. } => match result {
+            Some(SealedResult::Published(result_json, _) | SealedResult::Stopped(result_json)) => {
+                Finish::Completed { result_json }
+            }
             None => Finish::Unknown,
         },
         ReceiptState::Cancelled => Finish::Cancelled,
         ReceiptState::Expired => Finish::expired(),
-        ReceiptState::Revoked => Finish::Failed {
-            problem: connect_media::replace::FinishProblem::CredentialRevoked,
+        ReceiptState::Revoked => match result {
+            Some(SealedResult::Stopped(result_json)) => Finish::Completed { result_json },
+            _ => Finish::Failed {
+                problem: connect_media::replace::FinishProblem::CredentialRevoked,
+            },
         },
         ReceiptState::Refused(code) => Finish::Failed {
             problem: refused_problem(code),

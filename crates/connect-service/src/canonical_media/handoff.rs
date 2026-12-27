@@ -15,6 +15,16 @@ pub(crate) struct HandoffInvocation {
     pub cancel: tokio_util::sync::CancellationToken,
 }
 impl HandoffInvocation {
+    /// The audience half of this handoff, under the same read and cancellation.
+    pub(crate) fn audience(&self) -> consultation::AudienceInvocation {
+        consultation::AudienceInvocation {
+            policy: self.policy.clone(),
+            plan: self.plan.media().audience().clone(),
+            read: consultation::AudienceRead::Handoff(self.read.clone()),
+            cancel: self.cancel.clone(),
+        }
+    }
+
     pub(crate) fn final_role_scope_current(
         &self,
         scope: &ParticipantHandoffScope<'_>,

@@ -69,6 +69,17 @@ impl Fixture {
     ) -> Self {
         Self::with_scopes(algorithm, connections, all, false, false).await
     }
+    /// Restart with another reconnect grace. The running Session owner keeps
+    /// the value that the server started with.
+    pub(super) async fn with_reconnect_grace(mut self, seconds: u32) -> Self {
+        self.server.shutdown().await.unwrap();
+        self.config.session_reconnect_grace_seconds = seconds;
+        self.server = RunningCanonicalServer::start(self.config.clone())
+            .await
+            .unwrap();
+        self.client.endpoint = self.server.address;
+        self
+    }
     pub(super) async fn with_native_stream_scope(algorithm: &str, connections: usize) -> Self {
         Self::with_scopes(algorithm, connections, true, true, false).await
     }

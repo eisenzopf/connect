@@ -1,0 +1,150 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/handoff.rs b/crates/foundation/rvoip-core/src/staged_streams/handoff.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/handoff.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/handoff.rs
+@@ -5,6 +5,68 @@
+     audience::*, audio_consumer::AudioDuplexStamp, audio_subscriptions::AudioSubscription,
+     media_scene::GuardedMediaScene, *,
+ };
++/// One planning attempt can be refused by the incoming audio proof. Only
++/// that refusal registers a waiter. Other NotReady causes cannot borrow an
++/// already warm endpoint or another handoff's wake.
++#[derive(Clone, Default)]
++pub struct HandoffAudioWait(Arc<std::sync::OnceLock<PendingDuplex>>);
++
++struct PendingDuplex {
++    controller: Weak<StreamController>,
++    consumer: Weak<audio_consumer::AudioConsumer>,
++    since: Instant,
++}
++
++tokio::task_local! {
++    static HANDOFF_AUDIO: HandoffAudioWait;
++}
++
++impl HandoffAudioWait {
++    /// Scope the observation to one synchronous cold planning call.
++    pub fn observe<T>(&self, plan: impl FnOnce() -> T) -> T {
++        HANDOFF_AUDIO.sync_scope(self.clone(), plan)
++    }
++
++    /// A scheduling hint only. The caller must redo the full current plan.
++    /// No authority, scene lock or controller state guard crosses an await.
++    pub async fn changed(&self) -> ControlResult<()> {
++        let Some(pending) = self.0.get() else {
++            return std::future::pending().await;
++        };
++        let consumer = pending.consumer.upgrade().ok_or(StreamControlError::Cancelled)?;
++        let retired = consumer.stamp().cancellation;
++        loop {
++            // Both guarded delivery and actual decode signal this consumer.
++            // Enable before rechecking the two stamps. Evidence published
++            // between the failed plan and this subscription is still visible.
++            let changed = consumer.decoded_changed.notified();
++            tokio::pin!(changed);
++            changed.as_mut().enable();
++            let controller = pending.controller.upgrade().ok_or(StreamControlError::Cancelled)?;
++            let shutdown = controller.shutdown.clone();
++            if retired.is_cancelled() || shutdown.is_cancelled() {
++                return Err(StreamControlError::Cancelled);
++            }
++            let (proof, busy) = metadata_release::recording(|| {
++                let state = controller.state.try_lock().map_err(|_| StreamControlError::MetadataBusy)?;
++                consumer.duplex_since(&controller, pending.since, &state).map(drop)
++            });
++            drop(controller);
++            match proof {
++                Err(StreamControlError::NotReady) => {}
++                Err(StreamControlError::MetadataBusy) if !busy.is_empty() => {}
++                outcome => return outcome,
++            }
++            tokio::select! { biased;
++                _ = retired.cancelled() => return Err(StreamControlError::Cancelled),
++                _ = shutdown.cancelled() => return Err(StreamControlError::Cancelled),
++                _ = busy.released() => {},
++                _ = &mut changed => {},
++            }
++        }
++    }
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum OldHandoffDisposition {
+     Observer,
+@@ -306,7 +368,18 @@
+                 .map_err(|_| MediaTransitionError::Conflict)?;
+             let readiness =
+                 new.audio_consumer
+-                    .duplex_since(&new.controller, context.committed_at, &state)?;
++                    .duplex_since(&new.controller, context.committed_at, &state)
++                    .inspect_err(|error| {
++                        if matches!(error, StreamControlError::NotReady) {
++                            let _ = HANDOFF_AUDIO.try_with(|wait| {
++                                let _ = wait.0.set(PendingDuplex {
++                                    controller: Arc::downgrade(&new.controller),
++                                    consumer: Arc::downgrade(&new.audio_consumer),
++                                    since: context.committed_at,
++                                });
++                            });
++                        }
++                    })?;
+             let outgoing = members
+                 .values()
+                 .filter(|m| {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+@@ -1871,6 +1871,54 @@
+ }
+ 
+ #[tokio::test]
++async fn handoff_duplex_wait_tracks_last_delivery_or_decode_without_another_packet() {
++    for delivery_last in [true, false] {
++        let mut r = Room::new().await;
++        r.add("consult", Some("public"), true).await;
++        let context = r.start_consultation().await;
++        let wait = HandoffAudioWait::default();
++        assert!(matches!(
++            wait.observe(|| r.scene.plan_audio_handoff(
++                context.audience(),
++                r.handoff_request(OldHandoffDisposition::Observer),
++            )),
++            Err(StreamControlError::NotReady)
++        ));
++        let waiting = wait.changed();
++        tokio::pin!(waiting);
++        tokio::select! { biased;
++            _ = &mut waiting => panic!("no actual audio yet"),
++            _ = std::future::ready(()) => {}
++        }
++        for delivery in [!delivery_last, delivery_last] {
++            if delivery {
++                r.publish("alice", 800).unwrap();
++                r.tick();
++                r.heard("consult", 800).await;
++            } else {
++                r.publish("consult", 5200).unwrap();
++                r.tick();
++                r.heard("alice", 5200).await;
++            }
++            if delivery != delivery_last {
++                tokio::select! { biased;
++                    _ = &mut waiting => panic!("one direction cannot trigger a duplex retry"),
++                    _ = std::future::ready(()) => {}
++                }
++            }
++        }
++        // Both a listener armed before the last packet and one first polled
++        // afterwards must resolve without further audio or a Store commit.
++        tokio::time::timeout_at(deadline(), &mut waiting).await.unwrap().unwrap();
++        tokio::time::timeout_at(deadline(), wait.changed()).await.unwrap().unwrap();
++        assert!(r.scene.plan_audio_handoff(
++            context.audience(),
++            r.handoff_request(OldHandoffDisposition::Observer),
++        ).is_ok());
++    }
++}
++
++#[tokio::test]
+ async fn handoff_requires_both_actual_io_directions_and_keeps_generation_proof_through_silence() {
+     let mut r = Room::new().await;
+     r.add("consult", Some("public"), true).await;

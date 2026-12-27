@@ -1,4 +1,5 @@
 //! Controlled Store planning only, not actual SIP/Core private media qualification.
+use super::initial::faults;
 use super::*;
 use crate::{ConsultationMediaOrigin, NativeMediaOrigin, SipAudienceOrigin};
 use std::sync::Arc;
@@ -38,24 +39,59 @@ impl Scene {
                 AuthorityMode::Write,
             )
             .unwrap();
+            drop(c);
             for key in [
                 &self.root.credential,
                 &self.policy.endpoint_credential_id,
                 &self.policy.route_credential_id,
             ] {
-                let identity: String = c
-                    .query_row(
-                        "SELECT identity_id FROM credentials WHERE id=?1",
-                        [key],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
+                let identity = self.f.store.credential_owner(key).unwrap();
                 scopes.push(AuthorityScope::identity(&identity, AuthorityMode::Write).unwrap());
             }
             scopes
         };
         let writer = self.f.store.try_acquire_authority(&scopes).unwrap();
         self.f.store.connection_with_authority(&writer).unwrap()
+    }
+    fn restrict(&self, credential: &str, expire: bool) {
+        let id = self.f.store.revalidate(credential).unwrap().identity_id;
+        let held = self
+            .f
+            .store
+            .try_acquire_authority(&[AuthorityScope::identity(&id, AuthorityMode::Write).unwrap()])
+            .unwrap();
+        let c = self.f.store.connection_with_authority(&held).unwrap();
+        crate::identity::direct::Directory::restrict_for_test(&c, credential, expire);
+    }
+    fn revoke_device(&self) {
+        self.f
+            .store
+            .execute_provisioning(
+                &self.f.admin,
+                ProvisioningCommand::RevokeDevice {
+                    operation_id: "revoke-private-phone".to_owned(),
+                    device_id: "private-sip-device".to_owned(),
+                    expected_revision: 0,
+                },
+            )
+            .unwrap();
+    }
+    fn invalidate_phone(&self, fault: &str) {
+        let _writer = self.f.controlled_conversation_writer(2);
+        crate::transitions::private_execution::sip::fixture::invalidate(
+            &self.f.store,
+            self.root.record_id(),
+            fault,
+        );
+    }
+    fn narrow_codecs(&self, index: usize) {
+        let _writer = self.f.controlled_conversation_writer(index);
+        self.f
+            .store
+            .require_runtime_owner()
+            .unwrap()
+            .memberships
+            .narrow_phone_codecs_for_test("session", &self.f.pids[index]);
     }
     fn new() -> Self {
         Self::with_controller(None)
@@ -71,7 +107,21 @@ impl Scene {
         separate_endpoint: bool,
         connected: bool,
     ) -> Self {
-        let (f, native, mut root, mut policy) = fixture_with_sources();
+        Self::with_route(operation, separate_endpoint, connected, false)
+    }
+    fn with_route(
+        operation: Option<&str>,
+        separate_endpoint: bool,
+        connected: bool,
+        independent_route: bool,
+    ) -> Self {
+        // Kind belongs to the original issued identity and its Session appearance.
+        let kind = if operation.is_some() {
+            IdentityKind::Human
+        } else {
+            IdentityKind::External
+        };
+        let (f, native, mut root, mut policy) = fixture_with_route(kind, independent_route);
         if separate_endpoint {
             let actor = f.store.revalidate(&policy.endpoint_credential_id).unwrap();
             policy.endpoint_credential_id = f
@@ -100,20 +150,6 @@ impl Scene {
                 .store
                 .native_consultation_origin(&controller.id, command)
                 .unwrap();
-            // The new origin and physical-source Arcs are metadata, not
-            // idle Read guards. Finish ordinary kind setup under the real
-            // target Identity/Conversation writer before private leg control.
-            let writer = f.controlled_conversation_writer(2);
-            let c = f.store.connection_with_authority(&writer).unwrap();
-            assert_eq!(c.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)", [&f.pids[2]]).unwrap(), 1);
-            assert_eq!(
-                c.execute(
-                    "UPDATE participants SET kind='human' WHERE participant_id=?1",
-                    [&f.pids[2]],
-                )
-                .unwrap(),
-                1
-            );
         }
         let reservation = f
             .store
@@ -255,16 +291,17 @@ fn private_sip_candidate_plans_exact_pair_without_native_admission_or_public_sib
     assert_eq!(counts(&s.f), before);
     let c = s.f.store.connection().unwrap();
     assert_eq!(
-        c.query_row("SELECT count(*) FROM native_consultation_legs", [], |r| r
-            .get::<_, u64>(
-            0
-        ))
+        c.query_row(
+            "SELECT count(*) FROM issued_native_consultation_legs",
+            [],
+            |r| r.get::<_, u64>(0)
+        )
         .unwrap(),
         0
     );
     assert_eq!(
         c.query_row(
-            "SELECT count(*) FROM connection_offers WHERE connection_id=?1",
+            "SELECT count(*) FROM current_native_offers WHERE connection_id=?1",
             [s.phone.connection_id()],
             |r| r.get::<_, u64>(0)
         )
@@ -273,7 +310,7 @@ fn private_sip_candidate_plans_exact_pair_without_native_admission_or_public_sib
     );
     assert_eq!(
         c.query_row(
-            "SELECT state FROM operations WHERE record_id=?1",
+            "SELECT state FROM private_execution_operations WHERE record_id=?1",
             [s.root.record_id()],
             |r| r.get::<_, String>(0)
         )
@@ -282,7 +319,7 @@ fn private_sip_candidate_plans_exact_pair_without_native_admission_or_public_sib
     );
     assert_eq!(
         c.query_row(
-            "SELECT count(*) FROM operation_effects WHERE operation_record_id=?1",
+            "SELECT count(*) FROM issued_consultation_effects WHERE operation_record_id=?1",
             [s.root.record_id()],
             |r| r.get::<_, u64>(0)
         )
@@ -296,80 +333,21 @@ fn private_sip_selection_rechecks_execution_physical_sources_and_both_recipient_
     for fault in 0..10 {
         let s = Scene::new();
         drop(s.read().unwrap());
-        let (sql, key) = match fault {
-            0 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.f.keys[0].as_str(),
-            ),
-            1 => (
-                "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
-                s.root.record_id(),
-            ),
-            2 => (
-                "UPDATE credentials SET operations='[]' WHERE id=?1",
-                s.policy.endpoint_credential_id.as_str(),
-            ),
-            3 => (
-                "UPDATE credentials SET operations='[]' WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-            4 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.policy.endpoint_credential_id.as_str(),
-            ),
-            5 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-            6 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.f.keys[0].as_str(),
-            ),
-            7 => (
-                "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                s.phone.connection_id(),
-            ),
-            8 => (
-                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                s.policy.endpoint_id.as_str(),
-            ),
-            _ => (
-                "UPDATE connections SET observed_runtime_id='other-runtime' WHERE id=?1",
-                s.native[0].connection_id(),
-            ),
-        };
-        {
-            let scope = {
-                let c = s.f.store.connection().unwrap();
-                match fault {
-                    0 | 2..=6 => crate::AuthorityScope::identity(
-                        &crate::identity::actor_from_connection(&c, key)
-                            .unwrap()
-                            .identity_id,
-                        crate::AuthorityMode::Write,
-                    )
-                    .unwrap(),
-                    8 => {
-                        let identity: String = c
-                            .query_row(
-                                "SELECT identity_id FROM endpoints WHERE id=?1",
-                                [key],
-                                |r| r.get(0),
-                            )
-                            .unwrap();
-                        crate::AuthorityScope::identity(&identity, crate::AuthorityMode::Write)
-                            .unwrap()
-                    }
-                    _ => crate::AuthorityScope::conversation(&s.f.cid, crate::AuthorityMode::Write)
-                        .unwrap(),
-                }
-            };
-            let writer = s.f.store.try_acquire_authority(&[scope]).unwrap();
-            s.f.store
-                .connection_with_authority(&writer)
-                .unwrap()
-                .execute(sql, [key])
-                .unwrap();
+        match fault {
+            0 => s.f.revoke_key(&s.f.keys[0]),
+            1 => faults::cancel(&s.f, &s.root),
+            2 => s.f.set_operations(&s.policy.endpoint_credential_id, &[]),
+            3 => s.f.set_operations(&s.policy.route_credential_id, &[]),
+            4 => s.restrict(&s.policy.endpoint_credential_id, false),
+            5 => s.restrict(&s.policy.route_credential_id, false),
+            6 => s.restrict(&s.f.keys[0], false),
+            7 => s.invalidate_phone("generation"),
+            8 => faults::endpoint(&s.f, &s.policy),
+            _ => {
+                let _writer = s.f.controlled_conversation_writer(0);
+                s.f.store
+                    .foreign_observation_runtime_for_test(s.native[0].connection_id());
+            }
         }
         assert!(s.read().is_err(), "fault {fault}");
     }
@@ -410,4 +388,75 @@ fn private_sip_selection_refuses_public_native_substitution_missing_outside_and_
             &[],
         )
         .is_err());
+}
+
+#[test]
+fn mounted_private_phone_match_requires_ready_call_and_live_route_without_sql_joins() {
+    thread_local! { static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    fn trace(sql: &str) {
+        if sql.contains("consultation_candidate_bindings")
+            || sql.contains("FROM issued_initial_telephone_operations n")
+            || sql.contains("issued_initial_telephone_private_acceptances")
+        {
+            READS.set(READS.get() + 1);
+        }
+    }
+    for connected in [false, true] {
+        let s = Scene::with_connection_state(None, false, connected);
+        let candidate = SipAudienceOrigin::Initial(s.phone.clone());
+        s.f.store.connection().unwrap().trace(Some(trace));
+        let found =
+            s.f.store
+                .sip_consultation_candidate_matches(&s.root, &candidate);
+        if connected {
+            assert!(found.unwrap());
+        } else {
+            assert_eq!(found.unwrap_err().code, "forbidden");
+        }
+        {
+            let mut c = s.f.store.connection().unwrap();
+            c.trace(Some(|_| READS.set(READS.get() + 1)));
+            assert_eq!(
+                crate::transitions::authority::retained_ready(
+                    &c,
+                    s.phone.connection_id(),
+                    "ready",
+                    &s.f.store,
+                )
+                .unwrap(),
+                connected
+            );
+            assert!(
+                !crate::transitions::authority::issued_connection(
+                    &c,
+                    s.phone.connection_id(),
+                    "another-runtime",
+                )
+                .unwrap()
+                .unwrap()
+                .retained
+            );
+            assert_eq!(
+                private::require_connection_context(&c, "session")
+                    .unwrap_err()
+                    .code,
+                "private-context-required"
+            );
+            private::require_connection_context(&c, "other").unwrap();
+            c.trace(None);
+        }
+        assert_eq!(READS.get(), 0);
+        let admin = s.f.store.revalidate(&s.f.admin).unwrap();
+        s.f.store
+            .revoke(&admin, &s.policy.route_credential_id)
+            .unwrap();
+        s.f.store.connection().unwrap().trace(Some(trace));
+        assert!(s
+            .f
+            .store
+            .sip_consultation_candidate_matches(&s.root, &candidate)
+            .is_err());
+        s.f.store.connection().unwrap().trace(None);
+        assert_eq!(READS.get(), 0);
+    }
 }

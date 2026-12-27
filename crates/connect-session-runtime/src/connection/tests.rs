@@ -36,7 +36,7 @@ pub(super) fn offer() -> Offer {
     }
 }
 
-pub(super) fn spec(n: &str) -> PrepareSpec {
+pub(crate) fn spec(n: &str) -> PrepareSpec {
     PrepareSpec {
         connection: cid(&format!("c-{n}")),
         participant: pid("alice"),
@@ -51,7 +51,7 @@ pub(super) fn spec(n: &str) -> PrepareSpec {
     }
 }
 
-pub(super) fn request(n: &str) -> OfferRequest {
+pub(crate) fn request(n: &str) -> OfferRequest {
     OfferRequest {
         original: oid(&format!("op-{n}")),
         connection: cid(&format!("c-{n}")),
@@ -60,7 +60,7 @@ pub(super) fn request(n: &str) -> OfferRequest {
     }
 }
 
-pub(super) fn answer(generation: u64) -> Answer {
+pub(crate) fn answer(generation: u64) -> Answer {
     Answer {
         streams: vec![NegotiatedStream {
             id: TrackId::new("audio").unwrap(),
@@ -74,7 +74,7 @@ pub(super) fn answer(generation: u64) -> Answer {
     }
 }
 
-fn ready_report() -> ReadyReport {
+pub(crate) fn ready_report() -> ReadyReport {
     ReadyReport {
         streams: answer(1).streams,
         stream_revision: 1,

@@ -23,8 +23,8 @@ impl TaskObservationBinding {
     pub fn descriptor(&self) -> &ObservationWork {
         &self.work
     }
-    pub(crate) fn contract(&self) -> Result<String> {
-        serde_json::to_string(&(&self.work, &self.digest)).map_err(|_| Error::storage())
+    pub(crate) fn contract(&self) -> (ObservationWork, String) {
+        (self.work.clone(), self.digest.clone())
     }
     pub(crate) fn check(
         &self,

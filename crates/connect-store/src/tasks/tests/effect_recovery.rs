@@ -6,11 +6,14 @@ use connect_protocol::tasks::*;
 fn failure_after_ordinary_mutation_rolls_back_effect_receipt_message_and_state() {
     let f = Fixture::new();
     let task = f.task();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER reject_effect BEFORE INSERT ON task_events WHEN json_extract(NEW.data_json,'$.data.state')='succeeded' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER reject_effect BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=32 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let a = send(&f, &task, "retry", "only once", false);
     assert_eq!(f.run(&a).unwrap_err().code, "storage-unavailable");
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    assert_eq!(count(&f, "messages"), 0);
+    assert_eq!(count(&f, "task_effects"), 0);
+    assert_eq!(task_state(&f, &task.id), TaskState::Ready);
     f.store
         .connection()
         .unwrap()
@@ -28,7 +31,7 @@ fn competing_database_connections_commit_one_effect_and_one_message() {
     let start = std::sync::Arc::new(std::sync::Barrier::new(8));
     let workers: Vec<_> = (0..8)
         .map(|_| {
-            let store = Store::open(f.store.path(), Limits::default()).unwrap();
+            let store = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
             let start = start.clone();
             let key = f.key.id.clone();
             let request = request.clone();
@@ -83,6 +86,10 @@ fn installed_effect_has_one_private_original_and_retains_its_inbox_order_on_reop
             .code,
         "request-conflict"
     );
+    assert_eq!(
+        f.store.audit_message_bytes(),
+        (0, "accepted exactly once".len() as u64)
+    );
     for table in [
         "tasks",
         "task_events",
@@ -90,7 +97,7 @@ fn installed_effect_has_one_private_original_and_retains_its_inbox_order_on_reop
         "task_effect_authority",
         "task_effect_links",
     ] {
-        assert_eq!(count(&f, table), 0);
+        assert_eq!(retired_count(&f, table), 0);
     }
     let rows =
         connect_durable::session_journal::application_recovery(&f.store.connection().unwrap(), 0)
@@ -154,7 +161,7 @@ fn installed_effect_has_one_private_original_and_retains_its_inbox_order_on_reop
     let database = f.store.path().to_owned();
     drop(writer);
     drop(f.store);
-    let store = Store::open(&database, Default::default()).unwrap();
+    let store = Store::open_owned_for_test(&database, Default::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);
     assert_eq!(store.execute_task(&f.key.id, &invoke).unwrap(), outcome);
     assert_eq!(store.execute_task(&f.key.id, &inbox).unwrap(), snapshot);
@@ -310,7 +317,7 @@ fn one_question_owns_both_running_and_waiting_around_its_effect() {
     let database = f.store.path().to_owned();
     drop(writer);
     drop(f.store);
-    let store = Store::open(&database, Default::default()).unwrap();
+    let store = Store::open_owned_for_test(&database, Default::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);
     assert_eq!(store.execute_task(&f.key.id, &request).unwrap(), result);
     assert_eq!(

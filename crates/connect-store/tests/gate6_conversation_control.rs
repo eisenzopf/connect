@@ -71,7 +71,8 @@ fn conversation_policy_metadata_roles_and_current_receipt_survive_restart() {
         .unwrap()
         .id;
     drop(f.store);
-    let store = Store::open(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     let result = store
         .execute(
             &id,

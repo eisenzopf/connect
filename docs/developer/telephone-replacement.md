@@ -25,6 +25,10 @@ confirmation_digits = "55#"
 timeout_seconds = 30
 ```
 
+If the carrier answers calls from other machines than `sip_authority`, list its
+networks first, or every call ends when it is answered:
+[List each carrier's networks](remote-media-configuration.md#list-each-carriers-networks).
+
 This is the existing local canonical profile: the SIP bind must be a concrete,
 nonzero loopback address. The explicit RTP range must start at 1024 or higher
 and end at or above its start. The route count is bounded by the connection
@@ -37,8 +41,10 @@ The [trusted provisioning interface](trusted-provisioning-sdk.md) must create an
 verify the telephone Endpoint and Device for the logical member. Its address is
 E.164, its capability includes audio, its route owner identifies the independent
 SIP account, and its `secret_ref` equals the configured `route_reference`. The
-configured credential belongs to that route owner, permits `sip_dial` and covers
-the logical member and retained recipient. These are current checks at each
+configured credential belongs to that route owner, permits `sip_dial` and
+`stream.subscribe`, and covers the logical member and retained recipient. Without
+`stream.subscribe` the telephone may not hear the call, so the move is refused
+before any dial. These are current checks at each
 phase and physical write; successful server startup does not preauthorize calls.
 The initiating operator and both original native connections retain their own
 current permissions. Endpoint verification alone does not establish readiness.

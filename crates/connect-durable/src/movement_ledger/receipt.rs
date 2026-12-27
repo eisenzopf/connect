@@ -177,12 +177,13 @@ impl Ledger {
             return Err(BAD);
         }
         let mut prior = Prior {
+            publication: None,
             op,
             before: self.by_key.get(&op).cloned(),
             effect: None,
         };
         let mut update = None;
-        let next = match event {
+        let mut next = match event {
             Event::Admit {
                 command,
                 epoch,
@@ -224,6 +225,7 @@ impl Ledger {
                     finished_at: None,
                     journal: None,
                     outcome: None,
+                    attempts: Vec::new(),
                 };
                 if self.names.contains_key(&name(&row)) {
                     return Err(BAD);
@@ -239,7 +241,7 @@ impl Ledger {
                 }
             }
             event => {
-                let mut next = prior.before.clone().ok_or(BAD)?;
+                let mut next = prior.before.as_deref().cloned().ok_or(BAD)?;
                 let (revision, phase) = self.receipt_step(op, &event)?;
                 let effects = next.receipt.as_mut().ok_or(BAD)?;
                 let pending = &mut effects.pending;
@@ -369,6 +371,7 @@ impl Ledger {
             }
         };
         if let Some((attempt, effect)) = update {
+            next.row.observe_attempt(&effect);
             prior.effect = Some((
                 effect.effect,
                 self.attempts.insert(effect.effect, (attempt, effect)),
@@ -377,7 +380,7 @@ impl Ledger {
         if prior.before.is_none() {
             self.names.insert(name(&next.row), op);
         }
-        self.by_key.insert(op, next);
+        self.by_key.insert(op, std::sync::Arc::new(next));
         Ok(prior)
     }
 }

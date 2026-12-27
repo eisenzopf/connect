@@ -4,6 +4,25 @@
 use super::*;
 
 impl Index {
+    /// Bind the result-free wake and its originating read to the same audience.
+    /// Mutation, replay and physical control continue to use their own fences.
+    pub(super) fn status_read(
+        &self,
+        sid: &str,
+        permitted: impl FnOnce(&Session) -> bool,
+    ) -> Result<Option<Generation>> {
+        self.inspect(sid, |session| {
+            if !permitted(session) {
+                return Err(Error::forbidden());
+            }
+            let grant = session.status_reads.get_or_init(Generation::default);
+            grant
+                .current()
+                .then(|| grant.clone())
+                .ok_or_else(|| session.retired())
+        })
+    }
+
     pub(super) fn control_access(
         &self,
         sid: &str,
@@ -17,7 +36,7 @@ impl Index {
             grant
                 .current()
                 .then(|| grant.clone())
-                .ok_or_else(Error::forbidden)
+                .ok_or_else(|| session.retired())
         })?
         .ok_or_else(Error::forbidden)
     }
@@ -25,6 +44,9 @@ impl Index {
 
 impl Session {
     pub(super) fn withdraw_controls(&self, retired: &mut Withdrawals) {
+        if let Some(grant) = self.status_reads.get() {
+            retired.invalidate(grant);
+        }
         if let Some(grant) = self.connection_ends.get() {
             retired.invalidate(grant);
         }
@@ -33,12 +55,30 @@ impl Session {
         }
     }
 
-    pub(super) fn transfer_controls(
-        &self,
-        next: Option<&Session>,
-        refresh: Refresh,
-        retired: &mut Withdrawals,
-    ) {
+    pub(super) fn transfer_controls(&self, next: Option<&Session>, retired: &mut Withdrawals) {
+        // A completed cut advances topology while its status response or
+        // wake can still be in flight. Reconnect grace can likewise be
+        // retired by the very offer being observed. Preserve only reads,
+        // only across these publications and only for the exact audience.
+        if let Some(grant) = self.status_reads.get() {
+            let preserved = grant.current()
+                && next.is_some_and(|new| {
+                    let a = &self.view.session;
+                    let b = &new.view.session;
+                    let grace = a == b && self.reconnect_deadline != new.reconnect_deadline;
+                    let cut = a.state == "active"
+                        && b.state == a.state
+                        && a.topology_revision.checked_add(1) == Some(b.topology_revision)
+                        && a.revision.checked_add(1) == Some(b.revision);
+                    (grace || cut)
+                        && self.counterpart == new.counterpart
+                        && self.same_audience(new)
+                        && new.status_reads.set(grant.clone()).is_ok()
+                });
+            if !preserved {
+                retired.invalidate(grant);
+            }
+        }
         // A final connection.end waits for its own journaled departure.
         // Arming reconnect grace republishes the same roster before the
         // reply. Preserve only that connection's termination permission
@@ -60,8 +100,9 @@ impl Session {
         let Some(grant) = self.controls.get() else {
             return;
         };
-        if refresh == Refresh::Observation
-            && grant.current()
+        // A start or a later join republishes the roster without changing
+        // what anyone may do. A change of member, role or topology does.
+        if grant.current()
             && next.is_some_and(|new| {
                 self.reconnect_deadline == new.reconnect_deadline
                     && self.same_access(new)
@@ -76,6 +117,11 @@ impl Session {
     // Verify the authoritative reread before continuing the grant. Only
     // state revision, update time and the observed activation may advance.
     fn same_access(&self, next: &Session) -> bool {
+        self.view.session.topology_revision == next.view.session.topology_revision
+            && self.same_audience(next)
+    }
+
+    fn same_audience(&self, next: &Session) -> bool {
         let a = &self.view.session;
         let b = &next.view.session;
         self.id == next.id
@@ -89,7 +135,6 @@ impl Session {
             && self.view.initiator_identity == next.view.initiator_identity
             && self.tenant == next.tenant
             && self.source == next.source
-            && a.topology_revision == b.topology_revision
             && a.media == b.media
             && a.intent == b.intent
             && a.capabilities_offer == b.capabilities_offer

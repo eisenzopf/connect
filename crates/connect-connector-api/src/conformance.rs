@@ -453,7 +453,9 @@ pub async fn run(adapter: &mut dyn Fixture) -> Report {
         adapter
             .reconcile(&unknown.mutation_id)
             .await
-            .is_ok_and(|v| v.verification == Verification::Reconciliation),
+            .is_ok_and(|v| {
+                v.verification == Verification::Reconciliation && v.external_id.is_some()
+            }),
     );
     r.check(
         "cancel-uncertain-creation",
@@ -513,6 +515,9 @@ fn fixture_authority() -> std::sync::Arc<dyn crate::dispatch::Authority> {
         fn deadline(&self) -> std::time::Instant {
             self.0
         }
+        fn ended(&self) -> tokio_util::sync::CancellationToken {
+            Default::default()
+        }
     }
     std::sync::Arc::new(FixtureAuthority(
         std::time::Instant::now() + std::time::Duration::from_secs(35),
@@ -526,5 +531,10 @@ impl crate::dispatch::Authority for RetiredAuthority {
     }
     fn deadline(&self) -> std::time::Instant {
         std::time::Instant::now() + std::time::Duration::from_secs(35)
+    }
+    fn ended(&self) -> tokio_util::sync::CancellationToken {
+        let ended = tokio_util::sync::CancellationToken::new();
+        ended.cancel();
+        ended
     }
 }

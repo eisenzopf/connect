@@ -35,33 +35,49 @@ impl RtcInvocation {
             .is_some_and(|current| Arc::ptr_eq(current, &self.connection));
         // The registry lock is gone before all current authority/expiry checks
         // and before any control callback or physical effect.
-        if !registered
+        let authorized = match &self.proof {
+            Some(held) => held.current(),
+            None => self.read.session_activation_for(&self.connection.origin),
+        };
+        let refused = if !registered
             || !std::ptr::eq(policy, Arc::as_ptr(&self.policy))
             || !self
                 .connection
                 .domain
                 .upgrade()
                 .is_some_and(|p| Arc::ptr_eq(&p, &self.policy))
-            || self
-                .peer
-                .validate_principal(&self.connection.principal)
-                .is_err()
-            || !match &self.proof {
-                Some(held) => held.current(),
-                None => self.read.session_activation_for(&self.connection.origin),
-            }
-            || !self.read.current()
-            || self.cancel.is_cancelled()
-            || Instant::now() >= self.deadline
-            || self.read.target().endpoint_transport
-                != connect_protocol::provisioning::EndpointTransport::Webrtc
+        {
+            "connection-replaced"
+        } else if self
+            .peer
+            .validate_principal(&self.connection.principal)
+            .is_err()
+        {
+            "principal"
+        } else if !self.read.current() {
+            "authority-read"
+        } else if !authorized {
+            "activation"
+        } else if self.cancel.is_cancelled() {
+            "cancelled"
+        } else if Instant::now() >= self.deadline {
+            "deadline"
+        } else if self.read.target().endpoint_transport
+            != connect_protocol::provisioning::EndpointTransport::Webrtc
             || self.read.target().private_consultation.is_some()
             || self.connection.origin.runtime_connection_id()
                 != self.read.target().runtime_connection_id
         {
-            return Err(StreamControlError::Authority);
-        }
-        Ok(())
+            "target"
+        } else {
+            return Ok(());
+        };
+        tracing::debug!(
+            connection = self.connection.origin.connection_id(),
+            refused,
+            "RTC admission is no longer current"
+        );
+        Err(StreamControlError::Authority)
     }
     fn base(&self) -> ControlResult<MediaOwner> {
         self.check(&self.policy)?;

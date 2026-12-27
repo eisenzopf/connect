@@ -1,0 +1,102 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/consultation.rs b/crates/foundation/rvoip-core/src/staged_streams/consultation.rs
+index fb31faf..344cd87 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/consultation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/consultation.rs
+@@ -108,7 +108,6 @@ pub enum PrivateConsultationMediaOutcome {
+     MediaTimeout,
+     Cancelled,
+     PrimaryEnded,
+-    RemoteEnded,
+     ConsultantEnded,
+     AlreadyRestored,
+ }
+@@ -229,7 +228,9 @@ impl GuardedMediaScene {
+             let membership = selection_changes.notified();
+             tokio::pin!(membership);
+             membership.as_mut().enable();
+-            let (consumer, primary_lifetime, remote_lifetime) = {
++            // The held remote takes no part in the private audio. Its end has
++            // its own event and must not hide the end of a private member.
++            let (consumer, primary_lifetime) = {
+                 let members = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                 let registry = self.audiences.lock().unwrap_or_else(|p| p.into_inner());
+                 if !registry
+@@ -241,7 +242,6 @@ impl GuardedMediaScene {
+                 }
+                 for (origin, ended) in [
+                     (&handle.primary, Outcome::PrimaryEnded),
+-                    (&handle.remote, Outcome::RemoteEnded),
+                     (&handle.consultant, Outcome::ConsultantEnded),
+                 ] {
+                     if !members.get(&origin.connection).is_some_and(|m| {
+@@ -258,10 +258,6 @@ impl GuardedMediaScene {
+                         .controller
+                         .shutdown
+                         .clone(),
+-                    members[&handle.remote.connection]
+-                        .controller
+-                        .shutdown
+-                        .clone(),
+                 )
+             };
+             let audio = consumer.decoded_changed.notified();
+@@ -288,7 +284,6 @@ impl GuardedMediaScene {
+                 _=&mut audio=>{},
+                 _=controller.shutdown.cancelled()=>{},
+                 _=primary_lifetime.cancelled()=>{},
+-                _=remote_lifetime.cancelled()=>{},
+             }
+         }
+     }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+index 9bce4e1..5c56c66 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+@@ -1372,7 +1372,9 @@ async fn private_consultation_timeout_cancel_and_each_hangup_restore_only_surviv
+     for (mode, expected) in [
+         ("timeout", O::MediaTimeout),
+         ("cancel", O::Cancelled),
+-        ("bob", O::RemoteEnded),
++        // The held remote is no member of the private audio. Its end is not
++        // an answer about the pair, which simply has not been heard yet.
++        ("bob", O::MediaTimeout),
+         ("consult", O::ConsultantEnded),
+         ("alice", O::PrimaryEnded),
+     ] {
+@@ -1440,6 +1442,36 @@ async fn private_consultation_timeout_cancel_and_each_hangup_restore_only_surviv
+     }
+ }
+ 
++#[tokio::test]
++async fn private_consultation_outlives_its_held_remote_but_never_hides_a_private_departure() {
++    use crate::staged_streams::consultation::PrivateConsultationMediaOutcome as O;
++    for (gone, expected) in [
++        (&["bob"][..], O::DecodedAudioObserved),
++        (&["bob", "consult"][..], O::ConsultantEnded),
++        (&["bob", "alice"][..], O::PrimaryEnded),
++    ] {
++        let mut r = Room::new().await;
++        r.add("consult", Some("public"), true).await;
++        let handle = r.start_consultation().await;
++        // The first private sound was decoded. A departed member still wins.
++        r.publish("consult", 5200).unwrap();
++        r.tick();
++        r.heard("alice", 5200).await;
++        for name in gone {
++            r.nodes[*name].controller.shutdown.cancel();
++            r.scene.remove(&ConnectionId::from_string(*name));
++        }
++        assert_eq!(
++            r.scene
++                .wait_private_consultation_audio(&handle, deadline(), CancellationToken::new())
++                .await
++                .unwrap(),
++            expected
++        );
++        r.silent(&["public"]);
++    }
++}
++
+ #[tokio::test]
+ async fn private_consultation_failed_leg_creation_and_missing_media_leave_main_bridge_untouched() {
+     for mode in [3, 4] {

@@ -277,6 +277,41 @@ async fn owned_reader_credential_or_server_key_expiry_retires_an_idle_peer() {
     }
 }
 
+// The reader can see a close just before its own expiry timer fires. A
+// control failure observed after the authority's instant is then the expiry,
+// whichever of the credential or the server key ended it; before that instant
+// the failure stays what it was.
+#[tokio::test]
+async fn a_failure_seen_after_the_authority_instant_reports_its_expiry() {
+    for key in [false, true] {
+        let (mut client, server, ready) = controlled(Fault::Owned(Traffic::Idle)).await;
+        client.own_signaling().unwrap();
+        client.keepalive().await.unwrap();
+        ready.notified().await;
+        assert!(matches!(
+            client
+                .with_owned_signaling_cause(ClientError::Transport)
+                .await,
+            ClientError::Transport
+        ));
+        // The reader's own timer still runs for the original instant.
+        let ended = chrono::Utc::now() - chrono::Duration::seconds(1);
+        if key {
+            client.server_key_expires_at = ended;
+        } else {
+            client.authenticated_until = ended;
+        }
+        assert!(!client.closed.load(Ordering::Acquire));
+        assert!(matches!(
+            client
+                .with_owned_signaling_cause(ClientError::Transport)
+                .await,
+            ClientError::Authentication
+        ));
+        close(client, server).await;
+    }
+}
+
 #[tokio::test]
 async fn owned_reader_validated_refresh_replaces_original_expiry_without_replacing_reader() {
     let (mut client, server, _) = controlled(Fault::Refresh(RefreshReply::Valid)).await;
@@ -521,5 +556,57 @@ mod sdk_owner_tests {
     #[tokio::test]
     async fn sdk_native_owner_keeps_verified_terminal_cause_after_control_consumes_frame() {
         exercise(true, false).await;
+    }
+    #[tokio::test]
+    async fn sdk_owned_submission_parks_on_a_full_queue_and_wakes_on_transport_capacity() {
+        let (mut peer, mut host, _) = controlled(Fault::Owned(Traffic::Idle)).await;
+        peer.start_signaling_reader().unwrap();
+        let io = peer.take_owned_native_io().unwrap();
+        let bytes = rvoip_uctp::substrate::pack_rtp_datagram(&rvoip_uctp::substrate::RtpDatagram {
+            flags: 0,
+            stream_local_id: 7,
+            seq: 1,
+            rtp: rvoip_uctp::substrate::RtpMediaPayload {
+                payload: vec![0x55; 1000].into(),
+                payload_type: 0,
+                sequence_number: 1,
+                timestamp: 160,
+                ssrc: 41,
+            },
+        })
+        .unwrap();
+        // Fill only this test-owned queue without yielding to the driver.
+        let mut full = false;
+        for _ in 0..4096 {
+            match io.send(&bytes) {
+                Ok(()) => {}
+                Err(ClientError::MediaBackpressure) => {
+                    full = true;
+                    break;
+                }
+                Err(error) => panic!("unexpected local refusal {error:?}"),
+            }
+        }
+        let mut submission = io.submission(&bytes).unwrap();
+        let blocked = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(submission.poll_submit(cx).is_pending())
+        })
+        .await;
+        // The only wake source is the transport's own capacity notice.
+        let woke = tokio::time::timeout(
+            Duration::from_secs(2),
+            std::future::poll_fn(|cx| submission.poll_submit(cx)),
+        )
+        .await;
+        drop(submission);
+        drop(io);
+        let shutdown = peer.shutdown().await;
+        let joined = tokio::time::timeout(Duration::from_secs(5), &mut host).await;
+        assert!(full && blocked, "queue never reached local capacity");
+        assert!(
+            matches!(woke, Ok(Ok(()))),
+            "capacity notice never woke the parked original"
+        );
+        assert!(shutdown.is_ok() && matches!(joined, Ok(Ok(()))));
     }
 }

@@ -4,8 +4,9 @@ use crate::{
     Actor, AuthorityGuardSet, AuthorityMode, AuthorityScope, InstallationOwnership,
     NativeConsultationRead, NativeConsultationSelection, Store,
 };
+use connect_protocol::transitions::OperationState;
 use connect_protocol::{ContextView, Error, Result};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
 mod authority;
@@ -15,10 +16,7 @@ use crate::transitions::private_execution::provider::{
 use authority::*;
 pub(crate) use authority::{ready, ready_until, require_for_native};
 mod media;
-pub use media::{
-    PrivateProviderMediaEpoch, PrivateProviderMediaLease, PrivateProviderMediaRead,
-    PrivateProviderMediaSnapshot,
-};
+pub use media::{PrivateProviderMediaRead, PrivateProviderMediaRoute};
 mod observations;
 pub(crate) use observations::{recover_one, recovery_disposition};
 
@@ -198,6 +196,13 @@ fn admission_stage<T>(
         "Private provider admission stage completed");
     result
 }
+/// How long the record of a provider outcome waits in line at a time. In line,
+/// readers that keep overlapping cannot hold the lock for good, and a wait that
+/// ends busy arms the exact release for the caller. A stopping server ends its
+/// last records one second before its drain ends, so a turn that has begun must
+/// fit in that second.
+const OUTCOME_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
 impl Store {
     fn private_provider_history_sql<'a>(
         &'a self,
@@ -213,7 +218,7 @@ impl Store {
             let root: String = c.query_row("SELECT operation_record_id FROM issued_private_provider_contexts WHERE delivery_id=?1 AND attempt_id=?2 AND runtime_epoch=?3", params![delivery, attempt, runtime], |row| row.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
             mutation_scopes(&c, &root)?
         };
-        let held = self.try_acquire_authority(&needed)?;
+        let held = self.acquire_authority(&needed, &crate::AuthorityWait::new(OUTCOME_WAIT))?;
         let c = self.try_connection()?;
         c.bind_available_mutation_authority(self, &held)?;
         Ok((held, c))
@@ -258,9 +263,7 @@ impl Store {
         )?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         if !self.authority_covers(&held, &scopes(self, &tx, &context, true)?) {
             return Err(Error::forbidden());
         }
@@ -539,8 +542,7 @@ impl Store {
         drop(read);
         let (held, mut c) = self.private_provider_reservation_sql(&context, &hint, "creation")?;
         let tx = admission_stage("creation", "begin-immediate", || {
-            c.transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| Error::storage())
+            self.recording_immediate_transaction(&mut c)
         })?;
         let current = admission_stage("creation", "transaction-current", || {
             self.private_provider_read_at_for(&tx, &context, held, ReadPhase::Planning, true)
@@ -567,11 +569,12 @@ impl Store {
             });
         }
         if tx.execute("UPDATE private_provider_contexts SET started=1,creation_expires_at=?2 WHERE delivery_id=?1 AND started=0 AND uncertain=0 AND delivered_at IS NULL",params![context.delivery,until]).map_err(|_|Error::storage())?!=1{return Err(Error::new("reconciliation-required","Private provider initialization already attempted"));}
-        tx.execute(
+        crate::operations::update_operation(
+            &tx,
+            crate::operations::Prior::state(OperationState::Accepted),
             "UPDATE operations SET state='preparing' WHERE record_id=?1 AND state='accepted'",
             [context.consultation_record_id()],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         progress(&tx, context.consultation_record_id(), self)?;
         if !current.current() || crate::now() >= until {
             return Err(Error::forbidden());
@@ -635,7 +638,9 @@ impl Store {
     )> {
         // The original read validated these names. They route admission only;
         // fresh complete facts/footprint below and inside TX remain mandatory.
-        let wait = crate::AuthorityWait::new(std::time::Duration::from_millis(5));
+        // Waiting in line, readers that keep overlapping cannot hold the lock
+        // for good. A wait that ends busy arms the exact release for the caller.
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         let held = admission_stage(phase, "file-admission", || {
             self.acquire_authority(hint, &wait)
         })?;
@@ -670,9 +675,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -740,8 +743,7 @@ impl Store {
         drop(read);
         let (held, mut c) = self.private_provider_reservation_sql(&context, &hint, "export")?;
         let tx = admission_stage("export", "begin-immediate", || {
-            c.transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| Error::storage())
+            self.recording_immediate_transaction(&mut c)
         })?;
         let current = admission_stage("export", "transaction-current", || {
             self.private_provider_read_at_for(&tx, &context, held, ReadPhase::Planning, true)
@@ -801,9 +803,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,

@@ -1,4 +1,5 @@
 //! Installed Store/service/Core/SDK signal path on real signed native QUIC.
+use super::identities::settled_stream_revision;
 use super::*;
 use rvoip_uctp::v2::payloads::OperationState;
 async fn fixture(algorithm: &str, receive: bool) -> codecs::Running {
@@ -505,16 +506,6 @@ pub(super) fn signal_scope() -> Scope {
         .extend(["dtmf.send".into(), "dtmf.receive".into()]);
     scope
 }
-fn stream_revision(f: &Fixture, connection: &str) -> u64 {
-    rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
-            [connection],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
 async fn http_settled(
     http: &mut CanonicalHttpClient,
     f: &Fixture,
@@ -775,8 +766,11 @@ async fn credit_fault(mode: CreditFault) {
         for index in 0..1 {
             let operation = format!("signal-credit-{index}");
             let (_signal, mut status) = arm_signal(&s.f, &s.cid, &operation);
-            let scope =
-                capabilities::scope(&s.cid, &operation, stream_revision(&s.f, "codec-target"));
+            let scope = capabilities::scope(
+                &s.cid,
+                &operation,
+                connection_stream_revision(&s.f, "codec-target"),
+            );
             s.clients[1]
                 .send_native_dtmf(
                     scope.clone(),
@@ -962,7 +956,7 @@ async fn credit_fault(mode: CreditFault) {
                     capabilities::scope(
                         &s.cid,
                         "signal-after-stopped-unknown",
-                        stream_revision(&s.f, "codec-target"),
+                        connection_stream_revision(&s.f, "codec-target"),
                     ),
                     "5",
                     100,
@@ -1145,7 +1139,7 @@ pub(super) async fn private(
     let original = capabilities::scope(
         cid,
         "signal-private-primary",
-        stream_revision(f, "codec-target"),
+        settled_stream_revision(f, "codec-target").await,
     );
     probes[1]
         .send_native_dtmf(original.clone(), "91#", 100, "info")
@@ -1167,7 +1161,7 @@ pub(super) async fn private(
     let mut back = capabilities::scope(
         cid,
         "signal-private-consultant",
-        stream_revision(f, "private-consultant"),
+        settled_stream_revision(f, "private-consultant").await,
     );
     back.connection_id = Some("private-consultant".into());
     probes[0]
@@ -1201,7 +1195,7 @@ pub(super) async fn returned(
             capabilities::scope(
                 cid,
                 "signal-returned-primary",
-                stream_revision(f, "codec-target"),
+                settled_stream_revision(f, "codec-target").await,
             ),
             "63#",
             100,

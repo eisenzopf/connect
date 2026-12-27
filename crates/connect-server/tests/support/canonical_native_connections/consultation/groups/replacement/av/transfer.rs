@@ -52,7 +52,9 @@ pub(in super::super) async fn select_original(
         json!({"subscriptions":[{"strm_id":"codec-voice"},{"strm_id":"codec-camera-source"}]}),
     )
     .await;
-    let old_receiver = stream_handle(&target.unwrap(), "codec-camera-source");
+    let target = target.expect("original signed target selection");
+    let old_receiver = stream_handle(&target, "codec-camera-source");
+    let old_publisher = stream_handle(&target, "codec-camera-target");
     let (_, retained) = control(
         &mut clients[0],
         cid,
@@ -63,8 +65,13 @@ pub(in super::super) async fn select_original(
         json!({"subscriptions":[{"strm_id":"codec-monitor"},{"strm_id":"codec-camera-target"}]}),
     )
     .await;
-    let retained = stream_handle(&retained.unwrap(), "codec-camera-target");
+    let retained = retained.expect("original signed retained selection");
+    let audio = stream_handle(&retained, "codec-voice");
+    let retained = stream_handle(&retained, "codec-camera-target");
     let (source, target) = clients.split_at_mut(1);
+    // Both new receivers must carry VP8 before the activation witness.
+    assert_vp8_routes_from(&target[0], &mut source[0], old_publisher, retained, 10).await;
+    drain_video(&mut source[0], audio, retained).await;
     assert_vp8_routes_from(&source[0], &mut target[0], publisher, old_receiver, 10).await;
     (retained, old_receiver)
 }
@@ -74,6 +81,7 @@ pub(in super::super) async fn after_commit(
     peers: &mut [Peer],
     cid: &str,
     candidate: &str,
+    receipt: &Value,
     original_publisher: u16,
     replacement_publisher: u16,
     retained_receiver: u16,
@@ -81,22 +89,7 @@ pub(in super::super) async fn after_commit(
     original_video_sequence: &mut u16,
 ) {
     // No subscribe/unmute call is allowed before either actual packet proof.
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let text: String = db
-        .query_row(
-            "SELECT readiness_json FROM connections WHERE id=?1",
-            [candidate],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let ready: Value = serde_json::from_str(&text).unwrap();
-    let mut streams = ready["streams"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect::<Vec<_>>();
-    streams.sort();
+    let streams = confirmed_streams(f, cid, candidate, receipt);
     assert_eq!(
         streams,
         vec![
@@ -105,7 +98,21 @@ pub(in super::super) async fn after_commit(
             "replacement-voice"
         ]
     );
-    drop(db);
+    // The selected incoming camera joins voice at this cut. The send-only
+    // publisher has no native receive cursor.
+    let audience = &receipt["native_activation"]["audience"];
+    assert_eq!(audience["scope"], "public");
+    let cuts = audience["streams"].as_array().unwrap();
+    assert_eq!(cuts.len(), 2);
+    assert!(cuts.iter().all(|cut| cut["submission_observed"] == false));
+    assert!(cuts
+        .iter()
+        .any(|cut| cut["stream_id"] == "replacement-voice"));
+    let incoming = cuts
+        .iter()
+        .find(|cut| cut["stream_id"] == "replacement-incoming-camera")
+        .unwrap();
+    assert_eq!(incoming["stream_local_id"], replacement_receiver);
     let revisions = [
         stream_revision(f, "codec-source"),
         stream_revision(f, candidate),

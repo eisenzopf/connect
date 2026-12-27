@@ -113,6 +113,47 @@ export function strictPcmIdentity(samples,expected,{competitors=[]}={}){
         original_samples:960,first_sample_sign:Math.sign(samples[0]),last_sample_sign:Math.sign(samples[959]),exact_zero_samples:runs.reduce((n,run)=>n+run.end_sample_exclusive-run.start_sample,0),exact_zero_runs:runs};
 }
 
+// A block that is not identified has either lost some of the expected tone or
+// carries something else. After lost packets the tone goes on with another
+// phase, which alone spreads its energy over the other three. So fit the
+// expected tone on each side of the one break by itself. A second source stays
+// in the residual, however short the break is. Only then is it a gap.
+export const TONE_BREAK_PROFILE='connect/decoded-tone-break/1';
+const minimumBreakZeroRun=16,minimumBreakSide=96,minimumBreakSupport=240;
+function toneSums(samples,hz){
+    const sums=Array.from({length:6},()=>new Float64Array(samples.length+1));
+    for(let i=0;i<samples.length;i++){
+        const s=Math.sin(2*Math.PI*hz*i/48000),c=Math.cos(2*Math.PI*hz*i/48000),v=samples[i];
+        [s*s,c*c,s*c,s*v,c*v,v*v].forEach((term,k)=>{sums[k][i+1]=sums[k][i]+term;});
+    }
+    return (start,end)=>{
+        if(end-start<minimumBreakSide)return null;
+        const [ss,cc,sc,sv,cv,vv]=sums.map(sum=>sum[end]-sum[start]),determinant=ss*cc-sc*sc;
+        const explained=(cc*sv*sv-2*sc*sv*cv+ss*cv*cv)/determinant;
+        return {explained,residual:Math.max(0,vv-explained),samples:end-start};
+    };
+}
+export function toneBreak(samples,expected){
+    check(samples.length===960&&samples.every(Number.isFinite)&&Number.isInteger(expected)&&expected>=0&&expected<4,'Mono 20ms source identity');
+    const fit=toneSums(samples,frequencies[expected]);
+    const measure=(end,start)=>{
+        const sides=[fit(0,end),fit(start,960)].filter(side=>side!==null),total=key=>sides.reduce((sum,side)=>sum+side[key],0);
+        return {end,start,explained:total('explained'),residual:total('residual'),support:total('samples')};
+    };
+    const silent=zeroRuns(samples).reduce((a,b)=>b.end_sample_exclusive-b.start_sample>a.end_sample_exclusive-a.start_sample?b:a,
+        {start_sample:0,end_sample_exclusive:0});
+    let best;
+    if(silent.end_sample_exclusive-silent.start_sample>=minimumBreakZeroRun)best=measure(silent.start_sample,silent.end_sample_exclusive);
+    else for(let at=minimumBreakSide;at<=960-minimumBreakSide;at+=8){
+        const split=measure(at,at);if(!best||split.residual<best.residual)best=split;
+    }
+    // The original dominance rule, against everything the tone leaves over.
+    const only_expected_tone=best.support>=minimumBreakSupport&&best.explained>8*best.residual;
+    return {profile:TONE_BREAK_PROFILE,only_expected_tone,
+        break_start_sample:best.end,break_end_sample_exclusive:best.start,lost_samples:960-best.support,
+        residual_fraction:best.residual/(best.explained+best.residual)};
+}
+
 // Same original public interval, owner and decoded clock ONLY. Debit EVERY
 // exactzero by default. Exempt only ONE zero bracketed by observed nonzero
 // samples of opposite sign. A missing neighbor never supplies a guessed sign.

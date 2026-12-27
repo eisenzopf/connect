@@ -7,9 +7,11 @@ use connect_protocol::transitions::OperationRecord;
 
 type Handler =
     dyn Fn(String, Request, Option<String>) -> Result<(OperationRecord, SessionView)> + Send + Sync;
+type JoinHandler = dyn Fn(crate::RuntimeConsultationJoin) -> Result<()> + Send + Sync;
 type TaskHandler = dyn Fn(crate::RuntimeTaskSession) -> Result<()> + Send + Sync;
 #[derive(Default)]
 pub(super) struct Routed {
+    joins: RwLock<Option<Arc<JoinHandler>>>,
     tasks: RwLock<Option<Arc<TaskHandler>>>,
     handler: RwLock<Option<Arc<Handler>>>,
     hosts: OnceLock<crate::EndpointRuntime>,
@@ -51,6 +53,37 @@ impl Store {
             }
         }
         delegate.ok_or_else(Error::forbidden)
+    }
+
+    /// A configured consultation needs both independently admitted Session
+    /// receipts in one append. Never dispatch its commands separately.
+    pub fn install_runtime_consultation_joins(
+        &self,
+        command: impl Fn(crate::RuntimeConsultationJoin) -> Result<()> + Send + Sync + 'static,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        *owner
+            .memberships
+            .1
+            .joins
+            .write()
+            .map_err(|_| Error::storage())? = Some(Arc::new(command));
+        Ok(())
+    }
+
+    pub(crate) fn run_consultation_join(&self, join: crate::RuntimeConsultationJoin) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let run = owner
+            .memberships
+            .1
+            .joins
+            .read()
+            .map_err(|_| Error::storage())?
+            .clone()
+            .ok_or_else(|| {
+                Error::new("authority-busy", "Consultation Session host is unavailable")
+            })?;
+        run(join)
     }
 
     /// A task already has a narrower Session admission. Never fall back to

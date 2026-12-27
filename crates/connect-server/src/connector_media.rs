@@ -4,7 +4,7 @@ use connect_connector_api::{
     manifest::{ContractError, Manifest},
     media::{AudioCodec, LiveBinding, LiveCodecs, MediaRuntime, VideoCodec},
 };
-use rvoip_core::adapter::ConnectionAdapter;
+use rvoip_core::adapter::{ConnectionAdapter, DeviceReplacementSupport};
 use std::collections::BTreeSet;
 
 pub fn adapter_runtime(adapter: &dyn ConnectionAdapter) -> Result<MediaRuntime, ContractError> {
@@ -59,7 +59,7 @@ pub fn adapter_runtime(adapter: &dyn ConnectionAdapter) -> Result<MediaRuntime, 
         atomic_inbound_handoff: lifecycle.atomic_inbound_handoff,
         terminal_fallback: lifecycle.terminal_fallback,
         staged_outbound_activation: lifecycle.staged_outbound_activation,
-        device_replacement: adapter.supports_device_replacement_preparation(),
+        device_replacement: adapter.supports_observed_device_replacement(),
     })
 }
 

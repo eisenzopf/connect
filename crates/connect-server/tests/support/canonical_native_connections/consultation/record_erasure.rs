@@ -58,6 +58,62 @@ fn key(f: &Fixture, identity: &str, erase: bool) -> connect_store::IssuedCredent
         )
         .unwrap()
 }
+/// What one reader was given of the Session, without the record's own dates.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    parties: Value,
+    analysis: Value,
+}
+impl Seen {
+    fn connections(&self) -> Vec<&str> {
+        let mut seen: Vec<_> = self
+            .analysis
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["body"]["connection_id"].as_str())
+            .collect();
+        seen.sort_unstable();
+        seen
+    }
+}
+async fn seen(read: &mut CanonicalHttpClient, cid: &str, uuid: &str) -> Seen {
+    let record = read
+        .fetch_record(cid, "native-session", selector(uuid))
+        .await
+        .unwrap();
+    let mut body: Value = serde_json::from_str(&record.body).unwrap();
+    let analysis = body["analysis"].as_array_mut().unwrap();
+    // The answer ends with a note about itself. It says whether something was
+    // left out, as for every reader of a record, and never how much.
+    let note = analysis.pop().unwrap()["body"].take();
+    assert!(note["omissions"].is_boolean(), "{note}");
+    let connections = note["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|source| {
+            source["source_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("connection.")
+        })
+        .count();
+    let seen = Seen {
+        parties: body["parties"].take(),
+        analysis: body["analysis"].take(),
+    };
+    assert_eq!(connections, seen.connections().len(), "{note}");
+    seen
+}
+/// The outcome and the reader's own connections. A count of what was left out,
+/// or an empty entry, would tell them that somebody else had a private talk.
+fn sees_only(seen: &Seen, who: &str, own: &[&str]) {
+    assert_eq!(seen.connections(), own, "{who}");
+    let entries = seen.analysis.as_array().unwrap().len();
+    assert_eq!(entries, own.len() + 1, "{who} is told of more: {seen:?}");
+    assert!(!seen.analysis.to_string().contains("omissions"), "{who}");
+}
 async fn record_context(
     f: &Fixture,
     original: &str,
@@ -104,6 +160,7 @@ pub(super) async fn verify(
     participant: &str,
     private_key: &str,
     remote_key: &str,
+    observer_key: &str,
 ) -> Replay {
     let sid = "native-session";
     let mut private = reader(f, private_key).await;
@@ -133,7 +190,11 @@ pub(super) async fn verify(
         .fetch_record(cid, sid, selector(&uuid))
         .await
         .unwrap();
-    assert!(original.body.contains("private-consultant"));
+    assert!(
+        original.body.contains("private-consultant"),
+        "{}",
+        original.body
+    );
     assert!(original.body.contains("public-consultant"));
     let mut remote = reader(f, remote_key).await;
     let remote_before = remote
@@ -230,6 +291,34 @@ pub(super) async fn verify(
     assert!(!primary_before.body.contains("private-consultant"));
     assert!(primary_before.body.contains("codec-target"));
 
+    // Everyone in the call, inside the private talk and outside it.
+    let mut observer = reader(f, observer_key).await;
+    let own: [&[&str]; 4] = [
+        &["private-consultant", "public-consultant"],
+        &["codec-source"],
+        &["codec-target"],
+        &[],
+    ];
+    let names = ["the consultant", "the caller", "the asker", "the observer"];
+    let mut before = vec![];
+    for ((read, own), who) in [&mut private, &mut remote, &mut primary, &mut observer]
+        .into_iter()
+        .zip(own)
+        .zip(names)
+    {
+        let view = seen(read, cid, &uuid).await;
+        sees_only(&view, who, own);
+        before.push(view);
+    }
+    let everything = [
+        "codec-source",
+        "codec-target",
+        "private-consultant",
+        "public-consultant",
+    ];
+    let audited = seen(&mut audit, cid, &uuid).await;
+    assert_eq!(audited.connections(), everything);
+
     // The retained remote can see the shared consultant appearance. Erasing
     // that appearance also affects its actual private Connection dependencies.
     let remote_eraser = key(f, &f.peer.identity_id, true);
@@ -319,6 +408,26 @@ pub(super) async fn verify(
         .unwrap();
     assert!(!retained.body.contains("private-consultant"));
     assert!(retained.body.contains("codec-source"));
+    // Only this connection is gone, and only from those who saw it.
+    for (((read, before), own), who) in [&mut remote, &mut primary, &mut observer]
+        .into_iter()
+        .zip(&before[1..])
+        .zip(&own[1..])
+        .zip(&names[1..])
+    {
+        let after = seen(read, cid, &uuid).await;
+        sees_only(&after, who, own);
+        assert_eq!(&after, before, "{who} can tell that something was erased");
+    }
+    let after = seen(&mut private, cid, &uuid).await;
+    assert_eq!(after.connections(), ["public-consultant"]);
+    assert_eq!(after.parties, before[0].parties);
+    let after = seen(&mut audit, cid, &uuid).await;
+    assert_eq!(
+        after.connections(),
+        ["codec-source", "codec-target", "public-consultant"]
+    );
+    assert_eq!(after.parties, audited.parties);
 
     // Authority is current even after source bytes disappear. A same-Identity
     // credential without the mutation permission cannot borrow the receipt.
@@ -349,7 +458,7 @@ pub(super) async fn verify(
         .unwrap();
     assert_eq!(deleted.revision, revision + 2);
     assert!(authorized.mutate_record(redaction.clone()).await.unwrap() == receipt);
-    for read in [&mut private, &mut remote, &mut primary] {
+    for read in [&mut private, &mut remote, &mut primary, &mut observer] {
         assert!(
             matches!(read.fetch_record(cid,sid,selector(&uuid)).await,Err(ClientError::Application(e)) if e.code=="not-found")
         );

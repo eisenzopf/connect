@@ -25,7 +25,6 @@ fn ephemeral_bootstrap_shares_one_journal_and_restarts_without_any_prior_state()
     };
     let (world, owner) = make();
     let marker = std::fs::read(&path).unwrap();
-    let start = world.cursor();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -44,6 +43,10 @@ fn ephemeral_bootstrap_shares_one_journal_and_restarts_without_any_prior_state()
             .code,
         "installation-busy"
     );
+    // Client event reads include Session facts only through an installed
+    // Session history reader, as in the durable binding fixture.
+    world.install_history(&journal, &runtime);
+    let start = world.cursor();
     let keys = world.store.identity_durable_keys(&world.owner).unwrap();
     let (tenant, principal) = keys.keys.unwrap();
     let sink = DurableBinding::new(
@@ -84,6 +87,7 @@ fn ephemeral_bootstrap_shares_one_journal_and_restarts_without_any_prior_state()
     assert_eq!(entries[0]["data"]["data"]["record_id"], handle.record_id);
     assert_eq!(journal.counters().live_operations, 1);
     drop(sink);
+    world.release_view();
     Arc::try_unwrap(journal).ok().unwrap().close();
 
     // A clean owner restart in the same memory database retains its ID.

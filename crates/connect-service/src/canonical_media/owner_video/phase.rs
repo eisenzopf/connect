@@ -5,6 +5,16 @@ use connect_protocol::{webrtc_public_video_phase as wire, Error, Result};
 use std::sync::atomic::Ordering;
 
 impl NativeMove {
+    /// A hint carries no marker or permission. The SDK re-reads the exact
+    /// original under its current authority, even for an unchanged revision.
+    pub(super) fn video_progress(&self, stage: &'static str) {
+        if let Some(runtime) = self.runtime.upgrade() {
+            if let Some(replacer) = runtime.replacer.get() {
+                replacer.announce_video_progress(self, stage);
+            }
+        }
+    }
+
     pub(crate) fn video_phase(&self) -> Result<Option<wire::Phase>> {
         let Some(video) = self.video.as_ref().filter(|v| v.reserved.is_some()) else {
             return Ok(None);

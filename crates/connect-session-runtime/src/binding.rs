@@ -47,6 +47,10 @@
 //!   [`BindingIndex::next_deadline`] and call [`BindingIndex::expire`] when
 //!   it fires.
 //!
+//! Every change of a lease is decided by the generated `binding_lease` rows
+//! of `orchestration/connect.yaml` (YAML-211..215). This index resolves their
+//! guards and carries out their effects.
+//!
 //! Pure memory: no I/O, clock, storage or locking. Ticks are passed in.
 //! All subjects of one binding belong to one tenant, and every revocation
 //! names a tenant, so a host can shard indexes by tenant with no
@@ -64,6 +68,13 @@ pub use types::{
     SubjectKind, MAX_RESOURCES,
 };
 
+use connect_orchestration::{
+    typed::{
+        binding_lease::{step, BindingLease, Event, GuardValues, State},
+        Refusal as Denied,
+    },
+    Effect,
+};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -130,22 +141,19 @@ impl<H: Holder> BindingIndex<H> {
         now: u64,
     ) -> Result<Option<u64>, BindError> {
         self.prune(now);
-        if self.entries.contains_key(&holder) {
-            return Err(BindError::AlreadyBound);
-        }
-        if binding.source_expires_at <= now {
-            return Err(BindError::Expired);
-        }
-        if let Some(subject) = binding
-            .subjects()
-            .into_iter()
-            .find(|s| self.revoked.contains_key(s))
-        {
-            return Err(BindError::Revoked(subject));
-        }
+        let revoked = self.revoked_subject(&binding);
+        let guards = GuardValues {
+            event_now: Some(now),
+            fact_lease_deadline: Some(binding.source_expires_at),
+            fact_credential_current: revoked.is_none(),
+            ..Default::default()
+        };
+        let effects = self
+            .decide(&holder, Event::BindingBind, &guards)
+            .map_err(|why| denied(why, revoked, BindError::AlreadyBound))?;
         let before = self.next_deadline();
         self.insert(holder, binding, 0);
-        Ok(self.rearm(before))
+        Ok(self.rearm(effects, before))
     }
 
     /// Apply a credential refresh: the live entry now rests on another
@@ -162,33 +170,39 @@ impl<H: Holder> BindingIndex<H> {
         let Some(bound) = self.entries.get(holder) else {
             return Err(BindError::Unbound);
         };
-        if refresh.epoch <= bound.epoch {
-            return Err(BindError::StaleEpoch);
-        }
-        if refresh.source_expires_at <= now {
-            return Err(BindError::Expired);
-        }
+        let epoch = bound.epoch;
         let mut next = bound.binding.clone();
         next.credential = refresh.credential;
         next.key = refresh.key;
         next.device = refresh.device;
         next.source_expires_at = refresh.source_expires_at;
-        if let Some(subject) = next
-            .subjects()
-            .into_iter()
-            .find(|s| self.revoked.contains_key(s))
-        {
-            return Err(BindError::Revoked(subject));
-        }
+        let revoked = self.revoked_subject(&next);
+        let guards = GuardValues {
+            event_epoch: Some(refresh.epoch),
+            fact_epoch: Some(epoch),
+            event_now: Some(now),
+            fact_lease_deadline: Some(next.source_expires_at),
+            fact_credential_current: revoked.is_none(),
+            ..Default::default()
+        };
+        let effects = self
+            .decide(holder, Event::BindingRefresh, &guards)
+            .map_err(|why| denied(why, revoked, BindError::Unbound))?;
         let before = self.next_deadline();
         self.remove(holder);
         self.insert(holder.clone(), next, refresh.epoch);
-        Ok(self.rearm(before))
+        Ok(self.rearm(effects, before))
     }
 
     /// The holder ended for its own reasons (retired, released, settled).
     /// Nothing is fenced. Returns its binding, if it was bound.
     pub fn release(&mut self, holder: &H) -> Option<Binding> {
+        let guards = GuardValues {
+            // The holder key names the exact entry it releases.
+            event_binding_matches_fact_binding: self.entries.contains_key(holder),
+            ..Default::default()
+        };
+        self.decide(holder, Event::BindingRelease, &guards).ok()?;
         self.remove(holder)
     }
 
@@ -223,13 +237,15 @@ impl<H: Holder> BindingIndex<H> {
         let mut fences = Vec::with_capacity(holders.len());
         for holder in holders {
             self.work.holders_visited += 1;
-            if let Some(binding) = self.remove(&holder) {
-                fences.push(Fence {
-                    holder,
-                    binding,
-                    cause: FenceCause::Revoked(subject.clone()),
-                });
-            }
+            let guards = GuardValues {
+                event_binding_matches_fact_binding: self
+                    .entries
+                    .get(&holder)
+                    .is_some_and(|b| b.binding.subjects().contains(&subject)),
+                ..Default::default()
+            };
+            let cause = FenceCause::Revoked(subject.clone());
+            fences.extend(self.fence(holder, Event::BindingRevoke, &guards, cause));
         }
         let member = match &subject.kind {
             SubjectKind::Identity(identity) => Some(MemberNotice {
@@ -266,16 +282,14 @@ impl<H: Holder> BindingIndex<H> {
                 .entries
                 .get(&holder)
                 .map(|b| b.binding.source_expires_at);
-            if current != Some(at) {
-                continue;
-            }
-            if let Some(binding) = self.remove(&holder) {
-                fences.push(Fence {
-                    holder,
-                    binding,
-                    cause: FenceCause::Expired { at },
-                });
-            }
+            let guards = GuardValues {
+                event_timer_matches_fact_lease_timer: current == Some(at),
+                event_now: Some(now),
+                fact_lease_deadline: current,
+                ..Default::default()
+            };
+            let cause = FenceCause::Expired { at };
+            fences.extend(self.fence(holder, Event::BindingLeaseExpiry, &guards, cause));
         }
         (fences, self.next_deadline())
     }
@@ -331,6 +345,59 @@ impl<H: Holder> BindingIndex<H> {
         self.work
     }
 
+    fn revoked_subject(&self, binding: &Binding) -> Option<Subject> {
+        binding
+            .subjects()
+            .into_iter()
+            .find(|s| self.revoked.contains_key(s))
+    }
+
+    /// Take the holder's lease through its generated row.
+    fn decide(
+        &self,
+        holder: &H,
+        event: Event,
+        guards: &GuardValues,
+    ) -> Result<&'static [Effect], Denied> {
+        let lease = |bound| {
+            if bound {
+                BindingLease::Bound
+            } else {
+                BindingLease::Absent
+            }
+        };
+        let state = State {
+            binding_lease: lease(self.entries.contains_key(holder)),
+        };
+        let (next, row) = step(state, event, guards)?;
+        // Each caller applies a fixed change. Refuse a row that reaches
+        // another state instead of applying something it did not decide.
+        let bound = matches!(event, Event::BindingBind | Event::BindingRefresh);
+        if next.binding_lease != lease(bound) {
+            return Err(Denied::OutOfState);
+        }
+        Ok(row.effects)
+    }
+
+    /// Unbind a holder whose row orders its fence.
+    fn fence(
+        &mut self,
+        holder: H,
+        event: Event,
+        guards: &GuardValues,
+        cause: FenceCause,
+    ) -> Option<Fence<H>> {
+        let effects = self.decide(&holder, event, guards).ok()?;
+        let binding = self.remove(&holder)?;
+        effects
+            .contains(&Effect::AuthorityFenceBindingHolders)
+            .then_some(Fence {
+                holder,
+                binding,
+                cause,
+            })
+    }
+
     fn insert(&mut self, holder: H, binding: Binding, epoch: u64) {
         for subject in binding.subjects() {
             self.work.index_updates += 1;
@@ -360,9 +427,12 @@ impl<H: Holder> BindingIndex<H> {
         Some(bound.binding)
     }
 
-    fn rearm(&self, before: Option<u64>) -> Option<u64> {
+    /// The host owns one timer, so arming is a new earliest deadline.
+    fn rearm(&self, effects: &[Effect], before: Option<u64>) -> Option<u64> {
         let after = self.next_deadline();
-        (after != before).then_some(after).flatten()
+        (effects.contains(&Effect::ExecutorArmLeaseTimer) && after != before)
+            .then_some(after)
+            .flatten()
     }
 
     /// Forget revocations whose refusal window has passed. Amortized: each
@@ -375,5 +445,15 @@ impl<H: Holder> BindingIndex<H> {
             self.revoked_until.remove(&(until, subject.clone()));
             self.revoked.remove(&subject);
         }
+    }
+}
+
+/// Name the refused row in the index's own terms.
+fn denied(why: Denied, revoked: Option<Subject>, out_of_state: BindError) -> BindError {
+    match (why, revoked) {
+        (Denied::GuardRejected("newerEpoch"), _) => BindError::StaleEpoch,
+        (Denied::GuardRejected("credentialCurrent"), Some(subject)) => BindError::Revoked(subject),
+        (Denied::GuardRejected("leaseInTime"), _) => BindError::Expired,
+        _ => out_of_state,
     }
 }

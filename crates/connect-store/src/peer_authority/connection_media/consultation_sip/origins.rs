@@ -77,7 +77,7 @@ impl SipAudienceOrigin {
             Self::Established(o) => &o.snapshot().session_id,
         }
     }
-    pub(super) fn conversation_id(&self) -> &str {
+    pub(in crate::peer_authority::connection_media) fn conversation_id(&self) -> &str {
         match self {
             Self::Initial(o) => &o.source().conversation_id,
             Self::Established(o) => &o.snapshot().conversation_id,
@@ -147,7 +147,7 @@ impl SipAudienceOrigin {
             _ => Err(Error::forbidden()),
         }
     }
-    pub(super) fn read(
+    pub(in crate::peer_authority::connection_media) fn read(
         &self,
         store: &Store,
         c: &Connection,

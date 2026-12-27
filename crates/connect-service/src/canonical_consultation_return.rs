@@ -1,10 +1,13 @@
 //! Restore only the actual original Core audience handle under fresh return authority.
 use crate::{
-    canonical_consultation::{descriptor, retry_metadata, store_call, MovementWait},
-    canonical_media::consultation::{AudienceInvocation, AudienceRead},
+    canonical_consultation::{
+        descriptor, outcome_record, retry_metadata, store_call, MovementWait, ReceiverRetirements,
+    },
+    canonical_media::consultation::{changes_nothing_on_error, AudienceInvocation, AudienceRead},
     canonical_runtime::Runtime,
 };
 use connect_protocol::{transitions::TransitionCommand, Error, Result};
+use connect_session_runtime::ConsultationReport as Report;
 use rvoip_core::ids::SessionId;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,8 +17,18 @@ use std::{
     },
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
+
+/// A replay may retry recording or retirement, never the physical restore.
+/// Keep the original commit notification without retaining a media lease.
+#[derive(Clone)]
+pub(crate) struct AppliedReturn {
+    receipt: Arc<connect_store::NativeConsultationReturnApplied>,
+    retirement: Option<CancellationToken>,
+}
+
 struct Job {
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     record: String,
 }
 impl Drop for Job {
@@ -48,7 +61,7 @@ impl Runtime {
         };
         let runtime = self.clone();
         let job = Job {
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             record: record.clone(),
         };
         work.spawn(async move {let _job=job;if let Err(error)=runtime.apply_consultation_return(credential,command,record).await{tracing::debug!(target:"connect_service::canonical_consultation",code=%error.code,"Native return did not complete");}});
@@ -87,9 +100,10 @@ impl Runtime {
             let original_until = until.clone();
             let stop = self.stop.clone();
             let wait = admission_wait.clone();
+            let scope = changes.release_scope();
             // Actual blocking owner is retained and joined. No metadata SQL,
             // validation or five-ms file drain runs on the async media thread.
-            let pending = self.owned_store_call(move || {
+            let pending = self.owned_store_call(move || crate::canonical_consultation::in_scope(scope, || {
                 if stop.is_cancelled() || tokio::time::Instant::now() >= cutoff {
                     return Err(Error::forbidden());
                 }
@@ -115,8 +129,8 @@ impl Runtime {
                 // Only Store's typed pre-DML None may loop. SQL/policy/commit
                 // errors after entry return immediately, never replaying begin.
                 store.try_begin_native_consultation_return_with_wait(
-                    original, read, original_until.load(Ordering::Acquire), &wait)
-            });
+                    original, read.drain_readers_on_contention(), original_until.load(Ordering::Acquire), &wait)
+            }));
             tokio::pin!(pending);
             let result = tokio::select! { biased;
                 result = &mut pending => result,
@@ -154,7 +168,9 @@ impl Runtime {
             .get(&record)
             .cloned();
         if let Some(receipt) = saved {
-            return self.settle_consultation_return(receipt).await;
+            return self
+                .settle_consultation_return(receipt, ReturnCapture::Retained)
+                .await;
         }
         let origin = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
@@ -163,7 +179,7 @@ impl Runtime {
             store_call(move || store.native_consultation_return_origin(&credential, command))
         })
         .await.map_err(|error|{tracing::debug!(target:"connect_service::canonical_consultation",stage="return-origin",code=%error.code,"Native return refused");error})?;
-        let (session, handle, start_receipt, original_receivers) = {
+        let (session, handle, start_receipt, original_receivers, retirements) = {
             let audiences = self
                 .consultation_audiences
                 .lock()
@@ -176,6 +192,7 @@ impl Runtime {
                 a.handle.clone(),
                 a.receipt.clone(),
                 a.original_receivers.clone(),
+                a.retirements.clone(),
             )
         };
         if session != command.session_id
@@ -215,6 +232,20 @@ impl Runtime {
                 .media
                 .scene_origins(&command.session_id)
                 .map_err(|error|{tracing::debug!(target:"connect_service::canonical_consultation",stage="return-scene",?error,"Native return refused");Error::forbidden()})?;
+            // Transport EOF can remove the receiver from this scene before
+            // the original worker releases its Store lifetime. Wait outside
+            // all readers, then re-plan and check every departure as usual.
+            if let Some(retired) = pending_retirement(&retirements, &original_receivers, |id| {
+                sources.iter().any(|s| s.runtime_connection_id() == id)
+            }) {
+                tracing::debug!(target:"connect_service::canonical_consultation",stage="return-retirement","Waiting for original receiver retirement");
+                tokio::select! { biased;
+                    _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                    _ = tokio::time::sleep_until(planning_deadline) =>
+                        return Err(Error::new("authority-busy", "Original receiver retirement pending")),
+                    _ = retired.cancelled() => continue,
+                }
+            }
             let sips = self
                 .media
                 .scene_sip_origins(&command.session_id)
@@ -226,22 +257,27 @@ impl Runtime {
             let captured_cap = planning_until.clone();
             let current_wait = planning_wait.clone();
             let stop = self.stop.clone();
-            let resolved =
-                joined_return_control(self, &planning_wait, planning_deadline, move || {
-                    if stop.is_cancelled() {
-                        return Err(Error::forbidden());
-                    }
-                    let mut cap = captured_cap.load(Ordering::Acquire);
-                    let result = store.native_return_planning_read_with_wait(
-                        &read_origin,
-                        &read_sources,
-                        &read_sips,
-                        &mut cap,
-                        &current_wait,
-                    );
-                    captured_cap.fetch_min(cap, Ordering::AcqRel);
-                    result
-                })
+            let resolved = changes
+                .turn(joined_return_control(
+                    self,
+                    &planning_wait,
+                    planning_deadline,
+                    move || {
+                        if stop.is_cancelled() {
+                            return Err(Error::forbidden());
+                        }
+                        let mut cap = captured_cap.load(Ordering::Acquire);
+                        let result = store.native_return_planning_read_with_wait(
+                            &read_origin,
+                            &read_sources,
+                            &read_sips,
+                            &mut cap,
+                            &current_wait,
+                        );
+                        captured_cap.fetch_min(cap, Ordering::AcqRel);
+                        result
+                    },
+                ))
                 .await;
             let read = match resolved {
                 Ok(read) => read,
@@ -276,6 +312,7 @@ impl Runtime {
                     revision,
                 )
                 .map_err(|error|{tracing::debug!(target:"connect_service::canonical_consultation",stage="return-plan",?error,"Native return refused");Error::forbidden()})?;
+            changes_nothing_on_error(&plan)?;
             tracing::debug!(target:"connect_service::canonical_consultation",stage="return-planned",current=read.current(),source_count=sources.len(),receiver_count=plan.expected_receiver_revisions().len(),"Native return planning snapshot");
             // EOF can remove a receiver from Core before its original Store
             // lifetime/registry retirement is observed. This is still pure
@@ -313,19 +350,36 @@ impl Runtime {
             let original_until = planning_until.load(Ordering::Acquire);
             let reserve_wait = planning_wait.clone();
             let stop = self.stop.clone();
-            let reservation =
-                joined_return_control(self, &planning_wait, planning_deadline, move || {
-                    if stop.is_cancelled() || tokio::time::Instant::now() >= planning_deadline {
-                        return Err(Error::forbidden());
-                    }
-                    store.prepare_native_consultation_return_with_wait(
-                        read,
-                        intent,
-                        original_until,
-                        &reserve_wait,
-                    )
-                })
-                .await?;
+            let reservation = changes
+                .turn(joined_return_control(
+                    self,
+                    &planning_wait,
+                    planning_deadline,
+                    move || {
+                        if stop.is_cancelled() || tokio::time::Instant::now() >= planning_deadline {
+                            return Err(Error::forbidden());
+                        }
+                        store.prepare_native_consultation_return_with_wait(
+                            read.drain_readers_on_contention(),
+                            intent,
+                            original_until,
+                            &reserve_wait,
+                        )
+                    },
+                ))
+                .await
+                .inspect_err(|error| {
+                    // Restrict tracing to known categories. Refusals can contain
+                    // details about the original audience and its credentials.
+                    let reason = match error.message.as_str() {
+                        "Native return stream revision changed" => "stream-revision",
+                        "Native return departures differ from the original context" => "departures",
+                        "Native return receiver and source sets differ" => "receivers",
+                        _ => "reservation",
+                    };
+                    tracing::debug!(target:"connect_service::canonical_consultation",stage="return-reserve",code=%error.code, reason,
+                        "Native return reservation refused");
+                })?;
             match reservation {
                 connect_store::NativeConsultationReturnPreparation::Deferred(error) => {
                     tracing::debug!(target:"connect_service::canonical_consultation",stage="return-prepare",code=%error.code,
@@ -346,54 +400,110 @@ impl Runtime {
                 }
             }
         };
-        let (attempt, read) = self.begin_original_return(Arc::new(lease)).await?;
+        let lease = Arc::new(lease);
+        let (attempt, read) = match self.begin_original_return(lease.clone()).await {
+            Ok(begun) => begun,
+            Err(error) => {
+                // No attempt exists that could have entered Core. Whether the
+                // begin was saved is read again by the call that settles it.
+                let settled = self
+                    .keep_recording(origin.record_id(), || {
+                        let lease = lease.clone();
+                        move |store| store.settle_unentered_native_consultation_return(&lease)
+                    })
+                    .await;
+                if let Err(refusal) = settled {
+                    tracing::debug!(target:"connect_service::canonical_consultation",code=%refusal.code,"Native return that never started was not settled");
+                }
+                return Err(error);
+            }
+        };
+        tracing::debug!(target:"connect_service::canonical_consultation",stage="return-issued","Native restoration attempt issued");
         let remaining = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
+        // Subscribe before the restore can make the private transport
+        // retire. Its separate durable writer does not advance MovementWait.
+        let retirement = candidate_retirement(&retirements, read.native_candidate_runtime_id());
         let invocation = AudienceInvocation {
             policy: self.media.clone(),
             plan: plan.clone(),
             read: AudienceRead::Return(Arc::new(read)),
             cancel: self.stop.child_token(),
         };
-        let actual = self
-            .core
-            .change_staged_audio_audience_with_held(
-                &sid,
-                plan,
-                tokio::time::Instant::now() + Duration::from_secs(remaining),
-                invocation.cancel.clone(),
-                &invocation,
-            )
-            .await;
+        // Await Core here and nowhere else, for the reasons given where a
+        // consultation starts. Everybody else stays connected if it refuses.
+        let id = crate::canonical_consultation::live::original(origin.record_id())?;
+        let (applied, refused) = (Report::ReturnApplied(id.clone()), Report::ReturnRefused(id));
+        // A lock that Core found held for a moment refuses the switch and
+        // changes nothing. That may not end the return: the same attempt is
+        // tried again as soon as the lock is free, until its own deadline.
+        let until = tokio::time::Instant::now() + Duration::from_secs(remaining);
+        let mut busy = MovementWait::new(&self.media.store);
+        let actual = loop {
+            let armed = busy.arm();
+            let attempt = busy
+                .turn(self.core.change_staged_audio_audience_with_held(
+                    &sid,
+                    plan.clone(),
+                    until,
+                    invocation.cancel.clone(),
+                    &invocation,
+                ))
+                .await;
+            let error = match attempt {
+                Err(error) if crate::canonical_runtime::audience_switch_busy(&error) => error,
+                done => break done,
+            };
+            if armed.is_err() {
+                break Err(error);
+            }
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                stage = "return-core", ?error, "The media core was busy and nothing has changed");
+            tokio::select! { biased;
+                _ = invocation.cancel.cancelled() => break Err(error),
+                _ = tokio::time::sleep_until(until) => break Err(error),
+                _ = busy.changed(true) => {}
+            }
+        };
         let (outcome, handle) = match actual {
             Ok(result) => result,
             Err(error) => {
                 tracing::debug!(target:"connect_service::canonical_consultation",stage="return-core",?error,"Actual native return did not complete");
                 drop(invocation);
+                // Nothing changed, so the consultation is still private.
+                self.tell_session(sid.as_str(), origin.consultation_record_id(), refused);
                 let attempt = Arc::new(attempt);
-                settle_return_recording(MovementWait::new(&self.media.store), &self.stop, || {
-                    let store = self.media.store.clone();
+                self.keep_recording(origin.record_id(), || {
                     let attempt = attempt.clone();
-                    self.owned_store_call(move || {
-                        store.native_consultation_return_uncertain(&attempt)
-                    })
+                    move |store| store.record_native_consultation_return_not_applied(&attempt)
                 })
                 .await?;
                 return Err(Error::new(
-                    "reconciliation-required",
-                    "Native restoration attempt is uncertain",
+                    "conflict",
+                    "Native restoration was refused; the consultation is still private",
                 ));
             }
         };
-        let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
-        let receipt = Arc::new(attempt.applied(
-            observation,
-            crate::canonical_runtime::capture_audience_metadata(handle.commit())?,
-        )?);
+        #[cfg(feature = "test-support")]
+        self.media.switch_faults.answered();
+        // Core has restored the call. A failed record cannot undo that.
+        self.tell_session(sid.as_str(), origin.consultation_record_id(), applied);
+        let observation = outcome_record(&outcome);
+        let receipt = AppliedReturn {
+            receipt: Arc::new(attempt.applied(
+                observation,
+                crate::canonical_runtime::capture_audience_metadata(handle.commit())?,
+            )?),
+            retirement,
+        };
         self.consultation_returns
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(origin.record_id().into(), receipt.clone());
-        let carry_failed = !self.carry_audio_audience_commit(handle.commit(), &invocation);
+        let capture = if self.carry_audio_audience_commit(handle.commit(), &invocation) {
+            ReturnCapture::Carried
+        } else {
+            ReturnCapture::ConfirmationLost
+        };
         drop(invocation);
         #[cfg(feature = "test-support")]
         self.media
@@ -404,61 +514,133 @@ impl Runtime {
                 &self.stop,
             )
             .await?;
-        retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
-            let receipt = receipt.clone();
-            self.owned_store_call(move || store.record_native_consultation_return_applied(&receipt))
-        })
-        .await?;
-        if carry_failed {
-            return Err(Error::new(
-                "native-confirmation-lost",
-                "Native return confirmation could not follow the actual audience commit",
-            ));
-        }
-        self.settle_consultation_return(receipt).await
+        self.settle_consultation_return(receipt, capture).await
     }
     async fn settle_consultation_return(
         &self,
-        receipt: Arc<connect_store::NativeConsultationReturnApplied>,
+        applied: AppliedReturn,
+        capture: ReturnCapture,
     ) -> Result<()> {
-        retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
+        let AppliedReturn {
+            receipt,
+            mut retirement,
+        } = applied;
+        // A retained receipt may have been saved before its first recording
+        // succeeded. Both paths record here, then retry only retirement.
+        let recording = self.keep_recording(receipt.record_id(), || {
             let receipt = receipt.clone();
-            self.owned_store_call(move || store.record_native_consultation_return_applied(&receipt))
-        })
-        .await?;
+            move |store| store.record_native_consultation_return_applied(&receipt)
+        });
+        capture.record(recording, &self.stop).await.inspect_err(|error| {
+            tracing::debug!(target:"connect_service::canonical_consultation",stage="return-capture",code=%error.code,"Native restoration recording stopped");
+        })?;
+        tracing::debug!(target:"connect_service::canonical_consultation",stage="return-recorded","Native restoration captured");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut events = MovementWait::new(&self.media.store);
         loop {
             events.arm()?;
             let store = self.media.store.clone();
             let proof = receipt.clone();
-            let contention = match self
-                .owned_store_call(move || store.complete_native_consultation_return(&proof))
-                .await
-            {
-                Ok(Some(_)) => return Ok(()),
-                Ok(None) => false,
-                // Same retained historical receipt, never another Core restore.
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "authority-busy" | "storage-unavailable" | "capacity-exceeded"
-                    ) =>
+            let contention =
+                match events
+                    .turn(self.owned_store_call(move || {
+                        store.complete_native_consultation_return(&proof)
+                    }))
+                    .await
                 {
-                    error.code != "capacity-exceeded"
-                }
-                Err(error) => return Err(error),
-            };
+                    Ok(Some(_)) => return Ok(()),
+                    Ok(None) => false,
+                    // Same retained historical receipt, never another Core restore.
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "authority-busy" | "storage-unavailable" | "capacity-exceeded"
+                        ) =>
+                    {
+                        error.code != "capacity-exceeded"
+                    }
+                    Err(error) => return Err(error),
+                };
             if tokio::time::Instant::now() >= deadline {
                 return Err(Error::new(
                     "reconciliation-required",
                     "Native private retirement is not yet observed",
                 ));
             }
-            tokio::select! {biased; _=self.stop.cancelled()=>return Err(Error::forbidden()),_=tokio::time::sleep_until(deadline)=>return Err(Error::new("reconciliation-required","Native private retirement is not yet observed")), _=events.changed(contention)=>{}}
+            tokio::select! { biased;
+                _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                _ = tokio::time::sleep_until(deadline) => return Err(Error::new(
+                    "reconciliation-required", "Native private retirement is not yet observed")),
+                _ = settlement_changed(&mut retirement, &mut events, contention) => {}
+            }
         }
+    }
+}
+
+fn candidate_retirement(
+    retirements: &ReceiverRetirements,
+    candidate: Option<&str>,
+) -> Option<CancellationToken> {
+    let id = candidate?;
+    let (_, worker) = retirements.iter().find(|(port, _)| port == id)?;
+    worker.upgrade()?.notice()
+}
+
+async fn settlement_changed(
+    retirement: &mut Option<CancellationToken>,
+    events: &mut MovementWait<'_>,
+    contention: bool,
+) {
+    if let Some(commit) = retirement.as_ref() {
+        // Only the original worker signals after a successful retirement
+        // commit or its confirmed replay. Consume the hint once, then the
+        // Store must still prove the exact released generation and command.
+        tokio::select! { biased;
+            _ = commit.cancelled() => *retirement = None,
+            _ = events.changed(contention) => {}
+        }
+    } else {
+        events.changed(contention).await;
+    }
+}
+
+fn pending_retirement(
+    retirements: &ReceiverRetirements,
+    original_receivers: &BTreeSet<String>,
+    present: impl Fn(&str) -> bool,
+) -> Option<tokio_util::sync::CancellationToken> {
+    retirements.iter().find_map(|(id, worker)| {
+        if !original_receivers.contains(id) || present(id) {
+            return None;
+        }
+        worker.upgrade()?.notice().filter(|n| !n.is_cancelled())
+    })
+}
+
+enum ReturnCapture {
+    Carried,
+    ConfirmationLost,
+    Retained,
+}
+
+impl ReturnCapture {
+    async fn record<T>(
+        self,
+        recording: impl std::future::Future<Output = Result<T>>,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        // Preserve the actual Core outcome even if confirmation was lost.
+        recording.await?;
+        if matches!(self, Self::ConfirmationLost) {
+            return Err(Error::new(
+                "native-confirmation-lost",
+                "Native return confirmation could not follow the actual audience commit",
+            ));
+        }
+        if stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
+        Ok(())
     }
 }
 
@@ -498,95 +680,105 @@ async fn return_planning_pause(
     }
 }
 
-// Only historical metadata retries. The original worker owns the SAME attempt
-// after all cut/IO aliases leave, and never invokes another physical restore.
-async fn settle_return_recording<T, F, Fut>(
-    mut changes: MovementWait<'_>,
-    stop: &tokio_util::sync::CancellationToken,
-    mut record: F,
-) -> Result<T>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
-{
-    loop {
-        if stop.is_cancelled() {
-            return Err(Error::forbidden());
-        }
-        changes.arm()?;
-        match record().await {
-            Err(error)
-                if matches!(
-                    error.code.as_str(),
-                    "authority-busy" | "storage-unavailable" | "capacity-exceeded"
-                ) =>
-            {
-                tokio::select! { biased;
-                    _ = stop.cancelled() => return Err(error),
-                    _ = changes.changed(error.code!="capacity-exceeded") => {},
-                }
-            }
-            result => return result,
-        }
-    }
-}
 #[cfg(test)]
 mod return_recording_tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[test]
+    fn return_waits_for_only_the_absent_original_transport_to_commit() {
+        use crate::canonical_media::PhysicalRetirement;
+        let transport = Arc::new(PhysicalRetirement::default());
+        let replaced = Arc::new(PhysicalRetirement::default());
+        let peers = BTreeSet::from(["remote".to_owned(), "successor".to_owned()]);
+        let notices: ReceiverRetirements = vec![
+            ("former".into(), Arc::downgrade(&replaced).into()),
+            ("remote".into(), Arc::downgrade(&transport).into()),
+        ];
+        assert!(pending_retirement(&notices, &peers, |id| id == "remote").is_none());
+        let eof = tokio_util::sync::CancellationToken::new();
+        transport.bind(&eof);
+        eof.cancel();
+        let pending = pending_retirement(&notices, &peers, |_| false).unwrap();
+        replaced.committed();
+        assert!(
+            !pending.is_cancelled(),
+            "EOF and another worker cannot settle this release"
+        );
+        transport.committed();
+        assert!(
+            pending.is_cancelled(),
+            "a commit before await must be retained"
+        );
+        assert!(pending_retirement(&notices, &peers, |_| false).is_none());
+        drop(transport);
+        assert!(notices[1].1.upgrade().is_none());
+    }
+
     #[tokio::test]
-    async fn original_return_capture_stays_owned_through_temporary_recording_pressure() {
-        struct Original(Arc<AtomicUsize>);
-        impl Drop for Original {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
+    async fn candidate_commit_wakes_fresh_and_retained_returns_without_a_store_change() {
+        use crate::canonical_media::PhysicalRetirement;
+        let candidate = Arc::new(PhysicalRetirement::default());
+        let other = Arc::new(PhysicalRetirement::default());
+        let notices: ReceiverRetirements = vec![
+            ("other".into(), Arc::downgrade(&other).into()),
+            ("private".into(), Arc::downgrade(&candidate).into()),
+        ];
+        assert!(candidate_retirement(&notices, None).is_none());
+        assert!(candidate_retirement(&notices, Some("missing")).is_none());
+        let mut fresh = candidate_retirement(&notices, Some("private"));
+        let mut retained = fresh.clone();
+        let eof = CancellationToken::new();
+        candidate.bind(&eof);
+        eof.cancel();
+        other.committed();
+        let mut events = MovementWait::Inject(false);
+        {
+            let waiting = settlement_changed(&mut fresh, &mut events, false);
+            tokio::pin!(waiting);
+            tokio::select! { biased;
+                _ = &mut waiting => panic!("EOF or an unrelated commit woke settlement"),
+                _ = std::future::ready(()) => {}
+            }
+            candidate.committed();
+            tokio::select! { biased;
+                _ = &mut waiting => {}
+                _ = std::future::ready(()) => panic!("Original commit did not wake settlement"),
             }
         }
-        let drops = Arc::new(AtomicUsize::new(0));
-        let capture = Arc::new(Original(drops.clone()));
-        let original = capture.clone();
-        let calls = AtomicUsize::new(0);
-        settle_return_recording(
-            MovementWait::Inject(true),
-            &tokio_util::sync::CancellationToken::new(),
-            || {
-                assert!(Arc::ptr_eq(&capture, &original));
-                let n = calls.fetch_add(1, Ordering::SeqCst);
-                std::future::ready(match n {
-                    0 => Err(Error::new("authority-busy", "Original reader drains")),
-                    1 => Err(Error::storage()),
-                    2 => Err(Error::new("capacity-exceeded", "Original journal full")),
-                    _ => Ok(()),
-                })
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 4);
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        drop(original);
-        drop(capture);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(fresh.is_none());
+        drop(candidate);
+        tokio::select! { biased;
+            _ = settlement_changed(&mut retained, &mut events, false) => {}
+            _ = std::future::ready(()) => panic!("Replay lost the original commit"),
+        }
+        assert!(retained.is_none());
+        tokio::select! { biased;
+            _ = settlement_changed(&mut retained, &mut events, false) => panic!("Repeated wake"),
+            _ = std::future::ready(()) => {}
+        }
     }
+
     #[tokio::test]
-    async fn return_recording_stops_on_runtime_stop_or_permanent_refusal() {
-        for code in [
-            "authority-busy",
-            "storage-unavailable",
-            "capacity-exceeded",
-            "forbidden",
+    async fn fresh_and_retained_returns_record_once_before_retirement() {
+        use ReturnCapture::{Carried, ConfirmationLost, Retained};
+        for (capture, stopped, expected) in [
+            (Carried, false, None),
+            (Retained, false, None),
+            (ConfirmationLost, false, Some("native-confirmation-lost")),
+            (Carried, true, Some("forbidden")),
+            (ConfirmationLost, true, Some("native-confirmation-lost")),
         ] {
             let stop = tokio_util::sync::CancellationToken::new();
-            let calls = AtomicUsize::new(0);
-            let result: Result<()> =
-                settle_return_recording(MovementWait::Inject(true), &stop, || {
-                    calls.fetch_add(1, Ordering::SeqCst);
+            let mut calls = 0;
+            let recording = async {
+                calls += 1;
+                if stopped {
                     stop.cancel();
-                    std::future::ready(Err(Error::new(code, "Original outcome")))
-                })
-                .await;
-            assert_eq!(result.unwrap_err().code, code);
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
+                }
+                Ok(())
+            };
+            let result = capture.record(recording, &stop).await;
+            assert_eq!(calls, 1);
+            assert_eq!(result.as_ref().err().map(|e| e.code.as_str()), expected);
         }
     }
 }

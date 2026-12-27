@@ -20,6 +20,7 @@ mod media_lifecycle;
 pub mod media_profile;
 mod media_transports;
 mod registration_monitor;
+mod restored_copy;
 pub mod runtime;
 mod sip_outbound;
 mod sip_registration;
@@ -46,6 +47,7 @@ pub use sms_authority::{
     synchronize as synchronize_sms_policy, Authority as HttpSmsPolicy, SmsPolicy,
 };
 mod startup;
+mod store_wait;
 mod worker;
 
 mod conversation_policy;

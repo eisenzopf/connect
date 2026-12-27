@@ -62,8 +62,62 @@ fn consent() -> (
     (f, parent, policy, initial, media, observed, signal)
 }
 fn public_state(f: &Fixture) -> Vec<String> {
+    // Public Session state is owned by the Rust Session projection.
+    f.runtime_public_state()
+}
+
+#[test]
+fn mounted_quarantine_requires_unclaimed_parent_and_exact_answer_without_sql() {
+    use crate::transitions::private_execution::sip;
+    let (f, parent, policy, _, media, ready, _) = consent();
+    let answer = crate::provisioning::canonical_json(&json!({
+        "kind":"answered", "runtime_connection_id":media.runtime_connection_id(),
+        "call_id":media.sip_call_id(), "codec":media.codec(),
+    }))
+    .unwrap();
+    let check = |connected| {
+        let mut c = f.store.connection().unwrap();
+        thread_local! { static SQL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+        c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+        SQL.set(0);
+        let runtime = f.store.runtime_epoch();
+        assert_eq!(
+            sip::private_answer(&c, &media, &policy, &answer, runtime, true).unwrap(),
+            Some(connected)
+        );
+        assert!(sip::private_answer(&c, &media, &policy, "{}", runtime, true).is_err());
+        assert!(sip::private_answer(&c, &media, &policy, &answer, "earlier", true).is_err());
+        let mut sibling = policy.clone();
+        sibling.endpoint_credential_id.push_str("_other");
+        assert!(sip::private_answer(&c, &media, &sibling, &answer, runtime, true).is_err());
+        let live = sip::private_call(&c, &media, &policy, &answer, runtime);
+        if connected {
+            assert!(live.unwrap());
+        } else {
+            assert!(live.is_err());
+        }
+        c.trace(None);
+        assert_eq!(SQL.get(), 0, "mounted answer consulted SQLite");
+    };
+    check(false);
+    f.store
+        .record_private_initial_telephone_connected(media.clone(), &ready)
+        .unwrap();
+    check(true);
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            connect_protocol::transitions::OperationAction::Cancel {
+                operation_id: "cancel-quarantine".into(),
+                target_operation_id: parent.request().operation_id.clone(),
+                reason: None,
+            },
+        )
+        .unwrap();
     let c = f.store.connection().unwrap();
-    ["SELECT json_group_array(json_array(state,topology_revision)) FROM sessions", "SELECT json_group_array(json_array(session_id,participant_id,membership_epoch,state,role)) FROM session_participants", "SELECT json_group_array(json_array(session_id,participant_id,membership_epoch,capabilities_json)) FROM session_presence_capabilities"].into_iter().map(|sql|c.query_row(sql,[],|r|r.get(0)).unwrap()).collect()
+    assert!(
+        sip::private_answer(&c, &media, &policy, &answer, f.store.runtime_epoch(), true).is_err()
+    );
 }
 
 #[test]
@@ -118,33 +172,33 @@ fn private_ready_preserves_root_and_public_presence_and_emits_only_to_original_p
         .store
         .try_initial_telephone_media_read(media.clone())
         .is_err());
-    let c = f.store.connection().unwrap();
-    let root: (String, bool) = c
-        .query_row(
-            "SELECT state,lease_owner IS NULL FROM operations WHERE record_id=?1",
-            [parent.record_id()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+    let root = roots::row(&f.store.connection().unwrap(), parent.record_id(), false)
+        .unwrap()
         .unwrap();
-    assert_eq!(root, ("accepted".into(), true));
-    let audience=c.prepare("SELECT recipient FROM journal WHERE operation_record_id=?1 AND kind='connection_ready' ORDER BY recipient").unwrap().query_map([initial.record_id()],|r|r.get::<_,String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(root.record.state, OperationState::Accepted);
+    assert!(root.worker.is_none());
+    let child = proof(&f.store, parent.record_id());
+    assert_eq!(child.actions.len(), 6);
+    assert!(matches!(child.actions.last(), Some(ChildAction::Ready(_))));
+    assert_eq!(child.notices.len(), 1);
+    let notice = &child.notices[0];
+    assert_eq!(notice.connection.connection_id, initial.connection_id());
+    assert_eq!(notice.connection.state, "ready");
+    let mut audience = notice
+        .audience
+        .iter()
+        .map(|(_, id, pid, epoch)| (id, pid, epoch))
+        .collect::<Vec<_>>();
     let mut expected = initial
         .source()
         .audience
         .iter()
-        .map(|m| m.identity_id.clone())
+        .map(|m| (&m.identity_id, &m.participant_id, &m.membership_epoch))
         .collect::<Vec<_>>();
+    audience.sort();
     expected.sort();
     assert_eq!(audience, expected);
-    assert_eq!(c.query_row("SELECT count(*) FROM journal WHERE operation_record_id=?1 AND kind IN ('session_started','session_participant_joined')",[initial.record_id()],|r|r.get::<_,u64>(0)).unwrap(),0);
-    let details: String = c
-        .query_row(
-            "SELECT connected_json FROM initial_telephone_answers WHERE operation_record_id=?1",
-            [initial.record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let details: serde_json::Value = serde_json::from_str(&details).unwrap();
+    let details = child.connected.unwrap();
     assert_eq!(details["private_audio"], true);
     assert_eq!(
         details["private_consultation_record_id"],
@@ -190,26 +244,28 @@ fn private_admission_interval_fences_original_execution_and_independent_route_th
 fn private_admission_rechecks_original_authority_and_cannot_outlive_root_claim() {
     for fault in 0..9 {
         let (f, parent, policy, initial, media, observed, _) = consent();
-        let (sql,key)=match fault {
-            0=>("UPDATE credentials SET revoked=1 WHERE id=?1",f.keys[0].as_str()),
-            1=>("UPDATE credentials SET revoked=1 WHERE id=?1",policy.endpoint_credential_id.as_str()),
-            2=>("UPDATE credentials SET revoked=1 WHERE id=?1",policy.route_credential_id.as_str()),
-            3=>("UPDATE endpoints SET revision=revision+1 WHERE id=?1",policy.endpoint_id.as_str()),
-            4=>("UPDATE participants SET active=0 WHERE participant_id=?1",f.pids[1].as_str()),
-            5=>("UPDATE operations SET cancel_requested=1 WHERE record_id=?1",parent.record_id()),
-            6=>("UPDATE operations SET lease_owner='claimed',state='preparing' WHERE record_id=?1",parent.record_id()),
-            7=>("UPDATE operations SET cancel_requested=1 WHERE record_id=?1",initial.record_id()),
-            _=>("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",f.pids[2].as_str()),
-        };
-        if fault == 8 {
-            f.change_fixture()
-                .execute(
-                    "UPDATE participants SET active=0 WHERE participant_id=?1",
-                    [key],
-                )
-                .unwrap();
+        match fault {
+            0 => faults::revoke(&f, &f.keys[0]),
+            1 => faults::revoke(&f, &policy.endpoint_credential_id),
+            2 => faults::revoke(&f, &policy.route_credential_id),
+            3 => faults::endpoint(&f, &policy),
+            4 => faults::remove(&f, 1),
+            5 => faults::cancel(&f, &parent),
+            6 => faults::claim(&f, &parent),
+            7 => faults::cancel_operation(&f, initial.operation_id()),
+            _ => {
+                let member = f.remove_member(2);
+                f.change_member(
+                    &f.admin,
+                    "return-phone-new-epoch".into(),
+                    connect_protocol::membership::MembershipAction::Add {
+                        identity_id: member.identity_id,
+                        kind: member.kind,
+                        role: "participant".into(),
+                    },
+                );
+            }
         }
-        f.change_fixture().execute(sql, [key]).unwrap();
         assert!(
             f.store
                 .try_private_initial_telephone_admission_read(media.clone())
@@ -222,7 +278,11 @@ fn private_admission_rechecks_original_authority_and_cannot_outlive_root_claim()
                 .is_err(),
             "fault {fault}"
         );
-        assert_eq!(f.store.connection().unwrap().query_row("SELECT connected_at IS NOT NULL FROM initial_telephone_answers WHERE operation_record_id=?1",[initial.record_id()],|r|r.get::<_,bool>(0)).unwrap(),false);
+        let child = proof(&f.store, parent.record_id());
+        assert!(
+            child.connected.is_none() && child.notices.is_empty(),
+            "fault {fault}"
+        );
     }
 }
 
@@ -256,18 +316,9 @@ fn private_ready_rejects_wrong_physical_capture_and_rolls_back_changed_observati
         .record_private_initial_telephone_connected(media.clone(), &observed)
         .is_err());
     assert_eq!(f.count("journal"), before);
-    assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT state FROM connections WHERE id=?1",
-                [initial.connection_id()],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-        "preparing"
-    );
+    let child = proof(&f.store, initial.source().parent.record_id());
+    assert_eq!(child.state, OperationState::Preparing);
+    assert!(child.accepted && child.connected.is_none() && child.notices.is_empty());
     assert!(!f
         .store
         .try_private_initial_telephone_admission_read(media)
@@ -280,7 +331,14 @@ fn private_ready_sql_refuses_public_shape_or_wrong_original_quarantine_binding()
     let (f, parent, _, initial, _, observed, _) = consent();
     let v = observed.value;
     let details = json!({"connection_id":initial.connection_id(),"participant_id":v.participant_id,"membership_epoch":v.membership_epoch,"generation":v.generation,"endpoint_id":initial.source().endpoint_id,"device_id":initial.source().device_id,"stream_revision":2,"participant_revision":2,"streams":v.streams,"codec":"g.711-mu","private_audio":true,"private_consultation_record_id":parent.record_id(),"runtime_connection_id":v.runtime_connection_id,"call_id":v.call_id});
-    let c = f.store.connection().unwrap();
+    let valid = |v: &serde_json::Value| {
+        permits(
+            &f.store,
+            parent.record_id(),
+            ChildAction::Ready(v.to_string()),
+        )
+    };
+    assert!(valid(&details));
     for fault in 0..6 {
         let mut bad = details.clone();
         match fault {
@@ -293,8 +351,10 @@ fn private_ready_sql_refuses_public_shape_or_wrong_original_quarantine_binding()
             4 => bad["codec"] = json!("opus"),
             _ => bad["membership_epoch"] = json!(999),
         }
-        assert!(c.execute("UPDATE initial_telephone_answers SET connected_json=?2,connected_at=?3 WHERE operation_record_id=?1",params![initial.record_id(),bad.to_string(),crate::now()]).is_err(),"fault {fault}");
+        assert!(!valid(&bad), "fault {fault}");
     }
+    let child = proof(&f.store, parent.record_id());
+    assert!(child.connected.is_none() && child.notices.is_empty());
 }
 
 #[test]
@@ -303,12 +363,7 @@ fn private_ready_cleanup_records_original_absence_after_revocation_and_cannot_re
     f.store
         .record_private_initial_telephone_connected(media.clone(), &observed)
         .unwrap();
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [policy.endpoint_credential_id],
-        )
-        .unwrap();
+    faults::revoke(&f, &policy.endpoint_credential_id);
     assert!(f
         .store
         .try_private_initial_telephone_admission_read(media.clone())
@@ -365,15 +420,26 @@ fn private_ready_is_not_public_reconnect_coverage_when_public_connections_are_lo
     f.store
         .record_private_initial_telephone_connected(media, &observed)
         .unwrap();
-    let c = f.change_fixture();
-    c.execute(
-        "UPDATE connections SET state='interrupted' WHERE id!=?1",
-        [initial.connection_id()],
-    )
-    .unwrap();
-    c.execute("UPDATE sessions SET state='active' WHERE id='session'", [])
-        .unwrap();
-    drop(c);
+    f.engage_session();
+    let slots = f
+        .offers
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|lease| lease.connection_id().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(slots.len(), 3);
+    assert!(!slots.iter().any(|id| id == initial.connection_id()));
+    for id in slots {
+        f.retire_connection(&id);
+    }
+    f._session_host
+        .as_ref()
+        .unwrap()
+        .public_loss_for_test("session");
+    assert!(proof(&f.store, initial.source().parent.record_id())
+        .connected
+        .is_some());
     let (_, pending) = f.store.session_reconnect_page("").unwrap();
     assert!(
         pending.contains(&(f.cid.clone(), "session".into())),
@@ -390,7 +456,7 @@ fn private_ready_backup_preserves_quarantine_capture_but_refuses_old_runtime_rea
     let backup = f._dir.path().join("private-ready-backup.sqlite3");
     let snapshot = f.store.backup(&backup).unwrap();
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), snapshot);
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = open_backup(&f, &backup).unwrap();
     assert_ne!(restored.runtime_epoch(), f.store.runtime_epoch());
     assert!(restored
         .try_private_initial_telephone_admission_read(media.clone())
@@ -398,10 +464,14 @@ fn private_ready_backup_preserves_quarantine_capture_but_refuses_old_runtime_rea
     assert!(restored
         .record_private_initial_telephone_connected(media, &observed)
         .is_err());
-    let c = restored.connection().unwrap();
-    let (private,revision,retired):(bool,u64,bool)=c.query_row("SELECT json_extract(connected_json,'$.private_audio'),json_extract(connected_json,'$.stream_revision'),retired_at IS NOT NULL FROM initial_telephone_answers WHERE operation_record_id=?1",[initial.record_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert!(private);
-    assert_eq!(revision, 2);
-    // Historical capture remains useful without granting readiness in this runtime.
-    let _ = retired;
+    let child = proof(&restored, initial.source().parent.record_id());
+    let details = child.connected.unwrap();
+    assert_eq!(details["private_audio"], true);
+    assert_eq!(details["stream_revision"], 2);
+    assert_eq!(
+        details["runtime_connection_id"],
+        observed.value.runtime_connection_id
+    );
+    assert_eq!(child.start.record, initial.record_id());
+    assert!(child.accepted);
 }

@@ -63,9 +63,8 @@ impl Reply {
         reply: TaskReply,
         at: i64,
     ) -> Result<Self> {
-        let (tenant, principal, conversation) = crate::tasks::journal::address(
-            c, &actor.identity_id, &record.conversation_id,
-        )?;
+        let (tenant, principal, conversation) =
+            crate::tasks::journal::address(c, &actor.identity_id, &record.conversation_id)?;
         let anchor = crate::tasks::effect_journal::installed(c)
             .ok_or_else(Error::storage)?
             .anchor()?;

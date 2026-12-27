@@ -6,6 +6,88 @@
 //! Both ranks are immutable. Pruning, hidden deliveries and conflict gaps
 //! never renumber them. Only the single sealed rank crosses the wire.
 use super::*;
+use std::sync::Arc;
+
+pub(crate) fn allocator(c: &Connection) -> Option<Arc<connect_durable::JournalOrder>> {
+    Some(
+        crate::authority_facts::active_owner(c)?
+            .session_writer
+            .get()?
+            .journal_order
+            .clone(),
+    )
+}
+
+/// Account for one retention batch in its own transaction: `removed` rows
+/// left the journal and `highest` is the newest of them. The cursor floor
+/// moves once for the batch, not once for each row.
+pub(crate) fn pruned(c: &Connection, removed: usize, highest: i64) -> Result<()> {
+    if removed == 0 {
+        return Ok(());
+    }
+    c.prepare_cached("UPDATE journal_retention SET floor=MAX(floor,?1) WHERE singleton=1")
+        .and_then(|mut update| update.execute([highest]))
+        .map_err(|_| Error::storage())?;
+    let removed = i64::try_from(removed).map_err(|_| Error::storage())?;
+    crate::authority_writer_boundary::occupancy::journal(c, -removed)?;
+    if let Some(order) = allocator(c) {
+        order.stage(c, 0, highest).map_err(fault)?;
+    }
+    Ok(())
+}
+
+fn durable(c: &Connection) -> Result<Option<Arc<connect_durable::Durable>>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    let Some(writer) = owner.session_writer.get() else {
+        return Ok(None);
+    };
+    crate::authority_facts::used_process_state();
+    if !owner.current() || !writer.available() {
+        return Err(admission::changed());
+    }
+    writer
+        .durable
+        .upgrade()
+        .map(Some)
+        .ok_or_else(Error::storage)
+}
+
+fn fault(error: connect_durable::Error) -> Error {
+    if matches!(error, connect_durable::Error::Busy) {
+        admission::changed()
+    } else {
+        Error::storage()
+    }
+}
+
+pub(crate) fn mounted_cut(
+    c: &Connection,
+    rank: i64,
+) -> Result<Option<connect_durable::JournalCut>> {
+    durable(c)?
+        .map(|writer| writer.journal_cut(c, rank).map_err(fault))
+        .transpose()
+}
+
+pub(crate) fn cut(c: &Connection, rank: i64) -> Result<connect_durable::JournalCut> {
+    mounted_cut(c, rank)?.ok_or_else(Error::storage)
+}
+
+pub(crate) fn ordinary_rank(c: &Connection, sequence: i64) -> Result<i64> {
+    durable(c)?
+        .ok_or_else(Error::storage)?
+        .ordinary_rank(c, sequence)
+        .map_err(fault)
+}
+
+pub(crate) fn session_rank(c: &Connection, sequence: i64) -> Result<i64> {
+    durable(c)?
+        .ok_or_else(Error::storage)?
+        .session_rank(sequence)
+        .map_err(fault)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(super) struct Through(i64);
@@ -47,32 +129,42 @@ impl Window {
         let active = crate::authority_facts::active_owner(c)
             .is_some_and(|owner| owner.session_media.get().is_some());
         let rank = after.map_or(0, |v| v.0);
-        let (ordinary_end, session_end, session_after, floor): (i64, i64, i64, i64) =
-            if active {
-                // journal_position finds the Session prefix at the opaque
-                // boundary, including facts not addressed to this reader.
-                c.prepare_cached(
-                    "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0),
-                     coalesce((SELECT max(seq) FROM durable_journal_facts),0),
-                     coalesce((SELECT seq FROM durable_journal_facts WHERE seq + ordinary_anchor<=?1
-                       ORDER BY seq + ordinary_anchor DESC LIMIT 1),0),floor
-                     FROM journal_retention WHERE singleton=1"
-                ).and_then(|mut stmt| stmt.query_row([rank], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))))
-            } else {
-                // Standalone Store installations have no Session host. Do
-                // not issue an ordinary-only cursor over recorded facts.
-                let (end, floor, installed): (i64,i64,bool) = c.prepare_cached(
+        let (ordinary_end, session_end, session_after, floor): (i64, i64, i64, i64) = if let Some(
+            cut,
+        ) =
+            mounted_cut(c, rank)?
+        {
+            if !active && cut.sessions != 0 {
+                return Err(Error::new(
+                    "unavailable",
+                    "Session history is not installed",
+                ));
+            }
+            (cut.ordinary, cut.sessions, cut.session_prefix, cut.floor)
+        } else {
+            // Standalone Store installations have no Session host. Do
+            // not issue an ordinary-only cursor over recorded facts.
+            let (end, floor, installed): (i64,i64,bool) = c.prepare_cached(
                     "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0),
                      floor,EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='durable_journal_facts')
                      FROM journal_retention WHERE singleton=1"
                 ).and_then(|mut stmt| stmt.query_row([], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))))
                     .map_err(|_| Error::storage())?;
-                if installed && c.query_row("SELECT EXISTS(SELECT 1 FROM durable_journal_facts)", [], |r| r.get::<_,bool>(0))
-                    .map_err(|_| Error::storage())? {
-                    return Err(Error::new("unavailable", "Session history is not installed"));
-                }
-                Ok((end,0,0,floor))
-            }.map_err(|_| Error::storage())?;
+            if installed
+                && c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM durable_journal_facts)",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(|_| Error::storage())?
+            {
+                return Err(Error::new(
+                    "unavailable",
+                    "Session history is not installed",
+                ));
+            }
+            (end, 0, 0, floor)
+        };
         let end = Through(
             ordinary_end
                 .checked_add(session_end)

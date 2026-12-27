@@ -1,0 +1,270 @@
+diff --git a/crates/webrtc/rvoip-webrtc/src/peer/handler.rs b/crates/webrtc/rvoip-webrtc/src/peer/handler.rs
+--- a/crates/webrtc/rvoip-webrtc/src/peer/handler.rs
++++ b/crates/webrtc/rvoip-webrtc/src/peer/handler.rs
+@@ -334,7 +334,6 @@
+     }
+ 
+     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+-        self.channels.ice_progress.send_replace(());
+         match state {
+             RTCPeerConnectionState::Connected => {
+                 if self.channels.failed_flag.load(Ordering::Acquire) {
+@@ -360,6 +359,9 @@
+             }
+             _ => {}
+         }
++        // Publish after updating both flags. A waiter that consumes this
++        // edge must see the new state even if no other callback follows.
++        self.channels.ice_progress.send_replace(());
+     }
+ 
+     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+@@ -506,6 +508,26 @@
+         assert!(!observed.has_changed().unwrap());
+         handler.on_connection_state_change(RTCPeerConnectionState::Connected).await;
+         assert!(observed.has_changed().unwrap());
++    }
++
++    #[tokio::test]
++    async fn connected_and_terminal_edges_reach_each_observer_after_the_flag_change() {
++        use RTCPeerConnectionState::{Closed, Connected};
++        let (channels, _, connected, failed, ..) = HandlerChannels::pair(1);
++        let mut first = channels.ice_progress.subscribe();
++        let mut second = first.clone();
++        let handler = ConnectionHandler::new(channels);
++        handler.on_connection_state_change(Connected).await;
++        assert!(first.has_changed().unwrap());
++        first.changed().await.unwrap();
++        assert!(connected.load(Ordering::Acquire) && !failed.load(Ordering::Acquire));
++        handler.on_connection_state_change(Closed).await;
++        assert!(first.has_changed().unwrap() && second.has_changed().unwrap());
++        first.changed().await.unwrap();
++        second.changed().await.unwrap();
++        assert!(!connected.load(Ordering::Acquire) && failed.load(Ordering::Acquire));
++        handler.on_connection_state_change(Connected).await;
++        assert!(!connected.load(Ordering::Acquire) && failed.load(Ordering::Acquire));
+     }
+ 
+     #[tokio::test]
+diff --git a/crates/webrtc/rvoip-webrtc/src/peer/session.rs b/crates/webrtc/rvoip-webrtc/src/peer/session.rs
+--- a/crates/webrtc/rvoip-webrtc/src/peer/session.rs
++++ b/crates/webrtc/rvoip-webrtc/src/peer/session.rs
+@@ -65,9 +65,12 @@
+     // One random synchronization identity for all local tracks on this peer.
+     local_stream_id: String,
+     gather_rx: Arc<AsyncMutex<mpsc::Receiver<()>>>,
+-    connected_rx: Arc<AsyncMutex<mpsc::Receiver<()>>>,
++    local_terminal: tokio_util::sync::CancellationToken,
++    // Keep the original handler's bounded diagnostic channels attached.
++    // Waiters use the per-observer progress watch and terminal fence.
++    _connected_rx: mpsc::Receiver<()>,
+     connected_flag: Arc<AtomicBool>,
+-    failed_rx: Arc<AsyncMutex<mpsc::Receiver<()>>>,
++    _failed_rx: mpsc::Receiver<()>,
+     failed_flag: Arc<AtomicBool>,
+     ice_candidates: IceCandidateLog,
+     remote_track_rx: Arc<AsyncMutex<mpsc::Receiver<Arc<dyn TrackRemote>>>>,
+@@ -160,9 +163,10 @@
+             local_stream_id: format!("rvoip-stream-{:032x}", rand::random::<u128>()),
+             ice_progress,
+             gather_rx: Arc::new(AsyncMutex::new(receivers.gather_complete)),
+-            connected_rx: Arc::new(AsyncMutex::new(receivers.connected)),
++            local_terminal: tokio_util::sync::CancellationToken::new(),
++            _connected_rx: receivers.connected,
+             connected_flag,
+-            failed_rx: Arc::new(AsyncMutex::new(receivers.failed)),
++            _failed_rx: receivers.failed,
+             failed_flag,
+             ice_candidates,
+             remote_track_rx: Arc::new(AsyncMutex::new(receivers.remote_track)),
+@@ -1406,67 +1410,33 @@
+         self.core_transport_current()
+     }
+ 
+-    /// Wait until `RTCPeerConnectionState::Connected` or timeout.
+-    ///
+-    /// Multiple concurrent waiters are supported — connection state is tracked
+-    /// via a shared flag in addition to the one-shot handler channel.
++    /// Every observer arms its own cursor before the state read. The
++    /// original peer's terminal flag always wins over a queued Connected.
++    pub(crate) async fn observe_transport(&self, until_connected: bool) -> bool {
++        let mut progress = self.ice_progress.clone();
++        loop {
++            progress.borrow_and_update();
++            if self.failed_flag.load(Ordering::Acquire) {
++                return false;
++            }
++            if until_connected && self.is_connected() {
++                return true;
++            }
++            tokio::select! {
++                biased;
++                _ = self.local_terminal.cancelled() => return false,
++                change = progress.changed() => if change.is_err() { return false; },
++            }
++        }
++    }
++
++    /// Wait for the original connection or an actual caller deadline.
+     pub async fn wait_connected(self: &Arc<Self>, timeout: Duration) -> Result<()> {
+-        if self.is_connected() {
+-            return Ok(());
+-        }
+-        if self.failed_flag.load(Ordering::Acquire) {
+-            return Err(WebRtcError::Webrtc("peer connection failed".into()));
+-        }
+-
+-        let connected_rx = Arc::clone(&self.connected_rx);
+-        let failed_rx = Arc::clone(&self.failed_rx);
+-        let connected_flag = Arc::clone(&self.connected_flag);
+-        let failed_flag = Arc::clone(&self.failed_flag);
+-
+-        tokio::time::timeout(timeout, async move {
+-            loop {
+-                if failed_flag.load(Ordering::Acquire) {
+-                    connected_flag.store(false, Ordering::Release);
+-                    return Err(WebRtcError::Webrtc("peer connection failed".into()));
+-                }
+-                if connected_flag.load(Ordering::Acquire) && !failed_flag.load(Ordering::Acquire) {
+-                    return Ok(());
+-                }
+-
+-                tokio::select! {
+-                    msg = async {
+-                        connected_rx.lock().await.recv().await
+-                    } => {
+-                        if msg.is_some() {
+-                            // The channel can still contain the original
+-                            // pre-close Connected notification. It cannot
+-                            // resurrect a terminal owner or satisfy a waiter.
+-                            if failed_flag.load(Ordering::Acquire) {
+-                                connected_flag.store(false, Ordering::Release);
+-                                return Err(WebRtcError::Webrtc("peer connection failed".into()));
+-                            }
+-                            connected_flag.store(true, Ordering::Release);
+-                            if failed_flag.load(Ordering::Acquire) {
+-                                connected_flag.store(false, Ordering::Release);
+-                                return Err(WebRtcError::Webrtc("peer connection failed".into()));
+-                            }
+-                            return Ok(());
+-                        }
+-                    }
+-                    msg = async {
+-                        failed_rx.lock().await.recv().await
+-                    } => {
+-                        if msg.is_some() {
+-                            failed_flag.store(true, Ordering::Release);
+-                            return Err(WebRtcError::Webrtc("peer connection failed".into()));
+-                        }
+-                    }
+-                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+-                }
+-            }
+-        })
+-        .await
+-        .map_err(|_| WebRtcError::Timeout("peer connection"))?
++        match tokio::time::timeout(timeout, self.observe_transport(true)).await {
++            Ok(true) => Ok(()),
++            Ok(false) => Err(WebRtcError::Webrtc("peer connection failed".into())),
++            Err(_) => Err(WebRtcError::Timeout("peer connection")),
++        }
+     }
+ 
+     pub async fn close(&self) -> Result<()> {
+@@ -1477,6 +1447,7 @@
+         // this fence before awaiting so cancellation cannot restore currency.
+         self.failed_flag.store(true, Ordering::Release);
+         self.connected_flag.store(false, Ordering::Release);
++        self.local_terminal.cancel();
+         self.pc.close().await?;
+         Ok(())
+     }
+@@ -1645,20 +1616,9 @@
+         )
+     }
+ 
+-    /// Block until the original peer reports terminal `Failed` or `Closed`.
+-    /// The existing failed flag/channel represent both terminal lifetime paths;
+-    /// polling retains no locks across await and never reconnects the owner.
++    /// Closed and Failed are terminal for every observer of this peer.
+     pub async fn wait_failed(&self) {
+-        loop {
+-            if self.failed_flag.load(Ordering::Acquire) {
+-                break;
+-            }
+-            if self.failed_rx.lock().await.try_recv().is_ok() {
+-                self.failed_flag.store(true, Ordering::Release);
+-                break;
+-            }
+-            tokio::time::sleep(Duration::from_millis(50)).await;
+-        }
++        self.observe_transport(false).await;
+     }
+ 
+     /// Trigger the same state observed from a peer-connection `Failed`
+@@ -1667,6 +1627,8 @@
+     #[cfg(feature = "test-hooks")]
+     pub(crate) fn inject_failure_for_test(&self) {
+         self.failed_flag.store(true, Ordering::Release);
++        self.connected_flag.store(false, Ordering::Release);
++        self.local_terminal.cancel();
+     }
+ 
+     /// Hold: mute local track; best-effort recvonly on audio transceivers.
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs b/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs
+@@ -24,7 +24,26 @@
+     // Lifetime observations deliberately ignore the initial SDP cutoff: an
+     // admitted long-lived peer does not stop when preparation time expires.
+     pub fn is_connected(&self)->bool {self.current() && self.peer.is_connected()}
+-    pub async fn wait_failed(&self) {if self.current(){self.peer.wait_failed().await;}}
++    async fn observe(&self, until_connected: bool) -> bool {
++        let Some(binding) = self.binding.upgrade() else { return false; };
++        let Some(owner) = binding.owner.get() else { return false; };
++        if !binding.owner_current() {
++            return false;
++        }
++        tokio::select! {
++            biased;
++            _ = binding.lifetime.cancelled() => false,
++            _ = owner.cancel.cancelled() => false,
++            ready = self.peer.observe_transport(until_connected) => ready && self.is_connected(),
++        }
++    }
++    /// Observe the one admitted transport. A retired owner cannot signal readiness.
++    pub async fn wait_connected(&self) -> bool {
++        self.observe(true).await
++    }
++    pub async fn wait_failed(&self) {
++        self.observe(false).await;
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control/tests.rs b/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control/tests.rs
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control/tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control/tests.rs
+@@ -20,12 +20,20 @@
+         let seal=control.peer.video_exposure_coverage().try_seal().unwrap();
+         let answer=control.accept_offer_and_gather(&offer).await.unwrap();
+         remote.set_remote_answer(&answer).await.unwrap();remote.wait_connected(std::time::Duration::from_secs(5)).await.unwrap();
+-        control.peer.wait_connected(std::time::Duration::from_secs(5)).await.unwrap();
++        let connected = tokio::time::timeout_at(until, async {
++            tokio::join!(control.wait_connected(), control.wait_connected())
++        }).await.unwrap();
++        assert_eq!(connected, (true, true));
+         assert!(control.is_connected());assert!(seal.is_current());assert!(exposure.observer().snapshot().unwrap().coverage_complete);
+         assert!(binding.peer(until).await.is_err(),"actual raw getter refuses; scalar signaling did not bypass/escape it");
+         assert!(binding.signaling_control(until).await.is_err(),"same original signaling claim cannot be reissued");
+         assert!(control.accept_offer_and_gather(&offer).await.is_err(),"one native accept only");
+-        binding.shutdown().await.unwrap();assert!(!seal.is_current());assert!(!control.is_connected());
++        let (close, _, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
++            tokio::join!(binding.shutdown(), control.wait_failed(), control.wait_failed())
++        }).await.unwrap();
++        close.unwrap();
++        assert!(!seal.is_current() && !control.is_connected());
++        assert!(!control.wait_connected().await);
+         assert!(binding.peer(until).await.is_err());assert!(binding.signaling_control(until).await.is_err());
+     }).catch_unwind().await;
+     // BOTH original joins precede the causal verdict, including panic paths.

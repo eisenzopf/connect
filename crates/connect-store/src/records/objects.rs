@@ -17,6 +17,7 @@ use std::{
     path::PathBuf,
     sync::RwLock,
 };
+mod bootstrap;
 mod read_index;
 mod write;
 pub(crate) use read_index::*;
@@ -257,6 +258,20 @@ pub(crate) struct Current {
     bytes: Option<Arc<RecordBytes>>,
 }
 impl Current {
+    pub(in crate::records) fn issuer(&self, c: &Connection) -> Result<String> {
+        if !self.owner.is_empty() {
+            return Ok(self.owner.clone());
+        }
+        // Private bootstrap bytes carry no public record grant. Resolve the
+        // original Session issuer only for addressing a private mutation.
+        crate::audience::source_owner(
+            c,
+            &self.scope.conversation_id,
+            ContentKind::Session,
+            &self.scope.session_id,
+        )?
+        .ok_or_else(Error::forbidden)
+    }
     pub(crate) fn groups(&self, pid: &str, epoch: u64) -> BTreeSet<String> {
         self.epochs
             .iter()
@@ -287,6 +302,7 @@ struct State {
     live: BTreeSet<String>,
     ready: BTreeMap<i64, Arc<Notice>>,
     notices: HashMap<String, Arc<Notice>>,
+    prior_ready: HashMap<String, Vec<(String, String, u64)>>,
     deadlines: BTreeSet<(i64, String)>,
     jobs: HashMap<String, Job>,
     by_op: HashMap<String, String>,
@@ -305,6 +321,58 @@ pub(crate) fn installed(c: &Connection) -> Option<Arc<Vault>> {
         .clone();
     crate::authority_facts::used_process_state();
     Some(vault)
+}
+
+#[cfg(test)]
+impl Vault {
+    pub(super) fn count_for_test(&self, conversation: &str) -> u64 {
+        let state = self.state.read().unwrap();
+        state
+            .current
+            .values()
+            .filter(|r| r.scope.conversation_id == conversation)
+            .count() as u64
+    }
+}
+
+/// Populate the ordinary prefix in the same index used by cold replay.
+/// The boundary admission and the reserved terminal write use the writer.
+#[cfg(test)]
+pub(super) fn fill_ordinary_prefix(store: &Store, room: &super::fixture::Room) -> Result<()> {
+    let c = store.connection()?;
+    let (tenant, actor, conversation) = principal(&c, &room.scope, &room.owner)?;
+    let vault = installed(&c).ok_or_else(Error::storage)?;
+    for sequence in 1..MAX_RECORDS {
+        let id = uuid::Uuid::new_v4().to_string();
+        let bytes = RecordBytes {
+            uuid: id.clone(),
+            body: format!("{{\"uuid\":\"{id}\"}}").into_bytes(),
+            manifest: b"{}".to_vec(),
+        };
+        let handle = bytes.handle(1);
+        let staged = stage_bytes(store, bytes)?;
+        vault.apply(
+            sequence as i64,
+            Change {
+                tenant,
+                actor,
+                conversation,
+                scope: room.scope.clone(),
+                id,
+                at: 100_000,
+                action: Action::Create(Created {
+                    owner: room.owner.clone(),
+                    handle,
+                    object: staged.object,
+                    epochs: None,
+                    recipients: vec![],
+                    session_revision: 1,
+                }),
+            },
+            staged.bytes,
+        )?;
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests;

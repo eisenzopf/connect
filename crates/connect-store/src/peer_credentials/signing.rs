@@ -21,6 +21,35 @@ pub(crate) fn peer_signing_key(
     Ok(current_key(c, key)?.key)
 }
 
+/// The key this credential signs with on one current device. The mounted
+/// owner answers from its directory; only an older store reads SQL.
+pub(crate) fn device_signing_key(
+    c: &Connection,
+    credential_id: &str,
+    key_id: &str,
+    algorithm: &str,
+    device: &crate::PeerDeviceClaim,
+) -> Result<PeerSigningKey> {
+    if let Some((_, key)) = crate::identity::direct::Directory::signed(
+        c,
+        credential_id,
+        key_id,
+        algorithm,
+        Some(device),
+    )? {
+        return Ok(key);
+    }
+    let tenant = crate::peer_credentials::credential_metadata(c, credential_id)?.tenant_id;
+    let bound = current_key(c, [credential_id, &tenant, key_id, algorithm])?;
+    if bound.key.device_id != device.id
+        || bound.kind != device.kind
+        || bound.platform != device.platform
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(bound.key)
+}
+
 /// The signed query projects Device presence at column 13 and the bound
 /// key starting at 14. Recheck the current time after validating delegated
 /// and enrolled credentials while the same row is still held.

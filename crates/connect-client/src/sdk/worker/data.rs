@@ -359,9 +359,12 @@ impl Shared {
         key: &streams::StreamKey,
         options: RequestOptions,
     ) -> Result<ReceivedData> {
-        self.data
+        let signal = options.signal.clone();
+        let result = self
+            .data
             .receive(&self.native, &self.media.routes, key, options)
-            .await
+            .await;
+        self.closed.explain(result, signal.is_cancelled())
     }
     pub(in crate::sdk) fn data_stats(&self) -> Result<DataStats> {
         let cache = self

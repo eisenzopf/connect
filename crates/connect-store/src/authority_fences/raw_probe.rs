@@ -46,8 +46,11 @@ mod tests {
     #[test]
     fn raw_exclusive_probe_detects_both_shared_and_exclusive_original_guards_without_dml() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::Store::initialize(&dir.path().join("state.sqlite3"), Default::default())
-            .unwrap();
+        let store = crate::Store::initialize_owned_for_test(
+            &dir.path().join("state.sqlite3"),
+            Default::default(),
+        )
+        .unwrap();
         let read = AuthorityScope::conversation("probe-original", AuthorityMode::Read).unwrap();
         let write = AuthorityScope::conversation("probe-original", AuthorityMode::Write).unwrap();
         let shared = store

@@ -71,29 +71,34 @@ impl Service {
         limit: usize,
     ) -> ConnectResult<durable::RecordIntentBatch> {
         let store = self.store.clone();
+        // The caller learns which lock refused this batch.
+        let scope = connect_store::ReleaseScope::current();
         let result = tokio::task::spawn_blocking(move || {
-            let cutoff = chrono::Utc::now().timestamp();
-            let pending = store.pending_record_retention(limit, cutoff)?;
-            let mut batch = durable::RecordIntentBatch {
-                examined: pending.len(),
-                stored: 0,
-                failed: 0,
-            };
-            for uuid in pending {
-                let apply = || -> ConnectResult<bool> {
-                    let Some(operation) = store.prepare_record_retention(&uuid, cutoff, select)?
-                    else {
-                        return Ok(false);
-                    };
-                    store.apply_record_retention(&operation, transform)
+            crate::canonical_consultation::in_scope(scope, || {
+                let cutoff = chrono::Utc::now().timestamp();
+                let pending = store.pending_record_retention(limit, cutoff)?;
+                let mut batch = durable::RecordIntentBatch {
+                    examined: pending.len(),
+                    stored: 0,
+                    failed: 0,
                 };
-                match apply() {
-                    Ok(true) => batch.stored += 1,
-                    Ok(false) => (),
-                    Err(_) => batch.failed += 1,
+                for uuid in pending {
+                    let apply = || -> ConnectResult<bool> {
+                        let Some(operation) =
+                            store.prepare_record_retention(&uuid, cutoff, select)?
+                        else {
+                            return Ok(false);
+                        };
+                        store.apply_record_retention(&operation, transform)
+                    };
+                    match apply() {
+                        Ok(true) => batch.stored += 1,
+                        Ok(false) => (),
+                        Err(_) => batch.failed += 1,
+                    }
                 }
-            }
-            Ok::<_, Error>(batch)
+                Ok::<_, Error>(batch)
+            })
         })
         .await
         .map_err(|_| Error::storage())?;

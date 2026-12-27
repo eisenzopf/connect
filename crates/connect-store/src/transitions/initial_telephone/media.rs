@@ -32,6 +32,7 @@ pub struct InitialTelephoneMediaOrigin {
     codec: String,
     observation: String,
 }
+#[derive(Clone)]
 pub struct InitialTelephoneAnswerRecorded {
     pub media: Option<Arc<InitialTelephoneMediaOrigin>>,
     pub problem: Option<String>,
@@ -58,6 +59,7 @@ struct InitialTelephoneProjection {
     member: MemberView,
     session: session_control::SessionView,
     role: String,
+    grant: crate::runtime_membership::RoleGrant,
     accepted: Value,
     conversation_revision: u64,
     expires: i64,
@@ -235,6 +237,16 @@ fn historical_lifetime(
 ) -> Result<()> {
     let origin = signal.origin();
     origin.lifetime(store)?;
+    if let Some(exact) = sip::submitted(
+        c,
+        &origin.record,
+        origin.connection_id(),
+        &origin.runtime,
+        signal.runtime_connection_id(),
+        signal.sip_call_id(),
+    )? {
+        return exact.then_some(()).ok_or_else(Error::forbidden);
+    }
     let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n WHERE n.operation_record_id=?1 AND n.signaling_started=1 AND n.attempt_runtime=?2 AND n.runtime_connection_id=?3 AND n.sip_call_id=?4)",params![origin.record,origin.runtime,signal.runtime_connection_id(),signal.sip_call_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !exact {
         return Err(Error::forbidden());
@@ -280,6 +292,7 @@ impl Store {
         }
         Ok(PhoneFacts {
             role: p.role,
+            grant: p.grant,
             member: p.member,
             expires_at: p.expires,
             may_receive: p.endpoint_actor.permits("stream.subscribe"),
@@ -306,7 +319,24 @@ impl Store {
         &self,
         capture: &InitialTelephoneAnswerCapture,
     ) -> Result<InitialTelephoneAnswerRecorded> {
-        self.record_initial_telephone_answer_with_mode(capture, false)
+        self.record_initial_telephone_answer_with_mode(capture, false, &|| true)
+    }
+    /// The same single pass, for the caller that holds back the ACK. It calls
+    /// `stored` as soon as the journal has the answer of a public call, before
+    /// the Session is asked to accept it. An ending Session lets that command
+    /// wait for the end of the call, and the call needs its ACK to end.
+    /// `stored` can run more than once, and not at all for a private call.
+    ///
+    /// `stored` answers whether the Session is still to be asked. A caller
+    /// that is already ending the call answers no: the answer stays stored
+    /// and unaccepted, and nothing waits behind the command that ends the
+    /// Session.
+    pub fn record_initial_telephone_answer_then(
+        &self,
+        capture: &InitialTelephoneAnswerCapture,
+        stored: &dyn Fn() -> bool,
+    ) -> Result<InitialTelephoneAnswerRecorded> {
+        self.record_initial_telephone_answer_with_mode(capture, false, stored)
     }
     /// Persist an actual answer and its own current consent for the original
     /// private SIP reservation. This does not accept public Session presence,
@@ -318,13 +348,18 @@ impl Store {
         if !capture.signal.origin().source.is_private_candidate() {
             return Err(Error::forbidden());
         }
-        self.record_initial_telephone_answer_with_mode(capture, true)
+        self.record_initial_telephone_answer_with_mode(capture, true, &|| true)
     }
     fn record_initial_telephone_answer_with_mode(
         &self,
         capture: &InitialTelephoneAnswerCapture,
         private: bool,
+        stored: &dyn Fn() -> bool,
     ) -> Result<InitialTelephoneAnswerRecorded> {
+        let unasked = || InitialTelephoneAnswerRecorded {
+            media: None,
+            problem: Some("call-ending".into()),
+        };
         let signal = &capture.signal;
         let origin = signal.origin();
         let held = self.stable_authority(
@@ -371,6 +406,9 @@ impl Store {
                     tx.commit().map_err(|_| Error::storage())?;
                     drop(c);
                     drop(held);
+                    if !stored() {
+                        return Ok(unasked());
+                    }
                     return self.public_answer(capture, media, revision);
                 }
             }
@@ -433,7 +471,12 @@ impl Store {
             drop(c);
             drop(held);
             return match topology {
-                Some(revision) => self.public_answer(capture, media, revision),
+                Some(revision) => {
+                    if !stored() {
+                        return Ok(unasked());
+                    }
+                    self.public_answer(capture, media, revision)
+                }
                 None => Ok(InitialTelephoneAnswerRecorded {
                     media: None,
                     problem: Some("authority-unavailable".into()),
@@ -477,6 +520,9 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             drop(c);
             drop(held);
+            if !stored() {
+                return Ok(unasked());
+            }
             return self.public_answer(capture, media, revision);
         }
         let notices = self.authority_writer_boundary.operation_mark()?;
@@ -788,7 +834,7 @@ impl Store {
         if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
             return Err(Error::forbidden());
         }
-        let appearance = crate::runtime_membership::adapters::require(
+        let (appearance, grant) = crate::runtime_membership::adapters::granted(
             c,
             &s.session_id,
             &s.target.participant_id,
@@ -848,6 +894,7 @@ impl Store {
             member,
             session,
             role,
+            grant,
             accepted,
             conversation_revision,
             expires,
@@ -963,9 +1010,7 @@ impl Store {
             },
         )?;
         let mut c = self.connection_with_authority(&held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let row = historical(self, &tx, &origin.signal)?;
         let read = self.initial_telephone_read_with_purpose(
             &tx,
@@ -987,8 +1032,17 @@ impl Store {
         }
         let encoded = crate::provisioning::canonical_json(&details)?;
         if row.record.state == OperationState::Completed {
-            let old:String=tx.query_row("SELECT connected_json FROM issued_initial_telephone_answers WHERE operation_record_id=?1",[origin.record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if old != encoded {
+            let same = match sip::ready_replay(&tx, &origin, &encoded)? {
+                Some(same) => same,
+                None => {
+                    let old: String = tx.query_row(
+                        "SELECT connected_json FROM issued_initial_telephone_answers WHERE operation_record_id=?1",
+                        [origin.record_id()], |r| r.get(0),
+                    ).map_err(|_| Error::storage())?;
+                    old == encoded
+                }
+            };
+            if !same {
                 return Err(conflict());
             }
             return Ok(row.record);
@@ -1297,7 +1351,11 @@ impl Store {
         if !self.authority_covers(&held, &current_scopes(&tx, original, true)?) {
             return Err(Error::forbidden());
         }
-        let details = json!({"kind":"owned-runtime-absent","runtime_connection_id":signal.runtime_connection_id(),"call_id":signal.sip_call_id(),"generation":1});
+        let mut details = json!({"kind":"owned-runtime-absent","runtime_connection_id":signal.runtime_connection_id(),"call_id":signal.sip_call_id(),"generation":1});
+        // Only a refusal that was received makes an unanswered dial `failed`.
+        if let Some(status) = absent.refused().filter(|s| (300..700).contains(s)) {
+            details["refused"] = json!(status);
+        }
         if let Some(root) = sip::parent(&tx, &original.record)? {
             if sip::outstanding(&tx, &root)? {
                 sip::commit_if(

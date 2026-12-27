@@ -103,7 +103,7 @@ impl Store {
             message: draft(hold, members)?,
         };
         let index = index(c).ok_or_else(Error::storage)?;
-        let change = self.prepare_message(
+        let (change, _) = self.prepare_message(
             c,
             actor,
             op,
@@ -134,6 +134,24 @@ impl Store {
 }
 
 impl Prepared {
+    pub(crate) fn body_bytes(&self) -> u64 {
+        self.change.body_bytes()
+    }
+
+    pub(crate) fn admit<'a>(
+        &self,
+        group: &'a [Fact],
+        current: bool,
+        reserved: bool,
+    ) -> Result<rule::Pending<'a>> {
+        rule::submit(
+            group.first().ok_or_else(Error::storage)?,
+            &self.change,
+            current && crate::now() < self.until,
+            reserved,
+        )
+    }
+
     /// SQLite still owns the write fence on entry. Pin the message index
     /// before commit, then install the message before releasing either index.
     pub(crate) fn commit(
@@ -141,12 +159,15 @@ impl Prepared {
         tx: MovementTransaction<'_>,
         writer: &crate::ephemeral_journal::SessionWriter,
         current: impl FnOnce() -> bool,
+        group: &[Fact],
+        send: rule::Pending<'_>,
     ) -> Result<i64> {
         let mut state = writer.messages.0.write().map_err(storage)?;
         if !current() || crate::now() >= self.until {
             return Err(Error::forbidden());
         }
         let seq = tx.commit().map_err(storage)?;
+        send.commit(group, seq)?;
         state.apply(seq, self.change, &writer.originals)?;
         Ok(seq)
     }

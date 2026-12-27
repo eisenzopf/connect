@@ -17,8 +17,10 @@ fn fixture(video: bool) -> Fixture {
 }
 fn fixture_with_acceptance(video: bool, accepted: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let a = store.create_identity("alice").unwrap().id;
     let b = store.create_identity("bob").unwrap().id;
     let expiry = chrono::Utc::now().timestamp() + 600;
@@ -278,7 +280,8 @@ fn crashed_video_bindings_reconcile_without_resurrecting_media_or_ending_history
         .bind_session_connection(&bk, &session, "lost-bob")
         .unwrap();
     drop(store); // no graceful unbind: model process loss with durable ready observations.
-    let restarted = Store::open(&_dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let restarted =
+        Store::open_owned_for_test(&_dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     assert_eq!(
         restarted.reconcile_interrupted_video_connections().unwrap(),
         1

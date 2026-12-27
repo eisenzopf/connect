@@ -1,5 +1,6 @@
 //! Physical metadata and source discrimination only, not private scene/audio qualification.
 use super::*;
+use crate::transitions::private_execution::sip;
 
 #[test]
 fn private_sip_source_requires_committed_readiness_and_never_seeds_public_cache() {
@@ -85,17 +86,22 @@ fn private_sip_physical_metadata_is_independent_of_ended_controller_execution_bu
         f.store
             .record_private_initial_telephone_connected(media.clone(), &observed)
             .unwrap();
-        let c = f.change_fixture();
+        let c = f.store.connection().unwrap();
         let (_, before, _) = f
             .store
             .initial_telephone_audience_facts(&c, &media)
             .unwrap();
-        let (sql, key) = match fault {
-            0 => ("UPDATE credentials SET revoked=1 WHERE id=?1", f.keys[0].as_str()),
-            1 => ("UPDATE credentials SET expires_at=0 WHERE id=?1", f.keys[0].as_str()),
-            _ => ("UPDATE operations SET lease_owner='scene-worker',state='preparing' WHERE record_id=?1", parent.record_id()),
-        };
-        c.execute(sql, [key]).unwrap();
+        drop(c);
+        match fault {
+            0 => faults::revoke(&f, &f.keys[0]),
+            1 => {
+                let writer = f.controlled_conversation_writer(0);
+                let c = f.store.connection_with_authority(&writer).unwrap();
+                crate::identity::direct::Directory::restrict_for_test(&c, &f.keys[0], true);
+            }
+            _ => faults::claim(&f, &parent),
+        }
+        let c = f.store.connection().unwrap();
         let (_, binding, _) = f
             .store
             .initial_telephone_audience_facts(&c, &media)
@@ -179,26 +185,47 @@ fn private_sip_metadata_rechecks_own_keys_endpoint_device_presence_and_original_
         f.store
             .record_private_initial_telephone_connected(media.clone(), &observed)
             .unwrap();
-        let c = f.change_fixture();
+        let c = f.store.connection().unwrap();
         let (_, binding, _) = f
             .store
             .initial_telephone_audience_facts(&c, &media)
             .unwrap();
-        let (sql, key) = match fault {
-            0 => ("UPDATE credentials SET revoked=1 WHERE id=?1", policy.endpoint_credential_id.as_str()),
-            1 => ("UPDATE credentials SET revoked=1 WHERE id=?1", policy.route_credential_id.as_str()),
-            2 => ("UPDATE credentials SET operations='[]' WHERE id=?1", policy.endpoint_credential_id.as_str()),
-            3 => ("UPDATE credentials SET operations='[]' WHERE id=?1", policy.route_credential_id.as_str()),
-            4 => ("UPDATE endpoints SET revision=revision+1 WHERE id=?1", policy.endpoint_id.as_str()),
-            5 => ("UPDATE devices SET revoked=1 WHERE id=?1", initial.source().device_id.as_str()),
-            6 => ("UPDATE participants SET active=0 WHERE participant_id=?1", initial.source().target.participant_id.as_str()),
-            7 => ("UPDATE session_participants SET state='left' WHERE participant_id=?1", initial.source().target.participant_id.as_str()),
-            8 => ("UPDATE connections SET generation=generation+1 WHERE id=?1", initial.connection_id()),
-            9 => ("UPDATE connections SET observed_runtime_id='other-runtime' WHERE id=?1", initial.connection_id()),
-            10 => ("UPDATE connections SET readiness_json=json_set(readiness_json,'$.runtime_connection_id','other-core') WHERE id=?1", initial.connection_id()),
-            _ => ("UPDATE operations SET cancel_requested=1 WHERE record_id=?1", initial.record_id()),
-        };
-        c.execute(sql, [key]).unwrap();
+        drop(c);
+        match fault {
+            0 => faults::revoke(&f, &policy.endpoint_credential_id),
+            1 => faults::revoke(&f, &policy.route_credential_id),
+            2 => faults::clear_operations(&f, &policy.endpoint_credential_id),
+            3 => faults::clear_operations(&f, &policy.route_credential_id),
+            4 => faults::endpoint(&f, &policy),
+            5 => {
+                f.store
+                    .execute_provisioning(
+                        &f.admin,
+                        ProvisioningCommand::RevokeDevice {
+                            operation_id: "withdraw-private-sip-source".into(),
+                            device_id: initial.source().device_id.clone(),
+                            expected_revision: 0,
+                        },
+                    )
+                    .unwrap();
+            }
+            6 => faults::remove(&f, 2),
+            7 => faults::leave(&f, 2),
+            _ => {
+                let _writer = f.controlled_conversation_writer(2);
+                invalidate(
+                    &f.store,
+                    initial.source().parent.record_id(),
+                    match fault {
+                        8 => "generation",
+                        9 => "runtime",
+                        10 => "core",
+                        _ => "cancel",
+                    },
+                );
+            }
+        }
+        let c = f.store.connection().unwrap();
         assert!(
             f.store
                 .initial_telephone_audience_facts(&c, &media)
@@ -248,7 +275,7 @@ fn private_sip_registry_is_runtime_local_and_required_for_snapshot_resolution() 
         .unwrap();
     let backup = f._dir.path().join("private-source.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = open_backup(&f, &backup).unwrap();
     let c = restored.connection().unwrap();
     assert!(restored
         .private_initial_telephone_origins
@@ -265,26 +292,66 @@ fn private_sip_registry_is_runtime_local_and_required_for_snapshot_resolution() 
 
 #[test]
 fn private_sip_captured_revision_and_cleanup_keep_original_kind_without_reauthorizing_it() {
-    let (f, _, policy, _, media, observed, signal) = consent();
+    let (f, parent, policy, _, media, observed, signal) = consent();
     f.store
         .record_private_initial_telephone_connected(media.clone(), &observed)
         .unwrap();
     let binding = {
-        let c = f.change_fixture();
+        let c = f.store.connection().unwrap();
         let (_, binding, _) = f
             .store
             .initial_telephone_audience_facts(&c, &media)
             .unwrap();
-        f.store
-            .record_sip_audience_revision(&c, &binding, f.store.runtime_epoch(), 2, 3)
-            .unwrap();
-        assert_eq!(c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1", [media.connection_id()], |r|r.get::<_, u64>(0)).unwrap(), 3);
-        assert_eq!(c.query_row("SELECT json_extract(connected_json,'$.stream_revision') FROM initial_telephone_answers WHERE operation_record_id=?1", [media.record_id()], |r|r.get::<_, u64>(0)).unwrap(), 2);
-        c.execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [policy.endpoint_credential_id],
-        )
-        .unwrap();
+        assert_eq!(sip::receiver_revision(&c, &media).unwrap(), Some(2));
+        assert!(Store::recorded_sip_live(&c, &binding, f.store.runtime_epoch()).unwrap());
+        drop(c);
+        // A private cut advances the volatile receiver projection. The
+        // original Ready evidence in the signed child stays at revision two.
+        {
+            use crate::runtime_membership::topology::attempts::media as routing;
+            let writer = f.controlled_conversation_writer(2);
+            let c = f.store.connection_with_authority(&writer).unwrap();
+            let owner = f.store.require_runtime_owner().unwrap();
+            let runtime = f.store.runtime_epoch();
+            let receiver = media.runtime_connection_id();
+            let plan = json!({"expected_receiver_revisions": {(receiver): 2}});
+            let observed = json!({"receiver_revisions": {(receiver): 3}});
+            let change = routing::capture(&c, "session", &binding, runtime, 2, 3, &[])
+                .unwrap()
+                .expect("the signed private call is current");
+            {
+                let mut projections = routing::directory(&owner).unwrap().write().unwrap();
+                let updates = routing::project(
+                    &c,
+                    &projections,
+                    runtime,
+                    &plan,
+                    std::slice::from_ref(&binding),
+                    &observed,
+                    &[change],
+                )
+                .unwrap();
+                assert_eq!(updates.len(), 1);
+                let next = updates.into_iter().next().unwrap();
+                assert_eq!(next.connection, media.connection_id());
+                projections.insert(next.connection.clone(), next);
+            }
+            assert!(
+                routing::capture(&c, "session", &binding, runtime, 2, 3, &[])
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            sip::receiver_revision(&f.store.connection().unwrap(), &media).unwrap(),
+            Some(3)
+        );
+        assert_eq!(
+            proof(&f.store, parent.record_id()).connected.unwrap()["stream_revision"],
+            2
+        );
+        faults::revoke(&f, &policy.endpoint_credential_id);
+        let c = f.store.connection().unwrap();
         assert!(Store::recorded_sip_live(&c, &binding, f.store.runtime_epoch()).unwrap());
         assert!(!Store::recorded_sip_departure(&c, &binding, f.store.runtime_epoch()).unwrap());
         binding

@@ -163,7 +163,7 @@ impl CanonicalClient {
                     match frame.payload() {
                         Payload::Error(error) if session.is_none() => {
                             settled = true;
-                            return Err(remote_error(error.code));
+                            return Err(remote_problem(error.code, &error.category, &error.reason));
                         }
                         Payload::AuthSession(next)
                             if session.is_none()
@@ -221,7 +221,7 @@ impl CanonicalClient {
                     self.queue_event(frame)?;
                     return Err(ClientError::Transport);
                 }
-                if frame.scope(Scope::Reply) != Some(challenge.request_id.as_str()) {
+                if super::exchange::reply_to(&frame) != Some(challenge.request_id.as_str()) {
                     self.queue_event(frame)?;
                     continue;
                 }

@@ -82,6 +82,32 @@ fn count_packet(
     (0, 1)
 }
 
+// Called only from the blocking setup worker. Record refusals during
+// acquisition so that a release just before waiting is still observed.
+fn acquire_routes(
+    until: tokio::time::Instant,
+    mut attempt: impl FnMut() -> connect_protocol::Result<()>,
+) -> connect_protocol::Result<()> {
+    use rvoip_core::staged_streams::metadata_release;
+    loop {
+        let (result, busy) = metadata_release::recording(&mut attempt);
+        match result {
+            Err(e) if e.code == "authority-busy" && !busy.is_empty() => {
+                assert!(
+                    tokio::time::Instant::now() < until,
+                    "route writer admission expired"
+                );
+                tokio::runtime::Handle::current().block_on(async {
+                    tokio::time::timeout_at(until, busy.released())
+                        .await
+                        .expect("refused route writer did not release");
+                });
+            }
+            other => return other,
+        }
+    }
+}
+
 pub(super) async fn run(
     f: &Fixture,
     clients: &mut [CanonicalClient],
@@ -89,27 +115,15 @@ pub(super) async fn run(
     sends: [u16; 2],
     receives: [u16; 2],
 ) {
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let ids = ["video-source", "video-target"].map(|logical| {
-        db.query_row(
-            "SELECT runtime_connection_id FROM connection_offers WHERE connection_id=?1",
-            [logical],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap()
+    let origins = ["video-source", "video-target"].map(|logical| {
+        f.server
+            .store
+            .held_origin_for_test("native-session", logical)
+            .unwrap()
     });
-    let conversation: String = db
-        .query_row(
-            "SELECT s.conversation_id FROM sessions s JOIN connections c ON c.session_id=s.id WHERE c.id='video-source'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    drop(db);
+    let conversation = origins[0].conversation_id().to_owned();
+    assert_eq!(origins[1].conversation_id(), conversation);
+    let ids = origins.map(|origin| origin.runtime_connection_id().to_owned());
     let store = f.server.store.clone();
     let admin = store.authenticate(&f.admin).unwrap();
     let publisher = store.authenticate(source_token).unwrap();
@@ -129,33 +143,26 @@ pub(super) async fn run(
     let worker_store = store.clone();
     let (entered, ready) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel();
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
     let task = tokio::task::spawn_blocking(move || {
         let route_ids = [ids[0].as_str(), ids[1].as_str()];
         // Verify the signed A/V pair through Core's selection and the installed
         // packet epochs before pausing the writers. This sends no RTP.
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            match service.with_native_registration_writers_for_test(
-                route_ids,
-                sends,
-                receives,
-                || (),
-            ) {
-                Ok(()) => break,
-                Err(e) if e.code == "authority-busy" && std::time::Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => panic!("exact signed routes failed initial publication: {e}"),
-            }
-        }
+        let preflight = tokio::time::Instant::now() + Duration::from_secs(2);
+        acquire_routes(preflight, || {
+            service.with_native_registration_writers_for_test(route_ids, sends, receives, || ())
+        })
+        .expect("exact signed routes failed initial publication");
         assert_ne!(sends[0], sends[1]);
         let mut wrong_hold_entered = false;
-        let wrong_route = service.with_native_registration_writers_for_test(
-            route_ids,
-            [sends[1], sends[1]],
-            receives,
-            || wrong_hold_entered = true,
-        );
+        let wrong_route = acquire_routes(preflight, || {
+            service.with_native_registration_writers_for_test(
+                route_ids,
+                [sends[1], sends[1]],
+                receives,
+                || wrong_hold_entered = true,
+            )
+        });
         assert_eq!(wrong_route.unwrap_err().code, "forbidden");
         assert!(!wrong_hold_entered);
         let watcher = worker_store
@@ -182,7 +189,8 @@ pub(super) async fn run(
         assert!(worker_store
             .try_acquire_authority(&[sign_write, route_write])
             .is_err());
-        service
+        let mut entered = Some(entered);
+        acquire_routes(until, || service
             .with_native_registration_writers_for_test(route_ids, sends, receives, || {
                 worker_store
                     .with_projection_sql_held_for_test(|| {
@@ -190,7 +198,7 @@ pub(super) async fn run(
                         assert!(worker_store
                             .authority_covers(&writer, std::slice::from_ref(&sign_read)));
                         eprintln!("Joint exclusion: both route writers, Store registration, signing writer and all SQL readers held");
-                        entered.send(()).unwrap();
+                        entered.take().unwrap().send(()).unwrap();
                         let received = released.recv_timeout(std::time::Duration::from_secs(6));
                         assert!(watcher.is_paused());
                         assert!(worker_store
@@ -199,13 +207,13 @@ pub(super) async fn run(
                             .expect("joint media observation finished before the pause deadline");
                     })
                     .unwrap();
-            })
+            }))
             .unwrap();
         watcher.release();
         watcher.wait_left().unwrap();
         drop(writer);
     });
-    tokio::time::timeout(Duration::from_secs(5), ready)
+    tokio::time::timeout_at(until, ready)
         .await
         .unwrap()
         .unwrap();

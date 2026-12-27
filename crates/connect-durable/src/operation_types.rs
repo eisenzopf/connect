@@ -206,9 +206,49 @@ pub struct OperationRecord {
     pub journal: Option<i64>,
     /// The stored answer, when the outcome had one.
     pub outcome: Option<Vec<u8>>,
+    /// What was attempted outside for this operation, in the order it began.
+    /// Folded from the journal with the operation itself, live and at a
+    /// replay, so it leaves with it. Empty for a row of the older tables.
+    pub attempts: Vec<Attempt>,
 }
 
+/// One external attempt as an operation's record shows it. It names no
+/// provider reference and no idempotency key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attempt {
+    pub effect: crate::EffectKey,
+    pub provider: crate::Provider,
+    pub state: crate::EffectState,
+}
+
+/// The most attempts a record keeps: the first and the latest ones.
+pub const MAX_ATTEMPTS: usize = 64;
+
 impl OperationRecord {
+    /// Take up the saved state of one of this operation's attempts. A new
+    /// attempt past the limit takes the place of the oldest but the first.
+    pub(crate) fn observe_attempt(&mut self, e: &crate::EffectRecord) {
+        if let Some(known) = self.attempts.iter_mut().find(|a| a.effect == e.effect) {
+            known.state = e.state;
+            return;
+        }
+        if self.attempts.len() == MAX_ATTEMPTS {
+            self.attempts.remove(1);
+        }
+        self.attempts.push(Attempt {
+            effect: e.effect,
+            provider: e.provider,
+            state: e.state,
+        });
+    }
+    /// The end every attempt still open takes when its operation ends.
+    pub(crate) fn close_attempts(&mut self, state: crate::EffectState) {
+        for open in &mut self.attempts {
+            if open.state == crate::EffectState::Submitting {
+                open.state = state;
+            }
+        }
+    }
     pub fn link(&self) -> OperationLink {
         OperationLink {
             op: self.op.0,

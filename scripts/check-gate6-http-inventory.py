@@ -48,7 +48,10 @@ def route_calls(source):
                 depth -= 1
             index += 1
         assert depth == 0, "Unbalanced route call"
-        yield found[1], source[found.end():index - 1], source.count("\n", 0, found.start()) + 1
+        body = source[found.end():index - 1]
+        # A registration names its path and handler. An accessor has no arguments.
+        if body.strip():
+            yield found[1], body, source.count("\n", 0, found.start()) + 1
 
 
 def render():

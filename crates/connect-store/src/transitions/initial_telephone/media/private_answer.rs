@@ -11,11 +11,11 @@ pub(super) fn current(
     if !origin.source.is_private_candidate() {
         return Err(Error::forbidden());
     }
-    let (endpoint, _, _) = origin.current(store, c)?;
+    let ((endpoint, _, _), required) = origin.current_with_scopes(store, c)?;
     endpoint.require("session.accept")?;
     if !store.authority_covers(
         held,
-        &super::super::private::allocation_scopes(store, c, origin, true)?,
+        &super::super::private::allocation_scopes(origin, required, true)?,
     ) {
         return Err(Error::forbidden());
     }

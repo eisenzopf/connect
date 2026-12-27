@@ -27,10 +27,10 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) struct NativeMove {
     pub(super) runtime: crate::back_reference::BackRef<Runtime>,
-    pub(super) retiring: AtomicBool,
-    pub(super) retirement_handed_off: AtomicBool,
+    pub(super) retirement: super::owner_retirement::Retirement,
     pub(super) watch: super::owner_revocation::Watch,
     pub(super) video: Option<Box<super::owner_video::Video>>,
+    pub(super) private: Option<established_native::private_rtp::PrivateMove>,
     pub(crate) source: Arc<Connection>,
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
@@ -39,6 +39,7 @@ pub(crate) struct NativeMove {
     pub(super) controller: connect_store::RuntimeCredentialWitness,
     pub(super) membership: Arc<connect_store::RuntimeControllerMembership>,
     pub(super) edges: super::owner_routes::Directions,
+    pub(super) sip: Option<super::sip_installed::Retained>,
     pub(crate) slot: SlotRef,
     pub(crate) original: OriginalId,
     pub(super) operation: String,
@@ -144,10 +145,36 @@ impl NativeMove {
             .map_or(30, |t| t.account.route.policy.timeout_seconds);
         let deadline = Instant::now() + std::time::Duration::from_secs(u64::from(window));
         let expected_revision = request.expected_revision;
+        let private_audio = authority.transport == Some(ReplacementTransport::Native)
+            && provisional.is_none()
+            && authority.candidate_connection_id.is_none()
+            && !matches!(
+                &request.intent,
+                connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
+            );
+        let private = established_native::private_rtp::PrivateMove::capture(
+            runtime,
+            admission.slot,
+            &source,
+            &retained,
+            private_audio,
+        )?;
+        if let Some(pair) = &private {
+            authority.private_consultation = Some(pair.grant.consultation().to_owned());
+        }
+        let sip = if private_audio && private.is_none() {
+            runtime
+                .media
+                .retained_sip(&source)
+                .map_err(super::sip_installed::packet_prepare_error)?
+        } else {
+            None
+        };
         let plan = Arc::new(Self {
+            sip,
+            private,
             runtime: Arc::downgrade(runtime).into(),
-            retiring: AtomicBool::new(false),
-            retirement_handed_off: AtomicBool::new(false),
+            retirement: Default::default(),
             watch: Default::default(),
             video: super::owner_video::Video::capture(runtime, submit, &endpoint.transport)?,
             source,
@@ -200,8 +227,10 @@ impl NativeMove {
         let membership = self.membership.clone();
         let endpoint = self.endpoint.clone();
         let deadline = self.deadline;
+        let private = self.private.as_ref().map(|p| p.witness());
         move || {
             Instant::now() < deadline
+                && private.as_ref().is_none_or(|current| current())
                 && controller.current()
                 && membership.current()
                 && !endpoint.withdrawn()
@@ -211,7 +240,8 @@ impl NativeMove {
 
     pub(crate) fn current(&self) -> Result<Arc<Runtime>> {
         let runtime = self.runtime.upgrade().ok_or_else(Error::forbidden)?;
-        if self.cancel.is_cancelled()
+        if self.private.as_ref().is_some_and(|p| !p.current())
+            || self.cancel.is_cancelled()
             || Instant::now() >= self.deadline
             || self.credential.actor.expires_at <= chrono::Utc::now().timestamp()
             || !self.controller.current()
@@ -234,49 +264,54 @@ impl NativeMove {
     /// Independent incumbent and retained authority. This check never
     /// grants anything to the targeted or withdrawn Device.
     pub(super) fn current_pair(&self, runtime: &Runtime) -> Result<()> {
-        for bound in [&self.source, &self.retained] {
-            let id = ConnectionId::from_string(bound.origin.runtime_connection_id());
-            let entry = runtime.media.entry(&id).map_err(|_| Error::forbidden())?;
-            let (slot, generation) = bound
-                .owner_attachment
-                .get()
-                .copied()
-                .ok_or_else(Error::forbidden)?;
-            let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
-            let attachment = connect_session_runtime::ConnectionId::new(id.as_str())
-                .map_err(|_| Error::forbidden())?;
-            if slot != self.slot
-                || owner
-                    .read(slot, |s| {
-                        s.attachment(&attachment).is_some_and(|a| {
-                            a.generation == generation
-                                && a.participant.as_str() == bound.origin.participant_id()
-                                && matches!(
-                                    a.state,
-                                    connect_session_runtime::AttachmentState::Active
-                                )
-                                && s.permit_of(&a.participant)
-                                    .is_some_and(|p| p.epoch == bound.origin.membership_epoch())
-                        })
+        if self.sip.as_ref().is_some_and(|sip| !sip.current()) {
+            return Err(Error::forbidden());
+        }
+        self.current_member(runtime, &self.source)?;
+        self.current_member(runtime, &self.retained)
+    }
+
+    /// The same physical connection, membership and credential are still
+    /// live in this Session.
+    pub(super) fn current_member(&self, runtime: &Runtime, bound: &Arc<Connection>) -> Result<()> {
+        let id = ConnectionId::from_string(bound.origin.runtime_connection_id());
+        let entry = runtime.media.entry(&id).map_err(|_| Error::forbidden())?;
+        let (slot, generation) = bound.session_attachment().ok_or_else(Error::forbidden)?;
+        let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        let attachment = connect_session_runtime::ConnectionId::new(id.as_str())
+            .map_err(|_| Error::forbidden())?;
+        if slot != self.slot
+            || owner
+                .read(slot, |s| {
+                    s.attachment(&attachment).is_some_and(|a| {
+                        a.generation == generation
+                            && a.participant.as_str() == bound.origin.participant_id()
+                            && a.membership_epoch == bound.origin.membership_epoch()
+                            && matches!(a.state, connect_session_runtime::AttachmentState::Active)
+                            && s.permit_of(&a.participant)
+                                .is_some_and(|p| p.epoch == bound.origin.membership_epoch())
                     })
-                    .ok()
-                    != Some(true)
-                || !Arc::ptr_eq(bound, &entry)
-                || !runtime.native_connection_live(&id)
-                || !runtime.media.connection_lifetime_current(
-                    &bound.origin,
-                    Some(&bound.lifetime_binding().map_err(|_| Error::forbidden())?),
-                )?
-            {
-                return Err(Error::forbidden());
-            }
+                })
+                .ok()
+                != Some(true)
+            || !Arc::ptr_eq(bound, &entry)
+            || !runtime.native_connection_live(&id)
+            || !runtime.media.connection_lifetime_current(
+                &bound.origin,
+                Some(&bound.lifetime_binding().map_err(|_| Error::forbidden())?),
+            )?
+        {
+            return Err(Error::forbidden());
         }
         Ok(())
     }
 
+    pub(crate) fn private_consultation(&self) -> Option<&str> {
+        self.private.as_ref().map(|p| p.grant.consultation())
+    }
+
     pub(crate) fn retirement_started(&self) -> bool {
-        self.retirement_handed_off
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.retirement.started()
     }
 
     pub(crate) fn release_preparation(&self) {

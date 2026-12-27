@@ -40,9 +40,17 @@ fn held_enrollment_reuses_the_fenced_binding_without_requerying_sql() {
         .unwrap();
     pilot.reset_after_calibration();
     let before = thread_snapshot();
-    let current = f.store.enrollment_credential_binding(id).unwrap().unwrap();
+    f.store
+        .connection()
+        .unwrap()
+        .query_row("SELECT count(*) FROM durable_journal_facts", [], |_| Ok(()))
+        .unwrap();
     let control = thread_snapshot().since(before).statements;
-    assert!(control > 0, "the enrollment lookup must reach SQL");
+    assert!(control > 0, "a statement on this thread must be counted");
+    // The owner answers the ordinary lookup from its own state as well.
+    let before = thread_snapshot();
+    let current = f.store.enrollment_credential_binding(id).unwrap().unwrap();
+    assert_eq!(thread_snapshot().since(before).statements, 0);
     let held = f.store.connection().unwrap();
     let before = thread_snapshot();
     for _ in 0..3 {
@@ -52,7 +60,7 @@ fn held_enrollment_reuses_the_fenced_binding_without_requerying_sql() {
     let cost = thread_snapshot().since(before).statements;
     drop(held);
     assert_eq!(cost, 0);
-    println!("current enrollment lookup statements {control}, three held checks {cost}");
+    println!("control statements {control}, three held checks {cost}");
 }
 
 #[test]
@@ -61,7 +69,8 @@ fn an_expired_or_revoked_enrollment_cannot_replay_using_a_prior_binding() {
     let id = &request.credentials[0];
     let mut proof = admit(&f.store, &request).unwrap();
     let foreign =
-        Store::initialize(&f.dir.path().join("other.sqlite3"), Default::default()).unwrap();
+        Store::initialize_owned_for_test(&f.dir.path().join("other.sqlite3"), Default::default())
+            .unwrap();
     assert!(foreign.held_peer_enrollment(&proof, id).is_err());
     assert!(f
         .store
@@ -103,31 +112,57 @@ fn another_current_device_and_key_cannot_replay_the_enrolled_binding() {
         capabilities: vec!["data".into()],
         secret_ref: None,
     });
-    provision(ProvisioningCommand::SigningKey {
-        operation_id: "other-signing-key".into(),
-        identity_id: f.request.identity_id.clone(),
-        credential_id: id.clone(),
-        device_id: request.device.id.clone(),
-        key_id: request.key_id.clone(),
-        algorithm: SigningAlgorithm::EdDSA,
-        public_key: Key::Ed(ed25519_dalek::SigningKey::from_bytes(&[42; 32])).public(),
-        not_before: crate::now() - 1,
-        expires_at: crate::now() + 300,
-        expected_revision: None,
-    });
+    // The Session owner never lets a second key stand in for the enrolled
+    // one, so the other key's own credential proves that it is a live key of
+    // the same person. A third key claims the enrolled credential directly.
+    let ordinary = f
+        .store
+        .issue(
+            &f.request.identity_id,
+            Scope::collaboration(vec!["*".into()]),
+            crate::now() + 600,
+        )
+        .unwrap()
+        .id;
+    for (key_id, credential_id, seed) in [("other-key", &ordinary, 42), ("claiming-key", &id, 43)] {
+        provision(ProvisioningCommand::SigningKey {
+            operation_id: format!("provision-{key_id}"),
+            identity_id: f.request.identity_id.clone(),
+            credential_id: credential_id.clone(),
+            device_id: request.device.id.clone(),
+            key_id: key_id.into(),
+            algorithm: SigningAlgorithm::EdDSA,
+            public_key: Key::Ed(ed25519_dalek::SigningKey::from_bytes(&[seed; 32])).public(),
+            not_before: crate::now() - 1,
+            expires_at: crate::now() + 300,
+            expected_revision: None,
+        });
+    }
     // Cryptographic ownership exists but credential-to-key admission is stricter.
     let mut original_proof = admit(&f.store, &original).unwrap();
-    let other_key = f
-        .store
-        .resolve_identity_signing_key(
+    let resolve = |key_id: &str| {
+        f.store.resolve_identity_signing_key(
             &f.request.identity_id,
             &original_proof.metadata.installation_id,
-            &request.key_id,
+            key_id,
             &request.algorithm,
         )
-        .unwrap();
+    };
+    let other_key = resolve("other-key").unwrap();
     assert_eq!(other_key.device_id, request.device.id);
-    assert_eq!(admit(&f.store, &request).unwrap_err().code, "forbidden");
+    assert_eq!(resolve("claiming-key").unwrap_err().code, "forbidden");
+    let mut own = request.clone();
+    own.credentials = vec![ordinary];
+    drop(admit(&f.store, &own).unwrap());
+    for key_id in ["other-key", "claiming-key"] {
+        let mut replay = request.clone();
+        replay.key_id = key_id.into();
+        assert_eq!(
+            admit(&f.store, &replay).unwrap_err().code,
+            "forbidden",
+            "{key_id}"
+        );
+    }
     assert!(f
         .store
         .held_peer_enrollment(&original_proof, &id)

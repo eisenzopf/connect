@@ -1,5 +1,8 @@
 //! Shared operation engine. The outer transaction belongs to either the ordinary
 //! control request or its task ledger; no nested handler commits underneath it.
+/// What an operation's writer charges to the durable budget.
+pub(crate) use crate::authority_writer_boundary::occupancy as budget;
+pub(crate) use budget::{update_operation, Prior};
 pub(crate) mod application;
 mod mutations;
 pub(crate) mod namespace;
@@ -93,13 +96,17 @@ fn execute_context(
 
     let operation = &normalized;
     actor.require(operation.required_scope())?;
-    if crate::authority_admission::operation_writes_authority(operation) {
-        let admission =
-            crate::authority_admission::operation_admission(c, actor, operation, store)?;
-        if !authority.is_some_and(|held| store.authority_covers(held, &admission.scopes)) {
-            return Err(Error::forbidden());
-        }
-    }
+    let (held_targets, completion) =
+        if crate::authority_admission::operation_writes_authority(operation) {
+            let admission =
+                crate::authority_admission::operation_admission(c, actor, operation, store)?;
+            if !authority.is_some_and(|held| store.authority_covers(held, &admission.scopes)) {
+                return Err(Error::forbidden());
+            }
+            (admission.targets, admission.completion)
+        } else {
+            (None, None)
+        };
     if let Operation::Create {
         request_id,
         request,
@@ -114,7 +121,19 @@ fn execute_context(
     }
     crate::artifact_links::check_operation(c, actor, operation, context, store)?;
     if let Some(outcome) = reads::read(c, actor, operation, runtime, store, context)? {
-        current_actor(c, actor)?;
+        if context.is_none()
+            && matches!(
+                operation,
+                Operation::Resolve { .. }
+                    | Operation::History { .. }
+                    | Operation::Inbox { .. }
+                    | Operation::ContactState { .. }
+            )
+        {
+            current_reader(c, actor, operation.required_scope())?;
+        } else {
+            current_actor(c, actor)?;
+        }
         crate::artifact_links::check_operation(c, actor, operation, context, store)?;
         return Ok(OperationCommit {
             outcome: Ok(outcome),
@@ -134,6 +153,15 @@ fn execute_context(
             | Operation::ArtifactDelete { .. }
     ) {
         None
+    } else if matches!(
+        operation,
+        Operation::ContactPairingStart { .. }
+            | Operation::ContactPairingComplete { .. }
+            | Operation::ContactPairingRevoke { .. }
+    ) {
+        // Use only the decision taken inside this held writer. Receipt
+        // replay below still reauthorizes the original inputs independently.
+        Some(held_targets.ok_or_else(Error::forbidden)?)
     } else {
         let resources = resources::authorize(c, actor, operation, store)?;
         if resources.iter().any(|id| !actor.permits_recipient(id)) {
@@ -214,11 +242,20 @@ fn execute_context(
                 "Logical request ID already has different inputs",
             ));
         }
+        if let (Operation::ContactPairingStart { .. }, Ok(Outcome::ContactPairing(p))) =
+            (operation, &saved.result)
+        {
+            return Ok(OperationCommit {
+                outcome: crate::contacts::retry_start(c, actor, p),
+                new_receipt: false,
+            });
+        }
         return Ok(OperationCommit {
             outcome: receipts::view_result(c, actor, &saved)?,
             new_receipt: false,
         });
     }
+    crate::authority_facts::require_session_writer(c)?;
     // A committed replay is still readable under current authority. A new
     // decision must not change topology during physical Session teardown.
     let session = match operation {
@@ -260,6 +297,20 @@ fn execute_context(
             "Durable request receipt capacity exceeded; no acceptance recorded",
         ));
     }
+    if matches!(
+        operation,
+        Operation::ContactPairingStart { .. }
+            | Operation::ContactPairingComplete { .. }
+            | Operation::ContactPairingRevoke { .. }
+    ) {
+        if context.is_some() {
+            return Err(Error::forbidden());
+        }
+        current_actor(c, actor)?;
+        return crate::participant_routes::bindings::stage_pairing(
+            c, store, actor, operation, &digest, completion,
+        );
+    }
     if matches!(operation, Operation::AvailabilitySet { .. }) && application::installed(c).is_some()
     {
         current_actor(c, actor)?;
@@ -277,14 +328,14 @@ fn execute_context(
     }
     if matches!(
         operation,
-        Operation::SipDial { .. } | Operation::SipEnd { .. }
+        Operation::SipDial { .. } | Operation::SipEnd { .. } | Operation::SipRelease { .. }
     ) {
         current_actor(c, actor)?;
         return crate::sip_legs::stage(c, store, actor, operation, resources, &digest, context);
     }
     if matches!(
         operation,
-        Operation::CallStart { .. } | Operation::CallEnd { .. }
+        Operation::CallStart { .. } | Operation::CallEnd { .. } | Operation::CallRelease { .. }
     ) {
         current_actor(c, actor)?;
         return crate::voice::journal::stage(
@@ -453,4 +504,17 @@ pub(crate) fn reject_control_id(c: &Connection, actor: &Actor, id: &str) -> Resu
         ));
     }
     Ok(())
+}
+
+/// A direct page can outlive the grant used to select the rows. Revalidate
+/// the same issuer and recipient filter once before disclosing any result.
+pub(crate) fn current_reader(c: &Connection, actor: &Actor, operation: &str) -> Result<()> {
+    let current = crate::identity::actor_from_connection(c, &actor.credential_id)?;
+    if current.identity_id != actor.identity_id
+        || current.scope.recipients != actor.scope.recipients
+        || actor.expires_at <= crate::now()
+    {
+        return Err(Error::forbidden());
+    }
+    current.require(operation)
 }

@@ -1,5 +1,6 @@
 //! Current Store eligibility only. No actual video epoch, decode or Core IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::NativeReplacementMediaPhase as Phase;
 
 struct EpochFixture {
@@ -179,14 +180,14 @@ fn private_receiver_epoch_eligibility_observes_current_authority_and_original_ro
                         "UPDATE credentials SET revoked=1 WHERE id=?1",
                         [&s.request.credentials[0]],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "target-key" => {
                     c.execute(
                         "UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1",
                         [&s.request.key_id],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "target-permission" => {
                     let raw: String = c
@@ -206,11 +207,11 @@ fn private_receiver_epoch_eligibility_observes_current_authority_and_original_ro
                             serde_json::to_string(&operations).unwrap()
                         ],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "original-credential" => {
                     c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&s.key])
-                        .unwrap();
+                        .changed();
                 }
                 _ => unreachable!(),
             }

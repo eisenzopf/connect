@@ -22,14 +22,7 @@ async fn quality_settlement_is_bound_to_the_issued_cadence_and_current_target() 
     f.store.bind_session_writer(&db).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let host = db
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "host")
-        })
-        .await
-        .unwrap()
-        .value;
+    let host = f.durable_principal(&db, 0).await;
     let (lease, mut signed) = role_wake::activate_signed(&f, &db, host, 0).await;
     let origin = lease.origin();
     let mut wire = Intent {
@@ -150,10 +143,15 @@ async fn quality_settlement_is_bound_to_the_issued_cadence_and_current_target() 
     assert!(slot.publish(&control, &mut receipt, &altered).is_err());
     assert!(control.check(&f.store, &proof).is_ok());
     let _writer = f.store.connection().unwrap();
+    // Core made this hold and then moved somebody else, before either of the
+    // two is recorded here. The hold keeps its own revision, and the move's
+    // step follows it.
+    origin.observe_other_move(2, 3, Vec::new()).unwrap();
     slot.publish(&control, &mut receipt, &row).unwrap();
+    assert_eq!(origin.retained_stream_revision_for_test().unwrap(), 2);
     assert!(control.check(&f.store, &proof).is_err());
     drop(slot);
     let newer = f.store.prepare_session_control(&proof).unwrap();
-    assert_eq!(newer.stream_revision(), 2);
+    assert_eq!(newer.stream_revision(), 3);
     assert!(!newer.revision_matches());
 }

@@ -1,0 +1,15 @@
+[package]
+name = "connect-call-settlement"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Decides what a telephone call lost in a restart holds, and who may end it. No storage, clocks, SIP or I/O."
+
+[dependencies]
+# The generated chart step makes every decision here.
+connect-orchestration = { path = "../connect-orchestration" }
+
+[lints]
+workspace = true

@@ -192,12 +192,16 @@ impl Mounted {
             ]
             .map(|credential| {
                 let identity = self.store.revalidate(credential).unwrap().identity_id;
-                cold.query_row(
-                    "SELECT durable_principal_k FROM identities WHERE id=?1",
-                    [identity],
-                    |row| row.get::<_, i64>(0),
-                )
-                .unwrap()
+                // The owner's directory holds people; a cold reader has none.
+                self.store
+                    .connection()
+                    .unwrap()
+                    .query_row(
+                        "SELECT durable_principal_k FROM identities WHERE id=?1",
+                        [identity],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap()
             });
             expected.sort_unstable();
             assert_eq!(

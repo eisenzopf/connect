@@ -317,7 +317,8 @@ mod wait_tests {
     fn passive_projection_keeps_unused_wait_after_slow_scope_derivation() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let scope =
             AuthorityScope::identity("original-projection-owner", AuthorityMode::Read).unwrap();
         let existing = store.try_acquire_authority(&[scope.clone()]).unwrap();
@@ -343,7 +344,8 @@ mod wait_tests {
     fn passive_projection_still_rejects_scope_growth_after_acquisition() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let original =
             AuthorityScope::identity("scope-growth-original", AuthorityMode::Read).unwrap();
         let added = AuthorityScope::identity("scope-growth-added", AuthorityMode::Read).unwrap();

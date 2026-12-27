@@ -152,7 +152,11 @@ for(const algorithm of ['EdDSA','ES256'])test(`${algorithm} signed status503 rec
  },{algorithm,wtMode:'ok',handler:async context=>{
   if(await sourceOwnerControl(context))return true;
   const {peer,frame}=context;if(frame.type!=='operation.get')return false;
-  if(++reads===1){await peer.emit('error',{code:503,category:'authorization',reason:'authority_unavailable'},frame.id,frame);return true;}
+  if(++reads===1){
+   const operation_id=frame.payload.operation_id;
+   await peer.emit('operation.updated',{operation_id,state:'completed',revision:3},undefined,{operation_id});
+   await peer.emit('error',{code:503,category:'authorization',reason:'authority_unavailable'},frame.id,frame);return true;
+  }
   await peer.emit('operation.updated',{operation_id:frame.payload.operation_id,record_id:'source-record',command_type:'connection.replace',state:'completed',revision:3},frame.id,frame);
   await peer.emit('ack',{},frame.id,frame);return true;
  }});

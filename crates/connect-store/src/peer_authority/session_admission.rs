@@ -3,7 +3,11 @@
 //! cannot be edited into a different issuer, command or Session.
 use super::*;
 use crate::{RuntimeSessionAdmission, RuntimeSessionDirectory};
-use connect_protocol::transitions::OperationRecord;
+use connect_protocol::{
+    session_control::{Action, Request, Target},
+    transitions::OperationRecord,
+};
+use std::collections::HashSet;
 
 pub(super) struct Signed {
     admission: RuntimeSessionAdmission,
@@ -35,6 +39,41 @@ pub(super) struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// An invitation that names one member twice (by identity and by
+    /// participant) with the repeats left out, or `None` when nobody repeats.
+    ///
+    /// Signed admission answers only whether the caller may invite each
+    /// person, and every refusal here reaches the peer as `forbidden`. The
+    /// original request stays sealed in the proof, so the Session owner still
+    /// refuses the repeat as `invalid-request`, after its own authority check.
+    fn each_person_once(&self, request: &Request) -> Option<Request> {
+        let Action::Invite { participants, .. } = &request.action else {
+            return None;
+        };
+        let mut people = HashSet::new();
+        // Keep a name that does not resolve. The authority check refuses it.
+        let distinct = participants
+            .iter()
+            .filter(|name| {
+                let Ok(Target::Member(name)) = Target::parse(name) else {
+                    return true;
+                };
+                self.directory
+                    .resolve(&name)
+                    .map_or(true, |found| people.insert(&found.member.participant_id))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if distinct.len() == participants.len() {
+            return None;
+        }
+        let mut request = request.clone();
+        if let Action::Invite { participants, .. } = &mut request.action {
+            *participants = distinct;
+        }
+        Some(request)
+    }
+
     pub(super) fn authorize(&self, meta: &CredentialMetadata, command: &PeerCommand) -> Result<()> {
         // A refreshed invocation may carry two credentials. Preserve the
         // ceiling of both for implicit audiences and manager-only decisions
@@ -81,9 +120,13 @@ impl Context<'_> {
                 }
                 self.directory.authorize_close(meta, &command.operation)
             }
-            (PeerCommand::SessionControl(request), None) => self
-                .directory
-                .command(meta, self.resolved.unwrap_or(request)),
+            (PeerCommand::SessionControl(request), None) => {
+                let request = self.resolved.unwrap_or(request);
+                match self.each_person_once(request) {
+                    Some(distinct) => self.directory.command(meta, &distinct),
+                    None => self.directory.command(meta, request),
+                }
+            }
             (
                 PeerCommand::RuntimeSessionDelivery {
                     conversation_id,
@@ -216,7 +259,8 @@ impl Store {
             let (directory, guard) = self.hold_close_directory(conversation, wait)?;
             (directory, guard, None)
         } else {
-            self.session_inputs(conversation, command, wait)?
+            let credential = request.credentials.last().ok_or_else(Error::forbidden)?;
+            self.session_inputs(conversation, command, credential, wait)?
         };
         let context = Context {
             scope: Default::default(),

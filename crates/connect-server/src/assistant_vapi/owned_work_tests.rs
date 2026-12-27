@@ -76,7 +76,7 @@ fn original_context_setup_future_is_pointer_sized_at_caller_boundary() {
             AssistantContextRead,
             AssistantVapiProfile,
             ProviderSecrets,
-            Option<PublicNativeAudio>,
+            Option<NativePeer>,
         ) -> F,
     ) -> usize {
         std::mem::size_of::<F>()

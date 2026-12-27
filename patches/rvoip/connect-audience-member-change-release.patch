@@ -1,0 +1,144 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -502,6 +502,20 @@
+         }
+     }
+ 
++    /// Be the other change that a member's connection is in the middle of, such
++    /// as a credential renewal, until the returned permit is dropped.
++    #[cfg(feature = "test-support")]
++    pub fn hold_staged_member_transition_for_test(
++        &self,
++        session: &SessionId,
++        connection: &ConnectionId,
++    ) -> ControlResult<tokio::sync::OwnedSemaphorePermit> {
++        let runtime = self.participant_runtime(session)?;
++        let staged = runtime.mixer.staged.as_ref();
++        let scene = staged.ok_or(ParticipantControlError::Unsupported)?;
++        Ok(scene.hold_member_transition_for_test(connection)?)
++    }
++
+     /// Test-only weak observations of the exact current staged member. This
+     /// grants no media authority and retains no controller, port, or codec.
+     #[cfg(feature = "test-support")]
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -2573,10 +2573,10 @@
+                 .values()
+                 .filter(|c| !plan.replacement.as_ref().is_some_and(|r| r.video_freeze.holds_controller(c)))
+                 .map(|c| {
+-                    c.inflight
+-                        .clone()
+-                        .try_acquire_owned()
+-                        .map_err(|_| MediaTransitionError::Conflict.into())
++                    c.inflight.clone().try_acquire_owned().map_err(|_| {
++                        crate::staged_streams::metadata_release::refused_semaphore(&c.inflight);
++                        StreamControlError::MetadataBusy
++                    })
+                 })
+                 .collect::<ControlResult<Vec<_>>>()?;
+             (controllers, flights)
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -670,6 +670,19 @@
+     }
+ 
+     #[cfg(feature = "test-support")]
++    pub(crate) fn hold_member_transition_for_test(
++        &self,
++        connection: &ConnectionId,
++    ) -> ControlResult<tokio::sync::OwnedSemaphorePermit> {
++        let members = self.members.lock().unwrap_or_else(|p| p.into_inner());
++        let member = members.get(connection).ok_or(StreamControlError::NotReady)?;
++        let inflight = member.controller.inflight.clone();
++        inflight
++            .try_acquire_owned()
++            .map_err(|_| StreamControlError::MetadataBusy)
++    }
++
++    #[cfg(feature = "test-support")]
+     pub(crate) fn weak_media_owners_for_test(
+         &self,
+         connection: &ConnectionId,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+@@ -1314,6 +1314,75 @@
+     }
+ }
+ 
++/// Another change to one member's streams is under way, such as a credential
++/// renewal. The switch is refused as busy, changes nothing, and names the
++/// permit whose release is worth waiting for.
++#[tokio::test]
++async fn private_audience_restore_refused_by_a_held_member_permit_waits_for_its_release() {
++    let mut r = Room::new().await;
++    r.add("consult", Some("public"), true).await;
++    let (_, handle) = r.apply(r.begin_plan()).await.unwrap();
++    let plan = r
++        .scene
++        .plan_restore_audio_audience(&handle, "restore".into(), r.scene.audience_revision())
++        .unwrap();
++    let revision = r.scene.audience_revision();
++    let renewal = r.nodes["bob"]
++        .controller
++        .inflight
++        .clone()
++        .try_acquire_owned()
++        .unwrap();
++    let (refused, released) =
++        crate::staged_streams::metadata_release::recording_async(r.apply(plan.clone())).await;
++    assert!(
++        matches!(refused, Err(StreamControlError::MetadataBusy)),
++        "{:?}",
++        refused.err()
++    );
++    assert_eq!(released.len(), 1);
++    assert_eq!(r.scene.audience_revision(), revision);
++    r.publish("alice", 800).unwrap();
++    r.tick();
++    r.heard("consult", 800).await;
++    r.silent(&["bob", "public"]);
++    let released = released.released();
++    tokio::pin!(released);
++    assert!(
++        tokio::time::timeout(Duration::ZERO, released.as_mut())
++            .await
++            .is_err(),
++        "nothing was released yet"
++    );
++    drop(renewal);
++    released.await;
++    let (restored, _) = r.apply(plan).await.unwrap();
++    assert!(restored.restored);
++    r.publish("alice", 900).unwrap();
++    r.tick();
++    r.heard("bob", 900).await;
++}
++
++/// What the agent said privately stays private, however long it waited to be
++/// played. The first packet that arrives after the switch is public.
++#[tokio::test]
++async fn private_audience_restore_drops_a_packet_that_arrived_before_it() {
++    let mut r = Room::new().await;
++    r.add("consult", Some("public"), true).await;
++    let (_, handle) = r.apply(r.begin_plan()).await.unwrap();
++    let plan = r
++        .scene
++        .plan_restore_audio_audience(&handle, "restore".into(), r.scene.audience_revision())
++        .unwrap();
++    r.publish("alice", 800).unwrap();
++    r.apply(plan).await.unwrap();
++    r.tick();
++    r.silent(&["bob", "public", "hold", "consult"]);
++    r.publish("alice", 900).unwrap();
++    r.tick();
++    r.heard("bob", 900).await;
++}
++
+ #[tokio::test]
+ async fn private_consultation_actual_decoded_audio_is_scoped_to_the_new_private_connection() {
+     use crate::staged_streams::consultation::PrivateConsultationMediaOutcome as O;

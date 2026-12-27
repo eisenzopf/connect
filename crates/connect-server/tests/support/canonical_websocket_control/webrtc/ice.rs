@@ -8,7 +8,7 @@ fn fresh(mut request: Value) -> Value {
     request["ts"] = header["ts"].clone();
     request
 }
-async fn answer(ws: &mut Peer, request: Value) -> String {
+pub(super) async fn answer(ws: &mut Peer, request: Value) -> String {
     // Wire replay protection is independent of durable logical-operation
     // recovery: new signed envelope, same operation/scope/offer bytes.
     let request = fresh(request);
@@ -47,7 +47,7 @@ async fn answer(ws: &mut Peer, request: Value) -> String {
     }
     panic!("original ICE answer missing");
 }
-fn request(cid: &str, revision: u64, generation: u64, op: &str, sdp: &str) -> Value {
+pub(super) fn request(cid: &str, revision: u64, generation: u64, op: &str, sdp: &str) -> Value {
     scoped(
         cid,
         0,
@@ -120,7 +120,25 @@ pub(super) async fn run(
         let recovered = answer(ws, input.clone()).await;
         assert_eq!(first_answer, recovered);
         assert_eq!(host.adapter().total_allocations(), 2);
+        // Keep the Store busy while the original peer becomes ready. Each
+        // refused observation must wait for this release, not retire the peer.
+        let (held, acquired) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let store = f.server.store.clone();
+        let holder = tokio::task::spawn_blocking(move || {
+            store.with_projection_sql_held_for_test(|| {
+                held.send(()).unwrap();
+                released.recv().unwrap();
+            })
+        });
+        acquired
+            .await
+            .expect("Store held before the answer is applied");
         peers[0].set_remote_answer(&recovered).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(host.adapter().route_count(), 2, "busy retired the peer");
+        release.send(()).unwrap();
+        holder.await.unwrap().unwrap();
         let done = completed(f, &f.client, &op).await;
         if generation == 0 {
             historical = Some((input.clone(), recovered.clone(), done.clone()));

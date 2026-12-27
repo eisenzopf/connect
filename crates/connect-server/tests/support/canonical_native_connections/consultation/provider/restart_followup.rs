@@ -7,12 +7,16 @@ async fn context(f: &Fixture, key: &str, cid: &str) -> ContextView {
     let mut config = canonical_http_config(f);
     config.credential = key.into();
     let mut client = ApplicationClient::open(config).await.unwrap();
-    let request = ApplicationOperation::try_from(Operation::ContextView {
-        conversation_id: cid.into(),
-        limit: 100,
+    let outcome = live::unbusy_reply(async || {
+        let request = ApplicationOperation::try_from(Operation::ContextView {
+            conversation_id: cid.into(),
+            limit: 100,
+        })
+        .unwrap();
+        client.execute(request).await
     })
-    .unwrap();
-    let Outcome::ContextView(view) = client.execute(request).await.unwrap() else {
+    .await;
+    let Outcome::ContextView(view) = outcome else {
         panic!("context read returned another outcome")
     };
     view
@@ -27,11 +31,15 @@ async fn participant(
     let mut config = canonical_http_config(f);
     config.credential = key.into();
     let mut client = ApplicationClient::open(config).await.unwrap();
-    let request = ApplicationOperation::try_from(Operation::MembershipSnapshot {
-        conversation_id: cid.into(),
+    let outcome = live::unbusy_reply(async || {
+        let request = ApplicationOperation::try_from(Operation::MembershipSnapshot {
+            conversation_id: cid.into(),
+        })
+        .unwrap();
+        client.execute(request).await
     })
-    .unwrap();
-    let Outcome::MembershipSnapshot(snapshot) = client.execute(request).await.unwrap() else {
+    .await;
+    let Outcome::MembershipSnapshot(snapshot) = outcome else {
         panic!("membership read returned another outcome")
     };
     snapshot

@@ -8,6 +8,7 @@ pub(super) struct Live {
     signature: DirectSignature,
     metadata: RuntimeCredentialWitness,
     pub(super) physical: Option<RuntimeCredentialWitness>,
+    pub(super) media: Option<RuntimeCredentialWitness>,
 }
 
 impl Live {
@@ -39,10 +40,19 @@ impl Live {
         let mut sources = credential_witness::Sources::default();
         sources.exact_metadata(actor);
         let metadata = sources.pin(owner, expires)?.ok_or_else(Error::forbidden)?;
+        let physical = credentials.native_physical(owner, actor)?;
+        let media = physical
+            .as_ref()
+            .map(|listener| listener.native_media(owner, actor))
+            .transpose()?;
+        if !credentials.current() {
+            return Err(Error::forbidden());
+        }
         Ok(Box::new(Self {
             signature,
             metadata,
-            physical: credentials.native_physical(owner, actor)?,
+            physical,
+            media,
         }))
     }
 

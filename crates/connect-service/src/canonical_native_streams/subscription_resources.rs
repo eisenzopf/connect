@@ -1,6 +1,7 @@
 //! One original subscription attempt across resource-only preparation and activation.
 use super::*;
 use crate::canonical_media::streams::StreamInvocation;
+use rvoip_core::staged_streams::subscription_plan::SelectionChangeSignal;
 use rvoip_uctp::v2::native_subscriptions::NativeSubscriptionPlan;
 mod current_scene;
 
@@ -50,10 +51,17 @@ impl Runtime {
                     deadline,
                 )
             };
+            let original = a.invocation_cancellation();
+            let selection = a.envelope().scope(Scope::Session).and_then(|session| {
+                self.core
+                    .staged_media_selection_clock(&rvoip_core::ids::SessionId::from_string(session))
+                    .ok()
+            });
             let staged = tokio::select! { biased;
                 _ = self.stop.cancelled() => return Err(Error::forbidden()),
                 _ = physical_cancel.cancelled() => return Err(Error::forbidden()),
-                result = stage_before_adapter(deadline, stage) => result.map_err(staging_error)?,
+                _ = original.cancelled() => return Err(Error::forbidden()),
+                result = stage_before_adapter(deadline, selection, stage) => result.map_err(staging_error)?,
             };
             drop(invocation);
             let original = Arc::try_unwrap(a).map_err(|_| {
@@ -95,7 +103,19 @@ impl Runtime {
             // blocking admission. It may never activate after the original cap.
             phase = "authorize-activation";
             let original = resource.invocation_cancellation();
-            let fresh=current_scene::capture(deadline,[&self.stop,&physical_cancel,&original],|| {
+            use rvoip_core::staged_streams::metadata_release::{self, Refused};
+            let release =
+                std::sync::Mutex::new(None::<(connect_store::NativeRecoveryWait, Refused)>);
+            let take_release = || {
+                let (mut wait, core) = release.lock().ok()?.take()?;
+                Some(async move {
+                    tokio::select! {
+                        _ = wait.released(), if wait.blocked() => {},
+                        _ = core.released(), if !core.is_empty() => {},
+                    }
+                })
+            };
+            let fresh=current_scene::capture(deadline,[&self.stop,&physical_cancel,&original],take_release, || {
             // Type erasure only: this SAME attempt future is awaited and joined
             // by capture; no task, cancellation select or custody is introduced.
             let attempt: std::pin::Pin<Box<dyn std::future::Future<Output = Result<Arc<StreamInvocation>>> + Send + '_>> = Box::pin(async {
@@ -154,13 +174,17 @@ impl Runtime {
                     if probe.load(std::sync::atomic::Ordering::Acquire)!=2 {return Err(Error::forbidden());}
                 }
             }
-            let fresh = self.media.stream_invocation_with_activation(
+            let mut blocked = connect_store::NativeRecoveryWait::default();
+            let (fresh, metadata) = metadata_release::recording(|| blocked.recording(|| self.media.stream_invocation_with_activation(
                 resource.clone(),
                 Plan::Subscriptions(plan.clone()),
                 &lease,
                 deadline,
                 Some(resumed.clone()),
-            );
+            )));
+            if blocked.blocked() || !metadata.is_empty() {
+                *release.lock().map_err(|_| Error::forbidden())? = Some((blocked, metadata));
+            }
             match fresh {
                 Ok(fresh)=>{
                     #[cfg(feature = "test-support")]
@@ -199,23 +223,32 @@ impl Runtime {
             }).await?;
             // Same original selected resources and routes; fresh permission and
             // expected revision are checked at the existing atomic Core commit.
-            phase = "activate-once";
+            // Without an observer the commit could not be described later.
             let subscription_observation = native
                 .media_controller(&id)
                 .ok()
-                .and_then(|owner| fresh.begin_subscription_observation(&owner));
+                .and_then(|owner| fresh.begin_subscription_observation(&owner))
+                .ok_or_else(Error::forbidden)?;
+            phase = "activate-once";
             let outcome = tokio::select! { biased;
                 _ = self.stop.cancelled() => return Err(Error::forbidden()),
                 result = prepared.activate_with_held(fresh.clone()) => result.map_err(resource_error)?,
             };
-            let historical = subscription_observation
-                .as_ref()
-                .and_then(|o| o.unchanged_av(lease.expected_revision(), outcome.revision));
+            let expected = lease.expected_revision();
+            let historical = subscription_observation.unchanged_av(expected, outcome.revision);
+            let bindings =
+                committed_projection(&subscription_observation, expected, outcome.revision)
+                    .ok_or_else(|| {
+                        Error::new(
+                            "reconciliation-required",
+                            "Committed subscription bindings were not observed",
+                        )
+                    })?;
             fresh.remember_confirmed_selection();
             // Do not retain activation authority in the outer reply slot while
             // the original historical outcome needs its short metadata writer.
             drop(fresh);
-            Ok((outcome, resource, historical))
+            Ok((outcome, resource, historical, bindings))
         };
         let result = work.await;
         if let Err(error) = &result {
@@ -223,14 +256,13 @@ impl Runtime {
                 phase, code=%error.code, "Original subscription resource phase stopped");
         }
         let (captured, resource, original_error) = match result {
-            Ok((outcome, resource, observation)) => match {
-                let revision = outcome.revision;
+            Ok((outcome, resource, observation, bindings)) => match {
                 super::subscription_observation::capture(
                     lease,
                     &resource,
                     outcome,
                     observation,
-                    || captured_projection(&self, &id, revision),
+                    bindings,
                 )
             } {
                 Ok(receipt) => (
@@ -314,6 +346,7 @@ fn resource_error(error: rvoip_uctp::v2::native_negotiation::NativeOfferError) -
 
 async fn stage_before_adapter<T, F, Fut>(
     deadline: Instant,
+    selection: Option<Arc<SelectionChangeSignal>>,
     mut stage: F,
 ) -> std::result::Result<T, rvoip_uctp::v2::native_negotiation::NativeOfferError>
 where
@@ -323,17 +356,37 @@ where
     >,
 {
     use rvoip_uctp::v2::native_negotiation::NativeOfferError;
-    let first = stage().await;
-    if matches!(first, Err(NativeOfferError::NotReady)) {
-        let retry = Instant::now() + Duration::from_millis(10);
-        if retry < deadline {
-            tokio::time::sleep_until(retry).await;
-            if Instant::now() < deadline {
-                return stage().await;
-            }
-        }
+    // Observe before staging. Both the metadata release and the selection
+    // generation survive a change between refusal and our first waiting poll.
+    let scene = selection.map(|clock| {
+        let seen = clock.generation();
+        (clock, seen)
+    });
+    let (first, refused) =
+        rvoip_core::staged_streams::metadata_release::recording_async(async { stage().await })
+            .await;
+    if !matches!(first, Err(NativeOfferError::NotReady))
+        || Instant::now() >= deadline
+        || (scene.is_none() && refused.is_empty())
+    {
+        return first;
     }
-    first
+    let ready = async move {
+        if !refused.is_empty() {
+            refused.released().await;
+        } else if let Some((clock, seen)) = scene {
+            crate::store_commits::selection_changed(&clock, seen).await;
+        }
+    };
+    tokio::select! { biased;
+        _ = tokio::time::sleep_until(deadline) => return Err(NativeOfferError::Deadline),
+        _ = ready => {},
+    }
+    if Instant::now() >= deadline {
+        return Err(NativeOfferError::Deadline);
+    }
+    // One fresh validation only, still before any adapter preparation.
+    stage().await
 }
 
 fn staging_error(error: rvoip_uctp::v2::native_negotiation::NativeOfferError) -> Error {
@@ -367,14 +420,20 @@ mod staging_tests {
     #[tokio::test]
     async fn stage_before_adapter_retries_readiness_once_under_original_deadline() {
         let mut attempts = 0;
-        let result = stage_before_adapter(Instant::now() + Duration::from_secs(1), || {
-            attempts += 1;
-            std::future::ready(if attempts == 1 {
-                Err(NativeOfferError::NotReady)
-            } else {
-                Ok(())
-            })
-        })
+        let clock = Arc::new(SelectionChangeSignal::default());
+        let result = stage_before_adapter(
+            Instant::now() + Duration::from_secs(1),
+            Some(clock.clone()),
+            || {
+                attempts += 1;
+                std::future::ready(if attempts == 1 {
+                    clock.notify_waiters();
+                    Err(NativeOfferError::NotReady)
+                } else {
+                    Ok(())
+                })
+            },
+        )
         .await;
         assert!(result.is_ok());
         assert_eq!(attempts, 2);
@@ -384,7 +443,7 @@ mod staging_tests {
     async fn stage_before_adapter_preserves_definitive_refusal_and_expired_budget() {
         for (not_ready, budget) in [(true, Duration::ZERO), (false, Duration::from_secs(1))] {
             let mut attempts = 0;
-            let result = stage_before_adapter(Instant::now() + budget, || {
+            let result = stage_before_adapter(Instant::now() + budget, None, || {
                 attempts += 1;
                 std::future::ready(Err::<(), _>(if not_ready {
                     NativeOfferError::NotReady
@@ -396,5 +455,78 @@ mod staging_tests {
             assert!(result.is_err());
             assert_eq!(attempts, 1);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn staging_parks_on_its_scene_until_release_or_the_original_deadline() {
+        use std::cell::Cell;
+        for release in [false, true] {
+            let attempts = Cell::new(0);
+            let clock = Arc::new(SelectionChangeSignal::default());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let waiting = stage_before_adapter(deadline, Some(clock.clone()), || {
+                attempts.set(attempts.get() + 1);
+                std::future::ready(Err::<(), _>(NativeOfferError::NotReady))
+            });
+            tokio::pin!(waiting);
+            tokio::select! { biased;
+                _ = &mut waiting => panic!("retried on a timer"),
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+            }
+            assert_eq!(attempts.get(), 1);
+            if release {
+                clock.notify_waiters();
+                assert_eq!(waiting.await, Err(NativeOfferError::NotReady));
+                assert_eq!(attempts.get(), 2);
+            } else {
+                assert_eq!(waiting.await, Err(NativeOfferError::Deadline));
+                assert_eq!(attempts.get(), 1);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn staging_waits_for_the_refusing_metadata_owner_even_if_the_scene_moves() {
+        use rvoip_core::staged_streams::metadata_release;
+        use std::cell::Cell;
+        let clock = Arc::new(SelectionChangeSignal::default());
+        let held = Arc::new(tokio::sync::Semaphore::new(0));
+        let calls = Cell::new(0);
+        let waiting = stage_before_adapter(
+            Instant::now() + Duration::from_secs(5),
+            Some(clock.clone()),
+            || {
+                calls.set(calls.get() + 1);
+                std::future::ready(match held.try_acquire() {
+                    Ok(_) => Ok(()),
+                    Err(_) => {
+                        metadata_release::refused_semaphore(&held);
+                        clock.notify_waiters();
+                        Err(NativeOfferError::NotReady)
+                    }
+                })
+            },
+        );
+        tokio::pin!(waiting);
+        tokio::select! { biased;
+            _ = &mut waiting => panic!("a scene change bypassed the metadata holder"),
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+        }
+        assert_eq!(calls.get(), 1);
+        held.add_permits(1);
+        assert_eq!(waiting.await, Ok(()));
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn staging_does_not_invent_a_signal_for_an_unattributed_miss() {
+        let mut calls = 0;
+        let result = stage_before_adapter(Instant::now() + Duration::from_secs(1), None, || {
+            calls += 1;
+            std::future::ready(Err::<(), _>(NativeOfferError::NotReady))
+        })
+        .await;
+        assert_eq!(result, Err(NativeOfferError::NotReady));
+        assert_eq!(calls, 1);
     }
 }

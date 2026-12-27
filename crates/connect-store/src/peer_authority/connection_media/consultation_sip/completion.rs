@@ -28,6 +28,11 @@ impl Store {
     ) -> Result<bool> {
         let snapshot: SipSnapshot =
             serde_json::from_value(binding.clone()).map_err(|_| Error::storage())?;
+        if !matches!(snapshot, SipSnapshot::EstablishedSip { .. }) {
+            if let Some(call) = captured(c, binding, Some(runtime), None)? {
+                return Ok(matches!(call, Captured::Live { .. }));
+            }
+        }
         let text = |key: &str| binding[key].as_str().ok_or_else(Error::storage);
         let generation = binding["generation"].as_u64().ok_or_else(Error::storage)?;
         let epoch = binding["membership_epoch"]

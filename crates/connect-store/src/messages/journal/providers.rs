@@ -10,11 +10,44 @@ pub(crate) mod early;
 #[cfg(test)]
 mod tests;
 pub(crate) use context::{
-    context_count, context_messages, contexts, merge_contexts, selection, task_message_rank,
+    context_count, context_entry, context_messages, contexts, contexts_before, merge_contexts,
+    selection, task_message_rank, PrivateSource,
 };
 use discard::Discard;
 pub(crate) use discard::{discard, discard_event};
 pub(crate) use dispatch::{claim, delivery, finish, recover, settle};
+
+pub(crate) fn context_revision(c: &Connection, cid: &str, id: &str) -> Result<i64> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    Ok(state
+        .routes
+        .jobs
+        .get(id)
+        .filter(|job| job.cid == cid && job.claim.as_ref().is_some_and(|v| v.context.is_some()))
+        .ok_or_else(Error::forbidden)?
+        .revision)
+}
+pub(crate) fn context_source(
+    c: &Connection,
+    cid: &str,
+    id: &str,
+    member: Option<&MemberView>,
+) -> Result<Option<(String, bool)>> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    Ok(state
+        .routes
+        .jobs
+        .get(id)
+        .filter(|job| job.cid == cid && job.claim.as_ref().is_some_and(|v| v.context.is_some()))
+        .map(|job| {
+            (
+                job.sender.identity.clone(),
+                member.is_some_and(|m| job.sender.matches(m)),
+            )
+        }))
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -161,6 +194,10 @@ pub(crate) struct Job {
     provenance: String,
 }
 impl Job {
+    /// A copy of the store must not ask a provider about the original's sends.
+    pub(crate) fn sent_by(&self, installation: &str) -> bool {
+        self.installation == installation
+    }
     pub(crate) fn require_current(
         &self,
         r: &crate::Route,
@@ -213,17 +250,140 @@ impl Job {
         }
     }
 }
+// One worker owns delivery for the installation. Its wake is a single
+// latched hint, never a claim. The queue outlives an individual worker.
+struct QueueWake {
+    routes: Option<HashSet<String>>,
+    signal: std::sync::Weak<tokio::sync::Notify>,
+}
+
+impl Store {
+    /// Install under the same lock as the live message projection. The
+    /// worker must drain existing jobs immediately after registration.
+    pub fn register_provider_queue_wake(
+        &self,
+        role: &crate::ProviderWorkerOwnership,
+        routes: Option<&[String]>,
+        signal: &Arc<tokio::sync::Notify>,
+    ) -> Result<()> {
+        self.require_provider_worker(role)?;
+        let owner = self.require_runtime_owner()?;
+        let writer = owner
+            .session_writer
+            .get()
+            .filter(|writer| writer.available() && writer.durable.upgrade().is_some())
+            .ok_or_else(Error::storage)?;
+        let mut state = writer.messages.0.write().map_err(storage)?;
+        state.routes.register_wake(routes, signal)
+    }
+    /// One explicit status pass over this installation's own uncertain sends:
+    /// at most `limit` original job IDs for these connectors, oldest first.
+    /// A later pass continues after the last one. Selection grants no provider
+    /// access; `admit_provider_reconciliation` authorizes each read.
+    pub fn uncertain_provider_jobs(
+        &self,
+        role: &crate::ProviderWorkerOwnership,
+        connectors: &[String],
+        limit: usize,
+    ) -> Result<Vec<(String, String)>> {
+        self.require_provider_worker(role)?;
+        let owner = self.require_runtime_owner()?;
+        let writer = owner
+            .session_writer
+            .get()
+            .filter(|writer| writer.available() && writer.durable.upgrade().is_some())
+            .ok_or_else(Error::storage)?;
+        let installation = self.authority.state_identity();
+        let mut state = writer.messages.0.write().map_err(storage)?;
+        Ok(state.routes.uncertain(connectors, installation, limit))
+    }
+}
+
+impl Routes {
+    fn register_wake(
+        &mut self,
+        routes: Option<&[String]>,
+        signal: &Arc<tokio::sync::Notify>,
+    ) -> Result<()> {
+        if self
+            .wake
+            .as_ref()
+            .is_some_and(|old| old.signal.upgrade().is_some())
+        {
+            return Err(Error::new(
+                "runtime-role-busy",
+                "Provider queue is already observed",
+            ));
+        }
+        self.wake = Some(QueueWake {
+            routes: routes.map(|ids| ids.iter().cloned().collect()),
+            signal: Arc::downgrade(signal),
+        });
+        Ok(())
+    }
+}
+impl Routes {
+    fn uncertain(
+        &mut self,
+        connectors: &[String],
+        installation: &str,
+        limit: usize,
+    ) -> Vec<(String, String)> {
+        let mut waiting: Vec<_> = self
+            .unresolved
+            .values()
+            .flatten()
+            .filter_map(|id| self.jobs.get(id))
+            .filter(|job| {
+                job.state == "uncertain"
+                    && job.sent_by(installation)
+                    && connectors.contains(&job.connector)
+            })
+            .map(|job| ((job.seq, job.id.clone()), job.connector.clone()))
+            .collect();
+        waiting.sort_unstable();
+        let next = self.checked.as_ref().map_or(0, |last| {
+            waiting.partition_point(|(position, _)| position <= last)
+        });
+        waiting.rotate_left(next);
+        waiting.truncate(limit);
+        if let Some((last, _)) = waiting.last() {
+            self.checked = Some(last.clone());
+        }
+        waiting
+            .into_iter()
+            .map(|((_, id), connector)| (id, connector))
+            .collect()
+    }
+}
+impl QueueWake {
+    fn accepts(&self, route: &str) -> bool {
+        self.routes.as_ref().is_none_or(|ids| ids.contains(route))
+    }
+
+    fn changed(&self) {
+        // notify_one retains a permit if publication beats the first wait.
+        if let Some(wake) = self.signal.upgrade() {
+            wake.notify_one();
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Routes {
+    wake: Option<QueueWake>,
     pub(super) jobs: HashMap<String, Job>,
+    // Where the last explicit status pass stopped. It holds no outcome.
+    checked: Option<(i64, String)>,
     early: early::EarlyFinals,
     rooms: HashMap<String, Vec<String>>,
     // Only the rooms with pre-activation jobs can need a second status page.
     // Never retain outcomes, recipients or permission checks from SQL.
     historical_rooms: HashSet<String>,
+    historical_sms: HashMap<String, Vec<String>>,
     pending: BTreeSet<(i64, String)>,
     pending_sms: HashMap<String, BTreeSet<(i64, String)>>,
-    anchors: Vec<i64>,
+    anchors: crate::context::Ranks,
     contexts: HashMap<(String, String, u64), Vec<(i64, String)>>,
     sending: HashSet<String>,
     busy: HashSet<String>,
@@ -294,7 +454,8 @@ impl PendingSms<'_> {
     }
 }
 impl Routes {
-    pub(super) fn load_historical_rooms(&mut self, c: &Connection) -> Result<()> {
+    pub(super) fn restore_history(&mut self, c: &Connection) -> Result<()> {
+        self.early.restore_history(c)?;
         let mut query = c
             .prepare(
                 "SELECT DISTINCT r.conversation_id FROM main.provider_jobs j
@@ -307,7 +468,28 @@ impl Routes {
         for room in rooms {
             self.historical_rooms.insert(room.map_err(storage)?);
         }
+        let mut query = c
+            .prepare(
+                "SELECT DISTINCT j.provider_id,j.route_id FROM main.provider_jobs j
+             JOIN main.connector_routes r ON r.id=j.route_id
+             WHERE r.connector='telnyx' AND j.provider_id IS NOT NULL",
+            )
+            .map_err(storage)?;
+        let bindings = query
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(storage)?;
+        for binding in bindings {
+            let (external, route) = binding.map_err(storage)?;
+            self.historical_sms.entry(external).or_default().push(route);
+        }
         Ok(())
+    }
+
+    fn historical_sms(&self, external: &str, routes: Option<&[String]>) -> bool {
+        self.historical_sms.get(external).is_some_and(|ids| {
+            ids.iter()
+                .any(|id| routes.is_none_or(|allowed| allowed.contains(id)))
+        })
     }
 
     fn stop_pending(
@@ -392,7 +574,7 @@ impl Routes {
             }
         }
         if let Some(progress) = &v.settlement {
-            let job = self.validate_progress(progress)?;
+            let (job, _) = self.validate_progress(progress)?;
             if !progress.replied
                 || job.replied
                 || v.actor != job.target
@@ -418,7 +600,7 @@ impl Routes {
                 .insert((ingress.route.clone(), ingress.external.clone()));
         }
         if let Some(progress) = &v.settlement {
-            self.progress(progress.clone())?;
+            self.progress(seq, progress.clone())?;
         }
         if v.jobs.is_empty() {
             return Ok(());
@@ -472,9 +654,17 @@ impl Routes {
                 .push(j.id.clone());
             self.jobs.insert(j.id.clone(), job);
         }
+        if let Some(wake) = &self.wake {
+            if v.jobs
+                .iter()
+                .any(|job| job.supported && wake.accepts(&job.route))
+            {
+                wake.changed();
+            }
+        }
         Ok(())
     }
-    fn validate_progress(&self, p: &Progress) -> Result<&Job> {
+    fn validate_progress(&self, p: &Progress) -> Result<(&Job, Option<rule::Advance>)> {
         let j = self.jobs.get(&p.id).ok_or_else(Error::storage)?;
         if j.revision.checked_add(1) != Some(p.revision)
             || j.tenant != p.tenant
@@ -535,12 +725,47 @@ impl Routes {
         {
             return Err(Error::storage());
         }
-        Ok(j)
+        // Keep the provider's own evidence separate from the native lane.
+        // Preferences filter its projection, never the underlying observation.
+        let delivered = p.observation.as_ref().map_or_else(
+            || p.state == "delivered",
+            |o| o.rank == DeliveryState::Delivered,
+        );
+        let advance = if delivered {
+            rule::Advance::select(
+                j.rank,
+                DeliveryState::Delivered,
+                true,
+                p.id == j.id
+                    && p.tenant == j.tenant
+                    && p.conversation == j.conversation
+                    && p.principal == j.sender.principal
+                    && j.revision.checked_add(1) == Some(p.revision),
+                j.target != j.sender
+                    && j.audience.contains(&j.target)
+                    && j.audience.contains(&j.sender)
+                    && j.target.epoch > 0,
+            )?
+        } else {
+            None
+        };
+        Ok((j, advance))
     }
-    fn progress(&mut self, p: Progress) -> Result<()> {
-        self.validate_progress(&p)?;
+    fn progress(&mut self, seq: i64, p: Progress) -> Result<()> {
+        let (job, advance) = self.validate_progress(&p)?;
+        let publish_delivery = advance.is_some();
+        if let Some(advance) = advance {
+            advance.commit(
+                job.id == p.id && job.revision.checked_add(1) == Some(p.revision),
+                seq,
+            )?;
+        }
         let j = self.jobs.get_mut(&p.id).ok_or_else(Error::storage)?;
-        self.pending.remove(&(j.seq, j.id.clone()));
+        let removed_pending = self.pending.remove(&(j.seq, j.id.clone()));
+        let released_route = !j.task
+            && (j.state == "sending" && p.state != "sending"
+                || matches!(j.state.as_str(), "uncertain" | "failed")
+                    && !matches!(p.state.as_str(), "uncertain" | "failed"));
         if let Some(jobs) = self.pending_sms.get_mut(&j.route) {
             jobs.remove(&(j.seq, j.id.clone()));
         }
@@ -560,14 +785,8 @@ impl Routes {
         }
         if let Some(c) = p.claim {
             if c.context.is_some() {
-                if c.anchor < 0 || self.anchors.last().is_some_and(|a| *a > c.anchor) {
-                    return Err(Error::storage());
-                }
-                let rank = c
-                    .anchor
-                    .checked_add(self.anchors.len() as i64 + 1)
-                    .ok_or_else(Error::storage)?;
-                self.anchors.push(c.anchor);
+                self.anchors.next(c.anchor).ok_or_else(Error::storage)?;
+                let rank = self.anchors.push(c.anchor, seq);
                 self.contexts
                     .entry((j.cid.clone(), j.sender.participant.clone(), j.sender.epoch))
                     .or_default()
@@ -630,10 +849,20 @@ impl Routes {
                 "provider_state".to_string(),
             )
         };
-        if weight(candidate) > weight(j.rank) {
+        if publish_delivery
+            || (candidate != DeliveryState::Delivered && weight(candidate) > weight(j.rank))
+        {
             j.rank = candidate;
             j.provenance = provenance;
             j.reported = p.at;
+        }
+        // A declined candidate can return None despite a second runnable
+        // job. Settlement and explicit discard can also unblock chat order.
+        if !self.pending.is_empty() && (released_route || (removed_pending && j.state != "sending"))
+        {
+            if let Some(wake) = self.wake.as_ref().filter(|wake| wake.accepts(&j.route)) {
+                wake.changed();
+            }
         }
         Ok(())
     }
@@ -650,7 +879,7 @@ impl Routes {
         {
             return Err(Error::storage());
         }
-        self.progress(signed.progress)
+        self.progress(entry.seq, signed.progress)
     }
 }
 fn weight(s: DeliveryState) -> u8 {
@@ -675,6 +904,37 @@ pub(super) fn check_entry(entry: &Entry) -> Result<()> {
         return early::check_entry(entry);
     }
     decode(entry).map(|_| ())
+}
+/// Test observations of the installed projections. A job can have many
+/// progress entries but only one current observation, and each receipt
+/// event is retained independently of the current observation.
+#[cfg(test)]
+pub(crate) struct TestProjection {
+    pub(crate) messages: u64,
+    pub(crate) receipts: u64,
+    pub(crate) jobs: Vec<Job>,
+}
+#[cfg(test)]
+pub(crate) fn test_projection(c: &Connection) -> Result<TestProjection> {
+    let i = index(c).ok_or_else(Error::storage)?;
+    let state = i.0.read().map_err(storage)?;
+    let mut jobs = state.routes.jobs.values().cloned().collect::<Vec<_>>();
+    jobs.sort_by_key(|job| job.seq);
+    Ok(TestProjection {
+        messages: state.messages.len() as u64,
+        receipts: state.routes.events.len() as u64,
+        jobs,
+    })
+}
+#[cfg(test)]
+impl Job {
+    pub(crate) fn sms_decision(&self) -> (String, Option<String>, Option<String>) {
+        (
+            self.state.clone(),
+            self.denied.clone(),
+            self.claim.as_ref().and_then(|claim| claim.grant.clone()),
+        )
+    }
 }
 pub(crate) fn job(c: &Connection, id: &str) -> Result<Option<Job>> {
     let Some(i) = index(c) else { return Ok(None) };
@@ -713,13 +973,13 @@ pub(crate) fn stage(c: &Connection, store: &Store, p: Progress, deadline: i64) -
     let fact = env
         .progress
         .fact(serde_json::to_vec(&env).map_err(storage)?)?;
-    store.stage_application(fact, deadline, move |_| {
+    store.stage_application(fact, deadline, move |seq| {
         index
             .0
             .write()
             .map_err(storage)?
             .routes
-            .progress(env.progress)
+            .progress(seq, env.progress)
     })
 }
 pub(crate) fn status(
@@ -891,6 +1151,12 @@ pub(crate) fn sms_job(
             }
             selected = Some(j.clone());
         }
+    }
+    if selected.is_none() && s.routes.historical_sms(external, routes) {
+        return Err(Error::new(
+            "reconciliation-required",
+            "This SMS predates the active provider journal",
+        ));
     }
     Ok(selected)
 }

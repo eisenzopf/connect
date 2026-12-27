@@ -63,12 +63,11 @@ impl Store {
     pub fn credential_metadata(&self, credential_id: &str) -> Result<CredentialMetadata> {
         let owner = self.runtime_ownership.permit(&self.path)?;
         if let Some(binding) = owner.as_ref().and_then(|owner| owner.session_writer.get()) {
-            if let Some((metadata, pin)) = binding.direct.session_caller(self, credential_id)? {
-                if !pin.current_in(self) {
-                    return Err(Error::forbidden());
-                }
-                return Ok(metadata);
+            let (metadata, pin) = binding.direct.session_caller(self, credential_id)?;
+            if !pin.current_in(self) {
+                return Err(Error::forbidden());
             }
+            return Ok(metadata);
         }
         let c = self.connection()?;
         credential_metadata(&c, credential_id)

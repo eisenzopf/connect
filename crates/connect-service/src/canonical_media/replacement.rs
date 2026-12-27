@@ -276,7 +276,7 @@ impl Policy {
     pub(crate) fn take_preparation_registry_probe_for_test(
         &self,
         operation: &str,
-    ) -> Option<Arc<std::sync::atomic::AtomicUsize>> {
+    ) -> Option<Arc<super::registry_probe::RegistryProbe>> {
         self.preparation_registry_probes
             .lock()
             .ok()?
@@ -285,7 +285,7 @@ impl Policy {
     pub(crate) fn arm_preparation_registry_probe_for_test(
         &self,
         operation: &str,
-    ) -> connect_protocol::Result<Arc<std::sync::atomic::AtomicUsize>> {
+    ) -> connect_protocol::Result<Arc<super::registry_probe::RegistryProbe>> {
         let mut probes = self
             .preparation_registry_probes
             .lock()
@@ -293,7 +293,7 @@ impl Policy {
         if probes.contains_key(operation) {
             return Err(connect_protocol::Error::forbidden());
         }
-        let observed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = Arc::new(super::registry_probe::RegistryProbe::new(0));
         probes.insert(operation.into(), observed.clone());
         Ok(observed)
     }

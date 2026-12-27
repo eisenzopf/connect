@@ -193,7 +193,7 @@ impl Batch {
             id.into(),
         );
         let state = index.0.read().map_err(err)?;
-        if state.historical.contains(&resource) {
+        if state.historical.contains_key(&resource) {
             return Err(Error::new(
                 "provider-binding-conflict",
                 "Incoming resource already has a provider binding",
@@ -230,6 +230,7 @@ impl Batch {
         ingress: &str,
         receipt: &InboundVoiceReceipt,
     ) -> Result<()> {
+        store.require_provider_account()?;
         let index = self.index.as_ref().ok_or_else(Error::storage)?;
         if crate::transitions::private_execution::sip::reserved(
             c,
@@ -240,15 +241,8 @@ impl Batch {
         }
         let vault = crate::protected_sdp::vault(c)?;
         if self.head.is_none() {
-            self.head = Some(
-                c.query_row(
-                    "SELECT id,(SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts)
-                FROM installation WHERE singleton=1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?, crate::now())),
-                )
-                .map_err(err)?,
-            );
+            let (installation, seq) = crate::ephemeral_journal::application_address(c)?;
+            self.head = Some((installation, seq, crate::now()));
         }
         let (installation, first, at) = self.head.as_ref().ok_or_else(Error::storage)?;
         let (tenant, actor, room, principals) = scope(c, &origin.source)?;
@@ -258,6 +252,7 @@ impl Batch {
             policy: origin.policy.clone(),
             expires: origin.expires,
             principals,
+            installation_copy: Some(store.authority.state_identity().into()),
         });
         let call = &receipt.call;
         let answer = Box::new(Answer {
@@ -380,8 +375,8 @@ impl Batch {
             i64::MAX
         } else {
             if self.head.is_none() {
-                self.head=Some(tx.query_row("SELECT id,(SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts) FROM installation WHERE singleton=1",
-                   [], |r| Ok((r.get(0)?,r.get(1)?,crate::now()))).map_err(err)?);
+                let (installation, seq) = crate::ephemeral_journal::application_address(&tx)?;
+                self.head = Some((installation, seq, crate::now()));
             }
             if self.facts.is_empty() {
                 if let Some(cursor) = &self.cursor {
@@ -424,9 +419,18 @@ impl Batch {
         let tx = MovementTransaction::new(tx);
         let count = self.facts.iter().map(|f| f.deliveries.len()).sum();
         let debit = store.reserve_journal_deliveries(&tx, count)?;
-        if self.sms.is_some() {
+        let send = if let Some(sms) = &self.sms {
             receipts.push(store.reserve_application_receipt(&tx)?);
-        }
+            let stored = store.reserve_message_bytes(&tx, sms.body_bytes())?;
+            let admitted = sms.admit(
+                &self.facts,
+                owner.current() && crate::now() < until,
+                !receipts.is_empty(),
+            )?;
+            Some((stored, admitted))
+        } else {
+            None
+        };
         for _ in self
             .contacts
             .events()
@@ -452,7 +456,10 @@ impl Batch {
         }
         let valid = || current() && owner.current() && crate::now() < until;
         let mut seq = if let Some(sms) = self.sms.take() {
-            sms.commit(tx, writer, valid)?
+            let (stored, admitted) = send.ok_or_else(Error::storage)?;
+            let seq = sms.commit(tx, writer, valid, &self.facts, admitted)?;
+            stored.committed();
+            seq
         } else {
             if !valid() {
                 return Err(Error::forbidden());

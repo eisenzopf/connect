@@ -213,7 +213,7 @@ pub(in super::super) async fn audit(
 pub(in super::super) async fn cancelled_owner(
     f: &Fixture,
     original: &OriginalPreparation,
-    probe: &std::sync::atomic::AtomicUsize,
+    probe: &connect_service::RegistryProbe,
     encoder: &mut Encoder,
     source: &sdk::Stream,
     source_receiver: &sdk::Stream,
@@ -224,13 +224,9 @@ pub(in super::super) async fn cancelled_owner(
     cutoff: Instant,
 ) -> std::result::Result<(), String> {
     let work = AssertUnwindSafe(async {
-        timeout_at(cutoff, async {
-            while probe.load(std::sync::atomic::Ordering::Acquire) == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("scoped original native owner was not reached");
+        timeout_at(cutoff, probe.changed_from(0))
+            .await
+            .expect("scoped original native owner was not reached");
         original_target_retired_under(f, original, true).await;
         let root = rusqlite::Connection::open(&f.config.database).unwrap();
         let committed: usize = root

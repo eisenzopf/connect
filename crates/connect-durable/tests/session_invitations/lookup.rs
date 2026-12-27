@@ -20,7 +20,8 @@ async fn cold_lookup_recovers_the_exact_decline_and_later_cancellation_after_his
     let path = db("invitation-lookup");
     let d = open(&path);
     let f = Context::new(&d, 4).await;
-    let initial = submit(&d, &f.open()).await.unwrap().value;
+    let request = f.on_accepted_session(&d).await;
+    let initial = submit(&d, &request).await.unwrap().value;
     let mut pending = targets(&initial);
     let original = key(&f, &pending[0]);
     let before = fetch(&d, &original).await.unwrap().value.unwrap();
@@ -34,7 +35,7 @@ async fn cold_lookup_recovers_the_exact_decline_and_later_cancellation_after_his
     let decline = f.request(
         "busy",
         1,
-        Some(0),
+        Some(1),
         Action::Decline {
             source: pending[0].source.clone(),
             reason: reason(486, "occupied"),
@@ -44,7 +45,7 @@ async fn cold_lookup_recovers_the_exact_decline_and_later_cancellation_after_his
     let issue = f.request(
         "another",
         2,
-        Some(1),
+        Some(2),
         issue("sinv_later", vec![pending[0].member.clone()]),
     );
     pending[0] = targets(&submit(&d, &issue).await.unwrap().value).remove(0);
@@ -53,7 +54,10 @@ async fn cold_lookup_recovers_the_exact_decline_and_later_cancellation_after_his
         fetch(&d, &later).await.unwrap().value.unwrap().decision,
         None
     );
-    let mut cancel = f.cancel(2, pending.clone());
+    assert!(submit(&d, &f.cancel(3, pending.clone())).await.is_err());
+    let (other, current) = f.pending_session(&d).await;
+    let cancelled_key = key(&other, &current[0]);
+    let mut cancel = other.cancel(0, current);
     cancel.original.actor = f.people[3].clone();
     submit(&d, &cancel).await.unwrap();
     d.close_period().await.unwrap();
@@ -67,16 +71,23 @@ async fn cold_lookup_recovers_the_exact_decline_and_later_cancellation_after_his
     assert_eq!(rejected.command, Command::SessionReject);
     assert_eq!(rejected.operation_id, b"busy");
     assert_eq!(rejected.actor, f.people[1]);
-    assert_eq!(rejected.revision, 1);
+    assert_eq!(rejected.revision, 2);
     assert_eq!(rejected.reason, reason(486, "occupied"));
     let newer = fetch(&d, &later).await.unwrap().value.unwrap();
     assert_eq!(newer.source, pending[0].source);
     assert_eq!(newer.source.issuer, f.people[2]);
-    let cancelled = newer.decision.unwrap();
+    assert_eq!(newer.decision, None);
+    let cancelled = fetch(&d, &cancelled_key)
+        .await
+        .unwrap()
+        .value
+        .unwrap()
+        .decision
+        .unwrap();
     assert_eq!(cancelled.command, Command::SessionCancel);
     assert_eq!(cancelled.actor, f.people[3]);
     assert_eq!(cancelled.operation_id, b"cancel");
-    assert_eq!(cancelled.revision, 3);
+    assert_eq!(cancelled.revision, 1);
     assert_eq!(cancelled.reason, reason(487, "invitation withdrawn"));
     assert_eq!(count(&path, "durable_journal_events_p2"), 0);
     d.write(move |tx| {

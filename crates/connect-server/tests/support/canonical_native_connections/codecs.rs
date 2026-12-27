@@ -1,6 +1,6 @@
 //! Actual signed native codec changes, decoded media and original operation custody.
 use super::*;
-fn capabilities() -> Value {
+pub(super) fn capabilities() -> Value {
     json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}},{"name":"pcma","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
 }
 pub(super) struct Running {
@@ -54,6 +54,51 @@ pub(super) async fn setup_with_host_and_source<T>(
         json!({"audio":["g.711-mu","g.711-a"]}),
     )
     .await
+}
+/// The same call, except that the target caller's credential ends early. A
+/// signing key belongs to one credential, so the same device enrolls another.
+pub(super) async fn setup_with_client_until(expires_at: i64) -> (Running, CanonicalClientConfig) {
+    let mut f = Fixture::with_native_end_scope("EdDSA", 12).await;
+    let store = &f.server.store;
+    let scope = store.authenticate(&f.client.credential).unwrap().scope;
+    let admin = store.authenticate(&f.admin).unwrap().credential_id;
+    let short = store
+        .issue(&f.client.identity_id, scope, expires_at)
+        .unwrap();
+    let key_id = "short-grant-key";
+    let private = f.temp.path().join("short-grant.der");
+    let public = signing(&private, &f.client.signing_algorithm);
+    store
+        .execute_provisioning(
+            &admin,
+            ProvisioningCommand::SigningKey {
+                operation_id: "enroll-short-grant-key".into(),
+                identity_id: f.client.identity_id.clone(),
+                credential_id: short.id,
+                device_id: f.client.device_id.clone(),
+                key_id: key_id.into(),
+                algorithm: SigningAlgorithm::EdDSA,
+                public_key: URL_SAFE_NO_PAD.encode(public),
+                not_before: chrono::Utc::now().timestamp() - 1,
+                expires_at,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+    f.client.credential = short.token;
+    f.client.signing_key_id = key_id.into();
+    f.client.signing_private_key = private;
+    let (running, (), source) = setup_started_session_profile_with_source(
+        f,
+        (),
+        "codec-target-offer",
+        "codec-source-offer",
+        capabilities(),
+        None,
+        json!({"audio":["g.711-mu","g.711-a"]}),
+    )
+    .await;
+    (running, source)
 }
 pub(super) async fn setup_with_telephone<T>(
     configure: impl FnOnce(
@@ -179,7 +224,7 @@ pub(super) async fn setup_started_capabilities<T>(
     )
     .await
 }
-pub(super) async fn setup_started_dtmf(f: Fixture, receive: bool) -> Running {
+fn dtmf_scope(receive: bool) -> Scope {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.extend([
         "stream.subscribe".into(),
@@ -189,13 +234,16 @@ pub(super) async fn setup_started_dtmf(f: Fixture, receive: bool) -> Running {
     if receive {
         scope.operations.push("dtmf.receive".into());
     }
+    scope
+}
+pub(super) async fn setup_started_dtmf(f: Fixture, receive: bool) -> Running {
     setup_started_profile(
         f,
         (),
         "codec-target-offer",
         "codec-source-offer",
         capabilities(),
-        Some(scope),
+        Some(dtmf_scope(receive)),
     )
     .await
     .0
@@ -269,10 +317,46 @@ async fn setup_started_session_profile_with_source<T>(
     source_scope: Option<Scope>,
     session_capabilities: Value,
 ) -> (Running, T, CanonicalClientConfig) {
-    ready_endpoint(&f).await;
+    let session = open_session(&f, source_scope, session_capabilities).await;
+    let (running, config) = start_media(
+        f,
+        session,
+        target_operation,
+        source_operation,
+        target_capabilities,
+    )
+    .await;
+    (running, host, config)
+}
+
+/// Both parties have accepted the Session. Connection offers will bind the
+/// audience at negotiation time, so any additional receivers must join first.
+pub(super) struct PendingMedia {
+    pub(super) cid: String,
+    pub(super) target: CanonicalClient,
+    source: CanonicalClient,
+    pub(super) config: CanonicalClientConfig,
+    opus_preparation: bool,
+}
+
+pub(super) async fn open_voice_session(f: &Fixture, dtmf: bool) -> PendingMedia {
+    open_session(
+        f,
+        dtmf.then(|| dtmf_scope(true)),
+        json!({"audio":["g.711-mu","g.711-a"]}),
+    )
+    .await
+}
+
+async fn open_session(
+    f: &Fixture,
+    source_scope: Option<Scope>,
+    session_capabilities: Value,
+) -> PendingMedia {
+    ready_endpoint(f).await;
     let config = match source_scope {
-        Some(scope) => party_with_scope(&f, &f.peer.identity_id, 99, vec!["audio".into()], scope),
-        None => party_with_capabilities(&f, &f.peer.identity_id, 99, true, vec!["audio".into()]),
+        Some(scope) => party_with_scope(f, &f.peer.identity_id, 99, vec!["audio".into()], scope),
+        None => party_with_capabilities(f, &f.peer.identity_id, 99, true, vec!["audio".into()]),
     };
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(config.clone()).await.unwrap();
@@ -282,7 +366,7 @@ async fn setup_started_session_profile_with_source<T>(
     // This public helper sends both the original Session invitation and its
     // acceptance before any endpoint negotiation or replacement allocation.
     let cid = session_with_peer(
-        &f,
+        f,
         &mut target,
         Some(&mut source),
         "native",
@@ -291,6 +375,41 @@ async fn setup_started_session_profile_with_source<T>(
         session_capabilities,
     )
     .await;
+    PendingMedia {
+        cid,
+        target,
+        source,
+        config,
+        opus_preparation,
+    }
+}
+
+pub(super) async fn start_voice(f: Fixture, session: PendingMedia) -> Running {
+    start_media(
+        f,
+        session,
+        "codec-target-offer",
+        "codec-source-offer",
+        capabilities(),
+    )
+    .await
+    .0
+}
+
+async fn start_media(
+    f: Fixture,
+    session: PendingMedia,
+    target_operation: &str,
+    source_operation: &str,
+    target_capabilities: Value,
+) -> (Running, CanonicalClientConfig) {
+    let PendingMedia {
+        cid,
+        mut target,
+        mut source,
+        config,
+        opus_preparation,
+    } = session;
     let t=negotiate_media(&mut target,&cid,target_operation,"codec-target",json!([{"id":"codec-monitor","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),target_capabilities).await;
     let s=negotiate_media(&mut source,&cid,source_operation,"codec-source",json!([{"id":"codec-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),capabilities()).await;
     assert_pcmu_source(
@@ -352,7 +471,6 @@ async fn setup_started_session_profile_with_source<T>(
                 .as_u64()
                 .unwrap() as u16,
         },
-        host,
         config,
     )
 }

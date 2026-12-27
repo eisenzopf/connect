@@ -4,6 +4,7 @@ mod command;
 mod journal;
 mod read;
 mod retention;
+pub(crate) mod rules;
 pub(crate) mod verification;
 pub(crate) use command::{mutate, Transaction};
 pub(crate) use journal::{inventory, journal_answer, journal_event, registry, Registry};
@@ -165,15 +166,22 @@ pub(crate) fn bind_test_writer(
         transition_journal: Some(crate::runtime_transition_journal()),
         ..Default::default()
     };
-    let writer = Arc::new(if store.is_ephemeral() {
-        let lease = store.claim_ephemeral_journal().unwrap();
-        let uri = lease.uri().to_owned();
-        connect_durable::Durable::open_ephemeral(&uri, config, lease).unwrap()
-    } else {
-        connect_durable::Durable::open(store.path(), config).unwrap()
+    let bound = store.test_writer();
+    let owned = bound.is_some();
+    let writer = bound.unwrap_or_else(|| {
+        Arc::new(if store.is_ephemeral() {
+            let lease = store.claim_ephemeral_journal().unwrap();
+            let uri = lease.uri().to_owned();
+            connect_durable::Durable::open_ephemeral(&uri, config, lease).unwrap()
+        } else {
+            connect_durable::Durable::open(store.path(), config).unwrap()
+        })
     });
     for &id in identities {
         let known = store.identity_durable_keys(id).unwrap();
+        if known.keys.is_some() {
+            continue;
+        }
         let principal = id.to_owned();
         let key = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -192,6 +200,8 @@ pub(crate) fn bind_test_writer(
             .record_identity_durable_keys(id, key.tenant().get(), key.get())
             .unwrap();
     }
-    store.bind_session_writer(&writer).unwrap();
+    if !owned {
+        store.bind_session_writer(&writer).unwrap();
+    }
     writer
 }

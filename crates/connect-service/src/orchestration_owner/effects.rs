@@ -7,13 +7,13 @@ use std::{
     fmt,
     future::Future,
     sync::{
-        Arc, Mutex, Weak,
         atomic::{AtomicU8, AtomicUsize, Ordering},
+        Arc, Mutex, Weak,
     },
 };
 use tokio::{
-    sync::{Notify, OwnedSemaphorePermit, Semaphore, watch},
-    time::{Instant, sleep_until},
+    sync::{watch, Notify, OwnedSemaphorePermit, Semaphore},
+    time::{sleep_until, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -491,9 +491,10 @@ impl HandoffPermit {
         Fut: Future<Output = connect_protocol::Result<T>>,
     {
         let original = HandoffReceipt::original(lease.attempt_binding());
-        self.run_original(original, async move {
-            invoke(lease, original_cutoff).await
-        })
+        self.run_original(
+            original,
+            async move { invoke(lease, original_cutoff).await },
+        )
         .await
     }
 }
@@ -990,11 +991,9 @@ mod tests {
             no_entry.completion().await.outcome.kind(),
             EffectOutcomeKind::NotApplied
         );
-        assert!(
-            executor
-                .try_reserve_restrictive(Effect::AuthorityFenceSession)
-                .is_err()
-        );
+        assert!(executor
+            .try_reserve_restrictive(Effect::AuthorityFenceSession)
+            .is_err());
         release.send(()).unwrap();
         assert!(executor.drain_until(deadline()).await);
         assert_eq!(
@@ -1057,17 +1056,13 @@ mod tests {
             ticket.completion().await.outcome,
             EffectOutcome::Applied("fenced".into())
         );
-        assert!(
-            executor
-                .try_reserve_restrictive(Effect::AuthorityFenceSession)
-                .is_err()
-        );
+        assert!(executor
+            .try_reserve_restrictive(Effect::AuthorityFenceSession)
+            .is_err());
         drop((ordinary, bulk, cleanup, bulk_cleanup, ticket));
-        assert!(
-            executor
-                .try_reserve_restrictive(Effect::AuthorityFenceSession)
-                .is_ok()
-        );
+        assert!(executor
+            .try_reserve_restrictive(Effect::AuthorityFenceSession)
+            .is_ok());
     }
 
     #[tokio::test]

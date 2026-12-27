@@ -15,6 +15,32 @@ pub(in crate::session_runtime::membership_journal) struct Record {
     pub finalize: Option<Resume>,
 }
 
+#[cfg(test)]
+impl Record {
+    /// The child this parked close still has to join, and whether its end
+    /// was already issued.
+    pub(in crate::session_runtime::membership_journal) fn parked_child_for_test(
+        &self,
+    ) -> Option<(Ticket, Child, Request, bool)> {
+        match &self.finalize {
+            Some(Resume::Child(work)) => Some((work.next_for_test(), true)),
+            Some(Resume::Unissued(work)) => Some((work.next_for_test(), false)),
+            _ => None,
+        }
+        .map(|((ticket, child, request), issued)| (ticket, child, request, issued))
+    }
+
+    /// Claim that the next unissued child was already issued in its live
+    /// slot. No live path can produce this continuation.
+    pub(in crate::session_runtime::membership_journal) fn claim_issued_for_test(&mut self) {
+        let Some(Resume::Unissued(mut work)) = self.finalize.take() else {
+            panic!("the close is parked on an unissued child");
+        };
+        work.claim_issued_for_test();
+        self.finalize = Some(Resume::Child(work));
+    }
+}
+
 pub(in crate::session_runtime::membership_journal) enum Resume {
     Joined(Ticket, Fact, Arc<Mutex<Conversation>>),
     Child(Box<driver::Children>),
@@ -161,7 +187,10 @@ impl Writer {
             Resume::Child(work) | Resume::Unissued(work) => {
                 return self.finish_children(command, guard, *work).await
             }
-            Resume::Reconcile(cut) => match cut.bind(self, command, &guard) {
+            Resume::Reconcile(cut) => match match self.close_cut(command, None).await {
+                Ok((receipts, _)) => cut.bind(self, command, &guard, receipts),
+                Err(error) => Err(error),
+            } {
                 Ok(work) => return self.finish_children(command, guard, work).await,
                 Err(error) => {
                     let mut records = self.host.closes.write().map_err(|_| Refusal::Unavailable)?;

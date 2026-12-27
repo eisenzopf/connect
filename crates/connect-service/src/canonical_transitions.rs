@@ -122,7 +122,7 @@ impl Service {
             r.consultation_initializer.get().is_some()
                 || r.initial_telephone_host
                     .get()
-                    .and_then(std::sync::Weak::upgrade)
+                    .and_then(crate::back_reference::BackRef::upgrade)
                     .is_some()
         });
         let queued_command = matches!(
@@ -166,7 +166,16 @@ impl Service {
                             ))
                         || store
                             .native_consultation_has_ready_leg(&credential, &r.record_id)
-                            .unwrap_or(false)
+                            .unwrap_or_else(|error| {
+                                // The answer is only a scheduling hint. An
+                                // unread leg is not an absent one. The worker
+                                // reads it again under current authority and
+                                // waits on the wake of a busy source.
+                                tracing::debug!(target: "connect_service::canonical_consultation",
+                                    code = %error.code, record_id = %r.record_id,
+                                    "Private leg readiness could not be read; its worker decides");
+                                true
+                            })
                 })
                 .and_then(|_| store.revalidate(&credential).ok())
                 .map(|actor| actor.credential_id);

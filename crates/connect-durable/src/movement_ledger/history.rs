@@ -79,6 +79,7 @@ fn fold_page(
     // Attempt folding derives an idempotency key. This read exports only
     // OperationRecords and discards every provisional attempt and key.
     let read = Reads {
+        keys: None,
         addresses: None,
         sql: c,
         installation: &[0; 16],

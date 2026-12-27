@@ -1,6 +1,7 @@
 //! Typed original public and private SIP incarnations. Metadata snapshots never
 //! grant IO, public readiness, or a substitute native signing identity.
 use super::*;
+use crate::transitions::private_execution::sip::{captured, Captured};
 use crate::{InitialTelephoneMediaOrigin, InitialTelephoneMediaRead};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,6 +66,13 @@ pub(crate) enum SipSnapshot {
         physical_expires_at: i64,
     },
 }
+/// Whether a recorded slot describes a phone call and not a device.
+pub(crate) fn is_phone(slot: &serde_json::Value) -> bool {
+    matches!(
+        slot["source_kind"].as_str(),
+        Some("initial-sip" | "private-initial-sip" | "established-sip")
+    )
+}
 impl SipSnapshot {
     pub(crate) fn connection_id(&self) -> &str {
         match self {
@@ -83,6 +91,11 @@ impl Store {
     ) -> Result<bool> {
         let snapshot: SipSnapshot =
             serde_json::from_value(binding.clone()).map_err(|_| Error::storage())?;
+        if !matches!(snapshot, SipSnapshot::EstablishedSip { .. }) {
+            if let Some(call) = captured(c, binding, None, None)? {
+                return Ok(call != Captured::Mismatch);
+            }
+        }
         let text = |key: &str| binding[key].as_str().ok_or_else(Error::storage);
         match snapshot {
             SipSnapshot::InitialSip { .. } => c.query_row(
@@ -122,6 +135,11 @@ impl Store {
     ) -> Result<bool> {
         let snapshot: SipSnapshot =
             serde_json::from_value(binding.clone()).map_err(|_| Error::storage())?;
+        if !matches!(snapshot, SipSnapshot::EstablishedSip { .. }) {
+            if let Some(call) = captured(c, binding, Some(runtime), None)? {
+                return Ok(call == Captured::Retired);
+            }
+        }
         let text = |key: &str| binding[key].as_str().ok_or_else(Error::storage);
         let generation = binding["generation"].as_u64().ok_or_else(Error::storage)?;
         let epoch = binding["membership_epoch"]
@@ -218,8 +236,19 @@ impl Store {
         sources: &[SipAudienceOrigin],
         native_ids: impl IntoIterator<Item = String>,
     ) -> Result<(Vec<AuthorityScope>, i64)> {
-        self.sip_audience_facts_with_closure(c, conversation, session, sources, native_ids, None)
+        self.sip_audience_facts_with_closure(
+            c,
+            conversation,
+            session,
+            sources,
+            native_ids,
+            None,
+            false,
+        )
     }
+    /// `leaving`: a call that Core no longer connects may be missing from
+    /// `sources` although its end isn't recorded yet.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn sip_audience_facts_with_closure(
         &self,
         c: &Connection,
@@ -228,6 +257,7 @@ impl Store {
         sources: &[SipAudienceOrigin],
         native_ids: impl IntoIterator<Item = String>,
         candidate: Option<&str>,
+        leaving: bool,
     ) -> Result<(Vec<AuthorityScope>, i64)> {
         let store = self;
         let mut ids = native_ids.into_iter().collect::<BTreeSet<_>>();
@@ -252,32 +282,65 @@ impl Store {
             scopes.extend(needed);
             expiry = expiry.min(until);
         }
-        let mut q=c.prepare("SELECT p.runtime_connection_id FROM issued_initial_telephone_operations p JOIN issued_initial_telephone_answers a ON a.operation_record_id=p.operation_record_id JOIN private_execution_operations o ON o.record_id=p.operation_record_id JOIN current_native_connections v ON v.id=o.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND p.attempt_runtime=?3 AND v.observed_runtime_id=?3 AND v.generation=1 AND v.state IN ('ready','active') AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL").map_err(|_|Error::storage())?;
-        let mut expected = q
-            .query_map(params![conversation, session, store.runtime_epoch()], |r| {
-                r.get::<_, String>(0)
-            })
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<BTreeSet<_>>>()
-            .map_err(|_| Error::storage())?;
-        let mut q=c.prepare("SELECT n.candidate_runtime_id FROM telephone_connection_lifetimes l JOIN native_replacements n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=l.operation_record_id JOIN current_native_connections v ON v.id=l.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND l.runtime_epoch=?3 AND v.observed_runtime_id=?3 AND v.generation=l.generation AND v.state IN ('ready','active') AND l.retired=0 AND o.state='completed'").map_err(|_|Error::storage())?;
-        let established = q
-            .query_map(params![conversation, session, store.runtime_epoch()], |r| {
-                r.get::<_, String>(0)
-            })
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<BTreeSet<_>>>()
-            .map_err(|_| Error::storage())?;
-        expected.extend(established);
-        if actual != expected {
+        self.require_sip_roster(c, conversation, session, &actual, leaving)?;
+        Ok((scopes, expiry))
+    }
+
+    /// Every phone of the Session is named, and nothing else is. `leaving`: a
+    /// call that Core no longer connects may be missing.
+    pub(super) fn require_sip_roster(
+        &self,
+        c: &Connection,
+        conversation: &str,
+        session: &str,
+        actual: &BTreeSet<String>,
+        leaving: bool,
+    ) -> Result<()> {
+        let expected = match crate::transitions::private_execution::sip::installed_roster(
+            c,
+            conversation,
+            session,
+            self.runtime_epoch(),
+        )? {
+            Some(ports) => ports,
+            None => historical_roster(c, conversation, session, self.runtime_epoch())?,
+        };
+        if *actual != expected && !(leaving && actual.is_subset(&expected)) {
             return Err(Error::new(
                 "authority-unavailable",
                 "SIP audience source set changed",
             ));
         }
-        Ok((scopes, expiry))
+        Ok(())
     }
 }
+
+fn historical_roster(
+    c: &Connection,
+    conversation: &str,
+    session: &str,
+    runtime: &str,
+) -> Result<BTreeSet<String>> {
+    let mut q=c.prepare("SELECT p.runtime_connection_id FROM issued_initial_telephone_operations p JOIN issued_initial_telephone_answers a ON a.operation_record_id=p.operation_record_id JOIN private_execution_operations o ON o.record_id=p.operation_record_id JOIN current_native_connections v ON v.id=o.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND p.attempt_runtime=?3 AND v.observed_runtime_id=?3 AND v.generation=1 AND v.state IN ('ready','active') AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL").map_err(|_|Error::storage())?;
+    let mut expected = q
+        .query_map(params![conversation, session, runtime], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|_| Error::storage())?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()
+        .map_err(|_| Error::storage())?;
+    let mut q=c.prepare("SELECT n.candidate_runtime_id FROM telephone_connection_lifetimes l JOIN native_replacements n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=l.operation_record_id JOIN current_native_connections v ON v.id=l.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND l.runtime_epoch=?3 AND v.observed_runtime_id=?3 AND v.generation=l.generation AND v.state IN ('ready','active') AND l.retired=0 AND o.state='completed'").map_err(|_|Error::storage())?;
+    let established = q
+        .query_map(params![conversation, session, runtime], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|_| Error::storage())?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()
+        .map_err(|_| Error::storage())?;
+    expected.extend(established);
+    Ok(expected)
+}
+
 pub(super) fn return_reads(
     store: &Store,
     c: &Connection,
@@ -431,7 +494,7 @@ pub(super) fn validate_revisions(
     plan: &serde_json::Value,
 ) -> Result<()> {
     for source in sources {
-        let current:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
+        let current = receiver_revision(c, source)?;
         if plan["expected_receiver_revisions"][source.runtime_connection_id()].as_u64()
             != Some(current)
         {
@@ -439,4 +502,23 @@ pub(super) fn validate_revisions(
         }
     }
     Ok(())
+}
+
+/// The audience revision that this phone has now, as its owner recorded it.
+pub(super) fn receiver_revision(c: &Connection, source: &SipAudienceOrigin) -> Result<u64> {
+    let recorded = match source {
+        SipAudienceOrigin::Initial(phone) => {
+            crate::transitions::private_execution::sip::receiver_revision(c, phone)?
+        }
+        SipAudienceOrigin::Established(_) => None,
+    };
+    if let Some(revision) = recorded {
+        return Ok(revision);
+    }
+    crate::authority_facts::one(
+        c,
+        "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2",
+        params![source.connection_id(), source.generation()],
+        |r| r.get(0),
+    )
 }

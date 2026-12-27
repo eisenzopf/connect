@@ -349,6 +349,18 @@ pub(super) async fn send_info(peer: &PeerSip) -> (String, std::net::SocketAddr) 
         .unwrap();
     (request, dialog.remote)
 }
+/// The person hangs up the current call.
+pub(super) async fn send_bye(peer: &PeerSip) {
+    let dialog = peer.dialog.lock().unwrap().clone().unwrap();
+    let index = peer
+        .info_sequence
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let request = format!("BYE sip:connect@{} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch=z9hG4bK-hang-up-{index};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: {index} BYE\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", dialog.remote, peer.address, dialog.to, dialog.from, dialog.call_id);
+    peer.socket
+        .send_to(request.as_bytes(), dialog.remote)
+        .await
+        .unwrap();
+}
 pub(super) async fn send_rfc(peer: &PeerSip) {
     send_rfc_timing(peer, true, 1896, 0x87654321).await;
 }

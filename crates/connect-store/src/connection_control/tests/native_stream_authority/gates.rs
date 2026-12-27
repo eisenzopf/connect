@@ -59,7 +59,7 @@ fn readiness(f: &Fixture) -> serde_json::Value {
         .connection()
         .unwrap()
         .query_row(
-            "SELECT readiness_json FROM connections WHERE id='connection-native'",
+            "SELECT readiness_json FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| r.get(0),
         )
@@ -139,10 +139,12 @@ fn gate_captured_outcome_rolls_back_with_journal_then_recovers_original_after_ca
         .gates_committed(2, observation(true))
         .unwrap();
     let before = readiness(&f);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER controlled_gate_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='native-gate' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled gate recording failure'); END;").unwrap();
+    f.fail_native_facts();
     assert!(f.store.complete_native_stream(&receipt).is_err());
     assert_eq!(readiness(&f), before);
     assert_eq!(status(&f).state, OperationState::Preparing);
+    // The outage ends before the cancellation, which signs its own fact.
+    f.restore_native_facts();
     f.store
         .execute_operation_action(
             &f.keys[0],
@@ -152,11 +154,6 @@ fn gate_captured_outcome_rolls_back_with_journal_then_recovers_original_after_ca
                 reason: None,
             },
         )
-        .unwrap();
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER controlled_gate_record_failure")
         .unwrap();
     let done = f.store.complete_native_stream(&receipt).unwrap();
     assert!(done.cancel_requested);
@@ -170,13 +167,13 @@ fn gate_historical_completion_cannot_revive_retired_or_successor_runtime() {
     let receipt = begin(&f, &request)
         .gates_committed(2, observation(true))
         .unwrap();
-    f.change_fixture().execute_batch("UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id='connection-native'; UPDATE connections SET state='retired',generation=generation+1,readiness_json=NULL WHERE id='connection-native'").unwrap();
+    f.retire_connection("connection-native");
     let done = f.store.complete_native_stream(&receipt).unwrap();
     assert_eq!(done.state, OperationState::Completed);
     let c = f.store.connection().unwrap();
     let (state, ready): (String, Option<String>) = c
         .query_row(
-            "SELECT state,readiness_json FROM connections WHERE id='connection-native'",
+            "SELECT state,readiness_json FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -186,7 +183,9 @@ fn gate_historical_completion_cannot_revive_retired_or_successor_runtime() {
     drop(c);
     let path = f.store.path().to_owned();
     drop(f.store);
-    let next = Store::open(&path, Limits::default()).unwrap();
+    // The test Session host's reader also holds this installation.
+    drop(f._session_host);
+    let next = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert!(next.complete_native_stream(&receipt).is_err());
 }
 #[test]
@@ -196,22 +195,7 @@ fn gate_replay_and_status_require_current_update_permission() {
         .gates_committed(2, observation(true))
         .unwrap();
     f.store.complete_native_stream(&receipt).unwrap();
-    let c = f.change_fixture();
-    let raw: String = c
-        .query_row(
-            "SELECT operations FROM credentials WHERE id=?1",
-            [&f.keys[0]],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let mut permissions: Vec<String> = serde_json::from_str(&raw).unwrap();
-    permissions.retain(|p| p != "connection.update");
-    c.execute(
-        "UPDATE credentials SET operations=?2 WHERE id=?1",
-        params![f.keys[0], serde_json::to_string(&permissions).unwrap()],
-    )
-    .unwrap();
-    drop(c);
+    f.drop_operation(&f.keys[0], "connection.update");
     assert_eq!(admit(&f, &request).err().unwrap().code, "forbidden");
     assert_eq!(
         f.store

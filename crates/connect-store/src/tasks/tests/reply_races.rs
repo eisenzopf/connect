@@ -11,7 +11,8 @@ fn concurrent_assignment_to_two_tasks_commits_exactly_one_route() {
     let one = task(&f, &human, "one");
     let two = task(&f, &human, "two");
     let event = incoming(&f, &key, "reply");
-    let other = Store::open(&f._dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let other = Store::open_owned_for_test(&f._dir.path().join("state.sqlite3"), Limits::default())
+        .unwrap();
     let barrier = std::sync::Barrier::new(2);
     let result = std::thread::scope(|scope| {
         let one = scope.spawn(|| {
@@ -51,7 +52,8 @@ fn concurrent_consumers_cannot_ack_the_same_reply_twice() {
     let task = task(&f, &human, "task");
     let event = incoming(&f, &key, "reply");
     let task = Fixture::record(f.run(&assign(&task, &event, "assign")).unwrap());
-    let other = Store::open(&f._dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let other = Store::open_owned_for_test(&f._dir.path().join("state.sqlite3"), Limits::default())
+        .unwrap();
     let barrier = std::sync::Barrier::new(2);
     let consume = |id: &str| {
         TaskRequest::new(TaskCommand::ConsumeReply {

@@ -3,6 +3,7 @@ use super::*;
 use std::sync::Weak;
 mod join;
 mod target;
+pub use join::RuntimeConsultationJoin;
 pub(crate) use join::{admission_revision, effective_revision};
 pub use target::NativeConsultationTarget;
 
@@ -29,18 +30,20 @@ impl NativeConsultationOrigin {
         credential: String,
         digest: String,
         runtime: String,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Actor, Vec<crate::AuthorityScope>)> {
         let owner = store.require_runtime_owner()?;
+        // This is an authorization input, never a public operation page.
+        let row = rows::unlisted(c, &record)?;
         let origin = Self {
-            request: rows::request(&rows::by_record(c, &record)?)?,
+            request: rows::request(&row)?,
             owner: Arc::downgrade(&owner),
             record,
             credential,
             digest,
             runtime,
         };
-        origin.require(store, c)?;
-        Ok(origin)
+        let (actor, scopes) = origin.require_row(store, c, None, &row)?;
+        Ok((origin, actor, scopes))
     }
     pub fn record_id(&self) -> &str {
         &self.record
@@ -62,6 +65,17 @@ impl NativeConsultationOrigin {
         c: &Connection,
         join: Option<u64>,
     ) -> Result<(Actor, Vec<crate::AuthorityScope>)> {
+        let row = rows::unlisted(c, &self.record)?;
+        self.require_row(store, c, join, &row)
+    }
+
+    fn require_row(
+        &self,
+        store: &Store,
+        c: &Connection,
+        join: Option<u64>,
+        row: &rows::Saved,
+    ) -> Result<(Actor, Vec<crate::AuthorityScope>)> {
         let owner = store.require_runtime_owner()?;
         if self.runtime != store.runtime_epoch()
             || !self
@@ -74,16 +88,17 @@ impl NativeConsultationOrigin {
         }
         let actor = actor_from_connection(c, &self.credential)?;
         actor.require("session.consult")?;
-        let row = rows::by_record(c, &self.record)?;
-        if !matches!(
-            row.record.state,
-            OperationState::Accepted | OperationState::Preparing | OperationState::Ready
-        ) || row.digest != self.digest
-            || rows::request(&row)? != self.request
+        if row.record.record_id != self.record
+            || !matches!(
+                row.record.state,
+                OperationState::Accepted | OperationState::Preparing | OperationState::Ready
+            )
+            || row.digest != self.digest
+            || rows::request(row)? != self.request
         {
             return Err(Error::forbidden());
         }
-        authority::execution_at_revision(c, &actor, &row, store, join)?;
+        authority::execution_at_revision(c, &actor, row, store, join)?;
         let mut scopes = vec![
             crate::AuthorityScope::identity(&actor.identity_id, crate::AuthorityMode::Read)?,
             crate::AuthorityScope::conversation(
@@ -100,6 +115,78 @@ impl NativeConsultationOrigin {
         Ok((actor, crate::AuthorityScope::merged(&scopes)?))
     }
 }
+/// For an installed original, the same physical evidence used at settlement
+/// accounts for provider submission, a private attempt and its SIP child.
+/// A pending allocation cannot be declared failed until cleanup is observed.
+fn initialization_outstanding(c: &Connection, record: &str, mounted: bool) -> Result<bool> {
+    if mounted {
+        return Ok(private_execution::physical(c, record)?.is_some_and(|state| state.spent));
+    }
+    rows::unsettled(c, record)
+}
+
+/// The media attempt decides this original. A preparation that was stopped
+/// before its switch leaves only the provider, whose owner then reports.
+fn media_attempted(c: &Connection, row: &rows::Saved) -> Result<bool> {
+    Ok((row.native_consultation || !row.record.effects.is_empty())
+        && !(super::native_control::ending(c, &row.record.record_id)?
+            && row.record.effects.iter().all(|effect| effect.attempt == 0)))
+}
+
+/// Who reports that an accepted consultation ended before its media attempt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unstarted {
+    /// The worker, which could not start it.
+    Preflight,
+    /// The provider's owner, after it observed the provider's end.
+    ProviderEnded,
+    /// The provider's owner, at its cleanup limit without that observation.
+    ProviderUnconfirmed,
+}
+impl Unstarted {
+    /// Only the provider's owner may report for a preparation that was stopped
+    /// before its switch. A worker leaves every begun attempt alone.
+    fn attempted(self, c: &Connection, row: &rows::Saved) -> Result<bool> {
+        match self {
+            Self::Preflight => Ok(row.native_consultation || !row.record.effects.is_empty()),
+            Self::ProviderEnded | Self::ProviderUnconfirmed => media_attempted(c, row),
+        }
+    }
+    fn source(self) -> &'static str {
+        match self {
+            Self::Preflight => "native-consultation",
+            _ => "native-consultation-initialization",
+        }
+    }
+}
+
+/// What the live Session owner holds under the linked private Connection.
+#[derive(Clone, Copy)]
+struct HeldLeg<'a> {
+    parent: Option<&'a str>,
+    endpoint: &'a str,
+    participant: &'a str,
+    epoch: u64,
+    identity: &'a str,
+    withdrawn: bool,
+}
+impl HeldLeg<'_> {
+    /// Only the leg that this consultation linked, for the member it admitted.
+    fn is(
+        &self,
+        record: &str,
+        endpoint: &str,
+        member: (&str, u64),
+        admitted: Option<(&str, u64)>,
+    ) -> bool {
+        self.parent == Some(record)
+            && self.endpoint == endpoint
+            && (self.participant, self.epoch) == member
+            && admitted == Some((self.identity, self.epoch))
+            && !self.withdrawn
+    }
+}
+
 impl Store {
     /// Settle only an intention with no native audience attempt and no possible
     /// provider left outstanding. Actual provider termination must be captured
@@ -110,13 +197,76 @@ impl Store {
         origin: &NativeConsultationOrigin,
         code: &str,
     ) -> Result<bool> {
+        self.end_native_consultation_initialization(origin, code, Unstarted::ProviderEnded)
+    }
+    /// The provider's owner reached its cleanup limit without observing the
+    /// provider's end. The original finishes unknown; a later close cannot
+    /// change it. Returns false when nothing is left to settle.
+    pub fn abandon_native_consultation_initialization(
+        &self,
+        origin: &NativeConsultationOrigin,
+    ) -> Result<bool> {
+        self.end_native_consultation_initialization(
+            origin,
+            "provider-end-unconfirmed",
+            Unstarted::ProviderUnconfirmed,
+        )
+    }
+    fn end_native_consultation_initialization(
+        &self,
+        origin: &NativeConsultationOrigin,
+        code: &str,
+        end: Unstarted,
+    ) -> Result<bool> {
         let owner = self.require_runtime_owner()?;
-        if !owner.current()
-            || origin.runtime != self.runtime_epoch()
+        if origin.runtime != self.runtime_epoch()
             || !origin
                 .owner
                 .upgrade()
                 .is_some_and(|p| Arc::ptr_eq(&p, &owner))
+        {
+            return Err(Error::forbidden());
+        }
+        self.settle_unstarted_consultation(
+            &origin.record,
+            |row| Ok(row.digest == origin.digest && rows::request(row)? == origin.request),
+            code,
+            end,
+        )
+    }
+    /// The worker of an accepted original could not start it. The refusal names
+    /// the original record and its exact command, never the caller's credential:
+    /// that one may be the very reason, and recording needs no permission.
+    pub fn fail_native_consultation_preflight(
+        &self,
+        record: &str,
+        command: &TransitionCommand,
+        code: &str,
+    ) -> Result<bool> {
+        let mut command = command.clone();
+        command.normalize()?;
+        self.settle_unstarted_consultation(
+            record,
+            |row| {
+                let original = rows::request(row)?;
+                Ok(row.record.command_type == "session.consult"
+                    && original == command.with_expiry(original.expires_at))
+            },
+            code,
+            Unstarted::Preflight,
+        )
+    }
+    /// Never settles an original whose audience attempt, effect or provider may
+    /// still act. Those keep their own evidence and recovery.
+    fn settle_unstarted_consultation(
+        &self,
+        record: &str,
+        original: impl Fn(&rows::Saved) -> Result<bool>,
+        code: &str,
+        end: Unstarted,
+    ) -> Result<bool> {
+        let owner = self.require_runtime_owner()?;
+        if !owner.current()
             || code.is_empty()
             || code.len() > 64
             || !code
@@ -127,13 +277,10 @@ impl Store {
         }
         {
             let c = self.connection()?;
-            let row = rows::by_record(&c, &origin.record)?;
+            let row = rows::by_record(&c, record)?;
             // These facts are monotonic; ordinary completed media must not
             // acquire a new Conversation writer merely to reject settlement.
-            if row.record.state.terminal()
-                || row.native_consultation
-                || !row.record.effects.is_empty()
-            {
+            if row.record.state.terminal() || end.attempted(&c, &row)? {
                 return Ok(false);
             }
         }
@@ -141,7 +288,7 @@ impl Store {
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
                 let c = self.connection()?;
-                let row = rows::by_record(&c, &origin.record)?;
+                let row = rows::by_record(&c, record)?;
                 admission::scopes(&row.owner, row.record.conversation_id.as_deref())
             },
         )?;
@@ -149,35 +296,41 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let row = rows::by_record(&tx, &origin.record)?;
+        let row = rows::by_record(&tx, record)?;
         if !self.authority_covers(
             &held,
             &admission::scopes(&row.owner, row.record.conversation_id.as_deref())?,
-        ) || row.digest != origin.digest
-            || rows::request(&row)? != origin.request
+        ) || !original(&row)?
         {
             return Err(Error::forbidden());
         }
+        let mounted = super::native_control::admission(&tx, record)?.is_some();
         if row.record.state.terminal()
-            || row.native_consultation
-            || !row.record.effects.is_empty()
-            || rows::unsettled(&tx, &origin.record)?
+            || end.attempted(&tx, &row)?
+            || initialization_outstanding(&tx, record, mounted)?
+                != (end == Unstarted::ProviderUnconfirmed)
         {
             return Ok(false);
+        }
+        if end == Unstarted::ProviderUnconfirmed {
+            let recorded = super::native_control::state(&owner, record)?;
+            if !mounted || recorded == Some(OperationState::Unknown) {
+                return Ok(false);
+            }
+            super::native_control::abandon(self, &tx, &row)?.commit(self, tx, || Ok(()))?;
+            return Ok(true);
         }
         let (state, code) = if row.record.cancel_requested {
             (OperationState::Cancelled, "cancelled")
         } else {
             (OperationState::Failed, code)
         };
-        if super::native_control::admission(&tx, &origin.record)?.is_some() {
+        if mounted {
             let pending = super::native_control::settle(
                 self,
                 &tx,
                 &row,
-                Some(
-                    serde_json::json!({"code":code,"source":"native-consultation-initialization"}),
-                ),
+                Some(serde_json::json!({"code":code,"source":end.source()})),
                 None,
             )?;
             pending.commit(self, tx, || Ok(()))?;
@@ -187,56 +340,12 @@ impl Store {
         tx.execute(
             "UPDATE operations SET problem_json=?2 WHERE record_id=?1",
             params![
-                origin.record,
-                serde_json::json!({"code":code,"source":"native-consultation-initialization"})
-                    .to_string()
+                record,
+                serde_json::json!({"code":code,"source":end.source()}).to_string()
             ],
         )
         .map_err(|_| Error::storage())?;
-        workers::invalidate(&tx, &origin.record)?;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(true)
-    }
-    /// A definitive unsupported local profile before any audience attempt is
-    /// failed intention, never an indefinitely accepted or invented media result.
-    pub fn fail_native_consultation_preflight(
-        &self,
-        credential: &str,
-        command: TransitionCommand,
-    ) -> Result<bool> {
-        let origin = self.native_consultation_origin(credential, command)?;
-        let held = self.transition_admission_authority(credential, origin.request(), None)?;
-        let mut c = self.connection_with_authority(&held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        origin.require(self, &tx)?;
-        let row = rows::by_record(&tx, origin.record_id())?;
-        admission::require_row(self, &held, &row)?;
-        if row.record.state != OperationState::Accepted
-            || !row.record.effects.is_empty()
-            || rows::unsettled(&tx, origin.record_id())?
-        {
-            return Ok(false);
-        }
-        if super::native_control::admission(&tx, &origin.record)?.is_some() {
-            let actor = actor_from_connection(&tx, credential)?;
-            let pending = super::native_control::settle(
-                self,
-                &tx,
-                &row,
-                Some(
-                    serde_json::json!({"code":"unsupported-media-profile","source":"native-consultation"}),
-                ),
-                None,
-            )?;
-            pending.commit(self, tx, || {
-                super::handoff_control::current(actor.expires_at, None, None)
-            })?;
-            return Ok(true);
-        }
-        rows::change(&tx, &row, OperationState::Failed, None, self)?;
-        tx.execute("UPDATE operations SET problem_json=?2 WHERE record_id=?1",params![origin.record_id(),serde_json::json!({"code":"unsupported-media-profile","source":"native-consultation"}).to_string()]).map_err(|_|Error::storage())?;
+        workers::invalidate(&tx, record)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(true)
     }
@@ -251,6 +360,92 @@ impl Store {
         actor.require("session.consult")?;
         let row = rows::by_record(&c, record)?;
         authority::read(&c, &actor, &row)?;
+        if row.record.command_type != "session.consult" {
+            return Ok(false);
+        }
+        if let Some(admission) = native_control::admission(&c, record)? {
+            let runtime = self.runtime_epoch();
+            if admission.runtime != runtime {
+                return Ok(false);
+            }
+            let link = match private_execution::links::media::provider_binding(&c, record, runtime)
+            {
+                Ok(leg) => leg,
+                Err(error) if error.code == "not-ready" => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            // A link is immutable and names exactly one private Connection.
+            // Resolve only that transport. A public sibling cannot supply
+            // the private answer or lend an unrelated native lifetime.
+            let slot = if link.native {
+                // A signed Session offer never installs a Store preparation.
+                // Its live owner names the exact private parent.
+                match crate::peer_authority::held_connection(&c, &link.session, &link.connection) {
+                    Ok(Some(held)) => {
+                        let port = held.origin();
+                        let owner = self.require_runtime_owner()?;
+                        return Ok(HeldLeg {
+                            parent: held.private_parent()?,
+                            endpoint: held.endpoint(),
+                            participant: port.participant_id(),
+                            epoch: port.membership_epoch(),
+                            identity: held.identity()?,
+                            withdrawn: crate::runtime_membership::topology::withdrawn(
+                                &owner,
+                                &link.connection,
+                                port.generation(),
+                            )?,
+                        }
+                        .is(
+                            record,
+                            &link.endpoint,
+                            (&link.participant, link.epoch),
+                            admission
+                                .members
+                                .get(&link.participant)
+                                .map(|(identity, epoch)| (identity.as_str(), *epoch)),
+                        ));
+                    }
+                    Ok(None) => {}
+                    // Held, but not published or no longer live.
+                    Err(error) if error.code == "forbidden" => return Ok(false),
+                    Err(error) => return Err(error),
+                }
+                let Some(prepared) =
+                    crate::connection_control::preparation::get(&c, &link.connection)?
+                else {
+                    return Ok(false);
+                };
+                native_command::issued_connection(&c, &prepared, runtime)?
+            } else {
+                // The SIP fold binds this reservation to one private child,
+                // acceptance and connected call. Its Ready step checked the
+                // root, private audio flag, runtime call ID and generation.
+                let Some(phone) =
+                    private_execution::sip::issued_connection(&c, &link.connection, runtime)?
+                else {
+                    return Ok(false);
+                };
+                phone
+            };
+            let owner = self.require_runtime_owner()?;
+            return Ok(owner.current()
+                && slot.retained
+                && slot.runtime.as_deref() == Some(runtime)
+                && matches!(slot.state.as_str(), "ready" | "active")
+                && (link.native || slot.generation == 1)
+                && slot.session == link.session
+                && slot.endpoint == link.endpoint
+                && slot.participant == link.participant
+                && slot.epoch == link.epoch
+                && slot.tenant == admission.tenant
+                && admission
+                    .members
+                    .get(&slot.participant)
+                    .is_some_and(|(identity, epoch)| {
+                        identity == &slot.identity && *epoch == slot.epoch
+                    }));
+        }
         c.query_row(
             "SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings b
              JOIN current_native_connections v ON v.id=b.connection_id
@@ -309,10 +504,11 @@ impl Store {
         )?
         .ok_or_else(Error::forbidden)?;
         let expiry = row.record.expires_at.ok_or_else(Error::forbidden)?;
-        if !(row.record.state == OperationState::Accepted
-            || (row.record.state == OperationState::Preparing
-                && row.native_provider
-                && !row.native_consultation))
+        if row.record.cancel_requested
+            || !(row.record.state == OperationState::Accepted
+                || (row.record.state == OperationState::Preparing
+                    && row.native_provider
+                    && !row.native_consultation))
             || rows::request(&row)? != command.with_expiry(expiry)
         {
             return Err(Error::forbidden());
@@ -334,4 +530,73 @@ impl Store {
 
 pub(crate) fn ready(store: &Store, c: &Connection, id: &str, state: &str) -> Result<bool> {
     authority::retained_ready(c, id, state, store)
+}
+
+#[cfg(test)]
+mod held_leg_tests {
+    use super::HeldLeg;
+
+    #[test]
+    fn a_held_private_leg_must_match_every_linked_fact() {
+        let leg = HeldLeg {
+            parent: Some("consult"),
+            endpoint: "device",
+            participant: "consultant",
+            epoch: 3,
+            identity: "human",
+            withdrawn: false,
+        };
+        let is =
+            |leg: HeldLeg<'_>| leg.is("consult", "device", ("consultant", 3), Some(("human", 3)));
+        assert!(is(leg));
+        for (name, other) in [
+            (
+                "another consultation",
+                HeldLeg {
+                    parent: Some("other"),
+                    ..leg
+                },
+            ),
+            (
+                "a public connection",
+                HeldLeg {
+                    parent: None,
+                    ..leg
+                },
+            ),
+            (
+                "another endpoint",
+                HeldLeg {
+                    endpoint: "sibling",
+                    ..leg
+                },
+            ),
+            (
+                "another member",
+                HeldLeg {
+                    participant: "owner",
+                    ..leg
+                },
+            ),
+            ("a stale membership", HeldLeg { epoch: 2, ..leg }),
+            (
+                "another identity",
+                HeldLeg {
+                    identity: "robot",
+                    ..leg
+                },
+            ),
+            (
+                "a withdrawn generation",
+                HeldLeg {
+                    withdrawn: true,
+                    ..leg
+                },
+            ),
+        ] {
+            assert!(!is(other), "{name}");
+        }
+        assert!(!leg.is("consult", "device", ("consultant", 3), None));
+        assert!(!leg.is("consult", "device", ("consultant", 3), Some(("human", 4))));
+    }
 }

@@ -18,9 +18,24 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
-        );
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
+        Self::over(dir, store)
+    }
+    /// Credentials recorded before the Session owner was installed. An
+    /// external administration process can read these, unlike later grants.
+    fn imported() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let mut f = Self::over(dir, store);
+        let store = Arc::try_unwrap(f.store).ok().unwrap();
+        f.store = Arc::new(store.owned_for_test().unwrap());
+        f
+    }
+    fn over(dir: tempfile::TempDir, store: Store) -> Self {
+        let store = Arc::new(store);
         let identity = store.create_identity("owner").unwrap().id;
         let now = chrono::Utc::now().timestamp();
         let admin = store
@@ -40,7 +55,10 @@ impl Fixture {
         }
     }
     fn peer(&self) -> Store {
-        Store::open_administration(self.store.path(), Limits::default()).unwrap()
+        // A second admitting handle of this live installation. Ownerless
+        // administration has no capacity to admit anything.
+        let owner = self.store.require_runtime_owner().unwrap();
+        Store::open_with_ownership(self.store.path(), Limits::default(), &owner).unwrap()
     }
     fn scope(&self, mode: AuthorityMode) -> AuthorityScope {
         AuthorityScope::identity(&self.identity, mode).unwrap()
@@ -509,6 +527,7 @@ impl Process {
             .env("CONNECT_AUTHORITY_TEST_ROLE", role)
             .env("CONNECT_AUTHORITY_TEST_ADMIN", &f.admin)
             .env("CONNECT_AUTHORITY_TEST_USER", &f.user)
+            .env("CONNECT_AUTHORITY_TEST_IDENTITY", &f.identity)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -567,7 +586,7 @@ impl Drop for Process {
 
 #[test]
 fn external_administration_refuses_live_write_and_local_revoke_waits_for_delivery() {
-    let f = Fixture::new();
+    let f = Fixture::imported();
     let Outcome::Conversation(conversation) = f
         .store
         .execute(
@@ -581,68 +600,16 @@ fn external_administration_refuses_live_write_and_local_revoke_waits_for_deliver
     else {
         panic!()
     };
-    let endpoint = f
-        .store
-        .execute_provisioning(
-            &f.admin,
-            ProvisioningCommand::Endpoint {
-                operation_id: "endpoint".into(),
-                identity_id: f.identity.clone(),
-                device: DeviceSpec {
-                    id: "device".into(),
-                    kind: "desktop".into(),
-                    platform: "fixture".into(),
-                },
-                transport: EndpointTransport::Quic,
-                address: "quic://localhost:4444".into(),
-                capabilities: vec!["data".into()],
-                secret_ref: None,
-            },
-        )
-        .unwrap();
-    let ProvisioningOutcome::Endpoint { endpoint_id, .. } = endpoint else {
-        panic!()
-    };
-    let member = f
-        .store
-        .membership_snapshot(&f.user, &conversation.id)
-        .unwrap()
-        .participants
-        .remove(0);
-    let tenant = f.store.credential_metadata(&f.user).unwrap().tenant_id;
-    // Fixture state is a real coordinated write, before the delivery reader
-    // and actual child process begin. The later raw connection only observes.
-    let scopes = {
-        let c = f.store.connection().unwrap();
-        let mut scopes = crate::authority_admission::conversation_scopes(
-            &c,
-            &conversation.id,
-            AuthorityMode::Write,
-        )
-        .unwrap();
-        scopes.push(f.scope(AuthorityMode::Write));
-        scopes
-    };
-    let writer = f
-        .store
-        .acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(1)))
-        .unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    c.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES('session',?1,?2,?2,'active','[\"data\"]',1,1)",rusqlite::params![conversation.id,f.identity]).unwrap();
-    c.execute(
-        "INSERT INTO session_participants VALUES('session',?1,?2,?3,1,'participant','present')",
-        rusqlite::params![conversation.id, tenant, member.participant_id],
-    )
-    .unwrap();
-    c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json) VALUES('connection','session',?1,1,?2,?3,?4,3,'active',?5,1,'{}')",rusqlite::params![member.participant_id,f.identity,tenant,endpoint_id,f.store.runtime_epoch()]).unwrap();
-    drop(c);
-    drop(writer);
-    let c = rusqlite::Connection::open(f.store.path()).unwrap();
+    // The refusal must leave every recorded fact and live grant alone.
+    let recorded = Store::inspect_snapshot(f.store.path()).unwrap();
     let mut child = Process::start(&f, "admin-revoke");
     child.line("FENCE READY");
     child.go();
     child.line("FENCE REFUSED");
     child.finish();
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), recorded);
+    assert!(f.store.revalidate(&f.admin).is_ok());
+    assert!(f.store.revalidate(&f.user).is_ok());
     let read = f
         .store
         .read_authority(
@@ -651,17 +618,6 @@ fn external_administration_refuses_live_write_and_local_revoke_waits_for_deliver
             &AuthorityWait::new(Duration::from_secs(1)),
         )
         .unwrap();
-    let current: (String, u64, String) = c
-        .query_row(
-            "SELECT state,generation,observed_runtime_id FROM connections WHERE id='connection'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        current,
-        ("active".into(), 3, f.store.runtime_epoch().into())
-    );
     let peer = f.peer();
     let admin = peer.revalidate(&f.admin).unwrap();
     let user = f.user.clone();
@@ -701,10 +657,19 @@ fn process_worker() {
     .unwrap();
     let user = std::env::var("CONNECT_AUTHORITY_TEST_USER").unwrap();
     let role = std::env::var("CONNECT_AUTHORITY_TEST_ROLE").unwrap();
+    // Credentials live in the parent's Session owner, so this process cannot
+    // admit one. Its kernel fences are the subject and stay the real ones.
+    let fence = |mode, wait| {
+        let identity = std::env::var("CONNECT_AUTHORITY_TEST_IDENTITY").unwrap();
+        store
+            .acquire_authority(
+                &[AuthorityScope::identity(&identity, mode).unwrap()],
+                &AuthorityWait::new(Duration::from_secs(wait)),
+            )
+            .unwrap()
+    };
     if role == "reader" {
-        let _guard = store
-            .read_authority(&user, None, &AuthorityWait::new(Duration::from_secs(1)))
-            .unwrap();
+        let _guard = fence(AuthorityMode::Read, 1);
         println!("FENCE HELD");
         std::io::stdout().flush().unwrap();
         let mut line = String::new();
@@ -718,13 +683,7 @@ fn process_worker() {
         if role == "writer-fence" {
             // Use the real cross-process file writer without attempting a
             // mutation from an administration process which owns no runtime.
-            let identity = store.revalidate(&user).unwrap().identity_id;
-            let _writer = store
-                .acquire_authority(
-                    &[AuthorityScope::identity(&identity, AuthorityMode::Write).unwrap()],
-                    &AuthorityWait::new(Duration::from_secs(2)),
-                )
-                .unwrap();
+            let _writer = fence(AuthorityMode::Write, 2);
             println!("FENCE WRITER HELD");
             std::io::stdout().flush().unwrap();
         } else {
@@ -1076,4 +1035,57 @@ fn idle_admission_resumes_from_exact_metadata_and_kernel_unlocks_without_other_c
         );
         assert!(pending.is_none());
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn killed_remote_writer_loses_intent_without_reviving_original_media_stamp() {
+    use crate::media_authorization::{Prepared, SnapshotFacts};
+    use event_listener::Listener;
+    struct Current;
+    impl SnapshotFacts for Current {
+        fn current(&self) -> bool {
+            true
+        }
+    }
+    let f = Fixture::new();
+    let registry = f.store.media_authorization_registry().clone();
+    let scope = f.scope(AuthorityMode::Read);
+    let manager = f.store.authority.clone();
+    let handle = registry
+        .register(move || {
+            Prepared::new(
+                Arc::new(Current),
+                manager.try_acquire(std::slice::from_ref(&scope))?,
+                Instant::now() + Duration::from_secs(10),
+            )
+        })
+        .unwrap();
+    let published = handle.changes();
+    let mut watcher = registry.start_watcher(Duration::from_millis(1)).unwrap();
+    registry.enable_after_writer_boundary().unwrap();
+    assert!(published.wait_timeout(Duration::from_secs(1)).is_some());
+    let io = handle.admit().unwrap();
+    let stamp = io.stamp();
+    let mut child = Process::start(&f, "writer-fence");
+    child.line("FENCE READY");
+    let withdrawn = handle.changes();
+    child.go();
+    assert!(withdrawn.wait_timeout(Duration::from_secs(1)).is_some());
+    assert!(!io.current());
+    assert!(child.child.try_wait().unwrap().is_none());
+    // Keep the physical Reader alive so no writer completion or elapsed
+    // deadline can explain a fresh observation. A 100 ms probe fails here.
+    registry.assert_media_worker_parked_for_test();
+    let renewed = handle.changes();
+    child.child.kill().unwrap();
+    child.child.wait().unwrap();
+    // SIGKILL bypasses the writer's Drop. The retained IO is still a Reader,
+    // and only a fresh generation may be republished after kernel unlock.
+    assert!(renewed.wait_timeout(Duration::from_secs(1)).is_some());
+    assert!(handle.admit().unwrap().current());
+    assert!(handle.admit_original(stamp).is_err());
+    assert!(!io.current());
+    drop(io);
+    watcher.shutdown().unwrap();
 }

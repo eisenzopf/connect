@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) struct PrivateAudio {
     operation: String,
-    root: Weak<NativeMove>,
+    root: crate::back_reference::BackRef<NativeMove>,
     route: Weak<AudioReplacementPreparation>,
     video: std::sync::OnceLock<Arc<PrivateVideo>>,
     owner: MediaOwner,
@@ -41,7 +41,7 @@ impl NativeMove {
             + chrono::Duration::from_std(remaining).map_err(|_| Error::forbidden())?;
         let grant = Arc::new(PrivateAudio {
             operation,
-            root: Arc::downgrade(self),
+            root: Arc::downgrade(self).into(),
             route: Arc::downgrade(&audio),
             video: Default::default(),
             owner,
@@ -68,6 +68,10 @@ impl PrivateAudio {
             && !root.cancel.is_cancelled()
             && tokio::time::Instant::now() < root.deadline
             && root.controller.current()
+            // A held remote has no selected port. Its credential or physical
+            // loss can therefore precede any change to the directed edge.
+            // Veto queued private delivery before the watcher gets a turn.
+            && root.private.as_ref().is_none_or(|pair| pair.current())
             && !root.endpoint.withdrawn()
             && root.allocated.get().is_some_and(|grant| {
                 grant.session.current()
@@ -162,11 +166,27 @@ impl Start {
                 {
                     return Err(StreamControlError::Authority);
                 }
-                if !grant
+                if grant
                     .route
                     .upgrade()
                     .is_some_and(|route| route.permits(source))
                 {
+                    // C022: the isolated, muted public native endpoint may
+                    // decode the independently authorized local probe. Its
+                    // future retained programme is not preparation audio.
+                    // Private consultation and separately mapped preview
+                    // retain their own exact grants. After the cut the
+                    // installed packet programme owns the live direction.
+                    use connect_protocol::provisioning::EndpointTransport;
+                    if root.private.is_none()
+                        && matches!(
+                            root.endpoint.transport,
+                            EndpointTransport::Quic | EndpointTransport::Webtransport
+                        )
+                    {
+                        return Err(StreamControlError::Authority);
+                    }
+                } else {
                     if !root
                         .video
                         .as_ref()

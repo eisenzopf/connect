@@ -1,6 +1,6 @@
 //! Latest native descriptor hints retain metadata while awaiting a writer.
 //! Current source/recipient readers exist only during actual bounded IO.
-use crate::canonical_delivery_wait::Delivery;
+use crate::canonical_delivery_wait::{with_release, Delivery, Releases};
 use crate::{
     canonical_media::Connection,
     canonical_runtime::{Physical, Runtime},
@@ -16,7 +16,9 @@ use rvoip_uctp::v2::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    future::Future,
     sync::{Arc, Mutex},
+    task::Poll,
     time::Duration,
 };
 use tokio::time::Instant;
@@ -33,7 +35,11 @@ impl Drop for Listener {
     fn drop(&mut self) {
         if let Some(host) = self.host.upgrade() {
             let origin = &self.entry.origin;
-            host.capability_listeners.remove(origin.session_id(), origin.runtime_connection_id(), self);
+            host.capability_listeners.remove(
+                origin.session_id(),
+                origin.runtime_connection_id(),
+                self,
+            );
         }
     }
 }
@@ -100,9 +106,16 @@ impl Queue {
         target: Arc<Listener>,
         capacity: usize,
     ) -> Result<()> {
+        if !source
+            .entry
+            .origin
+            .session_descriptor_candidate(&target.entry.origin)
+        {
+            return Ok(());
+        }
         let mut state = self.state.lock().map_err(|_| Error::storage())?;
-        // SQL completion has already released its transaction. Queue->SQL is
-        // the sole order; delayed old enqueue cannot overwrite a newer item.
+        // A delayed callback must still match the published Session catalog
+        // before it can replace a queued declaration for the same pair.
         if !store.native_capability_is_latest(
             &source.entry.origin,
             &source.record,
@@ -154,7 +167,6 @@ impl Queue {
                 result,
                 Err(DispatchError::Closed
                     | DispatchError::Capacity
-                    | DispatchError::AuthorityBusy
                     | DispatchError::AuthorityUnavailable)
             ) && flight.queued.current()
                 && flight.queued.at.elapsed() < Duration::from_secs(5)
@@ -166,18 +178,38 @@ impl Queue {
                 }
             }
         }
+        let mut releases = Releases::default();
         if state.flight.is_none() {
-            while let Some(key) = state.order.pop_front() {
+            // Visit each current key once. A blocked pair does not delay a
+            // ready pair or cause another pass around the same queue.
+            for _ in 0..state.order.len() {
+                let Some(key) = state.order.pop_front() else {
+                    break;
+                };
                 let Some(queued) = state.items.remove(&key) else {
                     continue;
                 };
                 if !queued.current() {
                     continue;
                 }
-                if !queued.source.declaration.ready() || !queued.target.registration.ready() {
+                let source_held = !queued.source.declaration.ready();
+                let target_held = !queued.target.registration.ready();
+                if source_held || target_held {
+                    // A ready peer can retire while its counterpart is held.
+                    // Always watch both retirements. Only a held initial guard
+                    // can still release, so a ready token cannot spin the queue.
+                    let declaration = queued.source.declaration.clone();
+                    let target = queued.target.clone();
+                    releases.push(async move {
+                        tokio::select! {
+                            _ = target.physical.cancelled() => {}
+                            _ = declaration.wait_for_change(source_held) => {}
+                            _ = target.registration.wait_for_change(target_held) => {}
+                        }
+                    });
                     state.order.push_back(key.clone());
                     state.items.insert(key, queued);
-                    return Ok(Delivery::Recheck(Duration::from_millis(5)));
+                    continue;
                 }
                 let policy = Arc::new(Policy {
                     runtime: Arc::downgrade(runtime).into(),
@@ -214,7 +246,7 @@ impl Queue {
                 return Ok(Delivery::Ready(delivery));
             }
         }
-        Ok(Delivery::Wait)
+        Ok(releases.waiting())
     }
     pub(crate) async fn next(
         self: &Arc<Self>,
@@ -311,11 +343,15 @@ impl Runtime {
             entry,
             record,
         });
-        let mut targets = {
-            let Ok(listeners) = self.capability_listeners.candidates(source.entry.origin.session_id()) else {
+        let targets = {
+            let Ok(listeners) = self
+                .capability_listeners
+                .candidates(source.entry.origin.session_id())
+            else {
                 return;
             };
-            listeners.into_iter()
+            listeners
+                .into_iter()
                 .filter(|l| {
                     let a = source.declaration.scope();
                     let b = l.registration.scope();
@@ -327,29 +363,38 @@ impl Runtime {
                 .collect::<Vec<_>>()
         };
         let end = Instant::now() + Duration::from_secs(1);
-        while !targets.is_empty() && Instant::now() < end && !self.stop.is_cancelled() {
-            targets.retain(|target| {
-                let Some(queue) = target.queue.upgrade() else {
-                    return false;
-                };
-                match queue.enqueue(
-                    &self.media.store,
-                    source.clone(),
-                    target.clone(),
-                    self.media.store.limits().connections * 64,
-                ) {
-                    Ok(()) => false,
-                    Err(e)
-                        if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") =>
-                    {
-                        true
+        let store = &self.media.store;
+        let capacity = store.limits().connections * 64;
+        // Each target retains only its own release registration. An already
+        // queued recipient is never re-enqueued when a sibling becomes free.
+        let mut pending: Vec<_> = targets
+            .into_iter()
+            .map(|target| {
+                let source = source.clone();
+                Box::pin(async move {
+                    let result = with_release(store, &self.stop, &target.physical, || {
+                        let Some(queue) = target.queue.upgrade() else {
+                            return Ok(());
+                        };
+                        queue.enqueue(store, source.clone(), target.clone(), capacity)
+                    })
+                    .await;
+                    if let Err(error) = result {
+                        tracing::debug!(?error, "Native descriptor enqueue refused");
                     }
-                    Err(_) => false,
-                }
-            });
-            if !targets.is_empty() {
-                tokio::select! {_=self.stop.cancelled()=>return,_=tokio::time::sleep(Duration::from_millis(5))=>{}}
+                })
+            })
+            .collect();
+        let all = std::future::poll_fn(|cx| {
+            pending.retain_mut(|call| call.as_mut().poll(cx).is_pending());
+            if pending.is_empty() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
             }
+        });
+        if tokio::time::timeout_at(end, all).await.is_err() {
+            tracing::debug!("Native descriptor enqueue reached its original deadline");
         }
     }
 }
@@ -395,25 +440,21 @@ impl Policy {
                 return Err(DispatchError::Authority);
             }
             let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
-            let read = loop {
-                if runtime.stop.is_cancelled() || self.target.physical.is_cancelled() {
-                    return Err(DispatchError::Closed);
-                }
-                match runtime.media.store.try_native_capability_delivery_read(
-                    &self.target.entry.origin,
-                    &self.source.entry.origin,
-                    &self.source.record,
-                    declaration.payload(),
-                ) {
-                    Ok(read) => break Arc::new(read),
-                    Err(e)
-                        if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") =>
-                    {
-                        tokio::select! {_=runtime.stop.cancelled()=>return Err(DispatchError::Closed),_=self.target.physical.cancelled()=>return Err(DispatchError::Closed),_=tokio::time::sleep(Duration::from_millis(5))=>{}}
-                    }
-                    Err(_) => return Err(DispatchError::Authority),
-                }
-            };
+            let read = with_release(
+                &runtime.media.store,
+                &runtime.stop,
+                &self.target.physical,
+                || {
+                    runtime.media.store.try_native_capability_delivery_read(
+                        &self.target.entry.origin,
+                        &self.source.entry.origin,
+                        &self.source.record,
+                        declaration.payload(),
+                    )
+                },
+            )
+            .await?;
+            let read = Arc::new(read);
             if !read.current()
                 || !matches(&self.target.entry, listener.scope(), read.target())
                 || !read
@@ -447,8 +488,8 @@ impl NativeCapabilityWritePolicy for Policy {
         declaration: &NativeCapabilityDeclaration,
         listener: &NativeCapabilityRegistration,
     ) -> bool {
-        // Only Session origins may replace their descriptor during a held
-        // joint read. Ledger declarations are protected by their read interval.
+        // A newer descriptor can supersede the queued one during a joint
+        // read. Require the exact published record at the write boundary.
         std::ptr::eq(declaration, self.source.declaration.as_ref())
             && std::ptr::eq(listener, self.target.registration.as_ref())
             && self
@@ -456,7 +497,7 @@ impl NativeCapabilityWritePolicy for Policy {
                 .entry
                 .origin
                 .session_advertisement_current(&self.source.record, declaration.payload())
-                != Some(false)
+                == Some(true)
     }
 
     async fn acquire(

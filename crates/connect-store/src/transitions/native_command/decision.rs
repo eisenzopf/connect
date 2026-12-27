@@ -75,6 +75,7 @@ impl Decision {
             problem: None,
             effects: vec![],
             causal_event_ids: vec![mutation.event()],
+            custody: None,
             events_omitted: 0,
         };
         Ok(row)

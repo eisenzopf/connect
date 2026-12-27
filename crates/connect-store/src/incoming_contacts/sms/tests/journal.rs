@@ -97,6 +97,10 @@ fn sms_custody_and_addressed_send_share_one_append_without_ordinary_writes() {
     ] {
         assert_eq!(f.count(table), 0, "{table}");
     }
+    assert_eq!(
+        f.s.audit_message_bytes(),
+        (0, "private message".len() as u64)
+    );
 }
 
 #[test]
@@ -263,10 +267,92 @@ fn stop_is_one_append_and_start_cannot_revive_a_pending_sms_after_two_restarts()
     std::fs::copy(&backup, &path).unwrap();
     Store::protected_sdp_snapshot(&backup, Some(f._writer.ids()), Some(&path)).unwrap();
     for _ in 0..2 {
-        let restored = Store::open(&path, Limits::default()).unwrap();
+        let restored = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let _writer = crate::artifacts::bind_test_writer(&restored, &[]);
         restored.load_runtime_memberships().unwrap();
         f.enroll_on(&restored, 1, true);
         verify(&restored);
     }
+}
+
+#[test]
+fn mounted_sms_accept_without_an_early_final_is_one_append_and_no_reads() {
+    let f = F::new(1, false);
+    let peer =
+        f.s.issue(&f.peer, Scope::operator(), crate::now() + 600)
+            .unwrap();
+    f.s.execute(
+        &peer.id,
+        &Operation::Send {
+            request_id: "sms-outbound".into(),
+            conversation_id: f.rooms[0].clone(),
+            message: connect_protocol::messages::MessageDraft::text_all("pending"),
+        },
+    )
+    .unwrap();
+    let job = f.s.claim_provider_job().unwrap().unwrap();
+    assert_eq!(job.route.connector, "telnyx");
+    let finish = |job, label, expected| {
+        let (result, cost) = crate::append_budget::measure_cost(&f.s, label, expected, || {
+            f.s.finish_provider_job(job, "accepted", Some("fresh-id"), None)
+        });
+        assert_eq!(cost.reads, 0, "{label}");
+        result
+    };
+    let mut wrong = job.clone();
+    wrong.claim_token = Some("foreign-claim".into());
+    assert_eq!(
+        finish(&wrong, "sms.foreign-claim", (0, 0))
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    finish(&job, "sms.accept", (1, 0)).unwrap();
+    let c = f.s.connection().unwrap();
+    let stored = crate::messages::journal::providers::job(&c, &job.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, "accepted");
+    assert_eq!(stored.external.as_deref(), Some("fresh-id"));
+    assert!(stored.observation.is_none());
+}
+
+#[test]
+fn mounted_sms_unknown_final_without_a_number_pair_never_reserves_an_event() {
+    let f = F::new(1, false);
+    let (_, cost) = crate::append_budget::measure_cost(&f.s, "sms.unattributed", (0, 0), || {
+        let refusal =
+            f.s.delivery_sms("evt", "digest", "new", "delivered")
+                .unwrap_err();
+        assert_eq!(refusal.code, "forbidden");
+        let refusal = f
+            .s
+            .delivery_sms_for_routes("evt", "digest", "new", "delivered", &["sms-0".into()], None)
+            .unwrap_err();
+        assert_eq!(refusal.code, "forbidden");
+    });
+    assert_eq!(cost.reads, 0);
+    let submit = || {
+        f.s.delivery_sms_for_routes(
+            "evt",
+            "digest",
+            "new",
+            "delivered",
+            &["sms-0".into()],
+            Some(("+15555550102", "+15555550101")),
+        )
+        .unwrap()
+    };
+    assert!(crate::append_budget::measure(
+        &f.s,
+        "sms.attributed",
+        (1, 0),
+        submit
+    ));
+    assert!(!crate::append_budget::measure(
+        &f.s,
+        "sms.replay",
+        (0, 0),
+        submit
+    ));
 }

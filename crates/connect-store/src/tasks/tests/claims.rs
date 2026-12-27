@@ -157,7 +157,9 @@ fn two_competing_connections_cannot_both_claim_a_fresh_step() {
     let task = f.task();
     let a = request(&task, "a", "step", "one", None);
     let b = request(&task, "b", "step", "two", None);
-    let other = crate::Store::open(f.store.path(), connect_protocol::Limits::default()).unwrap();
+    let other =
+        crate::Store::open_owned_for_test(f.store.path(), connect_protocol::Limits::default())
+            .unwrap();
     let key = f.key.id.clone();
     let now = f.now;
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
@@ -245,6 +247,7 @@ fn installed_lease_has_one_private_append_and_does_not_extend_on_cold_replay() {
         ..
     } = f;
     drop(store);
+    // Measure pre-activation occupancy before replay binds the writer.
     let store = crate::Store::open(
         &_dir.path().join("state.sqlite3"),
         connect_protocol::Limits::default(),
@@ -332,8 +335,12 @@ fn installed_renewal_and_release_replace_imported_slots_once_across_restart() {
                 |r| r.get::<_, u32>(0)
             )
             .unwrap(),
-        MAX_RUNNING_TASKS
+        0,
+        "mounted claims never backfill task_claims"
     );
+    let installed = super::super::journal::installed(&f.store.connection().unwrap()).unwrap();
+    assert_eq!(installed.running(f.now).unwrap(), MAX_RUNNING_TASKS - 1);
+    drop(installed);
     drop(writer);
     let Fixture {
         _dir,
@@ -343,7 +350,7 @@ fn installed_renewal_and_release_replace_imported_slots_once_across_restart() {
         ..
     } = f;
     drop(store);
-    let store = crate::Store::open(
+    let store = crate::Store::open_owned_for_test(
         &_dir.path().join("state.sqlite3"),
         connect_protocol::Limits::default(),
     )
@@ -365,4 +372,84 @@ fn installed_renewal_and_release_replace_imported_slots_once_across_restart() {
             .code,
         "capacity-exceeded"
     );
+}
+
+/// ALIGN-026 K4: a lease never outlives the worker credential that took it.
+/// Once that credential lapses the step is free for another worker at the
+/// credential's expiry, not at the task's lease length.
+#[test]
+fn lease_expiry_is_capped_by_the_claiming_credential() {
+    let f = Fixture::new();
+    let task = f.task();
+    let short = f
+        .store
+        .issue(&f.owner, crate::Scope::operator(), f.now + 10)
+        .unwrap();
+    assert!(f.now + 10 < f.now + TASK_CLAIM_SECONDS);
+    let first = claim(
+        f.store
+            .execute_task_at(
+                &short.id,
+                &request(&task, "short", "step", "one", None),
+                f.now,
+            )
+            .unwrap(),
+    );
+    assert_eq!(first.expires_at, f.now + 10);
+    // Before the credential lapses the lease is still exclusive.
+    assert_eq!(
+        f.store
+            .execute_task_at(
+                &f.key.id,
+                &request(&task, "early", "step", "two", Some(first.revision)),
+                f.now + 9,
+            )
+            .unwrap_err()
+            .code,
+        "task-claim-conflict"
+    );
+    let next = claim(
+        f.store
+            .execute_task_at(
+                &f.key.id,
+                &request(&task, "after", "step", "two", Some(first.revision)),
+                f.now + 10,
+            )
+            .unwrap(),
+    );
+    assert_eq!((next.worker_id.as_str(), next.revision), ("two", 1));
+}
+
+/// ALIGN-026 K6: knowing the current revision does not let another worker
+/// release a live lease; only its holder can.
+#[test]
+fn only_the_lease_holder_can_release_it() {
+    let f = Fixture::new();
+    let task = f.task();
+    let held = claim(
+        f.run(&request(&task, "claim", "step", "one", None))
+            .unwrap(),
+    );
+    let release = |id: &str, worker: &str| {
+        TaskRequest::new(TaskCommand::ReleaseClaim {
+            request_id: id.into(),
+            task_id: task.id.clone(),
+            step_id: "step".into(),
+            worker_id: worker.into(),
+            expected_revision: held.revision,
+        })
+    };
+    assert_eq!(
+        f.run(&release("foreign", "two")).unwrap_err().code,
+        "task-claim-conflict"
+    );
+    let get = TaskRequest::new(TaskCommand::ClaimGet {
+        task_id: task.id.clone(),
+        step_id: "step".into(),
+    });
+    assert_eq!(claim(f.run(&get).unwrap()), held);
+    let released = claim(f.run(&release("own", "one")).unwrap());
+    assert_eq!(released.worker_id, "one");
+    assert_eq!(released.revision, held.revision + 1);
+    assert_eq!(released.expires_at, f.now);
 }

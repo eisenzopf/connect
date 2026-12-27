@@ -36,7 +36,11 @@ pub(super) async fn after_seal(
         .sealed_original_video_for_test("foreign")
         .is_none());
     let status = signed_original_status(target, cid, operation).await;
-    assert_eq!(status["state"], "preparing", "{status}");
+    // Sealed, but the switch has not been made.
+    assert!(
+        matches!(status["state"].as_str(), Some("preparing" | "committing")),
+        "{status}"
+    );
     assert_eq!(
         status["webrtc_public_video_phase"]["phase"],
         "decoded-ready"

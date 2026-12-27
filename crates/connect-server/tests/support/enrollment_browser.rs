@@ -102,6 +102,15 @@ pub(super) async fn page_with_handoff(
         )
         .unwrap(),
     );
+    files.insert("/revision6-browser".into(), b"<!doctype html><meta charset=utf-8><title>Owned revision 6 browser workflow</title><script type=module src=/revision6-browser.mjs></script>".to_vec());
+    files.insert(
+        "/revision6-browser.mjs".into(),
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/gate6-enrollment-browser/revision6-browser.mjs"),
+        )
+        .unwrap(),
+    );
     let backend = Backend {
         origin,
         admin_origin: h.url(HttpSurface::Administration, ""),
@@ -197,6 +206,13 @@ pub(super) async fn page_with_handoff(
                                     let mut recipients=vec![backend.identity.clone(),backend.peer_identity.clone()];recipients.sort();assert_eq!(request.recipients,recipients);
                                     Some((format!("{}/v2/enrollments",backend.admin_origin),body))
                                 },
+                                "/revision6-approve"=>{
+                                    let mut request:EnrollmentRequest=serde_json::from_slice(&body).unwrap();request.normalize().unwrap();
+                                    assert!([&backend.identity,&backend.peer_identity].contains(&&request.identity_id));assert_eq!(request.transport,EnrollmentTransport::Webtransport);assert_eq!(request.capabilities,vec!["control","data"]);
+                                    assert_eq!(request.operations,vec!["close","conversation.get","create","history","message_receipt","operation.get","send","session.invite","session_get"]);
+                                    let mut recipients=vec![backend.identity.clone(),backend.peer_identity.clone()];recipients.sort();assert_eq!(request.recipients,recipients);
+                                    Some((format!("{}/v2/enrollments",backend.admin_origin),body))
+                                },
                                 "/typed-verify"=>{
                                     let value:Value=serde_json::from_slice(&body).unwrap();let id=value["endpoint_id"].as_str().unwrap();
                                     connect_protocol::transitions::id(id).unwrap();
@@ -219,7 +235,7 @@ pub(super) async fn page_with_handoff(
                             }else{(404,"text/plain",b"missing".to_vec())}
                         }else{(403,"text/plain",b"refused".to_vec())};
                         // HTML MIME is needed for the isolated page; modules remain JS.
-                        let mime=if path=="/" || path=="/profile-fallback" || path=="/typed-browser" || path=="/receipts-browser" || path=="/decisions-browser" || path=="/handoff-browser" {"text/html"}else{mime};
+                        let mime=if path=="/" || path=="/profile-fallback" || path=="/typed-browser" || path=="/receipts-browser" || path=="/decisions-browser" || path=="/handoff-browser" || path=="/revision6-browser" {"text/html"}else{mime};
                         let header=format!("HTTP/1.1 {status} Fixture\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",body.len());
                         let _=stream.write_all(header.as_bytes()).await;let _=stream.write_all(&body).await;let _=stream.shutdown().await;
                     }).await;});

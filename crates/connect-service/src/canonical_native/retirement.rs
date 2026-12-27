@@ -1,7 +1,10 @@
 //! Release the original Native lifecycle when its physically committed SIP move settles.
 use tokio_util::sync::CancellationToken;
 
-pub(crate) async fn await_projection_or_stop(projection: &CancellationToken, stop: &CancellationToken) {
+pub(crate) async fn await_projection_or_stop(
+    projection: &CancellationToken,
+    stop: &CancellationToken,
+) {
     tokio::select! {
         _ = projection.cancelled() => (),
         _ = stop.cancelled() => (),
@@ -19,8 +22,12 @@ mod tests {
         let neighboring = CancellationToken::new();
         let stop = CancellationToken::new();
         drop(original.clone().drop_guard());
-        tokio::time::timeout(Duration::from_millis(100), await_projection_or_stop(&original, &stop))
-            .await.unwrap();
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            await_projection_or_stop(&original, &stop),
+        )
+        .await
+        .unwrap();
         assert!(!neighboring.is_cancelled());
         assert!(!stop.is_cancelled());
     }
@@ -38,8 +45,14 @@ mod tests {
                 () = &mut waiting => panic!("live original projection completed early"),
                 () = tokio::task::yield_now() => (),
             }
-            if stop_runtime { stop.cancel(); } else { drop(movement); }
-            tokio::time::timeout(Duration::from_millis(100), waiting).await.unwrap();
+            if stop_runtime {
+                stop.cancel();
+            } else {
+                drop(movement);
+            }
+            tokio::time::timeout(Duration::from_millis(100), waiting)
+                .await
+                .unwrap();
             assert_eq!(stop.is_cancelled(), stop_runtime);
             assert_eq!(original.is_cancelled(), !stop_runtime);
         }

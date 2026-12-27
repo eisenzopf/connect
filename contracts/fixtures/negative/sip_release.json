@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "type": "connect.request",
+  "id": "env-negative-sip_release",
+  "ts": "2026-10-09T00:00:00Z",
+  "payload": {
+    "profile": "connect-control/1",
+    "op": "sip_release",
+    "request_id": "sip-release-1",
+    "conversation_id": "conversation-1",
+    "sip_leg_id": "sip-leg-1",
+    "release": {
+      "attestation": "The old server is switched off",
+      "original_stopped": true,
+      "call_over": true
+    },
+    "claimed_actor": "identity-other"
+  }
+}

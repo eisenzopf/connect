@@ -19,6 +19,15 @@ pub struct RuntimeCredentialWitness {
     until: i64,
 }
 
+/// Retains every non-endpoint dependency during one verification. This
+/// value can only veto publication, and cannot authorize an admission.
+pub(crate) struct EndpointContinuity(RuntimeCredentialWitness);
+impl EndpointContinuity {
+    pub(crate) fn current(&self) -> bool {
+        self.0.current()
+    }
+}
+
 impl RuntimeCredentialWitness {
     /// An installed, directly signed listener can outlive an operation-list
     /// change. Copy the exact identity, signing key, device and expiry pins.
@@ -39,8 +48,30 @@ impl RuntimeCredentialWitness {
         if !keys.remove(&Key::new("credential", &actor.credential_id, None)) {
             return Err(Error::forbidden());
         }
+        // Resident offers also pin the signed operation list. Keeping that
+        // command pin on the listener would turn an operation-only reduction
+        // into a physical disconnect. Each signal direction must reauthorize
+        // against the current operation list, independently of media.
+        keys.remove(&Key::new("signed-credential", &actor.credential_id, None));
         keys.insert(Key::native_physical_credential(&actor.credential_id));
         Sources(keys).pin(owner, self.until)
+    }
+
+    /// Narrower than physical custody. The caller supplies the direct
+    /// listener witness, which keeps every issuer, endpoint and expiry pin.
+    pub(super) fn native_media(
+        &self,
+        owner: &Arc<InstallationOwnership>,
+        actor: &crate::Actor,
+    ) -> Result<Self> {
+        let mut keys: BTreeSet<_> = self.dependencies().cloned().collect();
+        if !keys.contains(&Key::native_physical_credential(&actor.credential_id)) {
+            return Err(Error::forbidden());
+        }
+        keys.insert(Key::native_media_credential(&actor.credential_id));
+        Sources(keys)
+            .pin(owner, self.until)?
+            .ok_or_else(Error::forbidden)
     }
 
     /// Two admissions for the same credential still have distinct pins.
@@ -50,6 +81,25 @@ impl RuntimeCredentialWitness {
 
     pub(super) fn same_admission(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.pins, &other.pins)
+    }
+
+    /// For the writer verifying this exact endpoint only. This is a
+    /// retirement guard for the other dependencies, never an admission.
+    pub(crate) fn during_endpoint_verification(
+        &self,
+        owner: &Arc<InstallationOwnership>,
+        endpoint: &str,
+    ) -> Result<Option<EndpointContinuity>> {
+        let mut keys: BTreeSet<_> = self.dependencies().cloned().collect();
+        if self.pins.owner.as_ptr() != Arc::as_ptr(owner)
+            || !keys.remove(&Key::new("endpoint", endpoint, None))
+        {
+            return Ok(None);
+        }
+        let kept = Sources(keys)
+            .pin(owner, self.until)?
+            .map(EndpointContinuity);
+        Ok(if self.current() { kept } else { None })
     }
 
     pub(super) fn limit_expiry(&mut self, expires_at: i64) {
@@ -67,8 +117,13 @@ impl RuntimeCredentialWitness {
         self.pins.invalidated().await;
     }
 
+    /// Something this admission depends on was withdrawn. Expiry is separate.
+    pub(super) fn revoked(&self) -> bool {
+        !self.pins.current()
+    }
+
     pub fn current(&self) -> bool {
-        crate::now() < self.until && self.pins.current()
+        crate::now() < self.until && !self.revoked()
     }
 
     pub fn current_in(&self, store: &Store) -> bool {
@@ -142,6 +197,72 @@ impl Sources {
     pub(super) fn exact_metadata(&mut self, actor: &crate::Actor) {
         self.add("signed-credential", &actor.credential_id);
         self.add("signed-principal", &actor.identity_id);
+    }
+    /// The two surviving dependencies of a closed consultation. Only
+    /// revocations matter here. The primary's retirement is the cut itself.
+    pub(super) fn private_member(&mut self, selected: &serde_json::Value) -> Result<()> {
+        for (kind, field) in [
+            ("credential", "credential_id"),
+            ("signing-key", "key_id"),
+            ("device", "device_id"),
+            ("endpoint", "endpoint_id"),
+        ] {
+            let id = selected[field]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(Error::forbidden)?;
+            self.add(kind, id);
+        }
+        Ok(())
+    }
+    /// A held public SIP call has no native signing key. Preserve the
+    /// validated endpoint and route authorities, including the original
+    /// endpoint credential only for an initially dialled SIP leg.
+    pub(super) fn private_held_remote(
+        &mut self,
+        selected: &serde_json::Value,
+        metadata: impl FnOnce(&str) -> Result<CredentialMetadata>,
+    ) -> Result<()> {
+        if selected.get("source_kind").is_none() {
+            self.private_member(selected)?;
+            // The original signed selection names the held peer's credential.
+            // Follow its own issuer or enrollment, never the moving device's.
+            let id = selected["credential_id"]
+                .as_str()
+                .ok_or_else(Error::forbidden)?;
+            let original = metadata(id)?;
+            if original.actor.credential_id != id {
+                return Err(Error::forbidden());
+            }
+            self.include(&original);
+            return Ok(());
+        }
+        use crate::peer_authority::SipSnapshot;
+        match serde_json::from_value::<SipSnapshot>(selected.clone())
+            .map_err(|_| Error::forbidden())?
+        {
+            SipSnapshot::PrivateInitialSip { .. } => return Err(Error::forbidden()),
+            SipSnapshot::InitialSip {
+                endpoint_credential_id,
+                ..
+            } => {
+                self.add("credential", &endpoint_credential_id);
+            }
+            SipSnapshot::EstablishedSip { .. } => {}
+        }
+        let field = |key: &str| {
+            selected[key]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(Error::forbidden)
+        };
+        self.0
+            .insert(Key::telephone_credential(field("route_credential_id")?));
+        self.add("identity", field("route_owner_id")?);
+        self.add("identity", field("identity_id")?);
+        self.add("device", field("device_id")?);
+        self.add("endpoint", field("endpoint_id")?);
+        Ok(())
     }
     fn add(&mut self, relation: &str, id: &str) {
         self.0.insert(Key::new(relation, id, None));
@@ -334,4 +455,129 @@ pub(crate) fn issued_key(
     sources.add("signing-key", id);
     sources.add("device", device);
     sources.pin(owner, until)?.ok_or_else(Error::forbidden)
+}
+
+/// Negative-only hint for an installed provider call. Include any backing
+/// issuer and enrollment dependencies, without manufacturing another grant.
+pub(crate) fn provider_changes(
+    owner: &Arc<InstallationOwnership>,
+    mut keys: BTreeSet<Key>,
+    credentials: &[RuntimeCredentialWitness],
+) -> Result<impl std::future::Future<Output = ()> + Send + 'static> {
+    for credential in credentials {
+        keys.extend(credential.dependencies().cloned());
+    }
+    let pins = owner.credential_generations.observe(owner, keys)?;
+    // A loss between reading the grant and installing this subscription
+    // cannot be hidden by a new grant with the same ID.
+    if credentials.iter().any(|credential| !credential.current()) {
+        return Err(Error::forbidden());
+    }
+    Ok(async move { pins.invalidated().await })
+}
+
+#[cfg(test)]
+mod private_custody_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn held_native_remote_pins_its_original_identity_and_delegating_issuer() {
+        let leg = json!({
+            "credential_id": "held", "key_id": "key", "device_id": "device", "endpoint_id": "endpoint"
+        });
+        let delegated = |id: &str| CredentialMetadata {
+            actor: crate::Actor {
+                credential_id: id.into(),
+                identity_id: "listener".into(),
+                scope: crate::Scope::operator(),
+                expires_at: 987,
+            },
+            tenant_id: "tenant".into(),
+            installation_id: "installation".into(),
+            issued_at: 1,
+            user_authorization: Some(crate::UserAuthorization {
+                issuer_credential_id: "issuer".into(),
+                user_id: "user".into(),
+                scopes: vec![],
+            }),
+            enrollment: None,
+            durable_keys: None,
+        };
+        let mut sources = Sources::default();
+        sources
+            .private_held_remote(&leg, |id| {
+                assert_eq!(id, "held");
+                Ok(delegated(id))
+            })
+            .unwrap();
+        assert_eq!(
+            sources.0,
+            BTreeSet::from([
+                Key::new("credential", "held", None),
+                Key::new("identity", "listener", None),
+                Key::new("identity", "user", None),
+                Key::new("credential", "issuer", None),
+                Key::new("signing-key", "key", None),
+                Key::new("device", "device", None),
+                Key::new("endpoint", "endpoint", None),
+            ])
+        );
+        assert!(Sources::default()
+            .private_held_remote(&leg, |_| Ok(delegated("different")))
+            .is_err());
+    }
+
+    #[test]
+    fn only_the_original_public_sip_authorities_can_fence_a_held_remote() {
+        let no_native = |_: &str| -> Result<CredentialMetadata> {
+            panic!("SIP has no native credential lookup")
+        };
+        let mut leg = json!({
+            "source_kind":"initial-sip", "record_id":"dial", "connection_id":"phone",
+            "runtime_connection_id":"physical", "sip_call_id":"call", "generation":1,
+            "participant_id":"member", "membership_epoch":1, "identity_id":"listener",
+            "endpoint_id":"endpoint", "endpoint_revision":1, "device_id":"device",
+            "route_credential_id":"route", "route_owner_id":"gateway",
+            "physical_expires_at":987, "endpoint_credential_id":"destination"
+        });
+        let mut initial = Sources::default();
+        initial.private_held_remote(&leg, no_native).unwrap();
+        assert_eq!(
+            initial.0,
+            BTreeSet::from([
+                Key::new("identity", "listener", None),
+                Key::new("identity", "gateway", None),
+                Key::new("credential", "destination", None),
+                Key::new("endpoint", "endpoint", None),
+                Key::new("device", "device", None),
+                Key::telephone_credential("route"),
+            ])
+        );
+        leg["source_kind"] = json!("private-initial-sip");
+        leg["consultation_record_id"] = json!("private");
+        assert!(Sources::default()
+            .private_held_remote(&leg, no_native)
+            .is_err());
+        leg["source_kind"] = json!("established-sip");
+        leg.as_object_mut()
+            .unwrap()
+            .remove("consultation_record_id");
+        assert!(Sources::default()
+            .private_held_remote(&leg, no_native)
+            .is_err());
+        leg.as_object_mut()
+            .unwrap()
+            .remove("endpoint_credential_id");
+        let mut established = Sources::default();
+        established.private_held_remote(&leg, no_native).unwrap();
+        initial
+            .0
+            .remove(&Key::new("credential", "destination", None));
+        assert_eq!(initial.0, established.0);
+        leg.as_object_mut().unwrap().remove("route_credential_id");
+        assert!(Sources::default()
+            .private_held_remote(&leg, no_native)
+            .is_err());
+    }
 }

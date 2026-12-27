@@ -1,6 +1,6 @@
 //! Current per-phase authority for Core's private audio preparation.
 //! Each call is bound to the same original, direction and physical owner.
-use super::{owner_move::NativeMove, owner_start::Started, *};
+use super::{owner_members, owner_move::NativeMove, owner_start::Started, *};
 use crate::session_runtime::replace_participant_control::{HeldAuthority, HeldPhase};
 use connect_media::replace::LiveRefusal;
 use rvoip_core::{
@@ -27,6 +27,13 @@ impl HeldAuthority for Authority {
         let root = self.0.upgrade().ok_or(LiveRefusal::Stale)?;
         let i = Invocation { root, phase };
         i.started().map_err(|_| LiveRefusal::Forbidden)?;
+        // The preparation copies what the old device hears at this moment.
+        if matches!(i.phase, HeldPhase::AudioPreroll { .. }) {
+            let runtime = i.root.runtime.upgrade().ok_or(LiveRefusal::Stale)?;
+            i.root
+                .recapture_others(&runtime)
+                .map_err(|_| LiveRefusal::Forbidden)?;
+        }
         Ok(Box::new(i))
     }
 }
@@ -38,6 +45,14 @@ pub(super) struct Invocation {
 }
 
 impl Invocation {
+    fn preroll_stage(&self, stage: &'static str) {
+        if matches!(self.phase, HeldPhase::AudioPreroll { .. }) && self.root.private.is_some() {
+            if let Some(handle) = self.root.prepared.get() {
+                tracing::debug!(target: "connect_service::session_runtime::replacement",
+                    record = %handle.intent().operation_id, stage, "Closed-pair audio preparation");
+            }
+        }
+    }
     pub(super) fn started(&self) -> ControlResult<&Started> {
         let root = &self.root;
         let deny = || StreamControlError::Authority;
@@ -73,20 +88,44 @@ impl Invocation {
                 .ok_or(StreamControlError::NotReady)?
                 .current_replacement(new, &old, &start.pending);
         }
-        let bound = self.entry(id)?;
-        let old = bound.owner(&bound.original_view, &bound.principal, false)?;
-        bound
-            .activation()?
-            .ok_or(StreamControlError::NotReady)?
-            .current(old)
+        if let Some(sip) = self.root.phone(id) {
+            if matches!(self.phase, HeldPhase::Activate(_) | HeldPhase::Commit(_)) {
+                return sip.control_owner();
+            }
+            return Ok(sip.phone.owner.clone());
+        }
+        owner_members::active(&*self.entry(id)?)
     }
 
-    pub(super) fn entry(&self, id: &ConnectionId) -> ControlResult<&Connection> {
-        [&self.root.source, &self.root.retained]
-            .into_iter()
-            .find(|c| c.origin.runtime_connection_id() == id.as_str())
-            .map(Arc::as_ref)
-            .ok_or(StreamControlError::Authority)
+    pub(super) fn entry(&self, id: &ConnectionId) -> ControlResult<Arc<Connection>> {
+        if let Ok(incumbent) = self.root.incumbent(id) {
+            return Ok(incumbent.clone());
+        }
+        // Applying an audience checks everyone in the call, and the audio
+        // preparation everyone whom the old device hears. No other phase may
+        // answer for somebody whose device is not moving.
+        let preparing = matches!(self.phase, HeldPhase::AudioPreroll { .. });
+        if !matches!(self.phase, HeldPhase::Activate(_) | HeldPhase::Commit(_))
+            && !(preparing && self.root.moves_others())
+        {
+            return Err(StreamControlError::Authority);
+        }
+        let runtime = self
+            .root
+            .runtime
+            .upgrade()
+            .ok_or(StreamControlError::Authority)?;
+        let current = self.root.member(&runtime, id)?;
+        // A private move answers only for the held remote that it captured,
+        // which never becomes a member of the private programme.
+        if self.root.private.as_ref().is_some_and(|pair| {
+            !pair
+                .held_controller(id)
+                .is_some_and(|held| Arc::ptr_eq(held, &current))
+        }) {
+            return Err(StreamControlError::Authority);
+        }
+        Ok(current)
     }
 
     /// Pure scope check. This is also used while Core holds its final locks.
@@ -140,6 +179,7 @@ impl Invocation {
         scope: &MediaScope<'_>,
         intent: &MediaControlIntent<'_>,
     ) -> ControlResult<MediaControl> {
+        self.preroll_stage("candidate-control");
         let active = self.started()?;
         let candidate = scope.connection == &self.root.candidate;
         let valid = match (&self.phase, intent) {
@@ -186,18 +226,18 @@ impl Invocation {
         if !valid || !std::ptr::eq(policy, Arc::as_ptr(&active.start.policy)) {
             return Err(StreamControlError::Authority);
         }
+        let entry;
         let principal = if candidate {
             &active.start.principal
+        } else if let Some(sip) = self.root.phone(scope.connection) {
+            &sip.phone.principal
         } else {
-            &self.entry(scope.connection)?.principal
+            entry = self.entry(scope.connection)?;
+            &entry.principal
         };
         let owner = self.owner(scope.connection)?;
-        if scope.conversation != owner.member.conversation()
-            || scope.session != owner.presence.session()
-            || !same_credential(scope.principal, principal)
-        {
-            return Err(StreamControlError::Authority);
-        }
+        owner_members::require_scope(scope, &owner, principal)?;
+        self.preroll_stage("candidate-authorized");
         MediaControl::new(
             Box::new(Held {
                 invocation: self.clone(),
@@ -283,28 +323,16 @@ impl Held {
     fn receive(&self, source: &ConnectionId, medium: Medium) -> ControlResult<Box<MediaOwner>> {
         let root = &self.invocation.root;
         let runtime = root.current().map_err(denied)?;
-        let owner = runtime
-            .session_owner
-            .get()
-            .ok_or(StreamControlError::Authority)?;
-        let from = connect_session_runtime::ConnectionId::new(source.as_str()).map_err(denied)?;
-        let to =
-            connect_session_runtime::ConnectionId::new(self.target.as_str()).map_err(denied)?;
-        if !matches!(medium, Medium::Audio | Medium::Video)
+        if !root.hearing_member(source)
+            || !root.hearing_member(&self.target)
+            || !matches!(medium, Medium::Audio | Medium::Video)
             || (medium == Medium::Video && root.video.is_none())
         {
             return Err(StreamControlError::Authority);
         }
-        let track = connect_session_runtime::TrackId::new(kind(medium)).map_err(denied)?;
-        if !owner
-            .read(root.slot, |s| {
-                root.edges.current(s, &from, &to, &track)
-                    && s.permits_replacement_receive(&root.original, &from, &to, &track)
-            })
-            .map_err(denied)?
-        {
-            return Err(StreamControlError::Authority);
-        }
+        self.invocation.preroll_stage("source-member");
+        root.hears(&runtime, source, &self.target, medium)?;
+        self.invocation.preroll_stage("source-selected");
         let mut target = self.invocation.owner(&self.target)?;
         target.may_route_source = true;
         Ok(Box::new(target))
@@ -320,6 +348,7 @@ impl MediaAuthorityLease for Held {
     }
     fn control_receive(&self, source: &MediaSource) -> ControlResult<Box<MediaOwner>> {
         let i = &self.invocation;
+        i.preroll_stage("source-descriptor");
         let medium = if source.connection == i.root.candidate {
             let owner = i.owner(&source.connection)?;
             let start = &i.started()?.start;
@@ -342,49 +371,75 @@ impl MediaAuthorityLease for Held {
                 .ok_or(StreamControlError::Authority)?
                 .requested
                 .medium
-        } else {
-            let entry = i.entry(&source.connection)?;
-            // Registry metadata was captured during the offer. Readiness
-            // belongs to the live Session attachment and its exact confirmed
-            // Core generation. owner() checks both incumbents' current
-            // lifetimes and membership. receive() checks the selected edge.
-            let ready = i.owner(&source.connection)?;
-            if entry.activation()?.and_then(|a| a.confirmed_generation())
-                != Some(source.connection_generation)
-            {
-                return Err(StreamControlError::NotReady);
+        } else if let Some(sip) = i.root.phone(&source.connection) {
+            if !sip.source(source) {
+                return Err(StreamControlError::Authority);
             }
-            source_descriptor_matches(source, entry, &entry.original_view, &ready)?;
-            entry
-                .plan
-                .selected()
-                .iter()
-                .find(|s| s.requested.logical_id == source.logical_id)
-                .ok_or(StreamControlError::Authority)?
-                .requested
-                .medium
+            Medium::Audio
+        } else {
+            // owner() checks both incumbents' current lifetimes and
+            // membership. receive() checks the selected edge.
+            let entry = i.entry(&source.connection)?;
+            owner_members::published_medium(source, &entry, &i.owner(&source.connection)?)?
         };
-        self.receive(&source.connection, medium)
+        i.preroll_stage("source-authorized");
+        let result = self.receive(&source.connection, medium)?;
+        i.preroll_stage("edge-authorized");
+        Ok(result)
+    }
+
+    fn control_listens_only(&self, source: &MediaParticipantSource) -> ControlResult<Option<u64>> {
+        let root = &self.invocation.root;
+        // Anyone who does not match goes on to the ordinary grant.
+        if !root.hearing_member(&source.connection)
+            || !root.hearing_member(&self.target)
+            || (self.participant(source).is_err() && self.prepared_for(source).is_err())
+        {
+            return Ok(None);
+        }
+        Ok(root.listens_only(source))
     }
 
     fn control_participant_receive(
         &self,
         source: &MediaParticipantSource,
     ) -> ControlResult<Box<MediaOwner>> {
-        let origin = self.invocation.owner(&source.connection)?;
-        if source.conversation != *origin.member.conversation()
-            || source.session != *origin.presence.session()
-            || source.participant != *origin.member.participant()
-            || source.identity != *origin.member.identity()
-            || source.membership_epoch != origin.member.epoch()
-            || !matches!(source.medium, Medium::Audio | Medium::Video)
-        {
+        self.participant(source)?;
+        self.receive(&source.connection, source.medium)
+    }
+}
+
+impl Held {
+    /// Somebody else in the call whom the old device had chosen, asked about
+    /// while the new device's audio is prepared. This names them and grants
+    /// nothing: that phase answers for no third person otherwise.
+    fn prepared_for(&self, source: &MediaParticipantSource) -> ControlResult<()> {
+        let root = &self.invocation.root;
+        if !matches!(self.invocation.phase, HeldPhase::AudioPreroll { .. }) {
             return Err(StreamControlError::Authority);
         }
-        origin
-            .member
-            .revalidate_principal(&source.principal, chrono::Utc::now())
-            .map_err(denied)?;
-        self.receive(&source.connection, source.medium)
+        let runtime = root.current().map_err(denied)?;
+        let entry = root.member(&runtime, &source.connection)?;
+        owner_members::require_participant(source, &owner_members::active(&entry)?)
+    }
+
+    fn participant(&self, source: &MediaParticipantSource) -> ControlResult<()> {
+        let origin = self.invocation.owner(&source.connection)?;
+        if let Some(sip) = self.invocation.root.phone(&source.connection) {
+            // SIP signs for this installed call on behalf of its exact party.
+            if source.medium != Medium::Audio
+                || source.conversation != *origin.member.conversation()
+                || source.session != *origin.presence.session()
+                || source.participant != *origin.member.participant()
+                || source.identity != *origin.member.identity()
+                || source.membership_epoch != origin.member.epoch()
+                || !same_credential(&source.principal, &sip.phone.principal)
+            {
+                return Err(StreamControlError::Authority);
+            }
+        } else {
+            owner_members::require_participant(source, &origin)?;
+        }
+        Ok(())
     }
 }

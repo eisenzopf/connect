@@ -68,6 +68,16 @@ pub(crate) fn measure<T>(
     expected: (u64, u64),
     apply: impl FnOnce() -> T,
 ) -> T {
+    measure_cost(store, label, expected, apply).0
+}
+
+/// As `measure`, and return the counted cost so a caller can bound reads.
+pub(crate) fn measure_cost<T>(
+    store: &Store,
+    label: &str,
+    expected: (u64, u64),
+    apply: impl FnOnce() -> T,
+) -> (T, Cost) {
     assert!(matches!(expected, (0, 0) | (1, 0) | (1, 1)));
     let base = {
         let mut c = store.connection().unwrap();
@@ -105,5 +115,5 @@ pub(crate) fn measure<T>(
     } else {
         assert_eq!(rows, 0);
     }
-    value
+    (value, cost)
 }

@@ -198,7 +198,8 @@ async fn actual_mixer_releases_store_reader_before_writer_budget_when_retained_s
     for fresh in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+                .unwrap(),
         );
         let alice = store.create_identity("alice").unwrap().id;
         let bob = store.create_identity("bob").unwrap().id;

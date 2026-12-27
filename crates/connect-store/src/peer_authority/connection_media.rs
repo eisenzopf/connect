@@ -9,7 +9,9 @@ pub(crate) use established::handoff_cut::{
     HandoffSeal as NativeInstalledHandoffSeal, OwnerSealFacts,
 };
 pub(crate) use established::CutRoutes;
-pub(crate) use established::EstablishedSipPeer;
+pub(crate) use established::{
+    attach_credential_keys, attach_physical_bindings, same_origin, EstablishedSipPeer,
+};
 mod retired_source;
 pub use established::{
     EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,
@@ -21,15 +23,17 @@ pub use credential_refresh::{
     NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
     NativeCredentialRefreshTarget,
 };
+pub use webrtc::PendingOfferActivation;
 mod assistant;
 pub(crate) use assistant::register_assistant_ready;
 pub use assistant::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
     AssistantProviderEnd, AssistantProviderExport, AssistantProviderInitialization,
-    AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
-    AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
-    AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, NativeAssistantContextRead,
+    AssistantProviderMediaRoute, AssistantProviderRead, AssistantProviderRejected,
+    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
+    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
+    NativeAssistantContextRead,
 };
 mod consultation;
 mod consultation_successor;
@@ -38,22 +42,36 @@ mod consultation_origin;
 pub use consultation_origin::ConsultationMediaOrigin;
 pub(crate) mod consultation_sip;
 use admission::NativeMediaAdmission;
+pub(crate) use consultation_sip::is_phone;
 pub use consultation_sip::{SipAudienceOrigin, SipAudienceRead};
 pub use handoff::{NativeSessionOwner, NativeSessionReservation};
 mod handoff;
 mod handoff_lifetime;
+pub(crate) use handoff_lifetime::handed_phone_pair;
 mod lifetime_snapshot;
 pub use lifetime_snapshot::{NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp};
 mod replacement;
 pub(crate) use replacement::NativeReplacementPacketFacts;
+mod lease_rule;
 mod registry;
 mod replacement_activation;
 mod runtime_successor;
+pub use runtime_successor::NativePrivateReplacement;
 mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
+pub(in crate::peer_authority) use session_offer::session_owned;
+pub(crate) use session_offer::{
+    appearance, connection_participant, held_by, held_connection, held_port_ended, held_port_live,
+    hidden_preparation,
+};
+use session_offer::{
+    attach_audience_keys, attach_private_key, attach_private_keys, held_occupant, held_slot,
+    installed_roster, receiver_revision, require_private_scope, require_signal_scope,
+};
 pub use session_offer::{
-    ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
+    AnsweredOffer, ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime,
+    SessionOfferLease,
 };
 mod replacement_continuation;
 pub(crate) use replacement_activation::ReplacementActivationInput;
@@ -67,6 +85,7 @@ pub use replacement_continuation::{
 mod video_restore;
 pub use video_restore::NativeVideoRestoreRead;
 mod roles;
+pub(crate) use roles::legacy_connection_counts;
 pub use roles::SessionRoleMediaRead;
 mod returns;
 pub use consultation::{NativeConsultationRead, NativeConsultationSelection};
@@ -237,6 +256,18 @@ impl NativeMediaRead {
             source: self._source_live.as_ref().map(|lease| lease.packet_epoch()),
         })
     }
+    /// Epoch for silence the server itself sends to a connection that is only
+    /// being prepared for a handoff. Refused for every other read.
+    pub fn handoff_silence_epoch(&self) -> Result<HandoffSilenceEpoch> {
+        if !self.target.handoff_preparation || self.source.is_some() {
+            return Err(Error::forbidden());
+        }
+        let route = self._live.as_ref().ok_or_else(Error::forbidden)?;
+        Ok(HandoffSilenceEpoch {
+            route: route.packet_epoch(),
+            session: self.target.session_lifetime.clone(),
+        })
+    }
     /// Bind this published pair to the exact original source admission. All
     /// comparisons are immutable facts/atomic currentness; no SQL or OS calls.
     pub fn bound_to_original_source(
@@ -362,6 +393,21 @@ pub struct NativeMediaSnapshotEpoch {
     source: Option<crate::media_authorization::Epoch>,
     source_may_publish: bool,
 }
+/// The receiver of the server's own silence publishes nothing, so this epoch
+/// asks nothing of its role: a handoff can prepare a person who is still an
+/// observer. It cannot stand in for `NativeMediaSnapshotEpoch`, which guards
+/// media from a person, phone or assistant. Any new publication of the route
+/// ends it, as does the end of the connection or Session.
+#[derive(Clone)]
+pub struct HandoffSilenceEpoch {
+    session: SessionLifetime,
+    route: crate::media_authorization::Epoch,
+}
+impl HandoffSilenceEpoch {
+    pub fn current(&self) -> bool {
+        self.route.current() && self.session.current()
+    }
+}
 impl NativeMediaSnapshotEpoch {
     pub fn current(&self) -> bool {
         self.source_may_publish
@@ -388,6 +434,11 @@ impl NativeMediaSnapshotEpoch {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct NativeMediaSnapshotStamp(crate::media_authorization::Stamp);
 impl NativeMediaSnapshot {
+    /// The next publication, refusal or revocation of this one route. Listen
+    /// before reading, or a change in between is missed.
+    pub fn changes(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        self.handle.changes()
+    }
     pub fn admit(&self) -> Result<NativeMediaRead> {
         self.materialize(self.handle.admit()?)
     }
@@ -431,6 +482,12 @@ impl NativeMediaSnapshot {
     }
 }
 impl crate::media_authorization::SnapshotFacts for NativeMediaRead {
+    fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        self.target.session_lifetime.watch(watch);
+        if let Some(source) = &self.source {
+            source.session_lifetime.watch(watch);
+        }
+    }
     fn current(&self) -> bool {
         // Refresh factories may not recursively retain an older live publication.
         self._live.is_none() && self._source_live.is_none() && NativeMediaRead::current(self)
@@ -736,8 +793,13 @@ fn facts_for_without_connection_dependency_in(
     // publication. They have no original mutable offer lifetime to consult.
     if let Some(active) = origin.session_active() {
         crate::authority_facts::used_process_state();
-        if !origin.credential_matches() || own_unpublished_handoff.is_some() {
+        if !origin.credential_matches() {
             return Err(Error::forbidden());
+        }
+        // The handoff may read its own ports again after a busy switch. Its
+        // caller has checked that exact attempt. No other may be unfinished.
+        if let Some(own) = own_unpublished_handoff {
+            handoff_lifetime::require_no_other(store, c, origin, Some(own))?;
         }
         return active.facts();
     }
@@ -771,6 +833,7 @@ fn resolve_facts(
             ReadPurpose::Signal | ReadPurpose::Presence => returns::signal_facts(store, c, origin)?,
         };
         if let Some(role) = life.role {
+            view.session_lifetime = view.session_lifetime.given(&role);
             view.presence_role = role;
         }
         scopes.extend(life.scopes);
@@ -933,7 +996,12 @@ fn views_for_with_runtime(
         }
         let (source_view, source_scopes, source_expiry) =
             facts_for_with_runtime(store, c, source, purpose, writer_owner)?;
-        require_current_pair(store, c, target, source, &view, &source_view)?;
+        // Only a private seal reads for this purpose, never an ordinary reader.
+        if matches!(purpose, ReadPurpose::InstalledPrivateMedia) {
+            require_installed_pair(store, c, target, source, &view, &source_view)?;
+        } else {
+            require_current_pair(store, c, target, source, &view, &source_view)?;
+        }
         scopes.extend(source_scopes);
         expires = expires.min(source_expiry);
         Some(source_view)
@@ -942,7 +1010,28 @@ fn views_for_with_runtime(
     };
     Ok((view, source, AuthorityScope::merged(&scopes)?, expires))
 }
+/// An ordinary read. A prospective credential grants none until Core selects it.
 fn require_current_pair(
+    store: &Store,
+    c: &Connection,
+    target: &NativeMediaOrigin,
+    source: &NativeMediaOrigin,
+    view: &PeerConnectionProjection,
+    source_view: &PeerConnectionProjection,
+) -> Result<()> {
+    if target.session_active().is_some()
+        && source.session_active().is_some()
+        && (target.rtp_credential_projection.is_some()
+            || source.rtp_credential_projection.is_some())
+    {
+        return Err(Error::forbidden());
+    }
+    require_installed_pair(store, c, target, source, view, source_view)
+}
+/// A sealed route may also hold the exact credential that its own rotation
+/// staged, as an ordinary Session route does in `Capture::session`.
+/// `credential_matches` ends that right with a failed or later rotation.
+fn require_installed_pair(
     store: &Store,
     c: &Connection,
     target: &NativeMediaOrigin,
@@ -955,13 +1044,13 @@ fn require_current_pair(
             || !from.current()
             || !target.credential_matches()
             || !source.credential_matches()
-            || target.rtp_credential_projection.is_some()
-            || source.rtp_credential_projection.is_some()
             || view.handoff_preparation
             || source_view.handoff_preparation
         {
             return Err(Error::forbidden());
         }
+        let owner = target.owner.upgrade().ok_or_else(Error::forbidden)?;
+        require_private_scope(&owner, target, source)?;
         return require_pair_recipient_ceilings(to.actor(), from.actor(), view, source_view);
     }
     require_current_pair_domain(store, c, target, source, view, source_view)?;
@@ -1012,6 +1101,10 @@ fn require_current_pair_domain(
         if view.handoff_preparation || source_view.handoff_preparation {
             return Err(Error::forbidden());
         }
+        if target.session_active().is_some() || source.session_active().is_some() {
+            let owner = target.owner.upgrade().ok_or_else(Error::forbidden)?;
+            require_private_scope(&owner, target, source)?;
+        }
         for (private, other) in [(target, source), (source, target)] {
             if let Some(partner) = crate::connection_control::private_consultation::private_partner(
                 c,
@@ -1046,7 +1139,7 @@ impl Store {
         origin: &NativeMediaOrigin,
     ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
         if let NativeMediaAdmission::Session(active) = &origin.attempt {
-            if !active.current() {
+            if !active.exact_credential_current() {
                 crate::authority_facts::used_process_state();
                 signal_owner(self, origin)?;
                 let (projection, mut scopes, expiry) = active.signal_facts()?;
@@ -1089,12 +1182,58 @@ impl Store {
         source: &NativeMediaOrigin,
         target: &NativeMediaOrigin,
     ) -> Result<(Vec<AuthorityScope>, i64)> {
-        if source.runtime_connection_id() == target.runtime_connection_id() {
+        self.dtmf_pair_views(c, source, target)
+            .map(|(_, _, scopes, expires)| (scopes, expires))
+    }
+
+    fn dtmf_pair_views(
+        &self,
+        c: &Connection,
+        source: &NativeMediaOrigin,
+        target: &NativeMediaOrigin,
+    ) -> Result<(
+        PeerConnectionProjection,
+        PeerConnectionProjection,
+        Vec<AuthorityScope>,
+        i64,
+    )> {
+        if source.runtime_connection_id() == target.runtime_connection_id()
+            || source.session_id() != target.session_id()
+            || source.conversation_id() != target.conversation_id()
+        {
             return Err(Error::forbidden());
         }
+        let sender = self.native_signal_actor(c, source)?;
+        let receiver = self.native_signal_actor(c, target)?;
+        sender.require("dtmf.send")?;
+        receiver.require("dtmf.receive")?;
         let (to, from, scopes, expires) =
-            views_for(self, c, target, Some(source), ReadPurpose::Signal)?;
-        let from = from.ok_or_else(Error::forbidden)?;
+            if matches!(source.attempt, NativeMediaAdmission::Session(_))
+                && matches!(target.attempt, NativeMediaAdmission::Session(_))
+            {
+                // Only original Session registrations have independent signed
+                // physical lifetimes. Keep the exact private route and both
+                // recipient ceilings even when RTP permission has been removed.
+                let owner = signal_owner(self, target)?;
+                let (to, mut scopes, until) = self.native_signal_facts_at(c, target)?;
+                let (from, dependencies, source_until) = self.native_signal_facts_at(c, source)?;
+                if to.handoff_preparation || from.handoff_preparation {
+                    return Err(Error::forbidden());
+                }
+                require_signal_scope(c, &owner, target, source)?;
+                require_pair_recipient_ceilings(&receiver, &sender, &to, &from)?;
+                scopes.extend(dependencies);
+                (
+                    to,
+                    from,
+                    AuthorityScope::merged(&scopes)?,
+                    until.min(source_until),
+                )
+            } else {
+                let (to, from, scopes, expires) =
+                    views_for(self, c, target, Some(source), ReadPurpose::Signal)?;
+                (to, from.ok_or_else(Error::forbidden)?, scopes, expires)
+            };
         for view in [&to, &from] {
             if !view.session.session.media.iter().any(|m| m == "audio")
                 || !view.endpoint_capabilities.iter().any(|m| m == "audio")
@@ -1105,11 +1244,7 @@ impl Store {
                 ));
             }
         }
-        self.native_media_route_actor(c, source)?
-            .require("dtmf.send")?;
-        self.native_media_route_actor(c, target)?
-            .require("dtmf.receive")?;
-        Ok((scopes, expires))
+        Ok((to, from, scopes, expires))
     }
     /// Fresh signal readers preserve the same physical/audience fences while
     /// requiring independent send/receive permissions at the named boundary.
@@ -1125,9 +1260,8 @@ impl Store {
         };
         let held = wake.signal_authority(self, &scopes)?;
         let c = wake.signal_sql(self)?;
-        let (scopes, expires_at) = self.native_dtmf_pair_at(&c, source, target)?;
-        let (target_view, source_view, _, _) =
-            views_for(self, &c, target, Some(source), ReadPurpose::Signal)?;
+        let (target_view, source_view, scopes, expires_at) =
+            self.dtmf_pair_views(&c, source, target)?;
         if !self.authority_covers(&held, &scopes) || crate::now() >= expires_at {
             return Err(Error::forbidden());
         }
@@ -1136,9 +1270,9 @@ impl Store {
             _source_live: None,
             established: None,
             target: target_view,
-            source: source_view,
+            source: Some(source_view),
             _scopes: held,
-            owner: current_owner(self, target)?,
+            owner: signal_owner(self, target)?,
             expires_at,
             may_subscribe: false,
         }))
@@ -1162,9 +1296,8 @@ impl Store {
         }
         let projected = self.validate_native_stream_attempt(credential, proof, lease)?;
         let c = self.try_connection()?;
-        self.native_media_route_actor(&c, target)?
-            .require("dtmf.send")?;
-        let (view, _, scopes, expiry) = views_for(self, &c, target, None, ReadPurpose::Signal)?;
+        self.native_signal_actor(&c, target)?.require("dtmf.send")?;
+        let (view, scopes, expiry) = self.native_signal_facts_at(&c, target)?;
         if projected.connection.runtime_connection_id != view.runtime_connection_id
             || projected.connection.connection != view.connection
             || view.runtime_connection_id != lease.runtime_connection_id()
@@ -1193,7 +1326,7 @@ impl Store {
             serde_json::json!({"connection_id":origin.connection_id(),"runtime_connection_id":origin.runtime_connection_id(),"participant_id":origin.participant_id(),"membership_epoch":origin.membership_epoch(),"generation":origin.generation(),"credential_epoch":origin.credential_epoch,"credential_id":actor.credential_id,"identity_id":actor.identity_id,"endpoint_id":origin.endpoint_id,"device_id":origin.binding.device.id,"key_id":origin.binding.key_id}),
         )
     }
-    /// Only named SIP signals use this boundary, after acquiring the identity
+    /// Named signals use this boundary after acquiring the identity
     /// interval. An operations edit cannot grant a new direction to an old port.
     pub(crate) fn native_signal_actor(
         &self,
@@ -1201,7 +1334,7 @@ impl Store {
         origin: &NativeMediaOrigin,
     ) -> Result<crate::Actor> {
         if let NativeMediaAdmission::Session(active) = &origin.attempt {
-            if !active.current() {
+            if !active.exact_credential_current() {
                 signal_owner(self, origin)?;
                 let original = active.actor();
                 let mut actor = crate::identity::actor_from_connection(c, &original.credential_id)?;
@@ -1235,7 +1368,14 @@ impl Store {
             {
                 return Err(Error::forbidden());
             }
-            return Ok(active.actor().clone());
+            let mut actor = active.actor().clone();
+            if !active.exact_credential_current() {
+                // A retained media route can never supply a current signal grant.
+                actor.scope.operations.retain(|operation| {
+                    !matches!(operation.as_str(), "dtmf.send" | "dtmf.receive")
+                });
+            }
+            return Ok(actor);
         }
         credential_refresh::require_epoch(self, c, origin)?;
         crate::identity::actor_from_connection(
@@ -1343,6 +1483,26 @@ impl Store {
         };
         Ok((view, expiry, public_handoff))
     }
+    /// The grant of one port as handoff `own` reads it again at its cut. The
+    /// Store never admits two unfinished handoffs in one Session, so a test
+    /// names the second one here.
+    #[cfg(test)]
+    pub(crate) fn handoff_cut_port_for_test(
+        &self,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+        own: &str,
+    ) -> Result<()> {
+        facts_for_without_connection_dependency_in(
+            self,
+            c,
+            origin,
+            ReadPurpose::Media,
+            Some(own),
+            None,
+        )
+        .map(drop)
+    }
     #[cfg(test)]
     pub(crate) fn native_media_derivations_for_test(
         &self,
@@ -1445,13 +1605,20 @@ impl Store {
     ) -> Result<NativeMediaRead> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_projection();
+        // A Session owns both ends of a runtime pair. A missing or unpublished
+        // peer cannot borrow a standalone Store admission by changing readers.
+        let session_owned = |origin: &NativeMediaOrigin| {
+            matches!(
+                origin.attempt,
+                NativeMediaAdmission::Session(_) | NativeMediaAdmission::Runtime(_)
+            )
+        };
+        if session_owned(target) || source.is_some_and(session_owned) {
+            return self.session_media_read(target, source, held);
+        }
         current_owner(self, target)?;
         if let Some(source) = source {
             current_owner(self, source)?;
-        }
-        if target.session_active().is_some() && source.is_none_or(|s| s.session_active().is_some())
-        {
-            return self.session_media_read(target, source, held);
         }
         let derive = |c: &Connection| {
             #[cfg(test)]
@@ -1494,6 +1661,17 @@ impl Store {
     /// or fallback when a foreign/insufficient/different intent proof is supplied.
     /// Seal committed WAL metadata under that same proof, independently of
     /// unrelated command SQL custody. Observer contention remains immediate.
+    /// As `native_media_read_with_peer`; a busy refusal also leaves the exact
+    /// contended release in `wake`, armed and rechecked.
+    pub fn native_media_read_with_peer_recovering(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        proof: &PeerAuthorityGuard,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<NativeMediaRead> {
+        wake.recording(|| self.native_media_read_with_peer(target, source, proof))
+    }
     pub fn native_media_read_with_peer(
         &self,
         target: &NativeMediaOrigin,

@@ -4,7 +4,6 @@ use super::*;
 use crate::session_runtime::{
     durable_keys::provision,
     durable_open::{test_config, TestStore},
-    replace_recovery::recover_unfinished,
 };
 use connect_protocol::{Operation, Outcome};
 use serde_json::json;
@@ -20,6 +19,8 @@ mod physical;
 mod receipt;
 mod restart_fence;
 mod rollback;
+mod session_history;
+mod withdrawn;
 
 fn invitation(world: &TestStore) -> Request {
     Request {
@@ -37,172 +38,248 @@ fn invitation(world: &TestStore) -> Request {
     }
 }
 
+/// The routed Session host on `world`, with the solo Session opened and
+/// projected into Core. Session commands run in the Rust runtime.
+async fn routed(world: &TestStore) -> (Arc<crate::Service>, Request) {
+    let service = crate::Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    runtime.ensure_session_owner();
+    provision(&world.store, &runtime.durable, &world.owner)
+        .await
+        .unwrap();
+    let invite = invitation(world);
+    service
+        .canonical_session_held(world.key.clone(), invite.clone(), None, None, None)
+        .await
+        .unwrap();
+    (service, invite)
+}
+
+/// Stop this process's runtime, reopen the same files and recover.
+async fn restart(
+    service: Arc<crate::Service>,
+    world: TestStore,
+) -> (Arc<crate::Service>, TestStore) {
+    let epoch = service
+        .canonical_runtime
+        .get()
+        .unwrap()
+        .durable
+        .owner_epoch();
+    service.drain_canonical_runtime().await.unwrap();
+    drop(service);
+    let world = world.reopen();
+    let service = crate::Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    assert_ne!(runtime.durable.owner_epoch(), epoch, "a new process epoch");
+    runtime.ensure_session_owner();
+    runtime.activate_memberships().await.unwrap();
+    (service, world)
+}
+
+fn end_request(invite: &Request, operation: &str, revision: u64) -> Request {
+    Request {
+        operation_id: operation.into(),
+        expected_revision: Some(revision),
+        action: Action::End {
+            reason_code: 200,
+            reason: "cleared".into(),
+        },
+        ..invite.clone()
+    }
+}
+
+/// Every Session journal fact after the two identity assignments.
+async fn session_facts(
+    runtime: &crate::canonical_runtime::Runtime,
+) -> Vec<connect_durable::session_journal::Entry> {
+    let facts = runtime
+        .durable
+        .read(|r| r.session_recovery(0, 64))
+        .await
+        .unwrap()
+        .value;
+    TestStore::after_assignments(&facts).to_vec()
+}
+
+/// The routed end's exact journal shape: the Session opening, then one
+/// private admission and attempt pair, then the single terminal settlement.
+fn one_routed_end(facts: &[connect_durable::session_journal::Entry], operation: &str) {
+    use connect_durable::session_journal::Phase;
+    let [open, admission, attempt, ended] = facts else {
+        panic!(
+            "expected one opening and one end, got {} facts",
+            facts.len()
+        )
+    };
+    assert!(
+        matches!(&open.fact.phase, Phase::Immediate { mutation_id, .. } if mutation_id == "open")
+    );
+    assert!(
+        matches!(&admission.fact.phase, Phase::Admission { mutation_id, .. } if mutation_id == operation)
+    );
+    assert!(
+        matches!(attempt.fact.phase, Phase::Attempt { original_seq } if original_seq == admission.seq)
+    );
+    assert!(
+        matches!(ended.fact.phase, Phase::Settlement { original_seq, attempt_seq, terminal: true }
+        if original_seq == admission.seq && attempt_seq == attempt.seq)
+    );
+}
+
+/// Count the Core teardowns (physical dispatches) of `session` so far.
+fn core_ends(
+    events: &mut tokio::sync::broadcast::Receiver<rvoip_core::Event>,
+    session: &str,
+) -> usize {
+    let mut ended = 0;
+    loop {
+        match events.try_recv() {
+            Ok(rvoip_core::Event::SessionEnded { session_id, .. })
+                if session_id.as_str() == session =>
+            {
+                ended += 1
+            }
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => return ended,
+            Err(error) => panic!("Core event stream {error:?}"),
+        }
+    }
+}
+
+/// Commit an end's private issue pair, then stop this process before any
+/// physical teardown: an issued but unsettled end. Returns every Session
+/// fact after the issue.
+async fn interrupt_after_issue(
+    service: &Arc<crate::Service>,
+    world: &TestStore,
+    command: &Request,
+) -> Vec<connect_durable::session_journal::Entry> {
+    use connect_durable::session_journal::Phase;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let runtime = service.canonical_runtime.get().unwrap().clone();
+    let mut core = runtime.core.subscribe_events();
+    let before = session_facts(&runtime).await;
+    // The second caller check runs inside the issue transaction. Stopping
+    // there commits the attempt and refuses every later turn and dispatch.
+    let stop = runtime.stop.clone();
+    let calls = AtomicUsize::new(0);
+    let interrupted = service
+        .runtime_session_command(world.key.clone(), command.clone(), None, None, move || {
+            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                stop.cancel();
+            }
+            true
+        })
+        .await;
+    assert!(
+        interrupted.is_err(),
+        "the interrupted end reported an outcome"
+    );
+    let issued = session_facts(&runtime).await;
+    let [prior @ .., admission, attempt] = issued.as_slice() else {
+        panic!("expected the private issue pair")
+    };
+    assert_eq!(prior, before.as_slice());
+    assert!(
+        matches!(&admission.fact.phase, Phase::Admission { mutation_id, .. } if *mutation_id == command.operation_id)
+    );
+    assert!(
+        matches!(attempt.fact.phase, Phase::Attempt { original_seq } if original_seq == admission.seq)
+    );
+    // Never dispatched: Core still holds the live Session.
+    assert_eq!(core_ends(&mut core, &command.session_id), 0);
+    let sid = rvoip_core::ids::SessionId::from_string(command.session_id.clone());
+    assert!(matches!(
+        runtime
+            .core
+            .session(&sid)
+            .unwrap()
+            .try_read()
+            .unwrap()
+            .state,
+        rvoip_core::SessionState::Initiating | rvoip_core::SessionState::Active
+    ));
+    issued
+}
+
+/// The recovery resolver's end state for in-process Core media: the restart
+/// itself proves release, so the issued attempt is settled exactly once
+/// (OPS-007) with no new admission or attempt and no re-dispatch (OPS-004).
+fn recovered_end(
+    facts: &[connect_durable::session_journal::Entry],
+    issued: &[connect_durable::session_journal::Entry],
+) {
+    use connect_durable::session_journal::Phase;
+    let [.., admission, attempt] = issued else {
+        unreachable!()
+    };
+    assert!(
+        facts.len() == issued.len() + 1 && facts[..issued.len()] == *issued,
+        "the issued in-process end was not settled once at recovery: {} facts after the issue pair, expected 1",
+        facts.len().saturating_sub(issued.len())
+    );
+    assert!(
+        matches!(facts[issued.len()].fact.phase, Phase::Settlement { original_seq, attempt_seq, terminal: true }
+        if original_seq == admission.seq && attempt_seq == attempt.seq)
+    );
+}
+
+/// Restart report (routed end). An issued but unsettled in-process end is
+/// settled by recovery, and its bound original then reports that outcome on
+/// both later boots: the same record, no new journal fact and no Core
+/// teardown. A changed command under that ID still conflicts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_reports_the_bound_end_original_without_another_dispatch() {
-    for dispatched in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ending.sqlite");
-        let world = TestStore::create(&path);
-        let invite = invitation(&world);
-        let response = world
-            .store
-            .execute(
-                &world.key,
-                &Operation::SessionControl {
-                    request: invite.clone(),
-                },
-            )
+    let dir = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&dir.path().join("ending.sqlite"));
+    let (service, invite) = routed(&world).await;
+    let before = world
+        .store
+        .session_view(&world.key, &world.conversation, "solo")
+        .unwrap();
+    let end = end_request(&invite, "end-original", before.topology_revision);
+    let issued = interrupt_after_issue(&service, &world, &end).await;
+    let sid = rvoip_core::ids::SessionId::from_string("solo");
+    let (mut service, mut world) = (service, world);
+    let mut reported = None;
+    for _ in 0..2 {
+        (service, world) = restart(service, world).await;
+        let runtime = service.canonical_runtime.get().unwrap().clone();
+        let mut core = runtime.core.subscribe_events();
+        recovered_end(&session_facts(&runtime).await, &issued);
+        let (record, projection) = service
+            .runtime_session_command(world.key.clone(), end.clone(), None, None, || true)
+            .await
             .unwrap();
-        let Outcome::SessionControl(initial) = response else {
-            panic!("Session opening")
-        };
-        let d = open(&path, 1);
-        let keys = provision(&world.store, &d, &world.owner).await.unwrap();
-        let principal =
-            durable::PrincipalKey::new(durable::TenantKey::new(keys.tenant), keys.principal);
-        let member = world
-            .store
-            .membership_snapshot(&world.key, &world.conversation)
-            .unwrap()
-            .participants
-            .into_iter()
-            .find(|m| m.identity_id == world.owner)
-            .unwrap();
-        let issuer = durable::OfferAuthority {
-            actor_participant_id: member.participant_id.clone(),
-            actor_epoch: member.membership_epoch,
-            initiator_identity: world.owner.clone(),
-        };
-        let command = Request {
-            operation_id: "end-original".into(),
-            expected_revision: Some(initial.session.topology_revision),
-            by_participant: Some(member.participant_id),
-            action: Action::End {
-                reason_code: 200,
-                reason: "cleared".into(),
-            },
-            ..invite
-        };
-        let prepare = |request| {
-            Admission::new(
-                principal,
-                issuer.clone(),
-                request,
-                vec![world.owner.clone()],
-                world.conversation_k,
-                i64::MAX,
-            )
-            .map(Arc::new)
-        };
-        let mut wrong = command.clone();
-        wrong.by_participant = Some("other".into());
-        assert!(prepare(wrong).is_err());
-        let plan = prepare(command.clone()).unwrap();
-        let cursor = world.cursor();
-        let journal = world.store.clone();
-        let Reservation::New(handle) = plan.clone().reserve(&d, journal.clone()).await.unwrap()
-        else {
-            panic!("initial acceptance")
-        };
-        let key = handle.op();
-        let id = d.ids().encode(key);
-        let mut other = command;
-        other.action = Action::End {
+        assert_eq!(record.operation_id, "end-original");
+        assert_eq!(projection.session.state, "ended");
+        if let Some(previous) = reported.replace(record.clone()) {
+            assert_eq!(previous, record);
+        }
+        assert!(runtime
+            .session_operation(&world.owner, "end-original")
+            .is_some());
+        let mut changed = end.clone();
+        changed.action = Action::End {
             reason_code: 486,
             reason: "different".into(),
         };
-        assert!(matches!(
-            prepare(other).unwrap().reserve(&d, journal.clone()).await,
-            Err(durable::Error::Conflict(_))
-        ));
-        if dispatched {
-            let (handle, effect) = d
-                .write(move |tx| {
-                    tx.begin_effect_kept(
-                        &handle,
-                        durable::EffectIntent {
-                            provider: durable::Provider::DeviceSignal,
-                            provider_ref: None,
-                        },
-                    )
-                })
-                .await
-                .unwrap()
-                .value;
-            d.control_signal(&handle, effect).unwrap();
-        }
-        d.close();
-        let d = open(&path, 2);
-        let recovered = recover_unfinished(
-            &d,
-            journal.clone(),
-            chrono::Utc::now().timestamp_millis() as u64,
-        )
-        .await
-        .unwrap();
-        assert_eq!(recovered.effects, usize::from(dispatched));
-        assert!(recovered.teardown.is_empty() && recovered.rehold.is_empty());
-        let [row] = recovered.closed.as_slice() else {
-            panic!("one Session close-out")
-        };
-        assert_eq!(row.op, key);
-        assert_eq!(
-            row.status().unwrap(),
-            if dispatched {
-                durable::Status::Unknown
-            } else {
-                durable::Status::Interrupted
-            }
-        );
-        let events = world.operation_events(&cursor);
-        assert_eq!(events.len(), 2);
-        for item in &events {
-            assert_eq!(item["operation_id"], "end-original");
-            assert_eq!(item["session_id"], "solo");
-            assert!(item["connection_id"].is_null());
-            assert_eq!(item["data"]["data"]["record_id"], id);
-        }
-        assert_eq!(
-            events[1]["data"]["data"]["state"],
-            if dispatched { "unknown" } else { "failed" }
-        );
-        let again = recover_unfinished(
-            &d,
-            journal.clone(),
-            chrono::Utc::now().timestamp_millis() as u64,
-        )
-        .await
-        .unwrap();
-        assert!(again.closed.is_empty());
-        let session = connect_session_runtime::SessionId::new("solo").unwrap();
-        assert_eq!(recovered.unresolved_ends.contains(&session), dispatched);
-        assert_eq!(again.unresolved_ends, recovered.unresolved_ends);
-        // Each read seals a fresh cursor. Verify both positions by
-        // resuming the journal, then compare every other field exactly.
-        let mut resumed = world.operation_events(&cursor);
-        assert_eq!(resumed.len(), events.len());
-        for (index, (old, new)) in events.iter().zip(&mut resumed).enumerate() {
-            let old_position = old["cursor"].as_str().unwrap();
-            let new_position = new["cursor"].as_str().unwrap();
-            assert_ne!(old_position, new_position);
-            for position in [old_position, new_position] {
-                let tail = world.operation_events(position);
-                assert_eq!(tail.len(), events.len() - index - 1);
-                for (mut actual, expected) in tail.into_iter().zip(&events[index + 1..]) {
-                    actual["cursor"] = expected["cursor"].clone();
-                    assert_eq!(&actual, expected);
-                }
-            }
-            new["cursor"] = old["cursor"].clone();
-            assert_eq!(new, old);
-        }
-        let retry = plan.reserve(&d, journal.clone()).await.unwrap();
-        match retry {
-            Reservation::Replay(stored) => assert!(dispatched && &stored == row),
-            Reservation::New(next) => {
-                assert!(!dispatched && next.op() == key && next.revision() > row.revision)
-            }
-        }
-        d.close();
+        let conflict = service
+            .runtime_session_command(world.key.clone(), changed, None, None, || true)
+            .await;
+        assert!(matches!(conflict, Err(e) if e.code == "conflict"));
+        recovered_end(&session_facts(&runtime).await, &issued);
+        assert_eq!(core_ends(&mut core, "solo"), 0);
+        assert!(runtime.core.session(&sid).is_none());
+        let view = world
+            .store
+            .session_view(&world.key, &world.conversation, "solo")
+            .unwrap();
+        assert_eq!(view.state, "ended");
+        assert_eq!(view.topology_revision, before.topology_revision + 1);
     }
+    service.drain_canonical_runtime().await.unwrap();
 }

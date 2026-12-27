@@ -182,6 +182,32 @@ pub const CAPACITY: &[(Command, &[CapacityKind])] = &[
 ];
 
 impl Command {
+    /// Whether an operation of this command may save an attempt that
+    /// signals a device. The others send nothing to a device of their own,
+    /// so the writer refuses such an attempt for them and every saved one
+    /// has a name in the closed provider list of the contract.
+    pub fn signals_device(self) -> bool {
+        matches!(
+            self,
+            Self::ConnectionOffer
+                | Self::ConnectionReplace
+                | Self::ConnectionUpdate
+                | Self::ConnectionEnd
+                | Self::SessionEnd
+                | Self::SessionHandoff
+                | Self::SessionConsult
+                | Self::SessionConsultReturn
+                | Self::StreamData
+                | Self::StreamDtmf
+                | Self::StreamSubscribe
+                | Self::StreamUnsubscribe
+                | Self::CapabilityAdvertise
+                | Self::StreamReconcile
+                | Self::TelephoneOffer
+                | Self::ReceivedDtmf
+        )
+    }
+
     /// What this command writes per the capacity table. Only a command
     /// whose operation holds `Native` carries a terminal reserve.
     pub fn capacity(self) -> Capacity {

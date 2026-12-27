@@ -20,7 +20,7 @@ impl MediaFixture {
                 f.now + 3600,
             )
             .unwrap();
-        f.store.telephone_fixture().unwrap();
+        assert!(f.store.test_writer().is_some());
         let host = f.store.task_media_host_for_test();
         let task = Self::create_task(&f, &peer_id, "media-task");
         Self {

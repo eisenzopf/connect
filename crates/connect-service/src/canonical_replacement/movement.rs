@@ -7,7 +7,6 @@ use super::{
 };
 mod cold;
 pub(super) mod cold_metadata;
-mod commit_admission;
 mod final_current;
 mod managed_final;
 use connect_store::{NativeReplacementCommitNotSubmitted, NativeReplacementCommitUncertain};
@@ -554,6 +553,11 @@ impl Runtime {
                 return Err(error);
             }
         }
+        // The private audience moved with the agent, and the wait for its first
+        // sound ended with the old one.
+        if let Some(successor) = handle.private_successor() {
+            self.listen_for_private_sound(successor.audience().operation_id());
+        }
         tracing::debug!(target:"connect_service::canonical_replacement", connection=%outcome.admitted,
             stage="installed-inactive", elapsed_us=commit_began.elapsed().as_micros() as u64,
             "Replacement commit phase observed");
@@ -821,39 +825,76 @@ impl Runtime {
             if events.arm().is_err() {
                 break;
             }
-            let observed = watch::observe(self, &id);
             let removed = self.native_release(&id);
             if self.stop.is_cancelled() || !self.native_connection_live(&id) {
                 break;
             }
-            let Some(current) = self.media.origin(&id) else {
+            let Ok(entry) = self.media.entry(&id) else {
                 break;
             };
-            if current.generation() != origin.generation() {
+            if entry.origin.generation() != origin.generation() {
                 return;
             }
-            let until = self
+            let retirement = entry.physical_retirement.clone();
+            let replaced = retirement.changed.notified();
+            tokio::pin!(replaced);
+            replaced.as_mut().enable();
+            if !self
                 .media
                 .entry(&id)
-                .ok()
-                .and_then(|entry| entry.observe_lifetime().0)
-                .map(|ms| watch::deadline(ms.div_euclid(1000)));
-            let busy = match self.media.connection_lifetime_current(&current, None) {
-                Ok(true) => false,
+                .is_ok_and(|installed| Arc::ptr_eq(&installed, &entry))
+            {
+                continue;
+            }
+            let retired = retirement.notice();
+            let mut role = None;
+            let (until, observed, selected, status, registered) = events
+                .turn(async {
+                    let (expiry, observed) = entry.custody_lifetime(&self.media.store);
+                    let session = SessionId::from_string(entry.origin.session_id());
+                    let mut selected = self
+                        .core
+                        .staged_media_selection_clock(&session)
+                        .ok()
+                        .map(|clock| Box::pin(clock.notifier().notified_owned()));
+                    if let Some(wake) = &mut selected {
+                        wake.as_mut().enable();
+                    }
+                    let status = self.media.connection_lifetime_current(&entry.origin, None);
+                    let registered = matches!(status, Ok(true))
+                        && self
+                            .reconcile_connection_role_generation(
+                                &id,
+                                &mut reconciled_role,
+                                &mut role,
+                            )
+                            .await;
+                    (
+                        watch::deadline(expiry.div_euclid(1000)),
+                        observed,
+                        selected,
+                        status,
+                        registered,
+                    )
+                })
+                .await;
+            drop(entry);
+            let busy = match status {
+                Ok(true) => !registered,
                 Ok(false) => break,
                 Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => break,
                 Err(_) => true,
             };
-            if !busy {
-                self.reconcile_connection_role_generation(&id, &mut reconciled_role)
-                    .await;
-            }
             tokio::select! {biased;
                 _=self.stop.cancelled()=>break,
                 _=watch::optional(removed)=>(),
-                _=observed=>(),
+                _=watch::optional(retired.map(|token|token.cancelled_owned()))=>(),
+                _=&mut replaced=>reconciled_role=None,
+                _=watch::optional(observed)=>reconciled_role=None,
+                _=watch::optional(selected)=>(),
+                _=watch::optional(role)=>(),
                 _=events.changed(busy)=>(),
-                _=watch::optional(until.filter(|at|!busy || *at>tokio::time::Instant::now()).map(tokio::time::sleep_until))=>(),
+                _=tokio::time::sleep_until(until)=>break,
             }
         }
         self.retire_moved_replacement(origin).await;

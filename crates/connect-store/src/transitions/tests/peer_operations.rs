@@ -1,5 +1,6 @@
 //! Installed operation proof, shared ledger and SQL admission failure boundaries.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{
     AuthorityMode, AuthorityScope, AuthorityWait, PeerAuthorityRequest, PeerCommand,
     PeerDataCommand, PeerDeviceClaim, PeerOperationClaim,
@@ -8,18 +9,18 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use connect_protocol::provisioning::{ProvisioningCommand, SigningAlgorithm};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::time::{Duration, Instant};
-fn request(f: &Fixture, action: OperationAction) -> PeerAuthorityRequest {
+pub(super) fn enroll(store: &Store, credential: &str, identity: &str, device: &str, key: &str) {
     let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let pair = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
-    f.store
+    store
         .execute_provisioning(
-            &f.keys[0],
+            credential,
             ProvisioningCommand::SigningKey {
-                operation_id: "peer-enroll".into(),
-                identity_id: f.ids[0].clone(),
-                credential_id: f.keys[0].clone(),
-                device_id: "dev-0".into(),
-                key_id: "peer-key".into(),
+                operation_id: format!("enroll-{key}"),
+                identity_id: identity.into(),
+                credential_id: credential.into(),
+                device_id: device.into(),
+                key_id: key.into(),
                 algorithm: SigningAlgorithm::EdDSA,
                 public_key: URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
                 not_before: crate::now() - 1,
@@ -28,6 +29,9 @@ fn request(f: &Fixture, action: OperationAction) -> PeerAuthorityRequest {
             },
         )
         .unwrap();
+}
+fn request(f: &Fixture, action: OperationAction) -> PeerAuthorityRequest {
+    enroll(&f.store, &f.keys[0], &f.ids[0], "dev-0", "peer-key");
     PeerAuthorityRequest {
         credentials: vec![f.keys[0].clone()],
         device: PeerDeviceClaim {
@@ -69,8 +73,27 @@ fn bounded_peer_reads_refuse_while_primary_sql_is_held() {
         ..status.clone()
     };
 
+    // Verify a current proof first. A held primary alone no longer
+    // impedes the installed metadata read.
+    drop(admit(&f, &status));
+    std::thread::scope(|threads| {
+        let primary = f.store.connection().unwrap();
+        let (finished, result) = std::sync::mpsc::sync_channel(1);
+        let store = &f.store;
+        let read = &status;
+        threads.spawn(move || {
+            let proof = store
+                .admit_peer_authority(read, &AuthorityWait::new(Duration::from_secs(1)))
+                .unwrap();
+            finished.send(proof.current()).unwrap();
+        });
+        let current = result.recv_timeout(Duration::from_secs(2));
+        drop(primary);
+        assert!(current.unwrap());
+    });
     for read in [status, binding] {
         std::thread::scope(|threads| {
+            let readers = hold_metadata_readers(&f.store);
             let primary = f.store.connection().unwrap();
             let (finished, result) = std::sync::mpsc::sync_channel(1);
             let store = &f.store;
@@ -83,9 +106,23 @@ fn bounded_peer_reads_refuse_while_primary_sql_is_held() {
             });
             let refusal = result.recv_timeout(Duration::from_secs(2));
             drop(primary);
+            drop(readers);
             assert_eq!(refusal.unwrap(), "authority-busy");
         });
         assert!(admit(&f, &read).current());
+    }
+}
+
+fn hold_metadata_readers(store: &Store) -> Vec<crate::events::snapshot_reader::Reader<'_>> {
+    // Acquire each distinct reader once. The first bounded refusal
+    // proves that the complete pool is held.
+    let mut held = Vec::new();
+    loop {
+        match store.snapshot_reader.take(None) {
+            Ok(reader) => held.push(reader),
+            Err(e) if e.code == "authority-busy" && !held.is_empty() => return held,
+            Err(e) => panic!("metadata reader acquisition failed {e:?}"),
+        }
     }
 }
 
@@ -98,45 +135,52 @@ fn bounded_peer_status_releases_its_file_reads_when_final_sql_cannot_admit() {
         .admit_transition(&f.keys[0], f.request(operation))
         .unwrap();
     let read = request(&f, get(operation));
+    drop(admit(&f, &read));
     let identity = AuthorityScope::identity(&f.ids[0], AuthorityMode::Write).unwrap();
-    let writer = f.store.try_acquire_authority(std::slice::from_ref(&identity)).unwrap();
+    let writer = f
+        .store
+        .try_acquire_authority(std::slice::from_ref(&identity))
+        .unwrap();
 
     std::thread::scope(|threads| {
         let store = &f.store;
         let request = &read;
         let baseline_attempts = store.authority.test_admission_attempts();
+        let (file_wait, initial) = std::sync::mpsc::channel();
+        let (refused, final_read) = std::sync::mpsc::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
         let (finished, result) = std::sync::mpsc::sync_channel(1);
         threads.spawn(move || {
-            let error = store
-                .admit_peer_authority(request, &AuthorityWait::new(Duration::from_millis(500)))
-                .unwrap_err();
+            let error = crate::authority_fences::with_waited_lock_probe(
+                move || file_wait.send(()).unwrap(),
+                || {
+                    // The pool and fallback both refused the final read.
+                    // Observe the still-owned file scopes before unwinding.
+                    super::super::handoff_status::READERS_BUSY.set(Some(Box::new(move || {
+                        refused.send(()).unwrap();
+                        resumed.recv_timeout(Duration::from_secs(2)).unwrap();
+                    })));
+                    store.admit_peer_authority(request, &AuthorityWait::new(Duration::from_secs(2)))
+                },
+            )
+            .unwrap_err();
             finished.send(error.code).unwrap();
         });
 
-        let cutoff = Instant::now() + Duration::from_secs(2);
-        while store.authority.test_admission_attempts() == baseline_attempts
-            && Instant::now() < cutoff
-        {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        initial.recv_timeout(Duration::from_secs(2)).unwrap();
         let initial_sql_finished = store.authority.test_admission_attempts() > baseline_attempts;
+        let readers = hold_metadata_readers(store);
         let primary = store.connection().unwrap();
         drop(writer);
-        let mut file_read_in_flight = false;
-        let observe_until = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < observe_until {
-            if store
-                .try_acquire_authority(std::slice::from_ref(&identity))
-                .is_err_and(|error| error.code == "authority-busy")
-            {
-                file_read_in_flight = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        final_read.recv_timeout(Duration::from_secs(2)).unwrap();
+        let file_read_in_flight = store
+            .try_acquire_authority(std::slice::from_ref(&identity))
+            .is_err_and(|error| error.code == "authority-busy");
+        resume.send(()).unwrap();
         let refusal = result.recv_timeout(Duration::from_secs(2));
         let file_released = store.try_acquire_authority(&[identity]).is_ok();
         drop(primary);
+        drop(readers);
         assert!(initial_sql_finished);
         assert!(file_read_in_flight);
         assert_eq!(refusal.unwrap(), "authority-busy");
@@ -164,13 +208,54 @@ fn fixture_operation_writer(f: &Fixture) -> Arc<crate::AuthorityGuardSet> {
         .unwrap()
 }
 
+fn historical_receipt(
+    c: &Connection,
+    owner: &str,
+    name: &str,
+    command: &str,
+    ledger: bool,
+) -> String {
+    let record = format!("prior-{name}");
+    c.execute(
+        "INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,
+         command_type,state,intent_json,created_at,updated_at,ledger_version)
+         VALUES(?1,'tnt_default',?2,?3,?4,?5,'completed','{}',?6,?6,?7)",
+        params![
+            record,
+            owner,
+            name,
+            "0".repeat(64),
+            command,
+            crate::now(),
+            ledger
+        ],
+    )
+    .changed();
+    record
+}
+
+// A live consultation has no physical row for this cross-connection
+// transaction probe. Exercise the retained SQL reader with two old receipts.
+fn historical_pair(name: &str) -> (Fixture, OperationRecord) {
+    let f = Fixture::with_observations(Limits::default(), true, |c, owner| {
+        for operation in [name, "statement-two"] {
+            historical_receipt(c, owner, operation, "session.handoff", false);
+        }
+    });
+    let one = {
+        let c = f.store.connection().unwrap();
+        rows::find(&c, "tnt_default", &f.ids[0], name)
+            .unwrap()
+            .unwrap()
+            .record
+    };
+    assert_eq!(one.operation_id, name);
+    (f, one)
+}
+
 #[test]
 fn packet_observer_operation_rows_keep_current_bindings_schema_and_wal_release() {
-    let f = Fixture::new();
-    let one = f
-        .store
-        .admit_transition(&f.keys[0], f.request("observer-statement-one"))
-        .unwrap();
+    let (f, one) = historical_pair("observer-statement-one");
     let c = f.store.connection().unwrap();
     let second: String = c
         .query_row(
@@ -233,7 +318,7 @@ fn packet_observer_operation_rows_keep_current_bindings_schema_and_wal_release()
                 "UPDATE operations SET revision=revision+1 WHERE record_id=?1",
                 [&one.record_id],
             )
-            .unwrap();
+            .changed();
     }
     assert_eq!(
         rows::by_record(&snapshot, &one.record_id)
@@ -280,11 +365,7 @@ fn packet_observer_operation_rows_keep_current_bindings_schema_and_wal_release()
 
 #[test]
 fn operation_row_reads_keep_bindings_commits_rollback_and_schema_current() {
-    let f = Fixture::new();
-    let one = f
-        .store
-        .admit_transition(&f.keys[0], f.request("statement-one"))
-        .unwrap();
+    let (f, one) = historical_pair("statement-one");
     let peer = Store::open_administration(f.store.path(), Limits::default()).unwrap();
     let writer = fixture_operation_writer(&f);
     assert!(peer.authority_covers(&writer, &[]));
@@ -329,7 +410,7 @@ fn operation_row_reads_keep_bindings_commits_rollback_and_schema_current() {
                 "UPDATE operations SET revision=revision+1 WHERE record_id=?1",
                 [&one.record_id],
             )
-            .unwrap();
+            .changed();
     }
     let mut c = f.store.connection_with_authority(&writer).unwrap();
     assert_eq!(
@@ -343,7 +424,7 @@ fn operation_row_reads_keep_bindings_commits_rollback_and_schema_current() {
             "UPDATE operations SET revision=revision+1 WHERE record_id=?1",
             [&one.record_id],
         )
-        .unwrap();
+        .changed();
         assert_eq!(
             rows::by_record(&tx, &one.record_id)
                 .unwrap()
@@ -536,7 +617,7 @@ fn canonical_operation_proof_is_not_substitutable_for_another_action_target_cred
 #[test]
 fn canonical_operation_cancel_replay_and_attributed_reconciliation_share_current_durable_receipts()
 {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
     f.admit("target");
     let action = OperationAction::Cancel {
         operation_id: "cancel".into(),
@@ -557,6 +638,7 @@ fn canonical_operation_cancel_replay_and_attributed_reconciliation_share_current
     );
     drop(proof);
     assert_eq!(f.get("target").state, OperationState::Cancelled);
+    let counts = crate::session_control::ending::budget::durable_usage(&f.store);
     let evidence = f
         .store
         .record_transition_evidence(
@@ -568,11 +650,41 @@ fn canonical_operation_cancel_replay_and_attributed_reconciliation_share_current
             None,
         )
         .unwrap();
+    assert_eq!(
+        f.store
+            .record_transition_evidence(
+                &f.keys[0],
+                "target",
+                "cancelled-fact",
+                EvidenceSource::OperatorAttestation,
+                ReconcileOutcome::Cancelled,
+                None
+            )
+            .unwrap(),
+        evidence
+    );
+    assert!(f
+        .store
+        .record_transition_evidence(
+            &f.keys[0],
+            "target",
+            "cancelled-fact",
+            EvidenceSource::OperatorAttestation,
+            ReconcileOutcome::Failed,
+            None
+        )
+        .is_err());
+    assert_eq!(
+        crate::session_control::ending::budget::durable_usage(&f.store),
+        counts
+    );
+    let before = f.get("target");
     let reconcile = OperationAction::Reconcile {
         operation_id: "reconcile".into(),
         target_operation_id: "target".into(),
         outcome: ReconcileOutcome::Cancelled,
-        evidence_id: evidence,
+        evidence_id: evidence.clone(),
+        release: None,
     };
     let PeerCommand::Operation(claim) = &mut request.command else {
         panic!()
@@ -584,12 +696,72 @@ fn canonical_operation_cancel_replay_and_attributed_reconciliation_share_current
         .execute_operation_action_with_peer(&f.keys[0], reconcile.clone(), &proof)
         .unwrap();
     assert_eq!(decision.state, OperationState::Completed);
+    drop(proof);
+    assert_eq!(f.get("target"), before);
+    let proof = admit(&f, &request);
+    assert_eq!(
+        f.store
+            .execute_operation_action_with_peer(&f.keys[0], reconcile.clone(), &proof)
+            .unwrap(),
+        decision
+    );
+    drop(proof);
+    // Recreate the installation and replay the exact admission and evidence
+    // under a fresh proof. A private observation is not a second settlement.
+    f.offers.clear();
+    let path = f.store.path().to_owned();
+    let saved = f._session_host.take().unwrap().stop_for_restart();
+    drop(f.store);
+    f.store = Arc::new(Store::open_owned_for_test(&path, Limits::default()).unwrap());
+    f._session_host = Some(f.store.restored_session_host_for_test(saved, &f.keys[0]));
+    assert_eq!(f.get("target"), before);
+    assert_eq!(
+        f.store
+            .record_transition_evidence(
+                &f.keys[0],
+                "target",
+                "cancelled-fact",
+                EvidenceSource::OperatorAttestation,
+                ReconcileOutcome::Cancelled,
+                None,
+            )
+            .unwrap(),
+        evidence
+    );
+    let proof = admit(&f, &request);
     assert_eq!(
         f.store
             .execute_operation_action_with_peer(&f.keys[0], reconcile, &proof)
             .unwrap(),
         decision
     );
+    drop(proof);
+    let unbound = OperationAction::Reconcile {
+        operation_id: "changed-proof".into(),
+        target_operation_id: "target".into(),
+        outcome: ReconcileOutcome::Cancelled,
+        evidence_id: format!("obs_{}", uuid::Uuid::new_v4()),
+        release: None,
+    };
+    assert!(f
+        .store
+        .execute_operation_action(&f.keys[0], unbound)
+        .is_err());
+    f.store
+        .execute_provisioning(
+            &f.keys[0],
+            ProvisioningCommand::RevokeSigningKey {
+                operation_id: "retire-cancel-key".into(),
+                key_id: "peer-key".into(),
+                expected_revision: 0,
+            },
+        )
+        .unwrap();
+    assert!(f
+        .store
+        .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
+        .is_err());
+    assert_eq!(f.get("target"), before);
 }
 #[test]
 fn canonical_operation_held_get_does_not_reenter_behind_queued_key_retirement() {
@@ -597,7 +769,8 @@ fn canonical_operation_held_get_does_not_reenter_behind_queued_key_retirement() 
     f.admit("target");
     let request = request(&f, get("target"));
     let proof = admit(&f, &request);
-    let peer = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let peer = Store::open_with_ownership(f.store.path(), Limits::default(), &owner).unwrap();
     let admin = f.keys[0].clone();
     let writer = std::thread::spawn(move || {
         peer.execute_provisioning(
@@ -632,17 +805,13 @@ fn canonical_operation_held_get_does_not_reenter_behind_queued_key_retirement() 
 #[test]
 fn canonical_operation_source_expiry_during_sql_wait_rolls_back_lazy_recovery_and_decision() {
     let f = Fixture::new();
-    f.admit("target");
-    let lease = f.claim("target");
-    {
-        let writer = fixture_operation_writer(&f);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE operations SET lease_expires_at=0 WHERE operation_id='target'",
-            [],
-        )
-        .unwrap();
-    }
+    // Only the Session owner may execute a mounted consultation. Wait for
+    // the admitted deadline to make lazy recovery due on the very same
+    // immutable original, without fabricating an expired standalone lease.
+    let mut target = f.request("target");
+    target.expires_at = crate::now() + 2;
+    let original = f.store.admit_transition(&f.keys[0], target).unwrap();
+    wait_until(original.expires_at.unwrap());
     let mut request = request(&f, get("target"));
     for is_cancel in [false, true] {
         let action = if is_cancel {
@@ -675,15 +844,29 @@ fn canonical_operation_source_expiry_during_sql_wait_rolls_back_lazy_recovery_an
             crate::now() < expiry,
             "source must still be live while SQL is held"
         );
-        while crate::now() < expiry {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_until(expiry);
         drop(connection);
         assert!(pending.join().unwrap().is_err());
         assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     }
-    drop(lease);
+    let c = f.store.connection().unwrap();
+    let saved = rows::by_record(&c, &original.record_id).unwrap();
+    assert_eq!(saved.record.state, OperationState::Accepted);
+    assert_eq!(saved.record.revision, original.revision);
+    assert!(handoff_control::due(&c, &f.store, &saved)
+        .unwrap()
+        .is_some());
+    assert!(rows::find(&c, "tnt_default", &f.ids[0], "cancel")
+        .unwrap()
+        .is_none());
 }
+fn wait_until(deadline: i64) {
+    let deadline = std::time::UNIX_EPOCH + Duration::from_secs(deadline.try_into().unwrap());
+    if let Ok(remaining) = deadline.duration_since(std::time::SystemTime::now()) {
+        std::thread::sleep(remaining);
+    }
+}
+
 #[test]
 fn canonical_operation_get_retains_pending_invitation_projection_identity_until_delivery() {
     use connect_protocol::membership::{MembershipAction, MembershipRequest};
@@ -733,46 +916,68 @@ fn canonical_operation_get_retains_pending_invitation_projection_identity_until_
 
 #[test]
 fn canonical_operation_lazy_get_recovers_possible_submission_once_without_reclaim_or_resubmit() {
-    let f = Fixture::new();
-    f.admit("target");
-    let lease = f.claim("target");
-    let effect = f.effect(&lease, "possible-creation");
-    {
-        let writer = fixture_operation_writer(&f);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE operations SET lease_expires_at=0 WHERE operation_id='target'",
-            [],
-        )
-        .unwrap();
-    }
-    let request = request(&f, get("target"));
-    let proof = admit(&f, &request);
-    let recovered = f
-        .store
-        .execute_operation_action_with_peer(&f.keys[0], get("target"), &proof)
-        .unwrap();
-    assert_eq!(recovered.state, OperationState::Unknown);
-    assert_eq!(recovered.effects[0].id, effect.id);
-    assert_eq!(recovered.effects[0].attempt, 1);
-    assert_eq!(recovered.effects[0].state, EffectState::Unknown);
-    assert_eq!(
-        f.store
-            .execute_operation_action_with_peer(&f.keys[0], get("target"), &proof)
-            .unwrap(),
-        recovered
-    );
-    drop(proof);
-    assert!(f
-        .store
-        .claim_transition(&f.keys[0], "target", 60)
-        .unwrap()
-        .is_none());
+    Store::with_submitted_consultation_for_test(|store, admin, request, pending, attempt| {
+        wait_until(pending.expires_at.unwrap());
+        let credential = &request.credentials[0];
+        let admit = || {
+            store
+                .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
+                .unwrap()
+        };
+        // Its owner can still report the switch, so the deadline decides
+        // nothing and the status stays readable.
+        let proof = admit();
+        assert_eq!(
+            store
+                .execute_operation_action_with_peer(credential, get(&pending.operation_id), &proof)
+                .unwrap(),
+            pending
+        );
+        drop((proof, attempt));
+        let proof = admit();
+        let recover = || {
+            store
+                .execute_operation_action_with_peer(credential, get(&pending.operation_id), &proof)
+                .unwrap()
+        };
+        let recovered = recover();
+        assert_eq!(recovered.record_id, pending.record_id);
+        assert_eq!(recovered.state, OperationState::Unknown);
+        assert_eq!(recovered.effects.len(), 1);
+        assert_eq!(recovered.effects[0].id, pending.effects[0].id);
+        assert_eq!(recovered.effects[0].attempt, 1);
+        assert_eq!(recovered.effects[0].state, EffectState::Unknown);
+        assert_eq!(recover(), recovered);
+        drop(proof);
+        assert!(store
+            .claim_transition(admin, &pending.operation_id, 60)
+            .unwrap()
+            .is_none());
+    });
 }
 #[test]
 fn canonical_operation_decisions_reject_nested_mutations_and_bound_malformed_source_depth_and_cycles(
 ) {
-    let f = Fixture::new();
+    // Malformed persisted ancestry must be present before activation. It is
+    // separate from the live public cancellation, whose record is in Rust.
+    let f = Fixture::with_observations(Limits::default(), true, |c, owner| {
+        let mut previous = historical_receipt(c, owner, "old-target", "session.consult", true);
+        for n in 0..32 {
+            let record = historical_receipt(
+                c,
+                owner,
+                &format!("malformed-{n}"),
+                "operation.cancel",
+                false,
+            );
+            c.execute(
+                "INSERT INTO operation_decisions VALUES(?1,?2,'cancel')",
+                params![record, previous],
+            )
+            .changed();
+            previous = record;
+        }
+    });
     f.admit("target");
     let first = f.cancel("decision", "target");
     assert_eq!(
@@ -796,28 +1001,14 @@ fn canonical_operation_decisions_reject_nested_mutations_and_bound_malformed_sou
         .execute_operation_action_with_peer(&f.keys[0], get("decision"), &proof)
         .is_ok());
     drop(proof);
-    // Explicit malformed persistent-state injection, not an alleged public
-    // creation path: a deep/cyclic decision graph must fail before recursive
-    // provenance traversal. Public mutation above already rejects such nesting.
-    let mut previous = first.record_id.clone();
-    {
-        let writer = fixture_operation_writer(&f);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        for n in 0..32 {
-            let record = format!("malformed-record-{n}");
-            let operation = format!("malformed-{n}");
-            c.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at) SELECT ?1,tenant_id,owner_id,?2,digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at FROM operations WHERE record_id=?3",params![record,operation,first.record_id]).unwrap();
-            c.execute(
-                "INSERT INTO operation_decisions VALUES(?1,?2,'cancel')",
-                params![record, previous],
-            )
-            .unwrap();
-            previous = record;
-        }
-    }
+    assert_eq!(f.get("decision").record_id, first.record_id);
+    let previous = "prior-malformed-31";
     let PeerCommand::Operation(claim) = &mut request.command else {
         panic!()
     };
+    // The damaged graph predates the live Conversation and Session.
+    claim.conversation_id = None;
+    claim.session_id = None;
     claim.action = get("malformed-31");
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
@@ -831,7 +1022,7 @@ fn canonical_operation_decisions_reject_nested_mutations_and_bound_malformed_sou
     {
         let writer = fixture_operation_writer(&f);
         let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("UPDATE operation_decisions SET target_record_id=operation_record_id WHERE operation_record_id=?1",[&previous]).unwrap();
+        c.execute("UPDATE operation_decisions SET target_record_id=operation_record_id WHERE operation_record_id=?1",[&previous]).changed();
     }
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
@@ -849,7 +1040,7 @@ fn canonical_operation_decisions_reject_nested_mutations_and_bound_malformed_sou
             "UPDATE operation_decisions SET action='reconcile' WHERE operation_record_id=?1",
             [&previous],
         )
-        .unwrap();
+        .changed();
     }
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
@@ -860,20 +1051,20 @@ fn canonical_operation_decisions_reject_nested_mutations_and_bound_malformed_sou
         "forbidden"
     );
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    let target_record = f.get("target").record_id;
+    let target_record = "prior-old-target";
     {
         let writer = fixture_operation_writer(&f);
         let c = f.store.connection_with_authority(&writer).unwrap();
         c.execute(
             "INSERT INTO operation_decisions VALUES(?1,?2,'cancel')",
-            params![target_record, first.record_id],
+            params![target_record, "prior-malformed-0"],
         )
         .unwrap();
     }
     let PeerCommand::Operation(claim) = &mut request.command else {
         panic!()
     };
-    claim.action = get("target");
+    claim.action = get("old-target");
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
         f.store
@@ -1041,25 +1232,27 @@ fn transition_command(
     command.normalize().unwrap();
     command
 }
+fn replacement_endpoint(f: &Fixture) -> String {
+    crate::provisioning::endpoint_fixture::verified(
+        &f.store,
+        &f.keys[0],
+        &f.ids[0],
+        "replacement",
+        "desktop",
+        connect_protocol::provisioning::EndpointTransport::Quic,
+        "quic://localhost:4666",
+    )
+}
+
 #[test]
-fn endpoint_replacement_admits_only_immutable_intent_while_current_packet_readers_remain_owned() {
+fn endpoint_replacement_during_mount_refuses_a_second_writer_and_retains_packet_readers() {
     let f = Fixture::new();
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[
-                AuthorityScope::identity(&f.ids[0], AuthorityMode::Write).unwrap()
-            ])
-            .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('replacement-device',?1,'tnt_default','fixture','fixture')", [&f.ids[0]]).unwrap();
-        c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES('replacement-endpoint',?1,'tnt_default','replacement-device','quic','quic://fixture.invalid/replacement','[\"audio\"]','verified','fixture-proof',?2)", params![f.ids[0],crate::now()]).unwrap();
-    }
+    let replacement = replacement_endpoint(&f);
     let mut command = f.request("endpoint-replace-with-live-readers");
     command.connection_id = Some("conn-alice".into());
     command.intent = TransitionIntent::Replace {
         retained_connid: "conn-bob".into(),
-        endpoint_id: Some("replacement-endpoint".into()),
+        endpoint_id: Some(replacement),
         candidate_connid: None,
         video: None,
     };
@@ -1076,26 +1269,37 @@ fn endpoint_replacement_admits_only_immutable_intent_while_current_packet_reader
             &AuthorityWait::new(Duration::from_millis(50)),
         )
         .unwrap();
+    let pair = intent_birth::controller(&f, &command);
     let proof = f
         .store
-        .admit_peer_authority(&signed, &AuthorityWait::new(Duration::from_millis(50)))
+        .admit_runtime_controller_peer(&signed, &AuthorityWait::new(Duration::from_secs(1)), &pair)
         .unwrap();
+    assert!(proof
+        .controller_record(&f.keys[0], &command)
+        .unwrap()
+        .is_none());
     let signed_pin = proof
         .runtime_controller_witness()
         .expect("signed controller generation");
     assert!(signed_pin.current());
     assert!(f.store.runtime_target_witness(&proof).is_err());
-    let original = f
+    // The mounted writer must fail closed until the Session owner is ready.
+    // The matching success case runs with Core in the server integration test.
+    let db = rusqlite::Connection::open(f.store.path()).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let denied = f
         .store
-        .admit_transition_with_peer(&f.keys[0], command.clone(), &proof)
-        .unwrap();
-    assert_eq!(original.state, OperationState::Accepted);
-    assert!(original.result.is_none());
+        .admit_transition_with_peer(&f.keys[0], command.clone(), &proof);
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(denied.unwrap_err().code, "unavailable");
     assert_eq!(
-        f.store
-            .admit_transition_with_peer(&f.keys[0], command.clone(), &proof)
-            .unwrap(),
-        original
+        db.query_row(
+            "SELECT count(*) FROM durable_journal_facts WHERE mutation_id=?1",
+            [&command.operation_id],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
+        0
     );
     let c = f.store.connection().unwrap();
     assert_eq!(
@@ -1104,20 +1308,17 @@ fn endpoint_replacement_admits_only_immutable_intent_while_current_packet_reader
             .unwrap(),
         0
     );
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM operations WHERE operation_id='endpoint-replace-with-live-readers'", [], |r| r.get::<_,u64>(0)).unwrap(), 1);
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM operations WHERE operation_id='endpoint-replace-with-live-readers'", [], |r| r.get::<_,u64>(0)).unwrap(), 0);
+    let source = crate::peer_authority::held_connection(&c, &f.sid, "conn-alice")
+        .unwrap()
+        .unwrap();
+    assert!(f.offers[0].current());
     assert_eq!(
-        c.query_row(
-            "SELECT state,endpoint_id,generation FROM connections WHERE id='conn-alice'",
-            [],
-            |r| Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, u64>(2)?
-            ))
-        )
-        .unwrap(),
-        ("active".into(), "ep-0".into(), 1)
+        source.origin().runtime_connection_id(),
+        f.offers[0].origin().runtime_connection_id()
     );
+    assert_eq!(source.endpoint(), "ep-0");
+    assert_eq!(source.origin().generation(), 1);
     drop(c);
     assert_eq!(
         f.store
@@ -1132,8 +1333,8 @@ fn endpoint_replacement_admits_only_immutable_intent_while_current_packet_reader
     let mut changed = command.clone();
     changed.expected_revision += 1;
     assert_eq!(
-        f.store
-            .admit_transition_with_peer(&f.keys[0], changed, &proof)
+        proof
+            .controller_record(&f.keys[0], &changed)
             .unwrap_err()
             .code,
         "forbidden"
@@ -1197,18 +1398,7 @@ fn canonical_transition_admission_reuses_exact_proof_and_never_renews_original_e
             .unwrap(),
         first
     );
-    assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id='canonical-transition'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        1
-    );
+    f.assert_consultation("canonical-transition", Some(&first.record_id));
 }
 #[test]
 fn canonical_transition_proof_binds_every_resource_and_intent_without_fallback() {
@@ -1248,18 +1438,7 @@ fn canonical_transition_proof_binds_every_resource_and_intent_without_fallback()
             .code,
         "forbidden"
     );
-    assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id='bound-transition'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        0
-    );
+    f.assert_consultation("bound-transition", None);
 }
 #[test]
 fn canonical_transition_source_readers_block_target_writers_but_not_unrelated_identity() {
@@ -1288,6 +1467,7 @@ fn canonical_transition_source_readers_block_target_writers_but_not_unrelated_id
             },
         )
         .unwrap();
+    f.republish();
     let command = transition_command(f.request("transition-readers"));
     let mut signed = request(&f, get("unused"));
     signed.command = PeerCommand::Transition(command.clone());
@@ -1353,20 +1533,15 @@ fn canonical_transition_replay_uses_existing_http_expiry_without_operation_get_p
     let command = transition_command(http);
     let mut signed = request(&f, get("unused"));
     signed.command = PeerCommand::Transition(command.clone());
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[
-                AuthorityScope::identity(&f.ids[0], AuthorityMode::Write).unwrap()
-            ])
-            .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE credentials SET operations='[\"session.consult\"]' WHERE id=?1",
-            [&f.keys[0]],
+    let admin = f.store.revalidate(&f.keys[0]).unwrap();
+    f.store
+        .set_credential_operations_for_test(
+            &admin,
+            &f.ids[0],
+            &f.keys[0],
+            &["session.consult".into()],
         )
         .unwrap();
-    }
     let proof = admit(&f, &signed);
     assert_eq!(
         f.store

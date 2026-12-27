@@ -15,7 +15,11 @@ fn native_reconciliation_successor_keeps_unknown_custody_and_refuses_old_origins
     let key = f.keys[0].clone();
     drop(source);
     drop(f.store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    // The test Session host's reader also holds this installation. Its
+    // Sessions survive the restart as a durable journal restore.
+    let saved = f._session_host.unwrap().stop_for_restart();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let _host = successor.restored_session_host_for_test(saved, &key);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 1);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 0);
     assert!(successor.complete_native_stream(&receipt).is_err());
@@ -323,9 +327,7 @@ fn native_reconciliation_storage_rollback_preserves_the_original_id_and_explicit
         f.count("operation_effects"),
         f.count("journal"),
     );
-    let c = f.store.connection().unwrap();
-    c.execute_batch("CREATE TRIGGER controlled_reconcile_failure BEFORE INSERT ON operation_effects WHEN NEW.provider='native-stream' BEGIN SELECT RAISE(ABORT,'controlled reconciliation storage failure'); END;").unwrap();
-    drop(c);
+    f.fail_native_facts();
     assert!(f
         .store
         .begin_native_reconciliation(&source, "same-reconcile", json!({"streams":["camera"]}))
@@ -338,20 +340,14 @@ fn native_reconciliation_storage_rollback_preserves_the_original_id_and_explicit
         ),
         before
     );
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER controlled_reconcile_failure")
-        .unwrap();
+    f.restore_native_facts();
     let lease = f
         .store
         .begin_native_reconciliation(&source, "same-reconcile", json!({"streams":["camera"]}))
         .unwrap();
     let receipt = lease.committed(3, true, None).unwrap();
     drop(source);
-    let c = f.store.connection().unwrap();
-    c.execute_batch("CREATE TRIGGER controlled_reconcile_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='same-reconcile' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled captured outcome storage failure'); END;").unwrap();
-    drop(c);
+    f.fail_native_facts();
     assert_eq!(
         f.store.complete_native_stream(&receipt).unwrap_err().code,
         "storage-unavailable"
@@ -360,11 +356,7 @@ fn native_reconciliation_storage_rollback_preserves_the_original_id_and_explicit
         status(&f, "same-reconcile").state,
         OperationState::Preparing
     );
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER controlled_reconcile_record_failure")
-        .unwrap();
+    f.restore_native_facts();
     assert_eq!(
         f.store.complete_native_stream(&receipt).unwrap().state,
         OperationState::Completed
@@ -405,7 +397,7 @@ fn original_no_effect_recording_releases_managed_admission_only_after_its_commit
             f.count("operation_effects"),
             f.count("journal"),
         );
-        f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_original_routing_receipt BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='routing-definitely-failed' AND json_extract(NEW.data_json,'$.state')='failed' BEGIN SELECT RAISE(ABORT,'controlled failed routing recording'); END;").unwrap();
+        f.fail_native_facts();
         assert_eq!(
             f.store
                 .record_native_stream_without_effect(&receipt)
@@ -436,11 +428,7 @@ fn original_no_effect_recording_releases_managed_admission_only_after_its_commit
             ),
             before
         );
-        f.store
-            .connection()
-            .unwrap()
-            .execute_batch("DROP TRIGGER fail_original_routing_receipt")
-            .unwrap();
+        f.restore_native_facts();
         drop(proof);
         let failed = f
             .store
@@ -522,22 +510,8 @@ fn native_reconciliation_cancellation_cannot_create_a_second_attempt_or_invent_a
 fn native_reconciliation_fresh_source_keeps_subscription_permission_separate_and_fences_generation()
 {
     let (f, _, origin) = selected();
-    let c = f.change_fixture();
-    let original: String = c
-        .query_row(
-            "SELECT operations FROM credentials WHERE id=?1",
-            [&f.keys[0]],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let mut operations: Vec<String> = serde_json::from_str(&original).unwrap();
-    operations.retain(|s| s != "stream.subscribe");
-    c.execute(
-        "UPDATE credentials SET operations=?2 WHERE id=?1",
-        params![f.keys[0], serde_json::to_string(&operations).unwrap()],
-    )
-    .unwrap();
-    drop(c);
+    let operations = f.store.revalidate(&f.keys[0]).unwrap().scope.operations;
+    f.drop_operation(&f.keys[0], "stream.subscribe");
     assert!(f.store.try_native_media_read(&origin, None).is_ok());
     assert_eq!(
         f.store
@@ -547,21 +521,9 @@ fn native_reconciliation_fresh_source_keeps_subscription_permission_separate_and
             .code,
         "forbidden"
     );
-    let c = f.change_fixture();
-    c.execute(
-        "UPDATE credentials SET operations=?2 WHERE id=?1",
-        params![f.keys[0], original],
-    )
-    .unwrap();
-    drop(c);
+    f.set_operations(&f.keys[0], &operations);
     assert!(f.store.try_native_reconciliation_read(&origin).is_ok());
-    let c = f.change_fixture();
-    c.execute(
-        "UPDATE connections SET generation=generation+1,state='retiring' WHERE id=?1",
-        [origin.connection_id()],
-    )
-    .unwrap();
-    drop(c);
+    f.retire_offer(&origin);
     assert_eq!(
         f.store
             .try_native_reconciliation_read(&origin)
@@ -737,10 +699,20 @@ fn routing_hint_cannot_revive_an_old_physical_origin_after_store_succession() {
     f.store
         .complete_native_stream(&lease.committed(3, false, None).unwrap())
         .unwrap();
+    let (read, _) = f
+        .store
+        .try_native_reconciliation_hint_read(&origin, &record)
+        .unwrap();
+    drop(read);
     let path = f.store.path().to_owned();
     let key = f.keys[0].clone();
+    // A lease keeps its acceptance witness, and so its installation, as the
+    // Session host's reader does. The Sessions survive the restart.
+    drop(f.offers);
     drop(f.store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let saved = f._session_host.unwrap().stop_for_restart();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let _host = successor.restored_session_host_for_test(saved, &key);
     assert!(successor
         .try_native_reconciliation_hint_read(&origin, &record)
         .is_err());

@@ -62,6 +62,124 @@ async fn page(w: &Writer, after: i64, limit: usize) -> Vec<Entry> {
         .value
 }
 
+#[test]
+fn ready_before_first_packet_retires_only_on_exact_disconnect_and_never_replays_as_live() {
+    let index = DeliveryIndex::default();
+    index.prepare();
+    let events = index.events.get().unwrap();
+    events.restore("call", Live::default());
+    let runtime = ConnectionId::new("exact").unwrap();
+    let target = replacement::Ready {
+        connection: "target".into(),
+        generation: 2,
+    };
+    index.project_cut(
+        "call",
+        "old",
+        "pid1",
+        8,
+        5,
+        Some((target.clone(), Some((runtime.clone(), 7)))),
+    );
+    for (id, generation) in [("other", 7), ("exact", 6)] {
+        index.disconnected("call", &ConnectionId::new(id).unwrap(), generation);
+        let queue = events.lock();
+        let live = &queue.sessions["call"];
+        assert!(live.lineage_changes(&[]).is_empty());
+        assert!(live.flows.is_empty() && live.joined.is_empty() && !live.started);
+    }
+    index.disconnected("call", &runtime, 7);
+    let mut queue = events.lock();
+    let live = queue.sessions.get_mut("call").unwrap();
+    let retirement = live.lineage_changes(&[]);
+    assert_eq!(
+        retirement,
+        vec![Lineage {
+            connection_id: "target".into(),
+            participant_id: "pid1".into(),
+            membership_epoch: 8,
+            generation: 2,
+            replaces: Some("old".into()),
+            state: "retired".into(),
+        }]
+    );
+    // Restart between Finish and disconnect must reconstruct the same loss
+    // without a second Ready or a fabricated Session media witness.
+    let mut restored = Live::default();
+    restored.ready_successor("old", "pid1", 8, target, None);
+    assert_eq!(restored.lineage_changes(&[]), retirement);
+    assert!(restored.awaiting_flow.is_empty() && restored.flows.is_empty());
+    for current in [live, &mut restored] {
+        current
+            .lineage
+            .insert("target".into(), retirement[0].clone());
+        assert!(current.lineage_changes(&[]).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn physical_cut_invalidates_only_the_previous_session_snapshot_before_settlement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("queued-before-cut.sqlite"));
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let before = generation(&w);
+    let stale = join(&w, &d, 1, "spf_before_cut");
+    w.delivery.invalidate_before_cut_receipt("another-session");
+    assert_eq!(generation(&w), before);
+    w.delivery.invalidate_before_cut_receipt("call");
+    assert_eq!(generation(&w), before + 1);
+    assert!(w
+        .append_observations(&d, slot(&w), before, 1, AT, vec![stale])
+        .await
+        .is_err());
+    assert!(page(&w, 0, 1).await.is_empty());
+
+    // Force the opposite ordering. A Ready fact committed first, but the
+    // later movement's callback ran before the waiter could fold that fact.
+    let mut earlier = join(&w, &d, 1, "spf_committed_first");
+    earlier.lineage.push(Lineage {
+        connection_id: "old".into(),
+        participant_id: "pid1".into(),
+        membership_epoch: 1,
+        generation: 1,
+        replaces: None,
+        state: "ready".into(),
+    });
+    earlier.lineage.push(Lineage {
+        connection_id: "other".into(),
+        ..earlier.lineage[0].clone()
+    });
+    let mut ordered = Live::default();
+    earlier.fold(&mut ordered).unwrap();
+    ordered.retire_predecessor("old", "pid1", 1);
+    let state = w.delivery.events.get().unwrap();
+    state
+        .lock()
+        .sessions
+        .insert("projection".into(), Live::default());
+    {
+        let _pending = PendingLineage::register(state, "projection").unwrap();
+        w.delivery
+            .project_cut("projection", "other", "pid1", 2, 2, None);
+        w.delivery
+            .project_cut("projection", "old", "pid1", 1, 2, None);
+        let mut queue = state.lock();
+        let live = queue.sessions.get_mut("projection").unwrap();
+        earlier.fold(live).unwrap();
+        assert_eq!(live.lineage, ordered.lineage);
+        assert_eq!(live.lineage["old"].state, "retired");
+        assert_eq!(live.lineage["other"].state, "ready");
+    }
+    assert!(state.lock().sessions["projection"]
+        .cuts_during_receipt
+        .is_none());
+    append(&w, &d, join(&w, &d, 1, "spf_after_cut"), AT + 1)
+        .await
+        .unwrap();
+    assert_eq!(page(&w, 0, 2).await.len(), 1);
+}
+
 #[tokio::test]
 async fn latest_committed_fact_is_the_only_presence_across_rollback_rejoin_and_reopen() {
     let tmp = tempfile::tempdir().unwrap();
@@ -469,11 +587,14 @@ async fn teardown_reserves_every_left_delivery_and_the_departure_receipt() {
 }
 
 fn terminal(w: &Writer, d: &Directory, at: i64) -> Published {
+    ended_by_server(w, d, at, "reconnect-grace-expired")
+}
+fn ended_by_server(w: &Writer, d: &Directory, at: i64, reason: &str) -> Published {
     let mut session = w.views.session("call").unwrap();
     session.revision += 1;
     session.topology_revision += 1;
     session.state = "ended".into();
-    session.ended_reason = Some("reconnect-grace-expired".into());
+    session.ended_reason = Some(reason.into());
     session.updated_at = at / 1000;
     Published {
         members: vec![
@@ -489,9 +610,63 @@ fn terminal(w: &Writer, d: &Directory, at: i64) -> Published {
             by_participant: None,
             by_membership_epoch: None,
             reason_code: 0,
-            reason: "reconnect-grace-expired".into(),
+            reason: reason.into(),
             ended_at: at / 1000,
         }),
+    }
+}
+
+/// A Session that the server ended because a handoff stopped half way stays
+/// ended when the journal is read again.
+#[tokio::test]
+async fn an_interrupted_session_stays_ended_after_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("interrupted.sqlite");
+    let w = writer(&path);
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let reason = connect_session_runtime::membership::INTERRUPTED;
+    let end = ended_by_server(&w, &d, AT + 1000, reason);
+    append(&w, &d, end.clone(), AT + 1000).await.unwrap();
+    drop(w);
+    let w = writer(&path);
+    w.delivery.prepare();
+    w.recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    let session = w.views.session("call").unwrap();
+    assert_eq!(session.state, "ended");
+    assert_eq!(session.ended_reason.as_deref(), Some(reason));
+    assert!(w.delivery.current_event(&end));
+    let late = join(&w, &d, 1, "spf_late");
+    assert!(append(&w, &d, late, AT + 2000).await.is_err());
+}
+
+/// What passes brings another try. A lost directory or roster never comes back
+/// in this process, so its record is not tried on every Store commit.
+#[tokio::test]
+async fn the_end_of_an_interrupted_session_stops_asking_once_it_cannot_be_recorded() {
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("lost.sqlite"));
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let code = |refusal| w.end_refused("call", refusal).code;
+    for passing in [
+        Refusal::Unavailable,
+        Refusal::Forbidden,
+        Refusal::StaleEpoch,
+        Refusal::Capacity,
+    ] {
+        assert_eq!(code(passing), "storage-unavailable");
+    }
+    for lasting in [Refusal::WrongScope, Refusal::WrongState, Refusal::Conflict] {
+        assert_eq!(code(lasting), "recovery-required");
+    }
+    let directory = w.delivery.directory("call").unwrap();
+    directory.propagation_failed.store(true, Ordering::Release);
+    for lost in [Refusal::Forbidden, Refusal::Unavailable] {
+        assert_eq!(code(lost), "recovery-required");
     }
 }
 
@@ -526,6 +701,50 @@ async fn warm_session_metadata_pages_see_committed_loss_and_terminal_facts() {
     assert_eq!(w.views.session("call").unwrap().state, "ended");
 }
 
+/// The end is saved, but the roster that shows it is lost. Nobody may go on
+/// talking in a call that is over.
+#[tokio::test]
+async fn a_lost_automatic_end_silences_everybody_and_a_shown_one_nobody() {
+    for lost in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = writer(&tmp.path().join("lost-end.sqlite"));
+        let d = room();
+        accepted(&w, &d, 2).await;
+        if lost {
+            w.host = Arc::new(host::Host::without_store());
+        }
+        let end = terminal(&w, &d, AT + 1000);
+        let answer = append(&w, &d, end, AT + 1000).await;
+        assert_eq!(answer.is_err(), lost);
+        assert_eq!(page(&w, 0, 8).await.len(), 1, "the end is saved either way");
+        assert_eq!(
+            w.host.silenced.load(MemoryOrder::Acquire),
+            usize::from(lost)
+        );
+    }
+}
+
+/// The journal stops, so neither the end nor the look for it gets an answer.
+/// The call may be over, and that is enough to end its audio.
+#[tokio::test]
+async fn an_unclear_automatic_end_silences_everybody() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("unclear-end.sqlite"));
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let end = terminal(&w, &d, AT + 1000);
+    let stopped = w
+        .journal
+        .read(|_| -> connect_durable::Result<()> { panic!("the journal worker stops") })
+        .await;
+    assert!(stopped.is_err());
+    let answer = append(&w, &d, end, AT + 1000).await;
+    assert_eq!(answer.unwrap_err(), Refusal::Unavailable);
+    assert_eq!(w.host.silenced.load(MemoryOrder::Acquire), 1);
+    assert!(d.propagation_failed.load(MemoryOrder::Acquire));
+    assert_eq!(w.views.session("call").unwrap().state, "accepted");
+}
+
 #[tokio::test]
 async fn session_activation_can_publish_observed_join_before_start_without_reviving_terminal_session(
 ) {
@@ -551,6 +770,94 @@ async fn session_activation_can_publish_observed_join_before_start_without_reviv
         .started_event
         .is_none());
     assert_eq!(page(&w, 0, 8).await.len(), 2);
+}
+
+// Both allocation-only stops and candidates refused before the cut release
+// their own resources in the replacement owner. Only the lifecycle owner
+// may withdraw a *real* last-route appearance. Fail its actual commit after
+// the physical observation and retry the very same departure.
+#[tokio::test]
+async fn last_route_cleanup_keeps_both_appearances_and_the_receipt_until_departure_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("cleanup-loss.sqlite");
+    let w = writer(&path);
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let sibling = join(&w, &d, 1, "spf_sibling");
+    let incumbent = join(&w, &d, 2, "spf_incumbent");
+    append(&w, &d, sibling.clone(), AT).await.unwrap();
+    append(&w, &d, incumbent.clone(), AT).await.unwrap();
+    let before = page(&w, 0, 8).await;
+    assert_eq!(before.len(), 2);
+    let cursor = before.last().unwrap().seq;
+    let events = w.delivery.events.get().unwrap();
+    events.lock().sessions.get_mut("call").unwrap().record_flow(
+        "incumbent".into(),
+        Arc::new(Flow {
+            physical: 2,
+            generation: 2,
+            connection: SessionActiveConnection {
+                connid: "device-2".into(),
+                participant_id: "pid2".into(),
+                transport: "quic".into(),
+            },
+            epoch: 1,
+            at: AT,
+            expires: i64::MAX,
+            replaces: None,
+            capabilities: serde_json::json!({"audio":["opus"]}),
+        }),
+    );
+    let mut receipt = w
+        .delivery
+        .track_end("call", "incumbent", "device-2", "pid2", 1, 2)
+        .unwrap()
+        .confirmed()
+        .unwrap();
+    let mut departed = loss(&w, &incumbent, "spf_last_route");
+    let JournalData::SessionParticipantLeft(left) = &mut departed.data else {
+        unreachable!()
+    };
+    left.reason = "all-connections-ended".into();
+    w.journal.fault_fail_next_commit(|facts| {
+        facts
+            .iter()
+            .any(|fact| fact.subject_kind == SUBJECT_LIFECYCLE)
+    });
+    assert_eq!(
+        append(&w, &d, departed.clone(), AT + 1000).await,
+        Err(Refusal::Unavailable)
+    );
+    assert!(page(&w, cursor, 8).await.is_empty());
+    assert!(w.delivery.current_event(&sibling));
+    assert!(w.delivery.current_event(&incumbent));
+    assert!(!w.delivery.current_event(&departed));
+    assert!(matches!(
+        receipt.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    append(&w, &d, departed.clone(), AT + 1000).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), receipt)
+        .await
+        .unwrap()
+        .unwrap();
+    let after = page(&w, cursor, 8).await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].fact.body, serde_json::to_vec(&departed).unwrap());
+    assert!(w.delivery.current_event(&sibling));
+    assert!(!w.delivery.current_event(&incumbent));
+    assert!(w.delivery.current_event(&departed));
+    drop(w);
+    let restored = writer(&path);
+    restored.delivery.prepare();
+    restored
+        .recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert!(restored.delivery.current_event(&sibling));
+    assert!(!restored.delivery.current_event(&incumbent));
+    assert!(restored.delivery.current_event(&departed));
+    assert_eq!(page(&restored, cursor, 8).await.len(), 1);
 }
 
 #[tokio::test]
@@ -629,7 +936,10 @@ async fn reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_de
     let slot = slot(&w);
     let now = tick(w.clock);
     w.runtime
-        .turn(slot, now, |s| s.recover_public_loss(Some(0)))
+        .turn(slot, now, |s| {
+            s.confirm_member_start("room", "call", 1)?;
+            s.recover_public_loss(Some(0))
+        })
         .unwrap()
         .unwrap();
     let timer = w
@@ -661,4 +971,171 @@ async fn reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_de
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].fact.body, serde_json::to_vec(&end).unwrap());
     assert_eq!(w.views.session("call").unwrap().state, "ended");
+}
+
+#[test]
+fn replacement_projection_consumes_only_a_waiting_revision_and_exact_predecessor() {
+    let mut q = Queue::default();
+    let wake = Notify::new();
+    let mut live = Live::default();
+    live.lineage.insert(
+        "old".into(),
+        Lineage {
+            connection_id: "old".into(),
+            participant_id: "pid1".into(),
+            membership_epoch: 2,
+            generation: 4,
+            replaces: None,
+            state: "ready".into(),
+        },
+    );
+    live.retire_predecessor("old", "pid1", 1);
+    live.retire_predecessor("old", "pid2", 2);
+    assert_eq!(live.lineage["old"].state, "ready");
+    live.retire_predecessor("old", "pid1", 2);
+    assert_eq!(live.lineage["old"].state, "retired");
+    assert_eq!(live.lineage.len(), 1);
+    q.sessions.insert("call".into(), live);
+    q.resume_topology("call", 2, &wake);
+    assert!(q.ready.is_empty());
+    q.sessions.get_mut("call").unwrap().deferred_topology = Some(3);
+    q.resume_topology("call", 2, &wake);
+    assert!(q.ready.is_empty());
+    q.resume_topology("call", 3, &wake);
+    assert_eq!(q.ready.pop_first().as_deref(), Some("call"));
+    q.resume_topology("call", 3, &wake);
+    assert!(q.ready.is_empty());
+}
+
+fn lineage(id: &str, state: &str) -> Lineage {
+    Lineage {
+        connection_id: id.into(),
+        participant_id: "pid2".into(),
+        membership_epoch: 1,
+        generation: 1,
+        replaces: None,
+        state: state.into(),
+    }
+}
+fn recorded(w: &Writer) -> Vec<(String, String)> {
+    w.delivery
+        .record_connections("call")
+        .iter()
+        .map(|row| {
+            let text = |key: &str| row[key].as_str().unwrap().to_owned();
+            (text("connection_id"), text("state"))
+        })
+        .collect()
+}
+
+/// A private consultation belongs to the finished record, also after a restart.
+/// It tells the live Session nothing: no appearance, no flow, no recipient and
+/// no end of a reconnect deadline.
+#[tokio::test]
+async fn a_private_connection_reaches_the_record_and_nothing_else() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("private-lineage.sqlite");
+    let w = writer(&path);
+    let d = room();
+    accepted(&w, &d, 2).await;
+    append(&w, &d, join(&w, &d, 1, "spf_public"), AT)
+        .await
+        .unwrap();
+    let session = |deadline, lineage| Published {
+        members: vec![],
+        data: JournalData::SessionControl(w.views.session("call").unwrap()),
+        terminal: false,
+        loss_deadline_ms: deadline,
+        retention: None,
+        lineage,
+    };
+    let waiting = Some(AT + 30_000);
+    append(&w, &d, session(waiting, vec![]), AT).await.unwrap();
+    let grace = |w: &Writer| w.delivery.events.get().unwrap().lock().sessions["call"].grace;
+    let before = grace(&w);
+    assert!(before.is_some());
+
+    let private = lineage("private", "private");
+    let kept = [("private".to_owned(), "retired".to_owned())];
+    let pending = {
+        let mut queue = w.delivery.events.get().unwrap().lock();
+        let live = queue.sessions.get_mut("call").unwrap();
+        assert!(live.keep_unlisted(private.clone()));
+        assert!(!live.keep_unlisted(private.clone()), "one row for a retry");
+        live.lineage_changes(&[])
+    };
+    assert_eq!(pending, [private.clone()]);
+    // A Session that ends right now still names it.
+    assert_eq!(recorded(&w), kept);
+    append(&w, &d, session(None, pending), AT).await.unwrap();
+    assert_eq!(recorded(&w), kept);
+    assert_eq!(grace(&w), before);
+    {
+        let mut queue = w.delivery.events.get().unwrap().lock();
+        let live = queue.sessions.get_mut("call").unwrap();
+        assert!(live.lineage_changes(&[]).is_empty());
+        assert!(!live.keep_unlisted(private));
+        assert_eq!(live.joined.keys().collect::<Vec<_>>(), ["pid1"]);
+        assert!(live.flows.is_empty() && live.awaiting_flow.is_empty());
+    }
+    drop(w);
+    let w = writer(&path);
+    w.delivery.prepare();
+    w.recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert_eq!(recorded(&w), kept);
+}
+
+/// A handoff can make the private Connection public before or after its
+/// private row reaches the journal. Its public lineage stays.
+#[test]
+fn a_private_row_never_replaces_a_public_one() {
+    let mut live = Live::default();
+    let ready = lineage("handed", "ready");
+    assert!(live.keep_unlisted(lineage("handed", "private")));
+    live.lineage.insert("handed".into(), ready.clone());
+    assert!(!live
+        .lineage_changes(&[])
+        .contains(&lineage("handed", "private")));
+    let late = Published {
+        members: vec![],
+        data: JournalData::Changed {
+            resource_kind: None,
+            resource_id: None,
+        },
+        terminal: false,
+        loss_deadline_ms: None,
+        retention: None,
+        lineage: vec![lineage("handed", "private")],
+    };
+    assert!(
+        late.fold(&mut live).is_err(),
+        "only Session facts carry rows"
+    );
+    live.keep_rows(&late.lineage).unwrap();
+    assert_eq!(live.lineage["handed"], ready);
+    assert!(live.unlisted_connections.is_empty());
+    let unknown = [lineage("other", "hidden")];
+    assert!(live.keep_rows(&unknown).is_err());
+}
+
+/// A Connection that was attached and only listened is named at the end. It
+/// causes no write of its own and never hides a later flow.
+#[test]
+fn an_attached_connection_is_named_without_a_write_of_its_own() {
+    let mut live = Live::default();
+    let listener = lineage("listener", "attached");
+    assert!(live.keep_unlisted(listener.clone()));
+    assert!(live.lineage_changes(&[]).is_empty());
+    live.lineage.insert("gone".into(), lineage("gone", "ready"));
+    let rows = live.lineage_changes(&[]);
+    assert_eq!(rows, [lineage("gone", "retired"), listener.clone()]);
+    live.keep_rows(&rows).unwrap();
+    assert!(live.unlisted_connections.is_empty());
+    assert_eq!(live.lineage["listener"], listener);
+    assert!(live.lineage_changes(&[]).is_empty());
+    live.keep_rows(&[lineage("listener", "ready")]).unwrap();
+    live.keep_rows(&[listener]).unwrap();
+    assert_eq!(live.lineage["listener"].state, "ready");
 }

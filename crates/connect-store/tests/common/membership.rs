@@ -15,7 +15,8 @@ impl Fixture {
     pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap(),
         );
         let mut ids = vec![];
         let mut keys = vec![];
@@ -60,13 +61,15 @@ impl Fixture {
         c
     }
     pub(super) fn revision(&self) -> u64 {
-        self.c()
-            .query_row(
-                "SELECT revision FROM conversations WHERE id=?1",
-                [&self.cid],
-                |r| r.get(0),
-            )
-            .unwrap()
+        // Removal tests may have retired the creator's appearance.
+        self.keys
+            .iter()
+            .find_map(|key| match self.store.membership_snapshot(key, &self.cid) {
+                Ok(snapshot) => Some(snapshot.revision),
+                Err(e) if e.code == "forbidden" => None,
+                Err(e) => panic!("membership revision: {e:?}"),
+            })
+            .expect("at least one authorized member")
     }
     pub(super) fn request(&self, op: &str, change: MembershipAction) -> MembershipRequest {
         MembershipRequest {
@@ -84,7 +87,18 @@ impl Fixture {
     ) -> MembershipOutcome {
         self.store
             .execute_membership(&self.keys[who], self.request(op, change))
-            .unwrap()
+            .unwrap_or_else(|e| panic!("membership operation {op} failed: {e:?}"))
+    }
+    /// Only a manager may bring back a creator who left.
+    pub(super) fn promote(&self, op: &str, who: usize) {
+        self.apply(
+            0,
+            op,
+            MembershipAction::UpdateRole {
+                participant_id: self.member(who).participant_id,
+                role: "manager".into(),
+            },
+        );
     }
     pub(super) fn invite(&self, who: usize, op: &str) -> String {
         let MembershipOutcome::Invitation { invitation, .. } = self.apply(

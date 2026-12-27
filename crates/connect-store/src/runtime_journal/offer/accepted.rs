@@ -1,4 +1,4 @@
-//! Cold reads resolve a single original and a single acceptance revision.
+//! Installed readers use the exact published acceptance revision.
 //! Reopening an interrupted, definitely unissued offer keeps its original.
 use super::*;
 
@@ -22,6 +22,38 @@ LIMIT 2";
 
 impl Acceptance<'_> {
     pub(super) fn device_acceptance(
+        &self,
+        c: &Connection,
+        actor: &crate::Actor,
+        original: Option<i64>,
+    ) -> Result<Option<String>> {
+        if let Some(owner) = crate::authority_facts::active_owner(c) {
+            if let Some(binding) = owner.session_writer.get() {
+                let writer = binding.durable.upgrade().ok_or_else(Error::storage)?;
+                let room = crate::membership::journal::room(c, self.conversation)?;
+                let (tenant, principal) =
+                    crate::identity::directory::keys(c, &actor.identity_id, &room.tenant)?;
+                let address = connect_durable::PrincipalKey::new(
+                    connect_durable::TenantKey::new(tenant),
+                    principal,
+                );
+                let id = format!("rt-{}-{}-0", self.record, self.accepted_revision);
+                crate::authority_facts::used_process_state();
+                let Some(event) = writer
+                    .device_acceptance(address, room.key, &id, original)
+                    .map_err(|_| Error::storage())?
+                else {
+                    return Ok(None);
+                };
+                if !owner.current() {
+                    return Err(Error::forbidden());
+                }
+                return self.validate_event(actor, &event);
+            }
+        }
+        self.cold_acceptance(c, actor, original)
+    }
+    fn cold_acceptance(
         &self,
         c: &Connection,
         actor: &crate::Actor,
@@ -53,6 +85,13 @@ impl Acceptance<'_> {
         if rows.next().map_err(|_| Error::storage())?.is_some() {
             return Err(Error::storage());
         }
+        self.validate_event(actor, &event)
+    }
+    fn validate_event(
+        &self,
+        actor: &crate::Actor,
+        event: &connect_durable::device_ledger::Projection,
+    ) -> Result<Option<String>> {
         let source: connect_protocol::events::EventSource =
             serde_json::from_str(&event.source_json).map_err(|_| Error::storage())?;
         if source.kind != "operation-ledger"
@@ -67,6 +106,6 @@ impl Acceptance<'_> {
         {
             return Ok(None);
         }
-        Ok(Some(event.data_json))
+        Ok(Some(event.data_json.clone()))
     }
 }

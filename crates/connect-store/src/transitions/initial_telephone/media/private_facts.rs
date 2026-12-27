@@ -30,6 +30,7 @@ impl Store {
         }
         Ok(PhoneFacts {
             role: p.role,
+            grant: p.grant,
             member: p.member,
             may_receive: p.endpoint_actor.permits("stream.subscribe"),
             expires_at: expiry,
@@ -118,14 +119,10 @@ impl Store {
             &origin,
             crate::connection_control::private_consultation::Purpose::Presence,
         )?;
-        let context: String = c.query_row(
-            "SELECT r.context_selection_json FROM issued_native_returns r
-             JOIN consultation_candidate_bindings b ON b.operation_record_id=r.consultation_record_id
-             WHERE r.operation_record_id=?1 AND b.candidate_kind='sip' AND b.connection_id=?2",
-            params![returning.record_id(),origin.connection_id()], |r|r.get(0),
-        ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?;
-        let context: Value = serde_json::from_str(&context).map_err(|_| Error::storage())?;
-        if origin.source().parent.record_id() != returning.consultation_record_id()
+        let (candidate, context) = returning.captured(self, c)?;
+        if candidate != origin.connection_id()
+            || binding["source_kind"] != "private-initial-sip"
+            || origin.source().parent.record_id() != returning.consultation_record_id()
             || origin.source().conversation_id != returning.request().conversation_id
             || origin.source().session_id != returning.request().session_id
             || !context["private"]
@@ -134,10 +131,12 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        required.push(AuthorityScope::identity(
-            &actor.identity_id,
-            AuthorityMode::Read,
-        )?);
+        if let Some(actor) = &actor {
+            required.push(AuthorityScope::identity(
+                &actor.identity_id,
+                AuthorityMode::Read,
+            )?);
+        }
         if !self.authority_covers(&interval, &required) {
             return Err(Error::forbidden());
         }
@@ -147,7 +146,7 @@ impl Store {
             interval,
             until
                 .min(expiry)
-                .min(actor.expires_at)
+                .min(actor.map_or(i64::MAX, |a| a.expires_at))
                 .min(returning.request().expires_at),
             ProjectionPurpose::PrivateReturn,
         )
@@ -267,7 +266,7 @@ fn projection(
 ) -> Result<InitialTelephoneProjection> {
     let original = origin.signal.origin();
     let s = origin.source();
-    let appearance = crate::runtime_membership::adapters::require(
+    let (appearance, grant) = crate::runtime_membership::adapters::granted(
         c,
         &s.session_id,
         &s.target.participant_id,
@@ -289,6 +288,7 @@ fn projection(
         member: s.target.clone(),
         session: crate::session_control::view(c, &s.conversation_id, &s.session_id)?,
         role,
+        grant,
         accepted: json!({"audio":[origin.codec]}),
         conversation_revision: revision,
         expires,
@@ -314,8 +314,8 @@ pub(super) fn facts_for(
     origin: &InitialTelephoneMediaOrigin,
     purpose: crate::connection_control::private_consultation::Purpose,
 ) -> Result<(Vec<AuthorityScope>, Value, i64)> {
-    historical_lifetime(store, c, &origin.signal)?;
     let original = origin.signal.origin();
+    original.lifetime(store)?;
     let s = origin.source();
     let InitialTelephoneParent::Consultation {
         record_id,
@@ -326,6 +326,16 @@ pub(super) fn facts_for(
     };
     if connection_id != origin.connection_id() {
         return Err(Error::forbidden());
+    }
+    let mounted = crate::transitions::private_execution::sip::private_call(
+        c,
+        origin,
+        &original.policy,
+        &origin.observation,
+        store.runtime_epoch(),
+    )?;
+    if !mounted {
+        historical_lifetime(store, c, &origin.signal)?;
     }
     let endpoint = actor_from_connection(c, &original.policy.endpoint_credential_id)?;
     let route = actor_from_connection(c, &original.policy.route_credential_id)?;
@@ -351,7 +361,10 @@ pub(super) fn facts_for(
     }) {
         return Err(Error::forbidden());
     }
-    let valid: bool = c.query_row(
+    let valid = if mounted {
+        issued.is_some() && endpoint.credential_id == original.policy.endpoint_credential_id
+    } else {
+        c.query_row(
         "SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n
          JOIN private_execution_operations child ON child.record_id=n.operation_record_id AND child.state='completed' AND child.cancel_requested=0
          JOIN private_execution_operations root ON root.record_id=n.parent_record_id AND root.command_type='session.consult'
@@ -396,7 +409,8 @@ pub(super) fn facts_for(
             endpoint.credential_id, s.target.participant_id, s.target.membership_epoch, origin.codec,
             serde_json::to_string(&s.audience).map_err(|_| Error::storage())?, origin.observation,issued.is_some(),s.target.identity_id],
         |r| r.get(0),
-    ).map_err(|_| Error::storage())?;
+    ).map_err(|_| Error::storage())?
+    };
     if !valid {
         return Err(Error::forbidden());
     }
@@ -453,13 +467,16 @@ pub(super) fn remember(
         .lock()
         .map_err(|_| Error::storage())?;
     if !origins.contains_key(origin.connection_id()) && origins.len() >= store.limits.connections {
-        let mut q = c.prepare("SELECT id FROM current_native_connections WHERE observed_runtime_id=?1 AND generation=1 AND state IN ('ready','active')").map_err(|_| Error::storage())?;
-        let live = q
-            .query_map([store.runtime_epoch()], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()
-            .map_err(|_| Error::storage())?;
-        origins.retain(|id, _| live.contains(id));
+        if !sip::retain_ready_origins(c, &mut origins)? {
+            // An unmounted installation has only its original physical rows.
+            let mut q = c.prepare("SELECT id FROM current_native_connections WHERE observed_runtime_id=?1 AND generation=1 AND state IN ('ready','active')").map_err(|_| Error::storage())?;
+            let live = q
+                .query_map([store.runtime_epoch()], |r| r.get::<_, String>(0))
+                .map_err(|_| Error::storage())?
+                .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()
+                .map_err(|_| Error::storage())?;
+            origins.retain(|id, _| live.contains(id));
+        }
         if origins.len() >= store.limits.connections {
             return Err(Error::new(
                 "capacity-exceeded",

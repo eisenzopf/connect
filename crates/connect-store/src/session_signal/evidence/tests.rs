@@ -357,17 +357,11 @@ async fn a_queue_full_of_reads_releases_the_captured_frame_without_a_commit() {
     // append and the same signed observation as the restart controls above.
     let mut source = fixture();
     source.targets.remove("to-b");
-    let tenant = source.tenant.clone();
-    let owner = source.owner.clone();
-    let principal = writer
-        .write(move |tx| {
-            let tenant = tx.provision_tenant(&tenant)?;
-            tx.provision_principal(tenant, &owner)
-        })
-        .await
-        .unwrap()
-        .value;
-    let address = Address::new(principal.tenant().get(), principal.get(), 3, &source);
+    source.owner = store.create_identity("caller").unwrap().id;
+    let issuer = store.identity_durable_keys(&source.owner).unwrap();
+    source.tenant = issuer.tenant_id;
+    let (tenant, actor) = issuer.keys.unwrap();
+    let address = Address::new(tenant, actor, 3, &source);
     let created = crate::now();
     let digest = [7; 32];
     let original = address
@@ -383,10 +377,21 @@ async fn a_queue_full_of_reads_releases_the_captured_frame_without_a_commit() {
             || true,
         )
         .unwrap();
+    let principal = source.owner.clone();
+    let tenant_id = source.tenant.clone();
     let key = source.key();
     let receipt = Arc::new(Receipt::new(source, address, digest, original, created));
     index.entries.lock().unwrap().insert(key, receipt.clone());
-    receipt.start(&store, "to-a", "frame-a", "native").unwrap();
+    receipt
+        .start(
+            &store,
+            "to-a",
+            "frame-a",
+            "native",
+            SignalReservation::direct(),
+            || true,
+        )
+        .unwrap();
     let progress = writer.write_progress();
     let before = progress.generation();
 
@@ -448,7 +453,7 @@ async fn a_queue_full_of_reads_releases_the_captured_frame_without_a_commit() {
     assert_eq!(done.state, OperationState::Completed);
     let recovered = Index::recover(&store.connection().unwrap(), writer.ids(), 1).unwrap();
     let actual = recovered
-        .find("tenant", "caller", "signal")
+        .find(&tenant_id, &principal, "signal")
         .unwrap()
         .unwrap();
     assert_eq!(actual.finished().unwrap(), done);

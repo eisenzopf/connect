@@ -1,197 +1,111 @@
-//! Exercise an actual Core projection and the checked empty Session case.
-//! Neither fixture supplies a physical flow. Live clients cover that separately.
+//! Exercise an actual Core projection through the routed runtime end. The
+//! fenced slot is kept from the physical teardown through the terminal
+//! journal transaction; only that commit releases it and reads ended.
 use super::*;
-use crate::Service;
-use rvoip_core::{ids::SessionId, SessionState};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retain_the_fenced_slot_through_the_terminal_journal_transaction() {
-    for project in [true, false] {
-        let directory = tempfile::tempdir().unwrap();
-        let world = TestStore::create(&directory.path().join("end.sqlite"));
-        let service = Service::new(world.store.clone());
-        service.install_canonical_runtime().unwrap();
-        let runtime = service.canonical_runtime.get().unwrap();
-        runtime.ensure_session_owner();
-        let writer = &runtime.durable;
-        let keys = provision(&world.store, writer, &world.owner).await.unwrap();
-        let invite = invitation(&world);
-        if project {
-            service
-                .canonical_session_held(world.key.clone(), invite.clone(), None, None, None)
-                .await
-                .unwrap();
-        } else {
-            world
-                .store
-                .execute(
-                    &world.key,
-                    &Operation::SessionControl {
-                        request: invite.clone(),
-                    },
-                )
-                .unwrap();
-        }
-        let session = world
+    let directory = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&directory.path().join("end.sqlite"));
+    let (service, invite) = routed(&world).await;
+    let runtime = service.canonical_runtime.get().unwrap().clone();
+    let sid = rvoip_core::ids::SessionId::from_string(invite.session_id.clone());
+    let room = runtime.core.session(&sid).expect("projected Core Session");
+    let mut core = runtime.core.subscribe_events();
+    let view = || {
+        world
             .store
             .session_view(&world.key, &world.conversation, &invite.session_id)
-            .unwrap();
-        let sid = SessionId::from_string(session.id.clone());
-        assert_eq!(runtime.core.session(&sid).is_some(), project);
-        let request = Request {
-            operation_id: "end".into(),
-            expected_revision: Some(session.topology_revision),
-            action: Action::End {
-                reason_code: 200,
-                reason: "cleared".into(),
-            },
-            ..invite
-        };
-        let grant = || {
-            world
-                .store
-                .session_end_projection(&world.key, request.clone(), None)
-                .unwrap()
-        };
-        let start = grant();
-        let intent = Admission::from_grant(&start).unwrap();
-        let Reservation::New(accepted) = intent
-            .clone()
-            .reserve(writer, world.store.clone())
-            .await
             .unwrap()
-        else {
-            panic!("new")
-        };
-        let (handle, effect) = writer
-            .write(move |tx| {
-                tx.begin_effect_kept(
-                    &accepted,
-                    durable::EffectIntent {
-                        provider: durable::Provider::DeviceSignal,
-                        provider_ref: None,
-                    },
-                )
-            })
-            .await
-            .unwrap()
-            .value;
-        let (handle, issued) = runtime.end_holds.prepare(&start, handle).unwrap();
-        let signal = writer.control_signal(&handle, effect).unwrap();
-        let joined = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            runtime.join_session_end(start, &handle, &signal, issued),
-        )
+    };
+    let before = view();
+    let command = end_request(&invite, "end", before.topology_revision);
+
+    // At the issue commit (the caller's second check), queue a journal job
+    // that holds the single durable writer. It runs right after the issue
+    // commits, so the terminal Settlement cannot commit until released.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (holding, started) = tokio::sync::oneshot::channel::<()>();
+    let gate = std::sync::Mutex::new(Some((held, holding)));
+    let journal = runtime.durable.clone();
+    let calls = AtomicUsize::new(0);
+    let end = tokio::spawn({
+        let service = service.clone();
+        let (key, command) = (world.key.clone(), command.clone());
+        async move {
+            service
+                .runtime_session_command(key, command, None, None, move || {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                        let (held, holding) = gate.lock().unwrap().take().unwrap();
+                        journal
+                            .try_write_observed(
+                                move |_| {
+                                    let _ = holding.send(());
+                                    held.recv_timeout(std::time::Duration::from_secs(10))
+                                        .unwrap();
+                                    Ok(())
+                                },
+                                |_| {},
+                            )
+                            .unwrap();
+                    }
+                    true
+                })
+                .await
+        }
+    });
+    // The holder runs only after the issue committed. Then wait for the
+    // actual Core teardown event, emitted after the fence was installed.
+    started.await.unwrap();
+    let ended = loop {
+        match core.recv().await.unwrap() {
+            rvoip_core::Event::SessionEnded { session_id, .. }
+                if session_id.as_str() == invite.session_id =>
+            {
+                break session_id
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(ended.as_str(), invite.session_id);
+    assert_eq!(
+        room.try_read().unwrap().state,
+        rvoip_core::SessionState::Ended
+    );
+    // Physically ended, terminal transaction not committed: the slot stays
+    // fenced, nothing reads ended and no receipt or settlement exists.
+    assert!(runtime.session_fenced(&invite.session_id).unwrap());
+    assert!(runtime
+        .require_open_session_turn(&invite.session_id)
+        .is_err());
+    assert_eq!(view(), before);
+    assert!(runtime
+        .session_operation(&world.owner, &command.operation_id)
+        .is_none());
+    assert!(!end.is_finished());
+
+    release.send(()).unwrap();
+    let (record, projection) = tokio::time::timeout(std::time::Duration::from_secs(5), end)
         .await
         .unwrap()
+        .unwrap()
         .unwrap();
-        assert!(runtime.session_fenced(&session.id).unwrap());
-        if let Some(core) = runtime.core.session(&sid) {
-            assert_eq!(core.try_read().unwrap().state, SessionState::Ended);
-        } else {
-            assert!(!project)
-        }
-        assert_eq!(
-            world
-                .store
-                .session_view(&world.key, &world.conversation, &session.id)
-                .unwrap()
-                .state,
-            session.state
-        );
-        let final_grant = Arc::new(grant());
-        let failed = writer
-            .finish_session_end(handle.clone(), &signal, final_grant.clone(), |_| {
-                Err::<connect_store::RuntimeJournalEntry, _>(durable::Error::Storage)
-            })
-            .await;
-        assert!(matches!(failed, Err(durable::Error::Storage)));
-        assert!(runtime.session_fenced(&session.id).unwrap());
-        assert!(signal.permits_session_end(&handle));
-        let record = writer.ids().encode(handle.op());
-        let recipient = world.owner.clone();
-        let (row, proof) = writer
-            .finish_session_end(handle.clone(), &signal, final_grant, move |row| {
-                terminal(row, &record, &recipient)
-            })
-            .await
-            .unwrap();
-        assert!(runtime.session_fenced(&session.id).unwrap());
-        joined.committed(&signal, &row, proof).unwrap();
-        assert!(!runtime.session_fenced(&session.id).unwrap());
-        assert!(!signal.permits_session_end(&handle));
-        let ended = world
-            .store
-            .session_view(&world.key, &world.conversation, &session.id)
-            .unwrap();
-        assert_eq!(ended.state, "ended");
-        assert_eq!(ended.topology_revision, session.topology_revision + 1);
-        let Reservation::Replay(recovered) =
-            intent.reserve(writer, world.store.clone()).await.unwrap()
-        else {
-            panic!("replay")
-        };
-        assert_eq!(recovered, row);
-        use connect_protocol::transitions::OperationAction;
-        use connect_store::{AuthorityWait, PeerOperationClaim};
-        let key = crate::session_runtime::durable_sink::OperationKey {
-            operation: request.operation_id.clone(),
-            owner: world.owner.clone(),
-            tenant: world
-                .store
-                .identity_durable_keys(&world.owner)
-                .unwrap()
-                .tenant_id,
-            keys,
-        };
-        let observed = Observation::stored(&key, writer.ids().encode(row.op), &recovered).unwrap();
-        observed.scope.retry(&request).unwrap();
-        let mut changed = request.clone();
-        changed.action = Action::End {
-            reason_code: 486,
-            reason: "busy".into(),
-        };
-        assert_eq!(observed.scope.retry(&changed).unwrap_err().code, "conflict");
-        let mut claim = PeerOperationClaim {
-            conversation_id: Some(world.conversation.clone()),
-            session_id: Some(session.id.clone()),
-            connection_id: None,
-            action: OperationAction::Get {
-                operation_id: request.operation_id.clone(),
-            },
-        };
-        let read = |credential: &str, claim: &PeerOperationClaim| {
-            let wait = AuthorityWait::new(std::time::Duration::from_secs(2));
-            world.store.admit_runtime_end_operation(
-                credential,
-                i64::MAX,
-                claim,
-                &observed.scope,
-                &wait,
-            )
-        };
-        let guard = read(&world.key, &claim).unwrap();
-        assert_eq!(
-            guard.session_end_record(),
-            Some(observed.scope.record.as_str())
-        );
-        assert!(guard.offer_record().is_none());
-        drop(guard);
-        claim.connection_id = Some(session.id.clone());
-        assert!(read(&world.key, &claim).is_err());
-        claim.connection_id = None;
-        let narrow = world
-            .store
-            .issue(
-                &world.owner,
-                connect_store::Scope {
-                    operations: vec!["operation.get".into()],
-                    recipients: vec!["*".into()],
-                },
-                chrono::Utc::now().timestamp() + 600,
-            )
-            .unwrap();
-        assert!(read(&narrow.id, &claim).is_err());
-        runtime.stop.cancel();
-    }
+    assert_eq!(projection.session.state, "ended");
+    // The commit published the end and released the fence exactly once.
+    let after = view();
+    assert_eq!(after.state, "ended");
+    assert_eq!(after.topology_revision, before.topology_revision + 1);
+    assert!(!runtime.session_fenced(&invite.session_id).unwrap());
+    one_routed_end(&session_facts(&runtime).await, &command.operation_id);
+    // A replay reports the same original without another Core teardown.
+    let (replayed, _) = service
+        .runtime_session_command(world.key.clone(), command.clone(), None, None, || true)
+        .await
+        .unwrap();
+    assert_eq!(replayed, record);
+    assert_eq!(core_ends(&mut core, &invite.session_id), 0);
+    one_routed_end(&session_facts(&runtime).await, &command.operation_id);
+    drop(runtime);
+    service.drain_canonical_runtime().await.unwrap();
 }

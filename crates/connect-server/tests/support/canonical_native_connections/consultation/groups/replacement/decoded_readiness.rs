@@ -36,6 +36,7 @@ pub(super) struct Prepared {
     cutoff: Instant,
     readiness: NativeReplacementReadiness,
     audio: audio::Decoder,
+    pub(super) input_ssrc: u32,
 }
 pub(super) struct VideoSource<'a> {
     pub client: &'a CanonicalClient,
@@ -118,6 +119,38 @@ pub(super) async fn answer(
         cutoff,
         readiness,
         audio,
+        input_ssrc: audio_probe_ssrc(2),
+    }
+}
+
+/// Timestamp one complete 20 ms sample block on the peer's original clock.
+/// Scheduler jitter inside a block cannot change its sample count. If the
+/// publisher misses a block, advance past it without replaying stale media.
+/// Keep the next deadline across cancelled select branches.
+struct AudioPacer {
+    origin: Instant,
+    next: Instant,
+    samples: u32,
+}
+
+impl AudioPacer {
+    fn new(origin: Instant, rate: u32) -> Self {
+        Self {
+            origin,
+            next: origin,
+            samples: rate / 50,
+        }
+    }
+
+    fn stamp(&mut self, now: Instant) -> u32 {
+        let slot = (now.duration_since(self.origin).as_millis() / 20) as u64;
+        self.next = self.origin + Duration::from_millis((slot + 1) * 20);
+        (slot as u32).wrapping_mul(self.samples)
+    }
+
+    async fn tick(&mut self) -> u32 {
+        tokio::time::sleep_until(self.next).await;
+        self.stamp(Instant::now())
     }
 }
 
@@ -133,14 +166,34 @@ pub(super) async fn while_retained_audio<T>(
     cutoff: Instant,
     ready: impl std::future::Future<Output = T>,
 ) -> T {
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    while_retained_audio_from(
+        source,
+        handle,
+        sequence,
+        clock,
+        audio_probe_ssrc(0),
+        cutoff,
+        ready,
+    )
+    .await
+}
+
+pub(super) async fn while_retained_audio_from<T>(
+    source: &CanonicalClient,
+    handle: u16,
+    sequence: &mut u32,
+    clock: Instant,
+    ssrc: u32,
+    cutoff: Instant,
+    ready: impl std::future::Future<Output = T>,
+) -> T {
+    let mut tick = AudioPacer::new(clock, 8_000);
     tokio::pin!(ready);
     timeout_at(cutoff, async {
         loop {
             tokio::select! {
                 result = &mut ready => return result,
-                _ = tick.tick() => {
+                timestamp = tick.tick() => {
                     *sequence = sequence.wrapping_add(1);
                     // Same original source and marked 20ms PCMU payload as the
                     // finite public probes; input alone never counts as Ready.
@@ -153,8 +206,8 @@ pub(super) async fn while_retained_audio<T>(
                                 .collect::<Vec<_>>().into(),
                             payload_type: 0,
                             sequence_number: *sequence as u16,
-                            timestamp: (clock.elapsed().as_micros() * 8 / 1000) as u32,
-                            ssrc: 0x4736_8000,
+                            timestamp,
+                            ssrc,
                         },
                     }).unwrap();
                     source.send_native_media_datagram(&packet)
@@ -165,6 +218,47 @@ pub(super) async fn while_retained_audio<T>(
     })
     .await
     .expect("original replacement expired while its retained speaker remained live")
+}
+
+/// Keep the private partner's exact source across the pre-move probes and
+/// signed readiness. The held public remote cannot feed this decoder. The
+/// new device has its own physical source, even for the same participant.
+#[cfg(feature = "test-support")]
+pub(super) async fn confirm_private_pair(
+    peers: &mut [Peer],
+    group: &Group,
+    mut prepared: Prepared,
+    controller: &mut CanonicalHttpClient,
+    command: &TransitionCommand,
+    root: &OperationRecord,
+) -> NativeReplacementReady {
+    let (target, originals) = peers.split_last_mut().expect("replacement target");
+    let mut members = [group.primary, group.remote, group.candidate];
+    members.sort_unstable();
+    assert_eq!(members, [0, 1, 2]);
+    assert_eq!(originals.len(), members.len());
+    let old = &originals[group.primary];
+    assert_eq!(command.connection_id.as_deref(), Some(old.id.as_str()));
+    assert_eq!(target.participant, old.participant);
+    assert_ne!(target.id, old.id);
+    assert_eq!(prepared.readiness.connection_id(), Some(target.id.as_str()));
+    let public = &originals[group.remote];
+    assert_eq!(group.command.intent.retained(), public.id);
+    assert_ne!(public.id, command.intent.retained());
+    prepared.input_ssrc = audio_probe_ssrc(originals.len());
+    let speaker = &mut originals[group.candidate];
+    assert_eq!(speaker.id, command.intent.retained());
+    assert_ne!(speaker.participant, target.participant);
+    while_retained_audio_from(
+        &speaker.client,
+        speaker.handle,
+        &mut speaker.sequence,
+        speaker.clock,
+        audio_probe_ssrc(group.candidate),
+        prepared.cutoff,
+        confirm(target, prepared, None, controller, command, root),
+    )
+    .await
 }
 
 /// Retain this same physical client and frozen ready object across uncertainty.
@@ -218,8 +312,7 @@ pub(super) async fn confirm_with_video_tail(
     .await
     .expect("original replacement expired before fresh decoder observation");
     let input = prepared.audio.encoded_silence().unwrap();
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tick = AudioPacer::new(peer.clock, prepared.audio.rate());
     let mut assembler = VideoFrameAssembler::default();
     let mut frame = None;
     let mut input_packets = 0u64;
@@ -230,15 +323,15 @@ pub(super) async fn confirm_with_video_tail(
     let observed = timeout_at(prepared.cutoff, async {
         while !prepared.audio.usable() || (publisher.is_some() && frame.is_none()) {
             tokio::select! {
-                _ = tick.tick() => {
+                timestamp = tick.tick() => {
                     peer.sequence = peer.sequence.wrapping_add(1);
                     let packet = pack_rtp_datagram(&RtpDatagram {
                         flags: 0, stream_local_id: peer.handle, seq: peer.sequence,
                         rtp: RtpMediaPayload { payload: input.clone().into(),
                             payload_type: prepared.readiness.audio().payload_type,
                             sequence_number: peer.sequence as u16,
-                            timestamp: (peer.clock.elapsed().as_micros() * u128::from(prepared.audio.rate()) / 1_000_000) as u32,
-                            ssrc: 0x4736_8002 },
+                            timestamp,
+                            ssrc: prepared.input_ssrc },
                     }).map_err(|e| format!("native readiness input: {e:?}"))?;
                     peer.client.send_native_media_datagram(&packet).map_err(|e| e.to_string())?;
                     input_packets += 1;
@@ -286,7 +379,10 @@ pub(super) async fn confirm_with_video_tail(
         Ok::<(), String>(())
     }).await;
     observed
-        .expect("original replacement expired before actual private decoder input")
+        .unwrap_or_else(|_| panic!(
+            "original replacement expired before actual private decoder input: sent={input_packets} drained={drained} audio={audio_packets} video={video_packets} contiguous_samples={}",
+            prepared.audio.samples()
+        ))
         .unwrap();
     assert!(input_packets > 0 && audio_packets >= 3);
     let video_tail = publisher.as_ref().map(|source| {

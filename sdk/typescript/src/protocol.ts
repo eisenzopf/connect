@@ -38,6 +38,7 @@ const kinds: Record<Operation["op"], Outcome["kind"]> = {
     call_start: "call",
     call_status: "call",
     call_end: "call",
+    call_release: "call",
     session_invite: "session",
     session_accept: "session",
     session_reject: "session",
@@ -47,6 +48,7 @@ const kinds: Record<Operation["op"], Outcome["kind"]> = {
     sip_dial: "sip_leg",
     sip_status: "sip_leg",
     sip_end: "sip_leg",
+    sip_release: "sip_leg",
     context_view: "context_view",
     availability_set: "availability",
     availability_get: "availability",
@@ -151,9 +153,14 @@ function sipLeg(value: unknown): boolean {
             ["connection_id", "ended_reason"],
         ) &&
         typeof value.end_requested === "boolean" &&
+        custody(value.custody) &&
         integer(value.created_at) &&
         integer(value.updated_at)
     );
+}
+/** Absent unless a status read shows an uncertain call or leg. */
+function custody(value: unknown): boolean {
+    return value === undefined || value === "held" || value === "released";
 }
 function artifact(value: unknown): boolean {
     return (
@@ -250,7 +257,9 @@ function validData(kind: unknown, data: unknown, depth = 0): boolean {
                         "direction",
                     ],
                     ["provider_id", "ended_reason"],
-                ) && typeof data.end_requested === "boolean"
+                ) &&
+                typeof data.end_requested === "boolean" &&
+                custody(data.custody)
             );
         case "session":
             return session(data);

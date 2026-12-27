@@ -11,6 +11,11 @@ use rvoip_core::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
 mod credential_refresh;
+mod handoff;
+mod retained;
+pub(super) use handoff::HandoffPath;
+pub(crate) use handoff::PhoneCall;
+pub(super) use retained::{Retained, RetainedProgramme};
 
 type Admit = ControlResult<Arc<dyn MediaAuthorityLease + Sync>>;
 type Route = Arc<Installed>;
@@ -28,7 +33,7 @@ pub(super) struct Installed {
     source: Option<SelectedRtpPort>,
     source_member: Option<Membership>,
     lease: Arc<Lease>,
-    native: Option<Weak<Connection>>,
+    native: Option<crate::back_reference::BackRef<Connection>>,
 }
 struct Lease {
     owner: MediaOwner,
@@ -38,6 +43,9 @@ struct Lease {
 }
 struct Epoch {
     authority: SipEstablishedPacketEpoch,
+    // Retained only for an authenticated SIP publisher. A packet lease
+    // can never exercise the underlying leg's control permission.
+    publisher_control: bool,
     source_may_publish: bool,
     target_port: SelectedRtpPort,
     source_port: Option<SelectedRtpPort>,
@@ -163,6 +171,15 @@ pub(crate) struct SipCutPath {
     edge: SelectedRtpEdge,
 }
 
+impl CutLeg {
+    fn routes(&self) -> connect_protocol::Result<&PacketRoutes> {
+        match self {
+            Self::Initial(leg) => Ok(leg.installed_routes()),
+            Self::Established(leg) => leg.installed_routes().map_err(packet_prepare_error),
+        }
+    }
+}
+
 impl SipCutPath {
     pub(crate) fn stage(
         &self,
@@ -172,10 +189,7 @@ impl SipCutPath {
         scene: &connect_store::NativeReplacementSceneRead,
         publication: PeerCutPublication,
     ) -> connect_protocol::Result<StagedSipRoute> {
-        let routes = match &self.leg {
-            CutLeg::Initial(leg) => leg.installed_routes(),
-            CutLeg::Established(leg) => leg.installed_routes().map_err(packet_prepare_error)?,
-        };
+        let routes = self.leg.routes()?;
         let permit = store.stage_native_replacement_sip_cut(attempt, scene, &self.request)?;
         routes.stage(
             Requested::pair(candidate, &self.edge),
@@ -225,6 +239,37 @@ pub(crate) enum Direction {
     Publish,
     IntoSip,
     OutOfSip,
+}
+
+impl Direction {
+    // Move the leg's existing grant out of its packet view. A paired
+    // native receiver cannot contribute authority for the SIP publisher.
+    fn packet_owner(self, mut owner: MediaOwner) -> (MediaOwner, bool) {
+        let control = std::mem::take(&mut owner.may_control);
+        (owner, self == Self::Publish && control)
+    }
+}
+
+#[test]
+fn retained_sip_publisher_control_never_grants_packet_control_or_uses_a_receiver_grant() {
+    use rvoip_core::ids::{ConversationId, SessionId};
+    let mut phone = crate::canonical_media::test_owner::owner(
+        "line",
+        &ConversationId::from_string("room"),
+        &SessionId::from_string("call"),
+        &ConnectionId::from_string("phone"),
+    );
+    let (packet, granted) = Direction::Publish.packet_owner(phone.clone());
+    assert!(granted && !packet.may_control);
+    for direction in [Direction::OutOfSip, Direction::IntoSip] {
+        let (packet, granted) = direction.packet_owner(phone.clone());
+        assert!(!granted && !packet.may_control);
+    }
+    phone.may_control = false;
+    for direction in [Direction::Publish, Direction::IntoSip] {
+        let (packet, granted) = direction.packet_owner(phone.clone());
+        assert!(!granted && !packet.may_control);
+    }
 }
 
 impl<'a> Requested<'a> {
@@ -290,7 +335,9 @@ impl<'a> Requested<'a> {
         {
             return Err(connect_protocol::Error::forbidden());
         }
-        phone.may_control = false;
+        if self.direction != Direction::Publish {
+            phone.may_control = false;
+        }
         match (self.direction, self.native, read) {
             (Direction::Publish, None, None) => Ok(Sides {
                 target: phone,
@@ -396,6 +443,29 @@ impl PacketRoutes {
         permit: connect_store::SipCutPermit,
         publication: Visibility,
     ) -> connect_protocol::Result<StagedSipRoute> {
+        self.stage_with(requested, owner, permit, publication, false)
+    }
+
+    /// The same device may already hear this phone. Its present route keeps
+    /// running until the switch, so that a handoff never interrupts it.
+    fn stage_beside(
+        &self,
+        requested: Requested<'_>,
+        owner: &CutOwner,
+        permit: connect_store::SipCutPermit,
+        publication: Visibility,
+    ) -> connect_protocol::Result<StagedSipRoute> {
+        self.stage_with(requested, owner, permit, publication, true)
+    }
+
+    fn stage_with(
+        &self,
+        requested: Requested<'_>,
+        owner: &CutOwner,
+        permit: connect_store::SipCutPermit,
+        publication: Visibility,
+        beside: bool,
+    ) -> connect_protocol::Result<StagedSipRoute> {
         let member = permit.phone_member();
         if !owner.is_current()
             || owner.owner.member.participant().as_str() != member.participant_id
@@ -419,6 +489,7 @@ impl PacketRoutes {
             &owner.principal,
             permit.into_binding(payload),
             Some(publication.clone()),
+            beside,
         )?;
         Ok(StagedSipRoute { route, publication })
     }
@@ -468,7 +539,7 @@ impl PacketRoutes {
             )
         };
         let permit = authorize(native_origin.zip(selected), &mut compose)?;
-        self.bind(request, stop, sip_principal, permit, None)
+        self.bind(request, stop, sip_principal, permit, None, false)
             .map(|_| ())
     }
 
@@ -479,6 +550,7 @@ impl PacketRoutes {
         sip_principal: &AuthenticatedPrincipal,
         permit: SipEstablishedMedia<Sides>,
         cut: Option<Visibility>,
+        beside: bool,
     ) -> connect_protocol::Result<Arc<Installed>> {
         let key = request.key();
         let installed = Installed::from_permit(&request, stop, sip_principal, permit, cut)?;
@@ -500,7 +572,9 @@ impl PacketRoutes {
             ));
         }
         let routes = paths.routes_mut(request.direction, key);
-        if let Some(existing) = routes.iter().find(|route| route.matches_request(&request)) {
+        if let Some(existing) = routes.iter().find(|route| {
+            route.matches_request(&request) && !(beside && route.lease.epoch.selected())
+        }) {
             return if installed.lease.epoch.cut.is_some() {
                 Err(connect_protocol::Error::forbidden())
             } else {
@@ -560,6 +634,20 @@ impl PacketRoutes {
             })
     }
 
+    /// When the first lease that is still running ends (Unix seconds).
+    pub(crate) fn next_expiry(&self) -> Option<i64> {
+        let now = chrono::Utc::now();
+        let paths = self.paths.snapshot().ok()?;
+        paths
+            .publish
+            .iter()
+            .chain(paths.into_sip.values().flatten())
+            .chain(paths.out_of_sip.values().flatten())
+            .map(|route| route.lease.expires)
+            .filter(|expires| *expires > now)
+            .min()
+            .map(|expires| expires.timestamp())
+    }
     pub(crate) fn needs_refresh(&self) -> bool {
         let Ok(paths) = self.paths.snapshot() else {
             return false;
@@ -591,8 +679,9 @@ impl Installed {
         let expires = chrono::DateTime::from_timestamp(permit.expires_at(), 0)
             .ok_or_else(connect_protocol::Error::forbidden)?;
         let sides = permit.admit()?;
+        let (packet, publisher_control) = request.direction.packet_owner(sides.target.clone());
         let lease = Arc::new(Lease {
-            owner: sides.target.clone(),
+            owner: packet,
             principal: if request.direction == Direction::OutOfSip {
                 request
                     .native
@@ -605,6 +694,7 @@ impl Installed {
             expires,
             epoch: Arc::new(Epoch {
                 authority: permit.packet_epoch(),
+                publisher_control,
                 source_may_publish: sides.source_may_publish,
                 target_port: request.target.clone(),
                 source_port: request.source.cloned(),
@@ -619,7 +709,7 @@ impl Installed {
             target: request.target.clone(),
             source: request.source.cloned(),
             lease,
-            native: request.native.map(Arc::downgrade),
+            native: request.native.map(Arc::downgrade).map(Into::into),
         }))
     }
 
@@ -705,7 +795,7 @@ impl Installed {
     fn matches_request(&self, request: &Requested<'_>) -> bool {
         (match (&self.native, request.native) {
             (None, None) => true,
-            (Some(old), Some(next)) => old.ptr_eq(&Arc::downgrade(next)),
+            (Some(old), Some(next)) => old.is(next),
             _ => false,
         }) && !self.permit.is_terminal()
             && self
@@ -767,6 +857,33 @@ impl Paths {
 }
 
 impl Policy {
+    fn sip_cut_leg(
+        &self,
+        phone: &ConnectionId,
+    ) -> ControlResult<(CutLeg, CutOwner, connect_store::SipCutPeer)> {
+        Ok(if let Some(leg) = self.initial_target(phone)? {
+            if !leg.uses_installed_rtp() {
+                return Err(StreamControlError::Authority);
+            }
+            let owner = leg.installed_routes().current_cut_owner()?;
+            let origin = connect_store::SipCutPeer::Initial(leg.origin()?);
+            (CutLeg::Initial(leg), owner, origin)
+        } else {
+            let leg = self
+                .telephone_target(phone)?
+                .ok_or(StreamControlError::Authority)?;
+            if !leg.uses_installed_rtp() {
+                return Err(StreamControlError::Authority);
+            }
+            let owner = leg.installed_routes()?.current_cut_owner()?;
+            let origin = connect_store::SipCutPeer::Established(
+                leg.established_origin()
+                    .ok_or(StreamControlError::Authority)?,
+            );
+            (CutLeg::Established(leg), owner, origin)
+        })
+    }
+
     pub(crate) fn sip_paths_for_native_cut(
         &self,
         candidate: &Arc<Connection>,
@@ -788,27 +905,7 @@ impl Policy {
                 }
                 _ => continue,
             };
-            let (leg, owner, origin) = if let Some(leg) = self.initial_target(phone)? {
-                if !leg.uses_installed_rtp() {
-                    return Err(StreamControlError::Authority);
-                }
-                let owner = leg.installed_routes().current_cut_owner()?;
-                let origin = connect_store::SipCutPeer::Initial(leg.origin()?);
-                (CutLeg::Initial(leg), owner, origin)
-            } else {
-                let leg = self
-                    .telephone_target(phone)?
-                    .ok_or(StreamControlError::Authority)?;
-                if !leg.uses_installed_rtp() {
-                    return Err(StreamControlError::Authority);
-                }
-                let owner = leg.installed_routes()?.current_cut_owner()?;
-                let origin = connect_store::SipCutPeer::Established(
-                    leg.established_origin()
-                        .ok_or(StreamControlError::Authority)?,
-                );
-                (CutLeg::Established(leg), owner, origin)
-            };
+            let (leg, owner, origin) = self.sip_cut_leg(phone)?;
             let request = Requested::pair(candidate, edge)
                 .cut_request(origin)
                 .map_err(packet_authority_error)?;

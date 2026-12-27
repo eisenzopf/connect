@@ -4,6 +4,8 @@
 //! The HTTP controller submits the move and reads its status. The target
 //! is a signed native client. In-process wakes schedule public reads only.
 #![allow(clippy::unwrap_used)]
+#[path = "behaviour/peer_operations.rs"]
+mod peer_operations;
 #[path = "behaviour/replace_harness.rs"]
 mod replace_harness;
 use connect_store::native_handoff_pilot_for_test::{
@@ -290,6 +292,13 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         tail.durable.executed(),
         tail.durable.controls + tail.durable.reads + tail.durable.writes
     );
+    for (statement, _) in &shapes {
+        assert!(
+            !statement.contains("issued_native_handoffs")
+                && !statement.contains("parent_life.generation"),
+            "ordinary mounted move consulted historical handoff ancestry: {statement}"
+        );
+    }
     // JRN-022 limits each append, including an independent retirement.
     assert!(appends.observed > 0 && appends.max_writes <= 2);
     assert_eq!(appends.over_limit, 0);
@@ -319,6 +328,11 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         tail.store.dml, 0,
         "a legacy Store write invalidates the count"
     );
+    assert_eq!(
+        tail.store.select, 0,
+        "live replacement read Store rows: {shapes:?}"
+    );
+    assert_eq!(tail.durable.reads, 0, "live replacement reread the ledger");
     // Only these read-only version probes are expected. Compare the
     // complete shape, so assignments or arguments never count as reads.
     let version_reads: u64 = shapes

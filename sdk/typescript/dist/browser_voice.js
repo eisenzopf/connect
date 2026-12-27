@@ -388,26 +388,51 @@ export class BrowserVoiceSession {
             payload: { reason_code: 200, reason: "normal-clearing" },
             submissionAttempted: false,
         };
-        const until = performance.now() + timeoutMs;
-        const remaining = () => ({
-            timeoutMs: Math.max(1, until - performance.now()),
-            signal,
-        });
+        const expiry = this.client.authenticationExpiresAt;
+        const until = performance.now() + Math.min(timeoutMs, expiry === undefined ? Infinity : expiry - Date.now());
+        const timeout = () => new ConnectError("timeout", "Original Connection end remains uncertain; inspect its operation status");
+        const remaining = () => {
+            if (signal?.aborted)
+                throw new ConnectError("cancelled", "Connection end cancelled");
+            const left = until - performance.now();
+            if (left <= 0 || (expiry !== undefined && Date.now() >= expiry))
+                throw timeout();
+            return left;
+        };
+        const options = () => {
+            const timeoutMs = remaining();
+            if (timeoutMs < 1)
+                throw timeout();
+            return { timeoutMs, signal };
+        };
         this.ending = Promise.resolve().then(async () => {
             try {
+                const submit = options();
                 this.endIntent.submissionAttempted = true;
-                await this.client.request("connection.end", { ...this.endIntent.payload }, { ...this.endIntent.scope }, remaining());
-                for (;;) {
-                    if (performance.now() >= until)
-                        throw new ConnectError("timeout", "Original Connection end remains uncertain; inspect its operation status");
-                    const state = await this.client.operationStatus(this.selection.conversationId, operationId, remaining());
-                    if (state.state === "completed")
-                        return;
-                    if (["failed", "cancelled"].includes(String(state.state)))
-                        throw new ConnectError("refused", "Original Connection end did not complete");
-                    if (performance.now() >= until)
-                        throw new ConnectError("timeout", "Original Connection end remains uncertain; inspect its operation status");
-                    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(20, until - performance.now()))));
+                await this.client.request("connection.end", { ...this.endIntent.payload }, { ...this.endIntent.scope }, submit);
+                // A notice received while the signed read is in flight must
+                // survive until that read returns. Only the read can settle End.
+                const moved = this.client.watchOperation(operationId);
+                try {
+                    for (;;) {
+                        moved.take();
+                        const state = await this.client.operationStatus(this.selection.conversationId, operationId, options());
+                        const left = remaining();
+                        if (state.state === "completed")
+                            return;
+                        if (["failed", "cancelled"].includes(String(state.state)))
+                            throw new ConnectError("refused", "Original Connection end did not complete");
+                        const wake = await moved.waitForChange(left, signal);
+                        if (wake === "deadline")
+                            throw timeout();
+                        if (wake === "closed")
+                            throw this.failure ?? new ConnectError("closed", "Connection end peer retired");
+                        if (wake === "cancelled")
+                            throw new ConnectError("cancelled", "Connection end cancelled");
+                    }
+                }
+                finally {
+                    moved.close();
                 }
             }
             finally {

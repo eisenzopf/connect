@@ -182,15 +182,14 @@ async fn public_sdk_raw_original_intent_status_and_finite_journal_survive_restar
         assert!(resumed
             .iter()
             .any(|v| v["payload"]["event_id"] == fact["payload"]["event_id"]));
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM messages WHERE id='raw-sdk-message'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            1
+        super::journal::message(
+            &f,
+            &cid,
+            &f.client.identity_id,
+            mine.as_str(),
+            "raw-sdk-send",
+            "raw-sdk-message",
+            "raw SDK original body",
         );
         fresh.close(options()).await.unwrap();
         f.server.shutdown().await.unwrap();
@@ -235,7 +234,7 @@ async fn public_sdk_raw_current_membership_is_required_for_mutation_status_and_e
         let original = send(cid, participant.as_str());
         exchange(&peer, original.clone()).await.unwrap();
         let current = room.refresh(options()).await.unwrap();
-        room.participant_by_id(participant)
+        room.participant_by_id(participant.clone())
             .remove(current.revision, mutation("raw-sdk-remove"))
             .await
             .unwrap()
@@ -261,19 +260,33 @@ async fn public_sdk_raw_current_membership_is_required_for_mutation_status_and_e
                 None,
             ),
         ] {
+            let mutation = request["operation_id"].as_str().map(str::to_owned);
             let e = exchange(&peer, request).await.unwrap_err();
             assert_eq!(e.kind, sdk::ErrorKind::Authentication);
-            assert_eq!(e.certainty, sdk::Certainty::Refused);
+            if let Some(id) = mutation {
+                assert_eq!(e.certainty, sdk::Certainty::Refused);
+                let key = e.operation.unwrap();
+                assert_eq!(key.operation_id.as_str(), id);
+                assert_eq!(key.command, "message.send");
+                assert_eq!(key.scope.conversation_id.unwrap().as_str(), cid);
+            } else {
+                assert_eq!(e.certainty, sdk::Certainty::ReadOnly);
+                assert!(e.operation.is_none());
+            }
         }
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM messages WHERE id='raw-sdk-forbidden-message'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
+        super::journal::message(
+            &f,
+            cid,
+            &f.peer.identity_id,
+            participant.as_str(),
+            "raw-sdk-send",
+            "raw-sdk-message",
+            "raw SDK original body",
+        );
+        super::journal::absent(
+            &f,
+            "raw-sdk-after-removal",
+            Some("raw-sdk-forbidden-message"),
         );
         peer.close(options()).await.unwrap();
         owner.close(options()).await.unwrap();

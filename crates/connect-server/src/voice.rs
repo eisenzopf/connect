@@ -156,6 +156,12 @@ async fn discover(
         if cancelled.is_cancelled() {
             break;
         }
+        if !service.store.takes_incoming_calls() {
+            // A provider notice can end here. Its call is not lost: it is the
+            // original's, or the first search after a takeover finds it.
+            crate::restored_copy::refuse(&service.readiness, "voice-discovery");
+            continue;
+        }
         let store = service.store.clone();
         let bindings = match tokio::task::spawn_blocking(move || store.voice_ingresses()).await {
             Ok(Ok(b)) => b,
@@ -380,37 +386,35 @@ async fn control(
         // is released here, before a result writer can wait behind revocation.
         let captured = Arc::new(dispatch.capture(result));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
-        let mut retry = Duration::from_millis(25);
-        loop {
+        // Only the same immutable capture may resume on release or storage
+        // progress. The first attempt runs even when shutdown has started.
+        let record = || {
             let store = service.store.clone();
             let captured = captured.clone();
             let held = lease.clone();
-            let saved = tokio::task::spawn_blocking(move || {
+            move || {
                 let _lease = held;
                 store.record_voice_dispatch(&captured)
-            })
-            .await;
-            match saved {
-                Ok(Ok(())) => break,
-                Ok(Err(error))
-                    if matches!(
-                        error.code.as_str(),
-                        "storage-unavailable" | "authority-busy" | "authority-unavailable"
-                    ) && tokio::time::Instant::now() < deadline =>
-                {
-                    // Retry only the same immutable capture on an actual
-                    // write failure. No database probing or second provider IO.
-                    tokio::time::sleep_until((tokio::time::Instant::now() + retry).min(deadline))
-                        .await;
-                    retry = (retry * 2).min(Duration::from_secs(1));
-                }
-                _ => {
-                    tracing::warn!(
-                        "Captured voice result not committed; control stopped for reconciliation"
-                    );
-                    anyhow::bail!("Captured voice result not committed; recover uncertain work");
-                }
             }
+        };
+        let mut saved =
+            crate::store_wait::settle(&service.store, &cancelled, Some(deadline), record).await;
+        // Shutdown stops waiting for storage progress, but a live holder such
+        // as a queued revocation does release. Keep the outcome until it does,
+        // within the same deadline.
+        if cancelled.is_cancelled() && saved.as_ref().is_err_and(|e| e.code == "authority-busy") {
+            saved = crate::store_wait::until_released(
+                &CancellationToken::new(),
+                Some(deadline),
+                record,
+            )
+            .await;
+        }
+        if saved.is_err() {
+            tracing::warn!(
+                "Captured voice result not committed; control stopped for reconciliation"
+            );
+            anyhow::bail!("Captured voice result not committed; recover uncertain work");
         }
         service.notify_changed();
     }

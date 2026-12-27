@@ -50,7 +50,7 @@ use std::sync::{
 use std::time::Duration;
 
 pub(crate) struct PreparedReplacement {
-    pub(crate) role_projection: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) role_projection: Arc<crate::canonical_runtime::role_scopes::Scope>,
     pub handle: Arc<DeviceReplacementPreparation>,
     pub(crate) packet_cancellation: packet_cancellation::PreparedPacketCancellation,
     pub(crate) operator: rvoip_core::AuthenticatedPrincipal,
@@ -86,7 +86,7 @@ impl Drop for PreparedReplacement {
     }
 }
 struct Job {
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     record: String,
 }
 impl Drop for Job {
@@ -149,47 +149,6 @@ pub(crate) fn observed(
     )
 }
 impl Runtime {
-    pub(crate) fn queue_replacement(
-        self: &Arc<Self>,
-        credential: String,
-        command: TransitionCommand,
-        record: String,
-    ) {
-        let Ok(mut jobs) = self.consultation_jobs.lock() else {
-            return;
-        };
-        if jobs.len() >= self.media.store.limits().connections || !jobs.insert(record.clone()) {
-            return;
-        }
-        let Ok(mut work) = self.work.lock() else {
-            jobs.remove(&record);
-            return;
-        };
-        self.reap_control_work(&mut work);
-        let runtime = self.clone();
-        let job = Job {
-            runtime: Arc::downgrade(self),
-            record: record.clone(),
-        };
-        work.spawn(async move {
-            let _job=job;
-            let result=preflight::run(crate::canonical_consultation::MovementWait::new(&runtime.media.store),&runtime.stop,
-                || runtime.prepare_replacement(credential.clone(),command.clone(),record.clone()),
-                || {
-                    let store=runtime.media.store.clone();let key=credential.clone();
-                    let command=command.clone();let record=record.clone();
-                    store_call(move || store.native_replacement_preflight_unstarted(&key,command,&record))
-                }).await;
-            if let Err(error)=result {
-                if matches!(error.code.as_str(),"unsupported-media-profile"|"invalid-request"|"forbidden"|"conflict") {
-                    let _=retry_metadata(&runtime.media.store, &runtime.stop,||{let store=runtime.media.store.clone();let key=credential.clone();let command=command.clone();let code=error.code.clone();store_call(move||store.fail_native_replacement_preflight(&key,command,&code))}).await;
-                }
-                tracing::debug!(target:"connect_service::canonical_replacement",code=%error.code,"Native replacement preparation deferred or refused");
-            }
-            let saved=runtime.replacements.lock().ok().and_then(|m|m.get(&record).cloned());
-            if let Some(saved)=saved {runtime.watch_replacement(record,saved).await;}
-        });
-    }
     async fn prepare_replacement(
         self: &Arc<Self>,
         credential: String,

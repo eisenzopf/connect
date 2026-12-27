@@ -1,5 +1,6 @@
 //! Actual signed SIP-source subscription under leaf binding metadata contention.
 use super::*;
+use crate::canonical_native_connections::identities::connection_now;
 #[path = "subscriptions/credential_refresh.rs"]
 pub(super) mod credential_refresh;
 
@@ -83,48 +84,40 @@ async fn production_initial_sip_subscription_signed_rehearsals_preserve_complete
     }
 }
 
+/// The original call has recorded that this person hears it, once, and the
+/// person's own connection has moved on by exactly that step.
 pub(super) async fn assert_receive_projection_settled(
+    f: &Fixture,
     db: &rusqlite::Connection,
     operation_id: &str,
     participant_id: &str,
 ) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let revisions: Option<(u64, u64, u64)> = db
-            .query_row(
-                "SELECT p.before_revision, p.after_revision,
-                        json_extract(c.readiness_json, '$.stream_revision')
-                   FROM initial_telephone_receive_projections p
-                   JOIN initial_telephone_operations i ON i.operation_record_id = p.operation_record_id
-                   JOIN operations parent ON parent.record_id = i.parent_record_id
-                   JOIN operations child ON child.record_id = i.operation_record_id
-                   JOIN connections c ON c.id = child.connection_id
-                  WHERE parent.operation_id = ?1 AND i.parent_kind = 'invitation'
-                    AND p.participant_id = ?2",
-                [operation_id, participant_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .unwrap();
-        if let Some(revisions) = revisions {
-            assert_eq!(revisions, (1, 2, 2));
-            return;
+    let settled = loop {
+        if let Some(details) = journal::receive(db, participant_id) {
+            break details;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
             "the original call never recorded its installed receive subscription"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    };
+    let call = journal::attempt(db).unwrap();
+    assert_eq!(
+        call.source["parent"]["request"]["operation_id"],
+        operation_id
+    );
+    assert_eq!(settled["runtime_connection_id"], call.allocated.0);
+    assert_eq!(settled["call_id"], call.allocated.1);
+    assert_eq!(
+        (&settled["before"], &settled["after"]),
+        (&json!(1), &json!(2))
+    );
+    assert_eq!(connection_stream_revision(f, "initial-native"), 2);
 }
 
-pub(super) async fn replay(f: &Fixture, client: &mut CanonicalClient, cid: &str) {
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let before:(u64,u64)=db.query_row("SELECT revision,json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id='initial-native'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+async fn select_phone(client: &mut CanonicalClient, cid: &str) {
     stream_control(
         client,
         cid,
@@ -135,8 +128,22 @@ pub(super) async fn replay(f: &Fixture, client: &mut CanonicalClient, cid: &str)
         json!({"subscriptions":[{"strm_id":"telephone-audio"}]}),
     )
     .await;
-    assert_eq!(db.query_row("SELECT revision,json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id='initial-native'",[],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?))).unwrap(),before);
-    assert_eq!(db.query_row("SELECT count(*) FROM (SELECT id,operation_record_id FROM operation_effects UNION ALL SELECT id,operation_record_id FROM external_effects) e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='initial-select-phone'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+}
+
+pub(super) async fn replay(f: &Fixture, client: &mut CanonicalClient, cid: &str) {
+    let key = f
+        .server
+        .store
+        .authenticate(&f.client.credential)
+        .unwrap()
+        .credential_id;
+    let original = status(f, &key, "initial-select-phone").await;
+    assert_eq!(original.state, OperationState::Completed);
+    let before = connection_now(f, "initial-native").unwrap();
+    select_phone(client, cid).await;
+    // The same answer again. Nothing was applied a second time.
+    assert_eq!(connection_now(f, "initial-native").unwrap(), before);
+    assert_eq!(status(f, &key, "initial-select-phone").await, original);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -169,78 +176,48 @@ pub(super) async fn binding_busy(f: &Fixture, client: &mut CanonicalClient, cid:
             .unwrap()
     });
     ready.await.unwrap();
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let path = f.config.database.clone();
+    let store = f.server.store.clone();
+    let key = store
+        .authenticate(&f.client.credential)
+        .unwrap()
+        .credential_id;
     let observe = tokio::task::spawn_blocking(move || {
         // Independent of the runtime workers that may be waiting on metadata.
-        let db =
-            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap();
-        let end = std::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            let state: Option<String> = db
-                .query_row(
-                    "SELECT state FROM operations WHERE operation_id='initial-select-phone'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()
-                .unwrap();
-            if let Some(state) = state {
-                // Source authorization now checks the actual receiver binding
-                // before creating a media attempt. The original intent remains
-                // durably accepted while this bounded metadata lock is held.
-                assert_eq!(
-                    state, "accepted",
-                    "effect started before source preflight completed"
-                );
-                std::thread::sleep(Duration::from_millis(150));
-                let stopped: (String, bool, Option<String>, Option<String>) = db
-                    .query_row(
-                        "SELECT o.state,n.effect_started,n.effect_id,n.attempt_id FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id WHERE o.operation_id='initial-select-phone'",
-                        [],
-                        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-                    )
-                    .unwrap();
-                let effects: u64 = db.query_row(
-                    "SELECT count(*) FROM (SELECT id,operation_record_id FROM operation_effects UNION ALL SELECT id,operation_record_id FROM external_effects) e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='initial-select-phone'",
-                    [], |r| r.get(0),
-                ).unwrap();
-                let _ = release.send(());
-                assert_eq!(
-                    stopped,
-                    ("accepted".into(), false, None, None),
-                    "metadata contention must preserve the unstarted original intent"
-                );
-                assert_eq!(effects, 0, "preflight metadata wait created an effect");
-                break;
+        // Long enough for the request to arrive and to reach the held lock.
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(10));
+            // It may be known by now, but nothing has been applied for it.
+            let read = connect_protocol::transitions::OperationAction::Get {
+                operation_id: "initial-select-phone".into(),
+            };
+            if let Ok(row) = store.execute_operation_action(&key, read) {
+                assert_eq!(row.state, OperationState::Accepted, "{row:?}");
+                assert!(row.result.is_none() && row.effects.is_empty(), "{row:?}");
             }
-            if std::time::Instant::now() >= end {
-                let _ = release.send(());
-                panic!("subscription never durably accepted its original intent");
-            }
-            std::thread::sleep(Duration::from_millis(5));
         }
+        let _ = release.send(());
     });
+    let started = std::time::Instant::now();
     tokio::join!(
-        stream_control(
-            client,
-            cid,
-            "initial-native",
-            "initial-select-phone",
-            1,
-            "stream.subscribe",
-            json!({"subscriptions":[{"strm_id":"telephone-audio"}]})
-        ),
+        async {
+            select_phone(client, cid).await;
+            assert!(
+                started.elapsed() >= Duration::from_millis(400),
+                "the request did not wait for the held binding"
+            );
+        },
         async { observe.await.unwrap() }
     );
     holder.await.unwrap();
-    assert_eq!(db.query_row("SELECT count(*) FROM operations WHERE operation_id='initial-select-phone' AND state='completed'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
-    assert_eq!(db.query_row("SELECT count(*) FROM (SELECT id,operation_record_id FROM operation_effects UNION ALL SELECT id,operation_record_id FROM external_effects) e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='initial-select-phone'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    let key = f
+        .server
+        .store
+        .authenticate(&f.client.credential)
+        .unwrap()
+        .credential_id;
+    let done = status(f, &key, "initial-select-phone").await;
+    assert_eq!(done.state, OperationState::Completed);
+    assert_eq!(connection_stream_revision(f, "initial-native"), 2);
     // The parent fixture now verifies the same selected route with real marked
     // duplex audio and its original packet thresholds before normal cleanup.
 }

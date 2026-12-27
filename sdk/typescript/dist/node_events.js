@@ -2,7 +2,7 @@ import { boundDeparture } from "./event_session.js";
 import { randomUUID } from "node:crypto";
 import { inspect } from "node:util";
 import { NodeSdkError, object } from "./sdk_helper.js";
-import { discardReaderReply, readerBudget, readerOptions, readerWait } from "./node_readers.js";
+import { cancelReaderWait, discardReaderReply, readerBudget, readerOptions, readerWait } from "./node_readers.js";
 import { identifier } from "./uctp_wire.js";
 function cursor(value) {
     return (typeof value === "string" &&
@@ -281,7 +281,17 @@ export function createEvents(helper, cid, input, options) {
                 if (flight === original)
                     flight = undefined;
             });
-            const value = await readerWait(original, expires, captured.signal, stopped.signal);
+            const value = await readerWait(original, expires, captured.signal, stopped.signal)
+                .catch((error) => {
+                if (captured.signal?.aborted && !closed && flight === original)
+                    cancelReaderWait(() => helper.request({ type: "events_cancel", reader_id: reader, conversation_id: cid }, { timeoutMs: 2000 }, (value) => {
+                        if (!object(value, ["reader_id", "conversation_id", "cancelled"]) ||
+                            value.reader_id !== reader || value.conversation_id !== cid ||
+                            typeof value.cancelled !== "boolean")
+                            return bad();
+                    }));
+                throw error;
+            });
             if (captured.signal?.aborted || closed)
                 throw new NodeSdkError("cancelled", "read-only");
             if (flight === original)

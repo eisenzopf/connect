@@ -220,8 +220,33 @@ async fn signed_end_recovers_one_original_receipt_and_one_event_through_http_and
         .wait(options())
         .await
         .unwrap();
-    let denied = historical.status(options()).await;
-    assert_refused(denied, sdk::ErrorKind::Authentication, ID);
+    // Reading the original cannot change its mutation certainty.
+    let denied = historical
+        .status(options())
+        .await
+        .err()
+        .expect("withdrawn reader");
+    assert_eq!(denied.kind, sdk::ErrorKind::Authentication);
+    assert_eq!(denied.certainty, sdk::Certainty::ReadOnly);
+    assert_eq!(denied.operation.unwrap().operation_id.as_str(), ID);
+    // The End is still addressed to this guest. The history read every
+    // recipient uses checks current authorization, so it serves nothing now.
+    let history = http(&f, &guest_config.credential)
+        .await
+        .subscribe_conversation(
+            &cid,
+            serde_json::from_value(json!({"after": &cursor, "live": false, "limit": 64})).unwrap(),
+        )
+        .await;
+    assert!(
+        matches!(&history, Err(ClientError::Application(e)) if e.code == "forbidden"),
+        "a removed recipient read its history: {:?}",
+        history.map(|batch| batch
+            .frames
+            .iter()
+            .map(|f| f.kind().to_owned())
+            .collect::<Vec<_>>())
+    );
     let denied = restored
         .value
         .end(
@@ -232,6 +257,16 @@ async fn signed_end_recovers_one_original_receipt_and_one_event_through_http_and
         )
         .await;
     assert_refused(denied, sdk::ErrorKind::Authentication, ID);
+    let denied = restored
+        .value
+        .end(
+            200,
+            "finished".into(),
+            prior.topology_revision,
+            mutation("removed-terminal"),
+        )
+        .await;
+    assert_refused(denied, sdk::ErrorKind::Authentication, "removed-terminal");
     owner.close(options()).await.unwrap();
     fresh.close(options()).await.unwrap();
     f.server.shutdown().await.unwrap();

@@ -151,15 +151,7 @@ fn pending_facts(
         return Err(Error::forbidden());
     }
     for id in [old, origin.connection_id()] {
-        if crate::connection_control::private_consultation::for_connection(
-            store,
-            c,
-            id,
-            crate::connection_control::private_consultation::Purpose::Media,
-        )?
-        .is_some()
-            || crate::connection_control::private_consultation::private_partner(c, id)?.is_some()
-        {
+        if crate::connection_control::private_consultation::open_partner(c, id)?.is_some() {
             return Err(Error::forbidden());
         }
     }
@@ -167,7 +159,7 @@ fn pending_facts(
     // The captured preparation projection supplies immutable IDs only.
     let row: Option<(String,String,String)> = c.query_row("SELECT e.address,e.transport,e.capabilities_json FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.device_id=?2 AND e.identity_id=?3 AND e.verification_state='verified' AND e.transport IN ('quic','webtransport','webrtc')",params![origin.endpoint_id,origin.binding.device.id,meta.actor.identity_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_| Error::storage())?;
     let (address, transport, endpoint_caps) = row.ok_or_else(Error::forbidden)?;
-    let appearance = crate::runtime_membership::adapters::require(
+    let (appearance, grant) = crate::runtime_membership::adapters::granted(
         c,
         origin.session_id(),
         origin.participant_id(),
@@ -186,7 +178,7 @@ fn pending_facts(
         AuthorityMode::Read,
     )?);
     let view = PeerConnectionProjection {
-        session_lifetime: Default::default(),
+        session_lifetime: SessionLifetime::role(grant),
         session: PeerSessionProjection {
             conversation_k,
             initiator_identity,

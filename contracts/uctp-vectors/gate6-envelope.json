@@ -5582,6 +5582,253 @@
       }
     },
     {
+      "id": "operation-release-lost-call",
+      "scope": "schema-only",
+      "valid": true,
+      "envelope": {
+        "v": 2,
+        "type": "operation.reconcile",
+        "id": "env_vector_62",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "op_lost_call",
+          "outcome": "unresolved",
+          "release": {
+            "expected_revision": 3,
+            "attestation": "The trunk console shows no call",
+            "without_ring_limit": true
+          }
+        },
+        "operation_id": "op_vector_62"
+      }
+    },
+    {
+      "id": "operation-release-needs-release",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "operation.reconcile",
+        "id": "env_vector_62",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "op_lost_call",
+          "outcome": "unresolved"
+        },
+        "operation_id": "op_vector_62"
+      }
+    },
+    {
+      "id": "operation-release-refuses-evidence",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "operation.reconcile",
+        "id": "env_vector_62",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "op_lost_call",
+          "outcome": "unresolved",
+          "release": {
+            "expected_revision": 3,
+            "attestation": "The trunk console shows no call",
+            "without_ring_limit": true
+          },
+          "evidence_id": "obs_1"
+        },
+        "operation_id": "op_vector_62"
+      }
+    },
+    {
+      "id": "operation-release-never-an-outcome",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "operation.reconcile",
+        "id": "env_vector_62",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "op_lost_call",
+          "outcome": "completed",
+          "release": {
+            "expected_revision": 3,
+            "attestation": "The trunk console shows no call",
+            "without_ring_limit": true
+          }
+        },
+        "operation_id": "op_vector_62"
+      }
+    },
+    {
+      "id": "operation-release-needs-revision",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "operation.reconcile",
+        "id": "env_vector_62",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "op_lost_call",
+          "outcome": "unresolved",
+          "release": {
+            "attestation": "The trunk console shows no call",
+            "without_ring_limit": true
+          }
+        },
+        "operation_id": "op_vector_62"
+      }
+    },
+    {
+      "id": "operation-release-needs-attestation",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "operation.reconcile",
+        "id": "env_vector_62",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "op_lost_call",
+          "outcome": "unresolved",
+          "release": {
+            "expected_revision": 3,
+            "attestation": "",
+            "without_ring_limit": true
+          }
+        },
+        "operation_id": "op_vector_62"
+      }
+    },
+    {
+      "id": "operation-release-bounds-attestation",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "operation.reconcile",
+        "id": "env_vector_62",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "op_lost_call",
+          "outcome": "unresolved",
+          "release": {
+            "expected_revision": 3,
+            "attestation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "without_ring_limit": true
+          }
+        },
+        "operation_id": "op_vector_62"
+      }
+    },
+    {
+      "id": "operation-release-refuses-source",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "operation.reconcile",
+        "id": "env_vector_62",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "op_lost_call",
+          "outcome": "unresolved",
+          "release": {
+            "expected_revision": 3,
+            "attestation": "The trunk console shows no call",
+            "without_ring_limit": true,
+            "source": "provider-status"
+          }
+        },
+        "operation_id": "op_vector_62"
+      }
+    },
+    {
+      "id": "operation-reconcile-needs-evidence",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "operation.reconcile",
+        "id": "env_vector_62",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "example",
+          "outcome": "completed"
+        },
+        "operation_id": "op_vector_62"
+      }
+    },
+    {
+      "id": "operation-status-held-custody",
+      "scope": "schema-only",
+      "valid": true,
+      "envelope": {
+        "v": 2,
+        "type": "operation.updated",
+        "id": "env_vector_63",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "example",
+          "state": "unknown",
+          "revision": 0,
+          "custody": "held"
+        }
+      }
+    },
+    {
+      "id": "operation-status-unknown-custody",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "operation.updated",
+        "id": "env_vector_63",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "conn_example",
+        "payload": {
+          "operation_id": "example",
+          "state": "unknown",
+          "revision": 0,
+          "custody": "gone"
+        }
+      }
+    },
+    {
       "id": "operation-status-stable-record-reference",
       "scope": "schema-only",
       "valid": true,

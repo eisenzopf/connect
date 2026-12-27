@@ -1,5 +1,6 @@
 //! Controlled typed SIP-primary planning/capture. These are not network proof.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{
     AuthorityMode, AuthorityScope, ConsultationMediaOrigin, NativeConsultationOrigin,
     NativeMediaOrigin,
@@ -27,16 +28,16 @@ impl Scene {
                     "UPDATE credentials SET operations=?2 WHERE id=?1",
                     params![key, serde_json::to_string(&actor.scope.operations).unwrap()],
                 )
-                .unwrap();
+                .changed();
         }
         {
             let c = fixture_change(&f, &[]);
-            c.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).unwrap();
+            c.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).changed();
             c.execute(
                 "UPDATE participants SET kind='human' WHERE participant_id=?1",
                 [&f.pids[2]],
             )
-            .unwrap();
+            .changed();
         }
         let controller = f
             .store
@@ -46,16 +47,7 @@ impl Scene {
                 crate::now() + 600,
             )
             .unwrap();
-        let revision = f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let revision = f.topology_revision("session");
         let command = TransitionCommand {
             operation_id: "consult-with-sip-primary".into(),
             conversation_id: f.cid.clone(),
@@ -80,7 +72,6 @@ impl Scene {
         let candidate = crate::connection_control::tests::consultation_audiences::candidate_named(
             &f,
             &origin,
-            true,
             "sip-primary-consultant",
         );
         let admin = f.store.revalidate(&f.admin).unwrap();
@@ -162,11 +153,7 @@ impl Scene {
             .store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        self.f
-            .store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        self.f.store.complete_native_consultation(&receipt).unwrap();
     }
     fn signal(
         &self,
@@ -297,7 +284,7 @@ fn sip_primary_read_requires_current_named_receive_and_reciprocal_participant_ce
                 serde_json::to_string(&vec![s.phone.snapshot().identity_id.clone()]).unwrap()
             ],
         )
-        .unwrap();
+        .changed();
     }
     drop(s.f.store.try_telephone_media_read(s.phone.clone()).unwrap());
     assert!(s
@@ -316,7 +303,7 @@ fn sip_primary_read_requires_current_named_receive_and_reciprocal_participant_ce
             "UPDATE credentials SET recipients='[\"*\"]' WHERE id=?1",
             [&s.route],
         )
-        .unwrap();
+        .changed();
     permissions(
         &s.f,
         &s.f.keys[2],
@@ -394,11 +381,7 @@ fn sip_primary_captured_audience_records_its_generation_and_establishes_current_
     s.f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    let completed =
-        s.f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+    let completed = s.f.store.complete_native_consultation(&receipt).unwrap();
     assert_eq!(
         completed.result.as_ref().unwrap()["admitted_connection_ids"],
         json!([s.candidate.connection_id()])
@@ -686,16 +669,7 @@ fn sip_primary_received_private_dtmf_freezes_only_its_physical_partner_and_reche
 fn sip_primary_return_grants_restore_only_the_original_call_and_exclude_the_consultant() {
     let s = Scene::new();
     s.establish();
-    let revision =
-        s.f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+    let revision = s.f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "return-original-sip-primary".into(),
         conversation_id: s.f.cid.clone(),
@@ -796,7 +770,7 @@ fn sip_primary_private_dtmf_does_not_require_offer_subscribe_or_codec_permission
     fixture_change(&s.f, &[&s.route]).execute(
         "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
         params![s.phone.snapshot().session_id, s.phone.snapshot().participant_id,
-            json!({"audio":["g.711-a"]}).to_string()]).unwrap();
+            json!({"audio":["g.711-a"]}).to_string()]).changed();
     for direction in [FromTelephone, ToTelephone] {
         assert!(s.signal(s.candidate.clone(), direction).unwrap().current());
         assert!(s.signal(s.remote.clone(), direction).is_err());

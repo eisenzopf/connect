@@ -1,5 +1,6 @@
 //! Owned native handoff: actual opaque Core plan, one attempt and captured facts.
 mod managed_final;
+mod parties;
 use crate::{
     authentication::canonical_principal,
     canonical_consultation::{descriptor, retry_metadata, store_call, MovementWait},
@@ -17,7 +18,9 @@ use rvoip_core::{
     staged_streams::StreamControlError,
     staged_streams::{
         audience::AudioAudienceHandle,
-        handoff::{AudioHandoffHandle, AudioHandoffRequest, OldHandoffDisposition},
+        handoff::{
+            AudioHandoffHandle, AudioHandoffRequest, HandoffAudioWait, OldHandoffDisposition,
+        },
     },
 };
 use std::{
@@ -73,7 +76,7 @@ pub(crate) struct AppliedHandoff {
     members: BTreeSet<ConnectionId>,
 }
 struct Job {
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     record: String,
 }
 impl Drop for Job {
@@ -90,15 +93,62 @@ fn denied<T>(_: T) -> Error {
     Error::forbidden()
 }
 // Snapshot and publication guards never wait while a Store reader or cut Writer is held.
-fn try_role_turn(role: &tokio::sync::Mutex<()>) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+fn try_role_turn<S>(role: &tokio::sync::Mutex<S>) -> Result<tokio::sync::MutexGuard<'_, S>> {
     role.try_lock()
         .map_err(|_| Error::new("authority-busy", "Handoff Session role is in use"))
 }
 
-async fn snapshot_after_read<T>(
-    role: &tokio::sync::Mutex<()>,
+/// The Session's role turn as one handoff takes it. A turn that is taken
+/// refuses at once and no Store event tells when it is free again, so the
+/// handoff waits for the turn itself before it tries once more.
+pub(super) struct RoleTurns {
+    scope: Arc<crate::canonical_runtime::role_scopes::Scope>,
+    refused: std::sync::atomic::AtomicBool,
+}
+impl RoleTurns {
+    pub(super) fn new(scope: Arc<crate::canonical_runtime::role_scopes::Scope>) -> Self {
+        Self {
+            scope,
+            refused: false.into(),
+        }
+    }
+    pub(super) fn try_turn(&self) -> Result<crate::canonical_runtime::role_scopes::Turn<'_>> {
+        try_role_turn(&self.scope).inspect_err(|_| {
+            self.refused
+                .store(true, std::sync::atomic::Ordering::Release)
+        })
+    }
+    /// The wait between two tries. After a refused turn it is for that turn
+    /// alone: Store events say nothing about it, and trying again on each of
+    /// them only finds the turn still taken. The turn is given back at once,
+    /// so it is never held over a Store call. Returns whether it waited for
+    /// the turn. With no refused turn `other` is the whole wait.
+    pub(super) async fn pause(
+        &self,
+        until: tokio::time::Instant,
+        stops: [&tokio_util::sync::CancellationToken; 2],
+        other: impl std::future::Future<Output = Result<()>>,
+    ) -> Result<bool> {
+        if !self
+            .refused
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return other.await.map(|()| false);
+        }
+        drop(other);
+        tokio::select! { biased;
+            _ = stops[0].cancelled() => Err(Error::forbidden()),
+            _ = stops[1].cancelled() => Err(Error::forbidden()),
+            _ = tokio::time::sleep_until(until) => Err(Error::forbidden()),
+            _ = self.scope.lock() => Ok(true),
+        }
+    }
+}
+
+async fn snapshot_after_read<T, S>(
+    role: &tokio::sync::Mutex<S>,
     read: impl std::future::Future<Output = Result<T>>,
-) -> Result<(T, tokio::sync::MutexGuard<'_, ()>)> {
+) -> Result<(T, tokio::sync::MutexGuard<'_, S>)> {
     let snapshot = read.await?;
     Ok((snapshot, try_role_turn(role)?))
 }
@@ -114,7 +164,19 @@ fn plan_error(error: ParticipantControlError) -> Error {
             "unsupported-media-profile",
             "Native handoff is unavailable for this media profile",
         ),
-        other => denied(other),
+        // A lock of the scene was in use while Core planned. Nothing was
+        // changed and Core recorded the lock's release, so the plan is made
+        // again once it is free. A scene that differs from what the plan
+        // expected (Conflict) stays a refusal.
+        ParticipantControlError::Media(
+            StreamControlError::MetadataBusy | StreamControlError::Backpressure,
+        ) => Error::new("authority-busy", "Handoff scene is in use"),
+        other => {
+            // The caller is told only "forbidden". Keep what Core said.
+            tracing::debug!(target: "connect_service::canonical_handoff",
+                error = ?other, "Core refused the handoff plan");
+            denied(other)
+        }
     }
 }
 fn role(value: &ParticipantRole) -> String {
@@ -166,7 +228,7 @@ async fn supervise_preflight<T, Run, Attempt, Probe, Observation>(
     mut still_accepted: Probe,
 ) -> Result<T>
 where
-    Run: FnMut() -> Attempt,
+    Run: FnMut(HandoffAudioWait) -> Attempt,
     Attempt: std::future::Future<Output = std::result::Result<T, (HandoffStage, Error)>>,
     Probe: FnMut() -> Observation,
     Observation: std::future::Future<Output = Result<bool>>,
@@ -180,6 +242,7 @@ where
             return Err(preflight_timeout());
         }
         events.arm()?;
+        let audio = HandoffAudioWait::default();
         let failure = if verify_prepare {
             match still_accepted().await {
                 Ok(true) => {
@@ -196,7 +259,7 @@ where
                 Err(error) => return Err(error),
             }
         } else {
-            match run().await {
+            match run(audio.clone()).await {
                 Ok(result) => return Ok(result),
                 Err((stage, error)) => {
                     tracing::debug!(target: "connect_service::canonical_handoff", record, ?stage,
@@ -222,6 +285,10 @@ where
         tokio::select! { biased;
             _ = stop.cancelled() => return Err(Error::new("cancelled", "Native handoff worker stopped")),
             _ = tokio::time::sleep_until(until) => return Err(preflight_timeout()),
+            // A final guarded delivery can complete the incoming duplex
+            // proof without a Store commit. Either event requires a fresh
+            // original read. No reservation or publication is retried here.
+            ready = audio.changed(), if stage == HandoffStage::ColdPlan && error.code == "not-ready" => ready.map_err(denied)?,
             _ = events.changed(error.code != "not-ready") => {}
         }
     }
@@ -268,15 +335,15 @@ impl Runtime {
         };
         let runtime = self.clone();
         let job = Job {
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             record: record.clone(),
         };
         work.spawn(async move {
             let _job = job;
             let until = tokio::time::Instant::now() + Duration::from_secs(30);
-            let outcome = supervise_preflight(&record, until, &runtime.stop, MovementWait::new(&runtime.media.store), || async {
+            let outcome = supervise_preflight(&record, until, &runtime.stop, MovementWait::new(&runtime.media.store), |audio| async {
                 let mut stage = HandoffStage::Recovery;
-                runtime.apply_handoff(credential.clone(), command.clone(), record.clone(), until, &mut stage)
+                runtime.apply_handoff(credential.clone(), command.clone(), record.clone(), until, &mut stage, audio)
                     .await.map_err(|error| (stage, error))
             }, || {
                 let store = runtime.media.store.clone();
@@ -299,6 +366,8 @@ impl Runtime {
                         | "invalid-request"
                         | "forbidden"
                         | "conflict"
+                        | "telephone-agent-unsupported"
+                        | "telephone-audience-unsupported"
                 ) {
                     let recorded = retry_metadata(&runtime.media.store, &runtime.stop, || {
                         let store = runtime.media.store.clone();
@@ -355,12 +424,19 @@ impl Runtime {
                 .scene_origins(&command.session_id)
                 .map_err(denied)?
         };
+        let phones = if session_owner.is_some() {
+            Vec::new()
+        } else {
+            self.media
+                .scene_sip_origins(&command.session_id)
+                .map_err(denied)?
+        };
         let store = &self.media.store;
         let initial_read = || {
             if let Some(owner) = session_owner {
                 return owner.planning_read(store, origin, &sources, wait);
             }
-            store.native_handoff_planning_read(origin, &sources, wait)
+            store.native_handoff_planning_read(origin, &sources, &phones, wait)
         };
         let read = preflight_read(record, "initial-scene-read", initial_read())?;
         let actor = read.caller().actor.identity_id.clone();
@@ -373,9 +449,16 @@ impl Runtime {
             .iter()
             .find(|s| Some(s.connection_id()) == ctx.target_connection_id.as_deref())
             .ok_or_else(Error::forbidden)?;
+        // Only the caller may be on a phone. The two agents are on devices.
         let remote = sources
             .iter()
-            .find(|s| s.connection_id() == ctx.retained_connection_id)
+            .map(|s| (s.connection_id(), s.runtime_connection_id()))
+            .chain(
+                phones
+                    .iter()
+                    .map(|p| (p.connection_id(), p.runtime_connection_id())),
+            )
+            .find_map(|(id, runtime)| (id == ctx.retained_connection_id).then_some(runtime))
             .ok_or_else(Error::forbidden)?;
         let desired = read
             .media(source.connection_id(), None)
@@ -399,7 +482,8 @@ impl Runtime {
         let previous = if previous.is_some() {
             previous
         } else {
-            self.handoffs
+            let last = self
+                .handoffs
                 .lock()
                 .map_err(|_| Error::storage())?
                 .values()
@@ -410,13 +494,31 @@ impl Runtime {
                         ))
                 })
                 .max_by_key(|a| a.audience_revision)
-                .map(|a| a.handle.audience().clone())
+                .map(|a| {
+                    (
+                        a.receipt.record_id().to_owned(),
+                        a.handle.audience().clone(),
+                    )
+                });
+            // A private consultation that returned left no closed audience in
+            // place of the one that this handoff had issued.
+            match last {
+                Some((handoff, audience))
+                    if !store.native_handoff_audience_replaced(
+                        &handoff,
+                        &ctx.retained_connection_id,
+                    )? =>
+                {
+                    Some(audience)
+                }
+                _ => None,
+            }
         };
         let request = AudioHandoffRequest {
             operation_id: record.to_owned(),
             expected_revision: self.core.audio_audience_revision(&sid).map_err(denied)?,
             old: ConnectionId::from_string(source.runtime_connection_id().to_owned()),
-            retained: ConnectionId::from_string(remote.runtime_connection_id().to_owned()),
+            retained: ConnectionId::from_string(remote.to_owned()),
             admitted: ConnectionId::from_string(incoming.runtime_connection_id().to_owned()),
             old_disposition: if ctx.outgoing == OutgoingDisposition::Observe {
                 OldHandoffDisposition::Observer
@@ -524,6 +626,7 @@ impl Runtime {
         record: String,
         until: tokio::time::Instant,
         stage: &mut HandoffStage,
+        audio: HandoffAudioWait,
     ) -> Result<()> {
         if let Some((capacity, attempt)) = self.control_owners.uncertain_handoff(&record) {
             return self.settle_uncertain_handoff(capacity, attempt).await;
@@ -535,7 +638,7 @@ impl Runtime {
             .get(&record)
             .map(|a| (a.receipt.clone(), a.result_capacity.clone()));
         if let Some((receipt, result_capacity)) = saved {
-            return self.settle_handoff(receipt, result_capacity).await;
+            return self.settle_handoff(receipt, result_capacity, None).await;
         }
         *stage = HandoffStage::Origin;
         let wait = connect_store::AuthorityWait::new(
@@ -620,6 +723,7 @@ impl Runtime {
             let runtime = self.clone();
             let wait = wait.clone();
             let pin = permit.worker_pin();
+            let audio = audio.clone();
             let origin = origin.clone();
             let command = command.clone();
             let operation = record.clone();
@@ -632,14 +736,16 @@ impl Runtime {
                     &role_projection,
                     handoff_store_call("plan_scene", move || {
                         let _pin = pin;
-                        runtime.read_handoff_plan(
-                            &origin,
-                            &command,
-                            &operation,
-                            previous,
-                            session_owner.as_ref(),
-                            &wait,
-                        )
+                        audio.observe(|| {
+                            runtime.read_handoff_plan(
+                                &origin,
+                                &command,
+                                &operation,
+                                previous,
+                                session_owner.as_ref(),
+                                &wait,
+                            )
+                        })
                     }),
                 )
                 .await,
@@ -670,15 +776,25 @@ impl Runtime {
             .private_connections
             .clone();
         let request = plan.media().request();
+        // The plan moves into the switch. A phone has no confirmation of its
+        // own, so its receiver is compared with the revision planned here.
+        let kept_revision = plan
+            .media()
+            .audience()
+            .expected_receiver_revisions()
+            .get(&request.retained)
+            .copied();
         let followed_pair = (
             request.old.as_str().to_owned(),
             request.admitted.as_str().to_owned(),
         );
         // Connections are projected under their principal's tenant.
         let followed_tenant = principal.tenant.clone();
-        // Retain the selected physical candidate's completion notice even if
-        // its custodian removes it from the registry before settlement.
-        let candidate = self.media.entry(&request.admitted).map_err(denied)?;
+        let parties = Arc::new(parties::Parties::capture(
+            self,
+            [&request.admitted, &request.old, &request.retained],
+            read.keeps_phone(),
+        )?);
         intent["handoff"] = serde_json::json!({"outgoing":request.old.as_str(),"incoming":request.admitted.as_str(),"retained":request.retained.as_str(),"participant_revision":plan.expected_participant_revision(),"incoming_role":role(plan.incoming_role()),"disposition":if request.old_disposition==OldHandoffDisposition::Observer{"observe"}else{"leave"}});
         let store = self.media.store.clone();
         *stage = HandoffStage::Prepare;
@@ -724,7 +840,6 @@ impl Runtime {
         )?;
         let pin = permit.worker_pin();
         let lease = Arc::new(lease);
-        let candidate_lifetime = Some(candidate.physical_retirement.clone());
         let execution = permit
             .run(lease.clone(), until, |lease, until| {
                 self.commit_prepared_handoff(
@@ -734,36 +849,58 @@ impl Runtime {
                     lease,
                     until,
                     pin,
-                    candidate_lifetime,
+                    parties.clone(),
                     owner_shadow.clone(),
                 )
             })
             .await;
         let (physical, result_capacity) = match execution {
             Err(error) => {
-                if lease.session_owner_reservation().is_some() {
-                    let id = ConnectionId::from_string(
-                        candidate.origin.runtime_connection_id().to_owned(),
-                    );
-                    if !self.stop.is_cancelled()
-                        && error.code != "reconciliation-required"
-                        && (candidate.physical_retirement.peer_ended()
-                            || !self.native_connection_live(&id))
-                    {
-                        self.settle_lost_handoff_candidate(lease, &candidate)
-                            .await?;
-                    }
+                if lease.session_owner_reservation().is_some()
+                    && !self.stop.is_cancelled()
+                    && error.code != "reconciliation-required"
+                {
+                    self.settle_withdrawn_handoff(lease, &parties).await?;
                 }
                 return Err(error);
             }
             Ok(done) => done,
         };
         *stage = HandoffStage::Settlement;
+        // Declared first, so dropped last: the revision this handoff holds is
+        // given back before its Session is told to end.
+        let half;
+        let mut held_record = None;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
-            managed_final::Outcome::Uncertain { attempt, error } => {
+            managed_final::Outcome::NotApplied { attempt, error } => {
+                if let Some(shadow) = &owner_shadow {
+                    shadow.settle(false);
+                }
+                let attempt = Arc::new(attempt);
+                tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Started Handoff attempt changed nothing");
+                let recorded = self
+                    .settle_not_applied_handoff(&result_capacity, attempt.clone())
+                    .await;
+                if let Err(refused) = recorded {
+                    // Without that record nobody else learns the proof.
+                    tracing::warn!(target:"connect_service::canonical_handoff",code=%refused.code,"Unchanged Handoff could not be recorded; it stays uncertain");
+                    result_capacity.remember_unknown(attempt.clone())?;
+                    return self
+                        .settle_uncertain_handoff(result_capacity, attempt)
+                        .await;
+                }
+                return Err(error);
+            }
+            managed_final::Outcome::Uncertain {
+                attempt,
+                error,
+                half,
+            } => {
                 if let Some(shadow) = &owner_shadow {
                     shadow.settle_uncertain();
                 }
+                // If Core was entered, nobody can say who hears whom.
+                drop(half);
                 let attempt = Arc::new(attempt);
                 result_capacity.remember_unknown(attempt.clone())?;
                 tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Same started Handoff attempt remains uncertain; no planning retry");
@@ -777,9 +914,40 @@ impl Runtime {
                 handle,
                 observed,
                 cleanup,
+                half: published,
             } => {
+                half = published;
                 if let Some(shadow) = &owner_shadow {
-                    shadow.settle(true);
+                    if let Some(transfer) = outcome.media.participant_handoff.as_ref().filter(|t| {
+                        t.session == sid
+                            && t.admitted.as_str() == followed_pair.1
+                            && (t.outgoing_role.is_some()
+                                || t.retired.iter().any(|id| id.as_str() == followed_pair.0))
+                    }) {
+                        shadow.settle_handoff([
+                            (
+                                transfer.outgoing.as_str(),
+                                transfer.outgoing_epoch,
+                                transfer.outgoing_role.as_ref().map(role),
+                            ),
+                            (
+                                transfer.incoming.as_str(),
+                                transfer.incoming_epoch,
+                                Some(role(&transfer.incoming_role)),
+                            ),
+                        ]);
+                    } else {
+                        shadow.settle(true);
+                    }
+                    held_record = Some(shadow.hold_for_record(record.as_str()));
+                }
+                if let Some(consultation) = &context.consultation_record_id {
+                    let id = crate::canonical_consultation::live::original(&record)?;
+                    self.tell_session(
+                        &command.session_id,
+                        consultation,
+                        connect_session_runtime::ConsultationReport::HandoffPublished(id),
+                    );
                 }
                 (attempt, outcome, handle, observed, cleanup)
             }
@@ -790,6 +958,8 @@ impl Runtime {
             phase = "physical-published-pending-ledger",
             "Native handoff published; durable settlement follows"
         );
+        #[cfg(feature = "test-support")]
+        self.media.switch_faults.answered();
         let p = outcome
             .media
             .participant_handoff
@@ -802,13 +972,20 @@ impl Runtime {
         )?);
         let mut carry_failed = cleanup.is_err();
         for id in handle.audience().commit().connections() {
-            if !outcome.retiring.contains(id)
-                && self
-                    .observe_native_audio_audience_commit(id, handle.audience().commit())
-                    .is_err()
-            {
-                carry_failed = true;
+            if outcome.retiring.contains(id) {
+                continue;
             }
+            let commit = handle.audience().commit();
+            carry_failed |= match self
+                .media
+                .observe_phone_handoff_commit(id, commit, kept_revision)
+            {
+                Ok(Some(())) => false,
+                Ok(None) => self
+                    .observe_native_audio_audience_commit(id, commit)
+                    .is_err(),
+                Err(_) => true,
+            };
         }
         self.handoffs.lock().map_err(|_| Error::storage())?.insert(
             record,
@@ -831,7 +1008,11 @@ impl Runtime {
                 &self.stop,
             )
             .await?;
-        self.settle_handoff(receipt, result_capacity).await?;
+        self.settle_handoff(receipt, result_capacity, Some(&half))
+            .await?;
+        if let Some(held) = held_record {
+            held.committed();
+        }
         if carry_failed {
             return Err(Error::new(
                 "native-confirmation-lost",
@@ -881,21 +1062,22 @@ impl Runtime {
             scope,
         )
     }
-    async fn settle_lost_handoff_candidate(
+    /// End a reserved handoff whose switch can never be made.
+    async fn settle_withdrawn_handoff(
         &self,
         lease: Arc<connect_store::NativeHandoffLease>,
-        candidate: &crate::canonical_media::Connection,
+        parties: &parties::Parties,
     ) -> Result<()> {
         // Subscribe before reading the journal. The exact custodian signals
-        // only after the candidate's retirement commits. An early signal is
+        // only after a party's retirement commits. An early signal is
         // retained. No authority reader, physical permit or SQL unit is held.
-        let completion = candidate.physical_retirement.notice();
+        let completion = parties.pending_retirement(self);
         let settle = || {
             retry_metadata(&self.media.store, &self.stop, || {
                 let store = self.media.store.clone();
                 let lease = lease.clone();
-                handoff_store_call("settle_retired_candidate", move || {
-                    store.refuse_retired_native_handoff_candidate(&lease)
+                handoff_store_call("settle_withdrawn", move || {
+                    store.refuse_withdrawn_native_handoff(&lease)
                 })
             })
         };
@@ -908,8 +1090,8 @@ impl Runtime {
                 .saturating_sub(chrono::Utc::now().timestamp())
                 .max(0) as u64;
             tracing::debug!(target: "connect_service::canonical_handoff",
-                record = lease.record_id(), phase = "awaiting-candidate-retirement",
-                "Awaiting the physically lost candidate's durable disposition");
+                record = lease.record_id(), phase = "awaiting-party-retirement",
+                "Awaiting the disconnected party's durable disposition");
             tokio::select! {
                 biased;
                 _ = self.stop.cancelled() => return Ok(()),
@@ -920,6 +1102,26 @@ impl Runtime {
         Ok(())
     }
 
+    async fn settle_not_applied_handoff(
+        &self,
+        capacity: &crate::orchestration_owner::effects::HandoffReceipt,
+        attempt: Arc<connect_store::NativeHandoffAttempt>,
+    ) -> Result<()> {
+        capacity
+            .settle(
+                attempt.attempt_binding(),
+                self.keep_recording(attempt.attempt_binding().0, || {
+                    let attempt = attempt.clone();
+                    move |store| {
+                        pilot_scope("settle_not_applied", || {
+                            store.record_native_handoff_not_applied(&attempt)
+                        })
+                    }
+                }),
+            )
+            .await
+    }
+
     async fn settle_uncertain_handoff(
         &self,
         capacity: crate::orchestration_owner::effects::HandoffReceipt,
@@ -928,12 +1130,13 @@ impl Runtime {
         capacity
             .settle(
                 attempt.attempt_binding(),
-                retry_metadata(&self.media.store, &self.stop, || {
-                    let store = self.media.store.clone();
+                self.keep_recording(attempt.attempt_binding().0, || {
                     let attempt = attempt.clone();
-                    handoff_store_call("settle_uncertain", move || {
-                        store.record_native_handoff_uncertain(&attempt)
-                    })
+                    move |store| {
+                        pilot_scope("settle_uncertain", || {
+                            store.record_native_handoff_uncertain(&attempt)
+                        })
+                    }
                 }),
             )
             .await?;
@@ -947,11 +1150,12 @@ impl Runtime {
         &self,
         receipt: Arc<connect_store::NativeHandoffApplied>,
         result_capacity: crate::orchestration_owner::effects::HandoffReceipt,
+        half: Option<&managed_final::HalfSwitched>,
     ) -> Result<()> {
         result_capacity
             .settle(
                 receipt.attempt_binding(),
-                self.settle_original_handoff(&receipt),
+                self.settle_original_handoff(&receipt, half),
             )
             .await
     }
@@ -959,29 +1163,29 @@ impl Runtime {
     async fn settle_original_handoff(
         &self,
         receipt: &Arc<connect_store::NativeHandoffApplied>,
+        half: Option<&managed_final::HalfSwitched>,
     ) -> Result<()> {
-        retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
+        self.keep_recording(receipt.record_id(), || {
             let r = receipt.clone();
-            handoff_store_call("settle_applied", move || {
-                store.record_native_handoff_applied(&r)
-            })
+            move |store| pilot_scope("settle_applied", || store.record_native_handoff_applied(&r))
         })
         .await?;
+        // Who hears whom is known now, also if completing it is refused.
+        if let Some(half) = half {
+            half.saved();
+        }
         tracing::debug!(
             target: "connect_service::canonical_handoff",
             record = receipt.record_id(),
             phase = "applied-recorded-pending-completion",
             "Recorded the native switch before projecting its roles"
         );
-        let complete = retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
-            let r = receipt.clone();
-            handoff_store_call("settle_completed", move || {
-                store.complete_native_handoff(&r)
+        let complete = self
+            .keep_recording(receipt.record_id(), || {
+                let r = receipt.clone();
+                move |store| pilot_scope("settle_completed", || store.complete_native_handoff(&r))
             })
-        })
-        .await?;
+            .await?;
         if complete.is_none() {
             return Err(Error::new(
                 "reconciliation-required",
@@ -1036,7 +1240,7 @@ mod tests {
             tokio::time::Instant::now() + Duration::from_secs(3),
             &tokio_util::sync::CancellationToken::new(),
             MovementWait::Inject(true),
-            || {
+            |_| {
                 let turn = calls.get();
                 calls.set(turn + 1);
                 ready(match turn {
@@ -1060,6 +1264,54 @@ mod tests {
         assert_eq!(calls.get(), 3);
     }
 
+    /// Core plans with locks that it only tries. The audio event that wakes
+    /// a waiting plan comes from the path that holds them, so the next plan
+    /// can find one in use. That must not end the handoff.
+    #[tokio::test]
+    async fn a_plan_that_found_the_scene_in_use_is_made_again() {
+        use rvoip_core::stream_lifecycle::MediaTransitionError;
+        use std::{cell::Cell, future::ready};
+        let in_use = [
+            StreamControlError::MetadataBusy,
+            StreamControlError::Backpressure,
+        ];
+        let refusals = in_use.len();
+        let mut answers = in_use.into_iter();
+        let calls = Cell::new(0);
+        let result = supervise_preflight(
+            "original",
+            tokio::time::Instant::now() + Duration::from_secs(3),
+            &tokio_util::sync::CancellationToken::new(),
+            MovementWait::Inject(true),
+            |_| {
+                calls.set(calls.get() + 1);
+                ready(match answers.next() {
+                    Some(answer) => Err((
+                        HandoffStage::ColdPlan,
+                        plan_error(ParticipantControlError::Media(answer)),
+                    )),
+                    None => Ok("planned"),
+                })
+            },
+            || ready(Ok(true)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, "planned");
+        assert_eq!(calls.get(), refusals + 1);
+        // What Core denies stays denied, a scene that changed stays final,
+        // and "not ready" still waits for audio.
+        for refusal in [
+            StreamControlError::Authority,
+            StreamControlError::Model(MediaTransitionError::Conflict),
+        ] {
+            let denied = plan_error(ParticipantControlError::Media(refusal));
+            assert_eq!(denied.code, "forbidden");
+        }
+        let waiting = plan_error(ParticipantControlError::Media(StreamControlError::NotReady));
+        assert_eq!(waiting.code, "not-ready");
+    }
+
     #[tokio::test]
     async fn native_preflight_never_reissues_prepared_or_possibly_published_work() {
         use std::{cell::Cell, future::ready};
@@ -1075,7 +1327,7 @@ mod tests {
                 tokio::time::Instant::now() + Duration::from_secs(2),
                 &tokio_util::sync::CancellationToken::new(),
                 MovementWait::Inject(true),
-                || {
+                |_| {
                     calls.set(calls.get() + 1);
                     ready(Err::<(), _>((stage, Error::storage())))
                 },
@@ -1111,7 +1363,7 @@ mod tests {
                 tokio::time::Instant::now() + Duration::from_millis(75),
                 &stop,
                 MovementWait::Inject(false),
-                || {
+                |_| {
                     calls.set(calls.get() + 1);
                     ready(Err::<(), _>((
                         HandoffStage::ColdPlan,
@@ -1130,6 +1382,137 @@ mod tests {
                 assert_eq!(calls.get(), 1);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn native_preflight_unrelated_not_ready_stays_parked_until_cancellation() {
+        use std::{cell::Cell, future::ready};
+        let stop = tokio_util::sync::CancellationToken::new();
+        let calls = Cell::new(0);
+        let pending = supervise_preflight(
+            "original",
+            tokio::time::Instant::now() + Duration::from_secs(3),
+            &stop,
+            MovementWait::Inject(false),
+            |audio| {
+                calls.set(calls.get() + 1);
+                // No duplex refusal was recorded for this exact attempt.
+                // An unrelated missing source must not make the worker spin.
+                ready(audio.observe(|| {
+                    Err::<(), _>((
+                        HandoffStage::ColdPlan,
+                        Error::new("not-ready", "missing source"),
+                    ))
+                }))
+            },
+            || async { panic!("no Prepare issued") },
+        );
+        tokio::pin!(pending);
+        tokio::select! { biased;
+            _ = &mut pending => panic!("missing source triggered a retry"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(calls.get(), 1);
+        stop.cancel();
+        assert_eq!(pending.await.unwrap_err().code, "cancelled");
+        assert_eq!(calls.get(), 1);
+    }
+
+    /// A handoff is planned on a blocking worker inside its caller's turn.
+    /// A Core lock that refuses the plan there is recorded for that turn, so
+    /// the caller plans again when the lock is free and not at some later
+    /// Store event.
+    #[tokio::test]
+    async fn a_core_lock_that_refuses_a_plan_on_its_worker_names_its_release() {
+        use rvoip_core::staged_streams::metadata_release::{recording_async, ReleaseMutex};
+        let lock = Arc::new(ReleaseMutex::new(()));
+        let held = lock.lock().unwrap();
+        let planned = lock.clone();
+        let (busy, refused) = recording_async(async move {
+            store_call(move || Ok(planned.try_lock().is_err()))
+                .await
+                .unwrap()
+        })
+        .await;
+        assert!(busy);
+        assert_eq!(
+            refused.len(),
+            1,
+            "the refusal on the worker was not recorded"
+        );
+        let released = refused.released();
+        tokio::pin!(released);
+        tokio::select! { biased;
+            _ = &mut released => panic!("told before the lock was released"),
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(1), released)
+            .await
+            .expect("the release of the lock that refused the plan");
+    }
+
+    /// The Session's role turn is taken when the final switch wants it, and
+    /// no Store event follows its release. The handoff goes on as soon as the
+    /// turn is free: not on unrelated Store events before that, and not only
+    /// at some later event or the deadline.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_handoff_refused_by_the_role_turn_waits_for_that_turn() {
+        use crate::canonical_runtime::role_scopes::Occupied;
+        use std::future::{pending, ready};
+        let scope = Arc::new(tokio::sync::Mutex::new(Occupied::for_test()));
+        let turns = RoleTurns::new(scope.clone());
+        let (stop, cancel) = (
+            tokio_util::sync::CancellationToken::new(),
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        // Nothing refused: the other wait decides, and a free turn ends
+        // nothing.
+        drop(turns.try_turn().unwrap());
+        assert!(!turns
+            .pause(until, [&stop, &cancel], ready(Ok(())))
+            .await
+            .unwrap());
+        tokio::select! { biased;
+            _ = turns.pause(until, [&stop, &cancel], pending()) => panic!("a free turn ended a wait"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let refuse = || {
+            let held = scope.clone().try_lock_owned().unwrap();
+            assert_eq!(turns.try_turn().err().unwrap().code, "authority-busy");
+            held
+        };
+        // Refused: Store events do not end the wait while the turn is taken.
+        let held = refuse();
+        {
+            let waiting = turns.pause(until, [&stop, &cancel], ready(Ok(())));
+            tokio::pin!(waiting);
+            for _ in 0..3 {
+                tokio::select! { biased;
+                    _ = &mut waiting => panic!("tried again while the turn is taken"),
+                    _ = tokio::task::yield_now() => {}
+                }
+            }
+            // No Store event comes. The release alone ends it, at once.
+            let before = tokio::time::Instant::now();
+            drop(held);
+            assert!(waiting.await.unwrap());
+            assert_eq!(tokio::time::Instant::now(), before, "waited for a timer");
+        }
+        // The waiter did not keep the turn.
+        assert!(turns.try_turn().is_ok());
+        // Cancel and the deadline end the wait too.
+        let held = refuse();
+        cancel.cancel();
+        let ended = turns.pause(until, [&stop, &cancel], pending()).await;
+        assert_eq!(ended.unwrap_err().code, "forbidden");
+        let fresh = tokio_util::sync::CancellationToken::new();
+        assert_eq!(turns.try_turn().err().unwrap().code, "authority-busy");
+        let ended = turns.pause(until, [&stop, &fresh], pending()).await;
+        assert_eq!(ended.unwrap_err().code, "forbidden");
+        assert!(tokio::time::Instant::now() >= until);
+        drop(held);
     }
 
     #[tokio::test(flavor = "current_thread")]

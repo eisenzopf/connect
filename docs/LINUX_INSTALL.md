@@ -171,6 +171,120 @@ never run the original and restored identity simultaneously on public endpoints.
 Runtime restart recovery remains authoritative for uncertain operations; restore
 does not replay calls or create replacement logical operation IDs.
 
+Use only `connect backup` and `connect restore` to copy an installation. They mark
+each copy, so messages still queued at the backup become uncertain in the restored
+copy instead of being sent twice. A plain file copy (`cp`, `rsync`) put back over the
+original carries no such mark and can send them again. Connect also cannot tell a
+cloned disk or virtual machine from the original after a reboot, and a plain copy to
+another disk can by chance look the same. If such a copy runs while the original runs,
+it sends, dials and hangs up as the original. Start it only when the original is
+stopped for good.
+
+The same holds for a disk or virtual machine set back to an earlier snapshot. Its journal
+lacks what happened since, such as an answered call, and Connect can't see that. If you
+had to go back to a snapshot, don't start the server on it. Make a backup of its files with
+`connect backup`, restore that with `connect restore`, and start the restored copy.
+
+Never restore a hidden `.connect-incomplete-backup-*` file. A crash during a backup or
+restore can leave one behind. It can still carry the mark of the original. Delete it.
+
+A restored copy never dials, cancels or hangs up a phone call that the original
+accepted, because the original may still be running it:
+
+- A call still queued at the backup becomes `uncertain`. The copy did not dial it and
+  the original may have. It does not block the Conversation, so a new call can start.
+- A call already dialled at the backup still blocks its Conversation in the copy. The
+  copy asks the provider for its state and releases it when the provider reports that
+  it ended.
+- A SIP leg already dialled at the backup becomes `uncertain`. Connect cannot ask
+  about it, so it keeps blocking its Conversation until you release it.
+
+At start the server logs how many unfinished calls and SIP legs another copy accepted.
+
+### Release a call that still blocks a Conversation
+
+A SIP leg, or a route call without a provider ID, can stay `uncertain` for ever in a
+copy. While it blocks the Conversation, the Conversation can't be closed. `call_status`
+and `sip_status` show `custody: held` while it does, and `custody: released` once it
+no longer does. When you know
+that the original server is stopped or no longer has the call, end the block with
+`sip_release` or `call_release` ([fields](../contracts/connect-control-v1.md)):
+
+- First make sure that nobody is on the call any more. A carrier or a provider can keep a
+  call up, or a phone ringing, after the server stopped. Look in the carrier's or
+  provider's console. Then set `call_over: true`. Without it the release is refused, also
+  after a takeover.
+- Set `original_stopped: true` and say in `attestation` how you know. Connect keeps the
+  text and doesn't show it to other participants. After a takeover of this copy (below)
+  you can leave out `original_stopped`, because the takeover already says it.
+- You need the rights `operation.reconcile` and `operation.observe`. For a SIP leg you
+  must be the person who dialled it or the other person in its Session. For a route call
+  you must be one of the call's original participants. A delegated task can't do it.
+- The call stays `uncertain`, because nobody knows how it ended. Connect sends nothing
+  and never dials or hangs it up afterwards. The block does not come back, also not in a
+  later backup.
+- A call saved by an old version may not say which server accepted it. The release is then
+  refused with that reason. If no server that may have accepted it still has the call,
+  repeat it with `accepted_by_unknown: true`, `original_stopped: true` and `call_over: true`.
+- A route call with a provider ID is refused, because the provider can still report how
+  it ended.
+
+This server can also leave a SIP leg of its own `uncertain`, when it crashes while the leg is
+being dialled or ended. `sip_release` ends that block too:
+
+- Set `call_over: true` and `without_ring_limit: true`, and leave out `original_stopped`,
+  because no other server is involved. First check with the carrier that nobody is on the
+  call any more: somebody may have answered before the crash.
+- It works from about four minutes after the dial, when the phone should have stopped
+  ringing. An earlier try is refused and says from when it can succeed.
+- A leg that became `uncertain` in the running server is refused until the next start,
+  because it may still report how it ended.
+- A restored copy can do this only after the takeover below.
+
+A first call or a phone move that a restart left `unknown` is released with
+`operation.reconcile`. A restored copy refuses this until the takeover below, because the
+original may still have the phone. After the takeover, check with the carrier before you
+release it: the original may have connected the call after the backup, and the copy can't
+know that.
+
+### Take over the incoming calls
+
+A restored copy shares the voice provider and SIP carrier accounts with the original,
+so it takes **no incoming calls** until you say so. It does not search the provider,
+does not register the SIP trunk and answers a SIP call with 503. Browser calls and
+messages work. `connect restore`, the server log and `connect health` say this
+(`restored-copy`). If the original no longer runs, incoming calls are being missed.
+Also a restore on the same server after a crash needs the takeover, and so does an
+installation that was moved to another disk or got another file owner:
+
+```sh
+# On the original's server, if it still exists. After a reboot an enabled service
+# would take the same calls again.
+sudo systemctl disable --now connect.service
+
+# On the restored server, stopped.
+sudo -u connect /opt/connect/current/bin/connect provider-takeover \
+  --state /var/lib/connect/restored --original-is-stopped
+```
+
+Connect cannot check that the original is stopped. **Never start the original again**
+after a takeover: both would take the same calls. The command records the takeover in
+this copy only and a second run changes nothing. A backup restored later needs its own
+takeover. If the original was itself a restored copy, the takeover speaks for the server
+before it too, so make sure that every earlier one is stopped.
+
+After the next start the copy takes calls that ring from the moment of the takeover.
+It can also hang up a call that the original accepted and the backup contains, each
+time only after the provider reports that this call is live. A provider call whose
+Session is no longer live is ended this way at start, as after any restart. The copy
+still never dials or sends what the original had queued. A SIP leg cannot be read, so it
+stays `uncertain` and blocks its Conversation until you release it.
+
+Connect does not show calls that the original took or dialled after the backup. Look
+for live ones in the console of the voice provider or the SIP carrier and end them
+there. Without a takeover this is also the only way to end the original's calls: an
+end request to the copy is refused with `provider-uncertain`.
+
 To upgrade, stop and take a verified backup, then run the **new** package's
 installer without `--initialize`. It installs a new version and atomically selects
 it while preserving configuration, state and injected secrets. Start and repeat

@@ -2,14 +2,30 @@
 //! Store fence/epoch tests only; no PCM, RTP or decoded quality is claimed.
 use super::*;
 
-fn completed_turns(registry: &Registry, before: usize) -> bool {
+// Trigger actual observations independently of metadata release. Confirm
+// three fresh turns, then require silence even beyond the old retry window.
+fn completed_turns(registry: &Registry) -> bool {
+    use event_listener::Listener;
     let until = Instant::now() + Duration::from_secs(1);
-    while registry.original_idle_waits.load(Ordering::Relaxed) < before + 3
-        && Instant::now() < until
-    {
-        std::thread::sleep(Duration::from_millis(1));
+    for _ in 0..3 {
+        let turn = registry.wait_started.listen();
+        registry.owner_changed();
+        if turn.wait_deadline(until).is_none() {
+            return false;
+        }
     }
-    registry.original_idle_waits.load(Ordering::Relaxed) >= before + 3
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    while registry
+        .wait_started
+        .listen()
+        .wait_timeout(Duration::from_millis(140))
+        .is_some()
+    {
+        if Instant::now() >= until {
+            return false;
+        }
+    }
+    true
 }
 
 #[test]
@@ -23,13 +39,10 @@ fn local_metadata_exclusion_preserves_same_original_epoch_and_stamp_without_writ
         let stamp = original.stamp();
         let epoch = original.packet_epoch();
         let initial = original.current() && epoch.current();
-        let (turns, current, queued, same_stamp, no_writer) = f
+        let (turns, current, queued, same_stamp, no_writer, release) = f
             .manager
             .with_probe_metadata_exclusion_for_test(&f.scope, kind, || {
-                // Count AFTER exclusion, so three original watcher waits must
-                // have followed actual failing probes while this lock is held.
-                let before = f.registry.original_idle_waits.load(Ordering::Relaxed);
-                let turns = completed_turns(&f.registry, before);
+                let turns = completed_turns(&f.registry);
                 let same = handle.admit_original(stamp);
                 let same_stamp = same.as_ref().is_ok_and(Lease::current);
                 drop(same);
@@ -39,8 +52,14 @@ fn local_metadata_exclusion_preserves_same_original_epoch_and_stamp_without_writ
                     epoch.current(),
                     same_stamp,
                     f.registry.control.lock().unwrap().writers.is_empty(),
+                    f.registry.wait_started.listen(),
                 )
             });
+        use event_listener::Listener;
+        assert!(
+            release.wait_timeout(Duration::from_secs(1)).is_some(),
+            "metadata release never scheduled a fresh observation"
+        );
         let same = handle.admit_original(stamp);
         let after = same.as_ref().is_ok_and(Lease::current) && epoch.current();
         drop(same);
@@ -92,8 +111,7 @@ fn true_external_kernel_writer_still_revokes_only_affected_original_and_never_re
             let preserved = f
                 .manager
                 .with_probe_metadata_exclusion_for_test(&f.scope, 0, || {
-                    let before = f.registry.original_idle_waits.load(Ordering::Relaxed);
-                    let turns = completed_turns(&f.registry, before);
+                    let turns = completed_turns(&f.registry);
                     turns
                         && f.registry
                             .control
@@ -163,4 +181,99 @@ fn namespace_storage_and_original_expiry_stay_fail_closed_without_epoch_renewal(
             "namespace/storage/expiry failed open or renewed original epoch, failure={failure}"
         );
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Registry {
+    pub(crate) fn assert_media_worker_parked_for_test(&self) {
+        use event_listener::Listener;
+        let until = Instant::now() + Duration::from_secs(1);
+        let manager = self.manager.as_ref().unwrap().upgrade().unwrap();
+        // Allow queued registration and name creation hints to drain.
+        loop {
+            let resumed = self.wait_started.listen();
+            let before = manager.test_admission_attempts();
+            if resumed.wait_timeout(Duration::from_millis(160)).is_none()
+                && before == manager.test_admission_attempts()
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "worker kept probing a held exclusion"
+            );
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn first_unhinted_publication_parks_on_the_exact_kernel_or_metadata_release() {
+    use event_listener::Listener;
+    for kind in 0..3 {
+        let f = Fixture::new();
+        let handle = f.register(Instant::now() + Duration::from_secs(10));
+        let published = handle.changes();
+        let held = || {
+            let before = f.manager.test_admission_attempts();
+            let next = f.registry.wait_started.listen();
+            let watcher = f.start();
+            assert!(next.wait_timeout(Duration::from_secs(1)).is_some());
+            f.registry.assert_media_worker_parked_for_test();
+            assert!(f.manager.test_admission_attempts() > before);
+            assert!(handle.admit().is_err());
+            assert_eq!(f.refreshes.load(Ordering::Acquire), 0);
+            watcher
+        };
+        let mut watcher = if kind == 2 {
+            // The reservation predates watcher startup. No writer FIFO
+            // descriptor exists and release can send no final byte.
+            f.manager
+                .with_external_probe_writer_for_test(&f.scope, held)
+        } else {
+            f.manager
+                .with_probe_metadata_exclusion_for_test(&f.scope, kind, held)
+        };
+        assert!(published.wait_timeout(Duration::from_secs(1)).is_some());
+        assert!(handle.admit().unwrap().current());
+        assert_eq!(f.refreshes.load(Ordering::Acquire), 1);
+        watcher.shutdown().unwrap();
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn watcher_shutdown_cancels_the_old_listener_and_the_successor_shares_its_unlock_pool() {
+    use event_listener::Listener;
+    let mut f = Fixture::new();
+    let manager = f.manager.clone();
+    let scope = f.scope.clone();
+    let first = f.register(Instant::now() + Duration::from_secs(10));
+    let (mut watcher, current, published) =
+        manager.with_external_probe_writer_for_test(&scope, || {
+            let old = f.registry.clone();
+            let mut prior = f.start();
+            old.assert_media_worker_parked_for_test();
+            assert!(first.admit().is_err());
+            assert!(first.slot.attempt.lock().unwrap().release.is_some());
+            // Shutdown must not join a foreign process or transfer custody.
+            prior.shutdown().unwrap();
+            assert!(old.stopped());
+            assert!(first.slot.attempt.lock().unwrap().release.is_none());
+            f.registry = manager.media_snapshot_registry().unwrap();
+            assert!(!Arc::ptr_eq(&old, &f.registry));
+            assert!(Arc::ptr_eq(&old.unlocks, &f.registry.unlocks));
+            let current = f.register(Instant::now() + Duration::from_secs(10));
+            let published = current.changes();
+            let watcher = f.start();
+            f.registry.assert_media_worker_parked_for_test();
+            assert!(current.admit().is_err());
+            assert!(current.slot.attempt.lock().unwrap().release.is_some());
+            (watcher, current, published)
+        });
+    assert!(published.wait_timeout(Duration::from_secs(1)).is_some());
+    assert!(current.admit().unwrap().current());
+    assert!(first.admit().is_err());
+    assert_eq!(f.refreshes.load(Ordering::Acquire), 1);
+    watcher.shutdown().unwrap();
 }

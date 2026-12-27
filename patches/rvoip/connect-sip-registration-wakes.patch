@@ -1,0 +1,201 @@
+diff --git a/crates/sip/rvoip-sip/src/session_store/state.rs b/crates/sip/rvoip-sip/src/session_store/state.rs
+--- a/crates/sip/rvoip-sip/src/session_store/state.rs
++++ b/crates/sip/rvoip-sip/src/session_store/state.rs
+@@ -866,6 +866,9 @@
+     /// control. Keeping it on the cell makes raw-ID reuse allocate a distinct
+     /// lane and lets ordinary sessions pay only for an empty `OnceLock`.
+     hangup_control: OnceLock<Arc<SessionHangupControl>>,
++    // Ordinary calls never allocate a channel. A removed cell closes its
++    // own subscribers, even when the application later reuses the raw ID.
++    registration_changes: OnceLock<tokio::sync::watch::Sender<()>>,
+ }
+ 
+ impl SessionStateCell {
+@@ -875,6 +878,19 @@
+             update_lock: StdMutex::new(()),
+             state_machine_lane: OnceLock::new(),
+             hangup_control: OnceLock::new(),
++            registration_changes: OnceLock::new(),
++        }
++    }
++
++    pub(crate) fn registration_changes(&self) -> tokio::sync::watch::Receiver<()> {
++        self.registration_changes
++            .get_or_init(|| tokio::sync::watch::channel(()).0)
++            .subscribe()
++    }
++
++    pub(crate) fn wake_registration(&self) {
++        if let Some(changes) = self.registration_changes.get() {
++            changes.send_replace(());
+         }
+     }
+ 
+diff --git a/crates/sip/rvoip-sip/src/session_store/store.rs b/crates/sip/rvoip-sip/src/session_store/store.rs
+--- a/crates/sip/rvoip-sip/src/session_store/store.rs
++++ b/crates/sip/rvoip-sip/src/session_store/store.rs
+@@ -176,6 +176,33 @@
+         .then_some(snapshot)
+     }
+ 
++    pub(crate) fn registration_changes(
++        &self,
++        id: &SessionId,
++    ) -> Option<(tokio::sync::watch::Receiver<()>, tokio::sync::watch::Receiver<bool>)> {
++        let snapshot = self.current_snapshot(id)?;
++        let handle = snapshot.lifecycle_handle.as_ref()?;
++        let cell = self.cell_for_handle(handle)?;
++        let changes = cell.registration_changes();
++        // Both subscriptions name one generation. The cell can remain
++        // retained during quiesce or quarantine, long after authority ends.
++        let cancellation = self.authority.cancellation_exact(handle.key())?;
++        Some((changes, cancellation))
++    }
++
++    // Publish precedes lifetime commit and can still roll back. Never
++    // certify a lease from that interval.
++    pub(crate) fn registration_snapshot(&self, id: &SessionId) -> Option<Arc<SessionStateSnapshot>> {
++        let original = self.current_snapshot(id)?;
++        let handle = original.lifecycle_handle.as_ref()?;
++        let cell = self.cell_for_handle(handle)?;
++        let _guard = cell.lock_update();
++        let snapshot = cell.snapshot();
++        (snapshot.lifecycle_handle.as_ref() == Some(handle)
++            && self.authority.is_current(handle.key()))
++        .then_some(snapshot)
++    }
++
+     /// Resolve the lazy hangup-control lane only for the caller's captured
+     /// session lifetime. A stale handle must never join the control lane of a
+     /// replacement session that reused the same application-visible ID.
+@@ -760,6 +787,7 @@
+         let (previous, published) = cell.publish(session);
+         match guard.finish() {
+             Ok(()) => {
++                cell.wake_registration();
+                 debug!(session_id = %handle.session_id(), "updated exact SIP session lifetime");
+                 Ok(published)
+             }
+@@ -889,6 +917,7 @@
+ 
+         match guard.finish() {
+             Ok(()) => {
++                cell.wake_registration();
+                 debug!(session_id = %handle.session_id(), "updated exact SIP session lifetime");
+                 Ok(result)
+             }
+@@ -1333,6 +1362,60 @@
+     }
+ 
+     #[tokio::test]
++    async fn registration_cancels_before_a_held_quiesce_can_retire() {
++        let store = SessionStore::new();
++        let id = SessionId::new();
++        let session = store
++            .create_session(id.clone(), Role::UAC, false)
++            .await
++            .expect("create session");
++        let handle = session.lifecycle_handle.expect("exact generation");
++        let (changes, mut cancel) = store.registration_changes(&id).expect("observe active");
++        let held = store
++            .authority
++            .try_operation_exact(handle.key(), SessionOperationKind::StateTransition)
++            .expect("hold original operation");
++        let quiesce = store.quiesce_session_exact(&handle);
++        tokio::pin!(quiesce);
++        tokio::select! {
++            biased;
++            _ = &mut quiesce => panic!("retired with an operation outstanding"),
++            result = cancel.changed() => result.expect("quiesce cancels this exact lifetime"),
++            _ = tokio::time::sleep(Duration::from_secs(1)) => panic!("missed teardown"),
++        }
++        assert!(*cancel.borrow());
++        assert!(matches!(changes.has_changed(), Ok(false)));
++        assert!(store.registration_changes(&id).is_none());
++        assert!(store.registration_snapshot(&id).is_none());
++        held.finish_rollback();
++        assert!(matches!(quiesce.await, Ok(TeardownOutcome::Retired { .. })));
++        store.remove_quiesced_session_exact(&handle).expect("cleanup");
++    }
++
++    #[tokio::test]
++    async fn quarantined_registration_cancels_even_when_removal_retains_the_cell() {
++        let store = SessionStore::new();
++        let id = SessionId::new();
++        let session = store
++            .create_session(id.clone(), Role::UAC, false)
++            .await
++            .expect("create session");
++        let handle = session.lifecycle_handle.expect("exact generation");
++        let (changes, cancel) = store.registration_changes(&id).expect("observe active");
++        let abandoned = store
++            .authority
++            .try_operation_exact(handle.key(), SessionOperationKind::StateTransition)
++            .expect("hold original operation");
++        drop(abandoned);
++        assert!(*cancel.borrow(), "quarantine must cancel before explicit cleanup");
++        assert!(store.remove_session_exact(&handle).await.is_err());
++        assert!(store.cell_for_handle(&handle).is_some());
++        assert!(matches!(changes.has_changed(), Ok(false)));
++        assert!(store.registration_changes(&id).is_none());
++        assert!(store.registration_snapshot(&id).is_none());
++    }
++
++    #[tokio::test]
+     async fn retained_exact_state_machine_lane_survives_quiesce_only_for_its_cell() {
+         let store = SessionStore::new();
+         let session_id = SessionId::new();
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -12698,6 +12698,20 @@
+         Ok(is_registered)
+     }
+ 
++    /// Subscribe before reading registration_info. The first receiver
++    /// signals a committed change, without conveying a lease. The second
++    /// becomes true at cancellation, including quiesce or quarantine before
++    /// cell removal. Either channel closing ends this observation.
++    pub fn registration_changes(
++        &self,
++        handle: &RegistrationHandle,
++    ) -> Option<(tokio::sync::watch::Receiver<()>, tokio::sync::watch::Receiver<bool>)> {
++        self.helpers
++            .state_machine
++            .store
++            .registration_changes(&handle.session_id)
++    }
++
+     /// Return detailed registration lifecycle information for a handle.
+     ///
+     /// `accepted_expires_secs`, `registered_at`, and `next_refresh_at` are
+@@ -12720,8 +12734,8 @@
+             .helpers
+             .state_machine
+             .store
+-            .get_session_snapshot(&handle.session_id)
+-            .await?;
++            .registration_snapshot(&handle.session_id)
++            .ok_or_else(|| crate::errors::SessionError::SessionNotFound(handle.session_id.to_string()))?;
+         let (
+             status,
+             next_refresh_in,
+diff --git a/crates/sip/rvoip-sip/src/session_lifecycle.rs b/crates/sip/rvoip-sip/src/session_lifecycle.rs
+--- a/crates/sip/rvoip-sip/src/session_lifecycle.rs
++++ b/crates/sip/rvoip-sip/src/session_lifecycle.rs
+@@ -2371,6 +2371,15 @@
+             cell: Arc::downgrade(&cell),
+             authority: Arc::downgrade(self),
+         })
++    }
++
++    /// Observe departure from this exact active lifetime without admitting
++    /// work or keeping the lifecycle cell alive. Subscribe under the same
++    /// phase lock as teardown and quarantine, before either can cancel.
++    pub(crate) fn cancellation_exact(&self, key: &SessionKey) -> Option<watch::Receiver<bool>> {
++        let cell = self.cells.get(key)?.value().clone();
++        let state = self.lock_cell(&cell).ok()?;
++        matches!(state.phase, SessionPhase::Active).then(|| cell.cancel.subscribe())
+     }
+ 
+     pub(crate) fn is_current(&self, key: &SessionKey) -> bool {

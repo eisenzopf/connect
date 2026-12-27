@@ -795,7 +795,7 @@ fn definitions(
         for action in ["insert", "update", "delete"] {
             if programs == WriterPrograms::Current && table == "journal" && action == "insert" {
                 // Only journal_append::append inserts journal rows; the insert
-                // check of migration 143 requires its registered SQL unit.
+                // guard of migration 163 requires its registered SQL unit.
                 continue;
             }
             let name = format!("connect_writer_{table}_{action}");

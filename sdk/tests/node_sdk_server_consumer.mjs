@@ -50,6 +50,25 @@ async function audioVideoJourney(owner,other,session){
  for(const result of results){if(result.status==='rejected')throw result.reason;assert.equal(result.value.audioBytes,4800);assert.equal(result.value.videoFrames,6);}
  for(const connection of [source,target])await completed(connection.end({reasonCode:1000,reason:'complete'},{...opts,operationId:connection.id+'-end'}));
 }
+// Both people hear each other, so the Session turns active. That observation
+// advances only its state revision, which can never stand in for the topology
+// revision. Both devices stay connected.
+async function activate(session,peerSession){
+ const completed=async promise=>(await (await promise).wait(opts)).value;
+ const offer=(where,side)=>completed(where.connections.offer({connectionId:'node-live-'+side,streams:{first:{id:'node-live-'+side+'-audio',kind:'audio',direction:'sendrecv',codecs:{first:'g.711-mu',rest:[]}},rest:[]}},{...opts,operationId:'node-live-'+side+'-offer'}));
+ const source=await offer(session,'source'),target=await offer(peerSession,'target');
+ for(const [connection,remote]of [[source,'target'],[target,'source']])await completed(connection.streams.subscribe({selectors:{first:{stream:'node-live-'+remote+'-audio'},rest:[]},expectedStreamRevision:connection.receiptStreamRevision},{...opts,operationId:connection.id+'-select'}));
+ const speak=async(connection,side,ssrc)=>{
+  const stream=connection.streams.byId('node-live-'+side+'-audio').media;
+  for(let n=1;n<=50;n++){
+   const header=Buffer.alloc(12);header[0]=0x80;header.writeUInt16BE(n,2);header.writeUInt32BE(n*160,4);header.writeUInt32BE(ssrc,8);
+   await stream.sendRtp(new SdkRtpPacket(n,Buffer.concat([header,Buffer.alloc(160,0x80)])),opts);await new Promise(done=>setTimeout(done,20));
+  }
+ };
+ await Promise.all([speak(source,'source',0x4e430001),speak(target,'target',0x4e440001)]);
+ const active=await session.refresh(opts);assert.equal(active.state,'active');assert.notEqual(active.revision,active.topologyRevision);
+ await assert.rejects(session.end({reasonCode:1000,reason:'wrong revision family',expectedTopologyRevision:active.revision},{...opts,operationId:'typed-session-wrong-revision-family'}),e=>{assert.ok(e instanceof NodeSdkError);assert.equal(e.certainty,'refused');return true;});
+}
 async function mediaJourney(owner,other,room,native,solo,peer,own){
  const completed=async promise=>(await (await promise).wait(opts)).value;
  progress('media-packets');
@@ -127,7 +146,7 @@ try {
  await assert.rejects(member.refresh(opts),e=>{assert.equal(e.kind,'receipt-unavailable');return true;});
  const beforeReturn=await room.refresh(opts),returned=(await (await room.participants.add({...addInput,expectedRevision:beforeReturn.revision},{...opts,operationId:'typed-node-member-return'})).wait(opts)).value;
  assert.equal(returned.id,peer.id);const currentMemberEpoch=(await returned.refresh(opts)).membershipEpoch;assert.ok(currentMemberEpoch>epoch);
- await assert.rejects(client.operations.restore(addedSaved,client.operationKinds.conversation_participant_add).status(opts),e=>{assert.ok(e instanceof NodeSdkError);assert.equal(e.certainty,'refused');return true;});
+ await assert.rejects(client.operations.restore(addedSaved,client.operationKinds.conversation_participant_add).status(opts),e=>{assert.ok(e instanceof NodeSdkError);assert.equal(e.kind,'authentication');assert.equal(e.certainty,'read-only');return true;});
  progress('capabilities');
  const runtime=await client.capabilities.refresh(opts);assert.equal(runtime.runtimeRole,'node');assert.equal(runtime.selectedTransport,'quic');assert.deepEqual([...runtime.features].sort(),['durable-events','incoming-invitations','message-receipts','native-programmatic-media','original-id-operations','raw-canonical']);
  await client.capabilities.require('original-id-operations',opts);
@@ -142,8 +161,9 @@ try {
  await (await solo.update({action:'role-change',participantId:own.id,role:'participant'},current.topologyRevision,{...opts,operationId:'typed-session-role-return'})).wait(opts);
  current=await solo.refresh(opts);
  await (await solo.update({action:'medium-upgrade',media:{first:'audio',rest:['video']}},current.topologyRevision,{...opts,operationId:'typed-session-upgrade'})).wait(opts);
- current=await solo.refresh(opts);assert.ok(current.media.includes('video'));assert.notEqual(current.revision,current.topologyRevision);
- await assert.rejects(solo.end({reasonCode:1000,reason:'wrong revision family',expectedTopologyRevision:current.revision},{...opts,operationId:'typed-session-stale-topology'}),e=>{assert.ok(e instanceof NodeSdkError);assert.equal(e.certainty,'refused');return true;});
+ const beforeUpgrade=current.topologyRevision;
+ current=await solo.refresh(opts);assert.ok(current.media.includes('video'));assert.ok(current.topologyRevision>beforeUpgrade);
+ await assert.rejects(solo.end({reasonCode:1000,reason:'stale topology',expectedTopologyRevision:beforeUpgrade},{...opts,operationId:'typed-session-stale-topology'}),e=>{assert.ok(e instanceof NodeSdkError);assert.equal(e.certainty,'refused');return true;});
  await (await solo.update({action:'codec-renegotiate',codecPreferences:{first:'g.711-mu',rest:['vp8']}},current.topologyRevision,{...opts,operationId:'typed-session-codecs'})).wait(opts);
  current=await solo.refresh(opts);assert.deepEqual(current.codecPreferences,['g.711-mu','vp8']);
  peerClient=new NodeClient({config:spec.peer_config,executable:spec.executable});
@@ -155,7 +175,7 @@ try {
  await incoming.close();await peerClient.capabilities.require('incoming-invitations',opts);
  current=await peerSolo.refresh(opts);
  await (await peerSolo.accept({capabilities,expectedTopologyRevision:current.topologyRevision},{...opts,operationId:'typed-session-extend-accept'})).wait(opts);
- emit({phase:'controls-ready',session_participants_accepted:true,incoming_original_hint:true,incoming_session_decision:true,incoming_close_control_live:true,incoming_source_sha256:createHash('sha256').update(hint.operationId).digest('hex')});
+ emit({phase:'controls-ready',conversation_id:room.id,session_participants_accepted:true,incoming_original_hint:true,incoming_session_decision:true,incoming_close_control_live:true,incoming_source_sha256:createHash('sha256').update(hint.operationId).digest('hex')});
  await resume('native');
  progress('native-offer');
  const nativeInput=(connectionId,streamId)=>({connectionId,streams:{first:{id:streamId,kind:'audio',direction:'sendrecv',codecs:{first:'g.711-mu',rest:['g.711-a']}},rest:[]}});
@@ -194,6 +214,8 @@ try {
  await (await remote.end({reasonCode:1000,reason:'peer complete'},{...opts,operationId:'typed-peer-end'})).wait(opts);
  emit({phase:'native-complete',native_controls_completed:true});
  await resume('finish');
+ progress('session-active');
+ await activate(solo,peerSolo);
  progress('session-finish');
  current=await solo.refresh(opts);
  await (await solo.update({action:'participant-leave',participantId:peer.id},current.topologyRevision,{...opts,operationId:'typed-session-peer-leave'})).wait(opts);

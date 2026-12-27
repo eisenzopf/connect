@@ -45,11 +45,20 @@ struct LifetimeFacts {
     expires_at: i64,
 }
 impl SnapshotFacts for LifetimeFacts {
+    fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        self.session.watch(watch);
+    }
     fn current(&self) -> bool {
         self.session.current() && self.owner.current() && crate::now() < self.expires_at
     }
 }
 impl NativeMediaOrigin {
+    /// Last possible custody time (Unix seconds) for this original, even
+    /// while its presence publication has no slot. Never an IO grant.
+    pub fn original_lifetime_deadline(&self) -> i64 {
+        self.expires_at
+    }
+
     /// Exact scheduling hints for the signed offer. The returned deadline
     /// is Unix seconds. Re-read current authority after every wake.
     pub fn session_offer_lifetime(
@@ -57,6 +66,15 @@ impl NativeMediaOrigin {
     ) -> Option<(i64, impl std::future::Future<Output = ()> + Send + 'static)> {
         let (until, changed) = self.session_active()?.lifetime_signal();
         Some((until.min(self.expires_at), changed))
+    }
+
+    /// Scheduling hint for one refused flow observation. Arm it before the
+    /// attempt and repeat the whole attempt after it resolves. `None` when
+    /// no Session owner holds this connection.
+    pub fn flow_recording_changes(
+        &self,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        Some(self.session_active()?.flow_signal())
     }
 }
 

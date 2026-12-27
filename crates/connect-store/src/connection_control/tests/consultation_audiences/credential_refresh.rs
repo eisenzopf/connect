@@ -15,7 +15,7 @@ fn private_credential_stage_preserves_original_scene_and_fences_exact_revoke_or_
             source: Some(formats),
         };
         let ((f, sources, candidate, _, _, receipt), (private, _watcher)) =
-            capture_started_fixture(true, |f, _, _, attempt, read| {
+            capture_started_fixture(IdentityKind::Human, |f, _, _, attempt, read| {
                 (
                     f.store
                         .seal_native_private_consultation(attempt, read)
@@ -26,10 +26,7 @@ fn private_credential_stage_preserves_original_scene_and_fences_exact_revoke_or_
         f.store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         let old = f
             .store
             .install_confirmed_native_private_audio(
@@ -50,16 +47,6 @@ fn private_credential_stage_preserves_original_scene_and_fences_exact_revoke_or_
             .store
             .resolve_peer_signing_key(&f.keys[2], "tnt_default", "native-key-2", "EdDSA")
             .unwrap();
-        let revision = f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT revision FROM peer_signing_keys WHERE key_id='native-key-2'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
         f.store
             .execute_provisioning(
                 &f.admin,
@@ -74,7 +61,8 @@ fn private_credential_stage_preserves_original_scene_and_fences_exact_revoke_or_
                         .encode(key.public_key),
                     not_before: key.not_before,
                     expires_at: key.expires_at,
-                    expected_revision: Some(revision),
+                    // The fixture enrolled this key once and never rebound it.
+                    expected_revision: Some(0),
                 },
             )
             .unwrap();
@@ -188,21 +176,12 @@ fn private_credential_stage_preserves_original_scene_and_fences_exact_revoke_or_
             "Applied receipt muted the installed successor"
         );
         drop(writer);
-        let revoke_writer = f.controlled_conversation_writer(2);
-        {
-            let c = f.store.connection_with_authority(&revoke_writer).unwrap();
-            c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[2]])
-                .unwrap();
-        }
+        f.revoke_key(&f.keys[2]);
         assert!(
             next.packet_epoch().current(),
             "predecessor credential still owns successor private media"
         );
-        {
-            let c = f.store.connection_with_authority(&revoke_writer).unwrap();
-            c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&issued.id])
-                .unwrap();
-        }
+        f.revoke_key(&issued.id);
         assert!(
             !next.packet_epoch().current(),
             "successor credential revoke failed to retire its exact grant"

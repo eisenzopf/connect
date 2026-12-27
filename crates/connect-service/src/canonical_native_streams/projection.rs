@@ -78,36 +78,23 @@ pub(crate) fn codec_bindings(
         })
         .collect()
 }
-/// Fence a metadata-only copy with the actual operation result's revision.
-/// A concurrent later commit makes the descriptor unavailable; the captured
-/// successful operation outcome is still recorded without repeating Core IO.
-pub(crate) fn captured_projection(
-    runtime: &Runtime,
-    id: &rvoip_core::ids::ConnectionId,
+/// The bindings of exactly this operation's Core commit, which Core copied
+/// while making it. No lock is taken: a concurrent reader or a later commit
+/// cannot make them unavailable. None means there is no such commit to
+/// describe, so the caller must not record a successful result.
+pub(crate) fn committed_projection(
+    observation: &rvoip_core::staged_streams::subscription_observation::SubscriptionCommitObservation,
+    expected: u64,
     revision: u64,
 ) -> Option<Vec<connect_protocol::native_streams::CodecBinding>> {
-    let native = runtime.connection_native_adapter(id).ok()?;
-    let controller = native.media_controller(id).ok()?;
-    controller_projection(&controller, revision)
-}
-
-fn controller_projection(
-    controller: &rvoip_core::staged_streams::StreamController,
-    revision: u64,
-) -> Option<Vec<connect_protocol::native_streams::CodecBinding>> {
-    // Retirement can clear the active ports without advancing the revision.
-    // Capture liveness, revision and bindings under the same Core lock.
-    let (current, bindings) = controller.try_subscription_metadata().ok()?;
-    if current != revision {
-        return None;
-    }
-    codec_bindings(&bindings).ok()
+    codec_bindings(observation.committed_bindings(expected, revision)?).ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::controller_projection;
+    use super::committed_projection;
     use crate::canonical_media::test_owner::{owner, principal};
+    use rvoip_core::staged_streams::subscription_observation::SubscriptionCommitObservation;
     use rvoip_core::{
         ids::{ConnectionId, ConversationId, SessionId},
         staged_streams::{
@@ -169,12 +156,16 @@ mod tests {
         )
         .unwrap();
         let revision = controller.revision();
-        assert!(controller_projection(&controller, revision)
-            .unwrap()
-            .is_empty());
-        assert!(controller_projection(&controller, revision + 1).is_none());
+        let observed = SubscriptionCommitObservation::new(&controller, revision);
+        let (current, bindings) = controller.try_subscription_metadata().unwrap();
+        assert_eq!(current, revision);
+        assert!(super::codec_bindings(&bindings).unwrap().is_empty());
+        // Empty live metadata and a matching revision are not a committed result.
+        assert!(committed_projection(&observed, revision, revision).is_none());
+        assert!(committed_projection(&observed, revision, revision + 1).is_none());
         controller.retire();
         assert_eq!(controller.revision(), revision);
-        assert!(controller_projection(&controller, revision).is_none());
+        assert!(controller.try_subscription_metadata().is_err());
+        assert!(committed_projection(&observed, revision, revision).is_none());
     }
 }

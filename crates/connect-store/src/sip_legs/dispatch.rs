@@ -49,7 +49,8 @@ impl StoreChangeSignal for Subscription {
 }
 
 impl Store {
-    fn sip_deadline(&self, job: &SipLegJob) -> Result<Option<i64>> {
+    /// When this call must be answered, or `None` once it may no longer be placed.
+    pub fn sip_deadline(&self, job: &SipLegJob) -> Result<Option<i64>> {
         let c = self.connection()?;
         crate::authority_facts::steady(&c, |tx| {
             let row = required(tx)?.row(&job.leg.id)?;

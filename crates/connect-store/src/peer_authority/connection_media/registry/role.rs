@@ -32,7 +32,9 @@ impl Drop for Vacancy {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         if lane.get(&self.session).is_some_and(|entry| {
-            entry.members.is_empty() && std::ptr::eq(self, entry.vacancy.as_ptr())
+            entry.members.is_empty()
+                && entry.private_moves.is_empty()
+                && std::ptr::eq(self, entry.vacancy.as_ptr())
         }) {
             lane.remove(&self.session);
         }

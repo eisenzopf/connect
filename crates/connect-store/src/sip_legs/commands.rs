@@ -34,7 +34,11 @@ impl Command {
         let task = self.task.as_ref().map(|t| t.task_id.clone());
         let row = match (decision, &self.op, old) {
             (
-                Mutation::Dial { audience, peer },
+                Mutation::Dial {
+                    audience,
+                    peer,
+                    installation_copy,
+                },
                 Operation::SipDial {
                     session_id,
                     destination,
@@ -68,6 +72,7 @@ impl Command {
                         end_requested: false,
                         created_at: at,
                         updated_at: at,
+                        custody: None,
                     },
                     scope: scope.clone(),
                     credential: self.credential.clone(),
@@ -75,6 +80,9 @@ impl Command {
                     peer: peer.clone(),
                     audience: audience.clone(),
                     end: None,
+                    installation_copy: installation_copy.clone(),
+                    released: false,
+                    dialled_at: None,
                     claimed_here: false,
                     order: 0,
                     revision: 0,
@@ -93,7 +101,7 @@ impl Command {
                 if sip_leg_id != id
                     || generation.is_empty()
                     || !actor_matches(&old.audience)
-                    || (scope.actor != old.scope.actor && scope.actor != old.peer)
+                    || !old.may_end(&scope.actor)
                     || (*cancel && !matches!(old.leg.state.as_str(), "starting" | "pending"))
                     || (!*cancel && old.leg.state == "pending")
                     || old.leg.state == "uncertain"
@@ -120,6 +128,39 @@ impl Command {
                     });
                 }
                 row
+            }
+            (
+                Mutation::Release {
+                    decided_by,
+                    ended_runtime,
+                },
+                Operation::SipRelease {
+                    sip_leg_id,
+                    release,
+                    ..
+                },
+                Some(old),
+            ) => {
+                if sip_leg_id != id || self.task.is_some() || !old.may_end(&scope.actor) {
+                    return Err(conflict());
+                }
+                if *ended_runtime == old.foreign(&decided_by.copy) {
+                    return Err(conflict());
+                }
+                if *ended_runtime {
+                    crate::copied_calls::replay_own(&self.credential, &old.own(), at, release)?;
+                } else {
+                    crate::copied_calls::replay(
+                        &self.credential,
+                        &old.copied(),
+                        decided_by,
+                        release,
+                    )?;
+                }
+                Row {
+                    released: true,
+                    ..old.clone()
+                }
             }
             _ => return Err(Error::storage()),
         };
@@ -213,6 +254,7 @@ fn decide(
                     })
                     .collect(),
                 peer: session.participant_id,
+                installation_copy: Some(index.read()?.copy.clone()),
             })
         }
         Operation::SipEnd {
@@ -226,11 +268,16 @@ fn decide(
                 .get(sip_leg_id)
                 .filter(|r| &r.scope.cid == conversation_id)
                 .ok_or_else(Error::forbidden)?;
-            if actor.identity_id != row.scope.actor && actor.identity_id != row.peer {
+            if !row.may_end(&actor.identity_id) {
                 return Err(Error::forbidden());
             }
             let dispatched = rows.dispatched.contains_key(sip_leg_id);
-            if row.leg.state == "uncertain" || (row.leg.state == "ending" && dispatched) {
+            // The original may still dial or be on this leg, so this copy can
+            // neither cancel it nor hang it up.
+            if row.leg.state == "uncertain"
+                || (row.leg.state == "ending" && dispatched)
+                || (!row.terminal() && row.foreign(&rows.copy))
+            {
                 return Err(Error::new(
                     "provider-uncertain",
                     "Reconcile the outstanding SIP request before ending",
@@ -240,6 +287,43 @@ fn decide(
             Ok(Mutation::End {
                 generation: uuid::Uuid::new_v4().to_string(),
                 cancel,
+            })
+        }
+        Operation::SipRelease {
+            conversation_id,
+            sip_leg_id,
+            release,
+            ..
+        } => {
+            let rows = index.read()?;
+            let row = rows
+                .legs
+                .get(sip_leg_id)
+                .filter(|r| &r.scope.cid == conversation_id)
+                .ok_or_else(Error::forbidden)?;
+            let may_end = row.may_end(&actor.identity_id);
+            let ended_runtime = !row.foreign(&rows.copy);
+            if ended_runtime {
+                crate::copied_calls::decide_own(
+                    actor,
+                    may_end,
+                    &row.own(),
+                    crate::now(),
+                    !store.takes_incoming_calls(),
+                    release,
+                )?;
+            } else {
+                crate::copied_calls::decide(
+                    actor,
+                    may_end,
+                    &row.copied(),
+                    &rows.decider(),
+                    release,
+                )?;
+            }
+            Ok(Mutation::Release {
+                decided_by: rows.decider(),
+                ended_runtime,
             })
         }
         _ => Err(Error::storage()),
@@ -268,19 +352,29 @@ pub(crate) fn stage(
         actor: actor.identity_id.clone(),
         principal,
     };
+    let releases = matches!(op, Operation::SipRelease { .. });
+    if releases && task.is_some() {
+        return Err(Error::forbidden());
+    }
     let decision = decide(c, store, &index, actor, op);
     let id = match (&decision, op) {
-        (Ok(_), Operation::SipEnd { sip_leg_id, .. }) => sip_leg_id.clone(),
+        (
+            Ok(_),
+            Operation::SipEnd { sip_leg_id, .. } | Operation::SipRelease { sip_leg_id, .. },
+        ) => sip_leg_id.clone(),
+        // A refused release is not recorded, so the same request can be made
+        // again once it is right.
         (Err(e), _)
-            if !matches!(
-                e.code.as_str(),
-                "forbidden"
-                    | "invalid-request"
-                    | "unsupported-media-profile"
-                    | "capacity-exceeded"
-                    | "conversation-closed"
-                    | "provider-uncertain"
-            ) =>
+            if releases
+                || !matches!(
+                    e.code.as_str(),
+                    "forbidden"
+                        | "invalid-request"
+                        | "unsupported-media-profile"
+                        | "capacity-exceeded"
+                        | "conversation-closed"
+                        | "provider-uncertain"
+                ) =>
         {
             return Err(e.clone())
         }

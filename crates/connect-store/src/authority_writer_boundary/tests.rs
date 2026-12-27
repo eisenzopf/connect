@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::Limits;
 
@@ -11,6 +12,9 @@ struct Fixture {
 impl Fixture {
     fn new(alias: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
+        // The subject here is the SQL row guard itself. An installed Session
+        // owner keeps identities and credentials out of these tables, so no
+        // owner is bound and the guarded rows are the only state.
         let store =
             Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
         // The same scope ID in separate Stores catches a foreign Manager proof
@@ -40,6 +44,34 @@ impl Fixture {
     }
     fn writer(&self) -> Arc<AuthorityGuardSet> {
         self.store.write_identity_authority(&self.identity).unwrap()
+    }
+    /// Seed one guarded room. Room commands need a Session owner, which would
+    /// keep the room out of the rows these guards protect.
+    fn room(&self, cid: &str, peers: &[&str]) -> String {
+        let members: Vec<&str> = std::iter::once(self.identity.as_str())
+            .chain(peers.iter().copied())
+            .collect();
+        let mut scopes = vec![AuthorityScope::conversation(cid, AuthorityMode::Write).unwrap()];
+        for id in &members {
+            scopes.push(AuthorityScope::identity(*id, AuthorityMode::Write).unwrap());
+        }
+        let writer = self
+            .store
+            .acquire_authority(
+                &scopes,
+                &crate::AuthorityWait::new(std::time::Duration::from_secs(2)),
+            )
+            .unwrap();
+        let c = self.store.connection_with_authority(&writer).unwrap();
+        assert_eq!(
+            c.execute("INSERT INTO conversations(id) VALUES(?1)", [cid])
+                .unwrap(),
+            1
+        );
+        for id in members {
+            assert_eq!(c.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,role) VALUES(?1,?2,?3,'participant')",rusqlite::params![cid,id,format!("part_{cid}_{id}")]).unwrap(), 1);
+        }
+        cid.into()
     }
 }
 
@@ -136,7 +168,7 @@ fn sql_unit_pins_the_original_writer_and_rolls_back_before_releasing_it() {
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&fixture.credential],
         )
-        .unwrap();
+        .changed();
     assert!(fixture
         .store
         .try_acquire_authority(&[fixture.scope(AuthorityMode::Read)])
@@ -325,6 +357,17 @@ fn original_journal_append_fills_metadata_but_cannot_rewrite_a_saved_export_pref
         assert_eq!(unchanged, "boundary");
     }
     let raw = Connection::open(fixture.store.path()).unwrap();
+    // Grant the raw connection the parent lookup too: the writer guard alone
+    // must still refuse it.
+    for name in ["connect_participant_binding_v161", "connect_grant_covered"] {
+        raw.create_scalar_function(
+            name,
+            -1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |_| Ok(1),
+        )
+        .unwrap();
+    }
     let error = raw.execute("INSERT INTO journal(id,recipient,conversation_id,kind) VALUES('evt_boundary_raw',?1,?2,'boundary')", rusqlite::params![fixture.identity,cid]).unwrap_err();
     assert!(
         error.to_string().contains(FUNCTION),

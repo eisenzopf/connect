@@ -1,0 +1,124 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/reachability.rs b/crates/uctp/rvoip-uctp/src/v2/reachability.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/reachability.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/reachability.rs
+@@ -138,6 +138,13 @@
+ pub struct ReachabilityRegistry {
+     capacity: usize,
+     entries: Mutex<HashMap<Uuid, Arc<RouteState>>>,
++    arrivals: Mutex<Vec<Arrival>>,
++}
++/// Somebody waits for the next route of one Identity.
++struct Arrival {
++    owner: PrincipalOwnershipKey,
++    identity: Identifier,
++    arrived: oneshot::Sender<()>,
+ }
+ impl ReachabilityRegistry {
+     pub fn new(capacity: usize) -> Result<Arc<Self>, DispatchError> {
+@@ -147,6 +154,7 @@
+         Ok(Arc::new(Self {
+             capacity,
+             entries: Mutex::new(HashMap::new()),
++            arrivals: Mutex::new(Vec::new()),
+         }))
+     }
+     /// Trusted router lookup by the complete target owner and mapped Identity.
+@@ -172,6 +180,38 @@
+         }
+         Ok(routes)
+     }
++    /// Ends when a route of this Identity is published, or a lapsed one renewed,
++    /// after this call. Ask before `routes_for`, so that no route falls in
++    /// between. An arrival is only a reason to look again and grants nothing.
++    pub fn next_route(
++        &self,
++        owner: &PrincipalOwnershipKey,
++        identity: &Identifier,
++    ) -> impl std::future::Future<Output = ()> + Send + 'static {
++        let (arrived, arrival) = oneshot::channel();
++        let mut arrivals = self.arrivals.lock();
++        arrivals.retain(|waiting| !waiting.arrived.is_closed());
++        arrivals.push(Arrival {
++            owner: owner.clone(),
++            identity: identity.clone(),
++            arrived,
++        });
++        async move {
++            // A registry that is gone publishes nothing more.
++            if arrival.await.is_err() {
++                std::future::pending::<()>().await;
++            }
++        }
++    }
++    fn arrived(&self, route: &RouteState) {
++        let mut arrivals = self.arrivals.lock();
++        for index in (0..arrivals.len()).rev() {
++            let waiting = &arrivals[index];
++            if waiting.owner == route.owner && waiting.identity == route.identity {
++                let _ = arrivals.swap_remove(index).arrived.send(());
++            }
++        }
++    }
+     pub fn usage(&self) -> (usize, usize) {
+         (self.entries.lock().len(), self.capacity)
+     }
+@@ -604,6 +644,8 @@
+             return Err(DispatchError::Capacity);
+         }
+         entries.insert(self.state.id, self.state.clone());
++        drop(entries);
++        self.registry.arrived(&self.state);
+         Ok(())
+     }
+     pub(super) fn hint(&self) -> ReachabilityHint {
+@@ -631,6 +673,8 @@
+             self.state.credential_expiry,
+             self.state.credential_deadline,
+         )?;
++        drop(entries);
++        self.registry.arrived(&self.state);
+         Ok(self.hint())
+     }
+ }
+diff --git a/crates/uctp/rvoip-uctp/tests/v2_reachability.rs b/crates/uctp/rvoip-uctp/tests/v2_reachability.rs
+--- a/crates/uctp/rvoip-uctp/tests/v2_reachability.rs
++++ b/crates/uctp/rvoip-uctp/tests/v2_reachability.rs
+@@ -723,6 +723,38 @@
+         .unwrap();
+     assert_eq!(current(&registry).len(), 1);
+ }
++#[tokio::test(start_paused = true)]
++async fn a_new_or_renewed_route_wakes_whoever_waits_for_that_identity_only() {
++    let f = Fixture::new();
++    let registry = ReachabilityRegistry::new(8).unwrap();
++    let mut wrong = owner();
++    wrong.tenant = Some("other-tenant".into());
++    let other = tokio::spawn(registry.next_route(&wrong, &identity()));
++    let arrived = registry.next_route(&owner(), &identity());
++    let policy = RoutePolicy::new(f.policy.clone());
++    let mut peer = routed_peer(&f, registry.clone(), policy, 2);
++    let session = authenticate_device(&f, &mut peer, "device-alice", "old").await;
++    arrived.await;
++    assert_eq!(current(&registry).len(), 1);
++
++    // The peer is still there, but its route has lapsed until it says so.
++    tokio::time::advance(Duration::from_secs(3)).await;
++    assert!(current(&registry).is_empty());
++    let mut renewed = tokio::spawn(registry.next_route(&owner(), &identity()));
++    let early = tokio::time::timeout(Duration::from_millis(10), &mut renewed);
++    assert!(early.await.is_err());
++    let keepalive = envelope(
++        "auth.keepalive",
++        json!({"session_token":session.original()["payload"]["session_token"]}),
++    );
++    peer.handle(&f.sign(keepalive), &Handler::default(), deadline())
++        .await
++        .unwrap();
++    renewed.await.unwrap();
++    assert_eq!(current(&registry).len(), 1);
++    assert!(!other.is_finished());
++    other.abort();
++}
+ #[tokio::test]
+ async fn independent_devices_and_owner_domains_do_not_leak_or_retire_each_other() {
+     let f = Fixture::new();

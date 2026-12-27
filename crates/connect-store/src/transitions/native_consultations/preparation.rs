@@ -25,10 +25,15 @@ pub(super) fn capture(lease: &NativeConsultationLease) -> NativeConsultationPrep
         hash: lease.hash.clone(),
     }
 }
+/// Why an original ended whose media preparation was stopped before its switch.
+pub(in crate::transitions) fn preflight_stopped() -> serde_json::Value {
+    serde_json::json!({"code":"native-consultation-preflight-stopped","source":"native-consultation"})
+}
 impl Store {
     /// Settle an exact no-IO preparation even after its execution grant expires
     /// or is revoked. The durable started bit always wins over this old receipt.
-    /// A provider that may still exist leaves the root unknown independently.
+    /// A provider that may still exist keeps the root open until its owner
+    /// reports whether it ended.
     pub fn settle_native_consultation_preparation(
         &self,
         proof: &NativeConsultationPreparation,
@@ -72,6 +77,10 @@ impl Store {
         if row.record.state.terminal() {
             return Ok(false);
         }
+        // It was already cancelled. Only its provider's end is still open.
+        if execution::provider_ending(&tx, self, &proof.record)? {
+            return Ok(false);
+        }
         if attempt != 0 || !matches!(state.as_str(), "prepared" | "cancelled") {
             return Err(Error::forbidden());
         }
@@ -79,13 +88,12 @@ impl Store {
             return Ok(false);
         }
         if crate::transitions::native_control::admission(&tx, &proof.record)?.is_some() {
-            let problem = serde_json::json!({"code":"native-consultation-preflight-stopped","source":"native-consultation"});
             let spent = crate::transitions::private_execution::provider::spent(&tx, &proof.record)?;
             let pending = crate::transitions::native_control::settle(
                 self,
                 &tx,
                 &row,
-                (!spent).then_some(problem),
+                (!spent).then(preflight_stopped),
                 None,
             )?;
             pending.commit(self, tx, || Ok(()))?;
@@ -100,11 +108,30 @@ impl Store {
         } else {
             OperationState::Failed
         };
-        tx.execute("UPDATE operations SET state=?2,problem_json=COALESCE(problem_json,?3) WHERE record_id=?1",params![proof.record,next.as_str(),serde_json::json!({"code":"native-consultation-preflight-stopped","source":"native-consultation"}).to_string()]).map_err(|_|Error::storage())?;
+        crate::operations::update_operation(&tx, crate::operations::Prior::state(row.record.state), "UPDATE operations SET state=?2,problem_json=COALESCE(problem_json,?3) WHERE record_id=?1",params![proof.record,next.as_str(),serde_json::json!({"code":"native-consultation-preflight-stopped","source":"native-consultation"}).to_string()])?;
         touch(&tx, &proof.record, self)?;
         workers::invalidate(&tx, &proof.record)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(true)
+    }
+}
+
+impl Store {
+    /// The begin of this preparation gave no attempt back. If the journal has
+    /// that begin after all, the original still ends as unchanged, because
+    /// nobody could enter the media engine for it.
+    pub fn settle_unentered_native_consultation(
+        &self,
+        proof: &NativeConsultationPreparation,
+    ) -> Result<bool> {
+        self.settle_private_switch_never_entered(execution::NotApplied {
+            owner: &proof.owner,
+            runtime: &proof.runtime,
+            record: &proof.record,
+            attempt: &proof.attempt,
+            effect: &proof.effect,
+            digest: &proof.hash,
+        })
     }
 }
 
@@ -115,11 +142,12 @@ pub(crate) fn settle_after_provider_closed(c: &Connection, root: &str) -> Result
     let safe:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1 AND n.started=0 AND n.applied_json IS NULL AND e.state='cancelled' AND e.attempt=0)",[root],|r|r.get(0)).map_err(|_|Error::storage())?;
     if safe && !rows::unsettled(c, root)? {
         execution::require_standalone(c)?;
-        c.execute(
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(OperationState::Unknown),
             "UPDATE operations SET state='failed' WHERE record_id=?1 AND state='unknown'",
             [root],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
     }
     Ok(())
 }

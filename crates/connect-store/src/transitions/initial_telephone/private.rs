@@ -1,35 +1,36 @@
 //! Initial allocation custody for an original private SIP reservation.
 use super::*;
+use crate::transitions::private_execution::sip;
 use crate::SipConsultationReservation;
 
 pub(super) fn source(
     store: &Store,
     c: &Connection,
-    caller: &Actor,
+    credential: &str,
     connection: &str,
     policy: &InitialTelephonePolicy,
 ) -> Result<(
     (InitialTelephoneSource, Actor, Actor, i64),
     Vec<AuthorityScope>,
 )> {
-    source_inner(store, c, caller, connection, policy, false)
+    source_inner(store, c, credential, connection, policy, false)
 }
 pub(super) fn admission_source(
     store: &Store,
     c: &Connection,
-    caller: &Actor,
+    credential: &str,
     connection: &str,
     policy: &InitialTelephonePolicy,
 ) -> Result<(
     (InitialTelephoneSource, Actor, Actor, i64),
     Vec<AuthorityScope>,
 )> {
-    source_inner(store, c, caller, connection, policy, true)
+    source_inner(store, c, credential, connection, policy, true)
 }
 fn source_inner(
     store: &Store,
     c: &Connection,
-    caller: &Actor,
+    credential: &str,
     connection: &str,
     policy: &InitialTelephonePolicy,
     admitted: bool,
@@ -37,83 +38,43 @@ fn source_inner(
     (InitialTelephoneSource, Actor, Actor, i64),
     Vec<AuthorityScope>,
 )> {
-    let reservation = if admitted {
-        SipConsultationReservation::from_initial_connection(store, c, connection)?
-    } else {
-        SipConsultationReservation::from_connection(store, c, connection)?
-    };
-    let (origin, original_policy, required) = if admitted {
-        reservation.current_initial_parts(store, c)?
-    } else {
-        reservation.current_parts(store, c)?
-    };
-    if caller.credential_id != origin.credential || policy != original_policy {
+    let (origin, original_policy, required, projection) =
+        SipConsultationReservation::initial_parts(store, c, connection, admitted)?;
+    if credential != origin.credential || policy != &original_policy {
         return Err(Error::forbidden());
     }
-    let endpoint = actor_from_connection(c, &policy.endpoint_credential_id)?;
-    let route = actor_from_connection(c, &policy.route_credential_id)?;
+    let (source, _) = project(c, &origin, connection, policy, projection)?;
+    Ok((source, required))
+}
+
+fn project(
+    c: &Connection,
+    origin: &crate::NativeConsultationOrigin,
+    connection: &str,
+    policy: &InitialTelephonePolicy,
+    projection: crate::connection_control::sip_consultation::InitialProjection,
+) -> Result<((InitialTelephoneSource, Actor, Actor, i64), Actor)> {
+    let crate::connection_control::sip_consultation::InitialProjection {
+        controller: caller,
+        endpoint,
+        route,
+        target,
+        mut audience,
+        kind,
+        platform,
+        address,
+        destination,
+        owner,
+        revision,
+        device,
+    } = projection;
     let caller_member = crate::audience::member(
         c,
         &caller.identity_id,
         &origin.request.conversation_id,
         true,
     )?;
-    let target = crate::audience::member(
-        c,
-        &endpoint.identity_id,
-        &origin.request.conversation_id,
-        true,
-    )?;
-    let TransitionIntent::Consult {
-        private_participants,
-        ..
-    } = &origin.request.intent
-    else {
-        return Err(Error::forbidden());
-    };
-    let mut audience = vec![];
-    for pid in private_participants {
-        let identity: String = c.query_row("SELECT identity_id FROM handoff_members WHERE operation_record_id=?1 AND participant_id=?2",params![origin.record_id(),pid],|r|r.get(0)).map_err(|_|Error::storage())?;
-        audience.push(crate::audience::member(
-            c,
-            &identity,
-            &origin.request.conversation_id,
-            true,
-        )?);
-    }
     audience.sort_by(|a, b| a.participant_id.cmp(&b.participant_id));
-    let (revision, device, kind, platform, address, owner, transport): (
-        u64,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-    ) = if let Some(e) = crate::operations::application::installed(c)
-        .map(|o| o.resources.endpoint(&policy.endpoint_id))
-        .transpose()?
-        .flatten()
-    {
-        if !e.verified()
-            || e.device.identity != endpoint.identity_id
-            || e.route_owner != route.identity_id
-            || e.secret_ref.as_deref() != Some(policy.route_reference.as_str())
-        {
-            return Err(Error::forbidden());
-        }
-        (
-            e.revision,
-            e.device.spec.id,
-            e.device.spec.kind,
-            e.device.spec.platform,
-            e.address,
-            e.route_owner,
-            e.transport.as_str().to_owned(),
-        )
-    } else {
-        c.query_row("SELECT e.revision,e.device_id,d.kind,d.platform,e.address,e.route_owner_id,e.transport FROM endpoints e JOIN devices d ON d.id=e.device_id WHERE e.id=?1",[&policy.endpoint_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).map_err(|_|Error::storage())?
-    };
     let expires = caller
         .expires_at
         .min(endpoint.expires_at)
@@ -136,7 +97,7 @@ fn source_inner(
                 device_id: device,
                 device_kind: kind,
                 device_platform: platform,
-                destination: crate::session_gateways::destination(&transport, &address, policy)?,
+                destination,
                 address,
                 route_owner_id: owner,
             },
@@ -144,21 +105,16 @@ fn source_inner(
             route,
             expires,
         ),
-        required,
+        caller,
     ))
 }
 
 pub(super) fn allocation_scopes(
-    store: &Store,
-    c: &Connection,
     origin: &InitialTelephoneOrigin,
+    mut required: Vec<AuthorityScope>,
     write: bool,
 ) -> Result<Vec<AuthorityScope>> {
-    let mut required = scopes(&origin.source, write)?;
-    if let InitialTelephoneParent::Consultation { connection_id, .. } = &origin.source.parent {
-        let caller = actor_from_connection(c, &origin.credential)?;
-        required.extend(source(store, c, &caller, connection_id, &origin.policy)?.1);
-    }
+    required.extend(scopes(&origin.source, write)?);
     AuthorityScope::merged(&required)
 }
 
@@ -169,26 +125,25 @@ impl Store {
         &self,
         reservation: &SipConsultationReservation,
     ) -> Result<InitialTelephoneOrigin> {
-        let held = self.stable_authority(
+        let required = {
+            let c = self.connection()?;
+            let (origin, policy, mut required, projection) = reservation.current_parts(self, &c)?;
+            let ((source, _, _, _), _) =
+                project(&c, origin, reservation.connection_id(), policy, projection)?;
+            required.extend(scopes(&source, true)?);
+            AuthorityScope::merged(&required)?
+        };
+        let held = self.acquire_authority(
+            &required,
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                let (origin, policy, mut required) = reservation.current_parts(self, &c)?;
-                let caller = actor_from_connection(&c, &origin.credential)?;
-                let (source, _, _, _) =
-                    source(self, &c, &caller, reservation.connection_id(), policy)?.0;
-                required.extend(scopes(&source, true)?);
-                AuthorityScope::merged(&required)
-            },
         )?;
         let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let (parent, policy, mut required) = reservation.current_parts(self, &tx)?;
-        let caller = actor_from_connection(&tx, &parent.credential)?;
-        let (source, _, _, expiry) =
-            source(self, &tx, &caller, reservation.connection_id(), policy)?.0;
+        let (parent, policy, mut required, projection) = reservation.current_parts(self, &tx)?;
+        let ((source, _, _, expiry), caller) =
+            project(&tx, parent, reservation.connection_id(), policy, projection)?;
         required.extend(scopes(&source, true)?);
         if !self.authority_covers(&held, &AuthorityScope::merged(&required)?) {
             return Err(Error::forbidden());
@@ -205,8 +160,48 @@ impl Store {
             )))
         );
         let tenant = authority::tenant(&tx, &caller)?;
+        let mounted = sip::installed(&tx, parent.record_id())?;
+        if mounted {
+            if let Some(saved) = sip::private_original(
+                &tx,
+                parent.record_id(),
+                reservation.connection_id(),
+                self.runtime_epoch(),
+            )? {
+                if saved.digest != hash
+                    || saved.operation != operation
+                    || sip::find(&tx, &tenant, &caller.identity_id, &operation)?.as_deref()
+                        != Some(saved.record.as_str())
+                {
+                    return Err(conflict());
+                }
+                if saved.credential != caller.credential_id
+                    || saved.source != source
+                    || saved.policy != *policy
+                {
+                    return Err(Error::forbidden());
+                }
+                // Replays keep the initial Operation, authorization and deadline.
+                authority::read(&tx, &caller, &rows::by_record(&tx, parent.record_id())?)?;
+                let origin = InitialTelephoneOrigin {
+                    owner: Arc::downgrade(&self.require_runtime_owner()?),
+                    runtime: self.runtime_epoch().into(),
+                    credential: caller.credential_id,
+                    record: saved.record.clone(),
+                    operation,
+                    connection: reservation.connection_id().into(),
+                    source,
+                    policy: policy.clone(),
+                    expires_at: saved.expires,
+                    ring_limit: crate::ringing::ring_limit_until(saved.expires),
+                };
+                tx.commit().map_err(|_| Error::storage())?;
+                return Ok(origin);
+            }
+        }
         let record = if let Some(row) = rows::find(&tx, &tenant, &caller.identity_id, &operation)? {
-            if !row.initial_telephone
+            if mounted
+                || !row.initial_telephone
                 || row.digest != hash
                 || row.record.connection_id.as_deref() != Some(reservation.connection_id())
             {
@@ -216,14 +211,17 @@ impl Store {
             row.record.record_id
         } else {
             capacity(&tx, self, 1)?;
-            let unclaimed:bool=tx.query_row("SELECT state='accepted' AND lease_owner IS NULL AND cancel_requested=0 AND NOT EXISTS(SELECT 1 FROM issued_consultation_effects WHERE operation_record_id=?1) FROM private_execution_operations WHERE record_id=?1",[parent.record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
-            let unknown:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE session_id=?1 AND state='unknown')",[&source.session_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if !unclaimed || unknown {
+            let unclaimed = match crate::transitions::private_execution::sip::unclaimed(&tx, parent.record_id())? {
+                Some(current) => current,
+                None => tx.query_row("SELECT state='accepted' AND lease_owner IS NULL AND cancel_requested=0 AND NOT EXISTS(SELECT 1 FROM issued_consultation_effects WHERE operation_record_id=?1) FROM private_execution_operations WHERE record_id=?1",[parent.record_id()],|r|r.get(0)).map_err(|_|Error::storage())?,
+            };
+            if !unclaimed || sip::session_unknown(&tx, &source.session_id)? {
                 return Err(conflict());
             }
             let record = format!("opr_{}", uuid::Uuid::new_v4());
             let expires = (crate::now() + i64::from(policy.timeout_seconds)).min(expiry);
-            if crate::transitions::private_execution::sip::installed(&tx, parent.record_id())? {
+            let ring_limit = crate::ringing::ring_limit_until(expires);
+            if mounted {
                 use crate::transitions::private_execution::sip::{self, Action, Start};
                 let start = Start::new(
                     &tx,
@@ -236,7 +234,8 @@ impl Store {
                     json,
                     expires,
                     self.transition_runtime.as_str().to_owned(),
-                )?;
+                )?
+                .dialled_by(self, ring_limit);
                 sip::commit(
                     self,
                     tx,
@@ -253,6 +252,7 @@ impl Store {
                     source,
                     policy: policy.clone(),
                     expires_at: expires,
+                    ring_limit,
                 });
             }
             crate::operations::namespace::insert!(
@@ -282,6 +282,7 @@ impl Store {
             rows::event(&tx, &record, "operation_accepted", self)?;
             record
         };
+        // Only a standalone reservation reaches the table-backed receipt.
         let row = rows::by_record(&tx, &record)?;
         let (saved_credential,saved_source,saved_policy):(String,String,String)=tx.query_row("SELECT caller_credential_id,source_json,policy_json FROM issued_initial_telephone_operations WHERE operation_record_id=?1",[&record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
         if saved_credential != caller.credential_id
@@ -294,6 +295,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        let expires_at = row.record.expires_at.ok_or_else(Error::storage)?;
         let origin = InitialTelephoneOrigin {
             owner: Arc::downgrade(&self.require_runtime_owner()?),
             runtime: self.runtime_epoch().into(),
@@ -303,7 +305,8 @@ impl Store {
             connection: reservation.connection_id().into(),
             source,
             policy: policy.clone(),
-            expires_at: row.record.expires_at.ok_or_else(Error::storage)?,
+            expires_at,
+            ring_limit: crate::ringing::ring_limit_until(expires_at),
         };
         tx.commit().map_err(|_| Error::storage())?;
         Ok(origin)

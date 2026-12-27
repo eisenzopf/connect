@@ -303,14 +303,7 @@ impl Open {
         {
             return Err(Error::forbidden());
         }
-        let failure = match code {
-            "not-found" => durable::FailureCode::SelectionNotFound,
-            "incompatible-capabilities" => durable::FailureCode::SelectionIncompatible,
-            "conflict" => durable::FailureCode::Conflict,
-            "forbidden" => durable::FailureCode::Forbidden,
-            _ => durable::FailureCode::Refused,
-        };
-        Ok(self.completion(journal, Answer::Failed(failure)))
+        Ok(self.completion(journal, Answer::Failed(selection_failure(code))))
     }
 
     pub(crate) fn stale_revision(
@@ -321,5 +314,34 @@ impl Open {
             return Err(Error::forbidden());
         }
         Ok(self.completion(journal, Answer::Failed(durable::FailureCode::Conflict)))
+    }
+}
+
+/// The recorded failure of a subscription that changed nothing. Contention is
+/// not a refusal: a caller may try again with a new operation ID.
+pub(super) fn selection_failure(code: &str) -> durable::FailureCode {
+    match code {
+        "not-found" => durable::FailureCode::SelectionNotFound,
+        "incompatible-capabilities" => durable::FailureCode::SelectionIncompatible,
+        "conflict" => durable::FailureCode::Conflict,
+        "forbidden" => durable::FailureCode::Forbidden,
+        "busy" => durable::FailureCode::Unavailable,
+        "authority-busy" | "storage-unavailable" => durable::FailureCode::Unavailable,
+        _ => durable::FailureCode::Refused,
+    }
+}
+
+#[cfg(test)]
+mod selection_failures {
+    use super::{durable::FailureCode as C, selection_failure};
+
+    #[test]
+    fn contention_is_recorded_as_unavailable_one_code_at_a_time() {
+        assert_eq!(selection_failure("busy"), C::Unavailable);
+        assert_eq!(selection_failure("authority-busy"), C::Unavailable);
+        assert_eq!(selection_failure("storage-unavailable"), C::Unavailable);
+        assert_eq!(selection_failure("not-found"), C::SelectionNotFound);
+        assert_eq!(selection_failure("forbidden"), C::Forbidden);
+        assert_eq!(selection_failure("provider-said-no"), C::Refused);
     }
 }

@@ -1,167 +1,281 @@
-//! Actual local native and HTTP views; connection rows are isolated adapter
-//! fixtures, not physical media or provider normalization qualification.
+#![recursion_limit = "256"]
+//! Signed native and HTTP snapshots, live cursor delivery and private
+//! observations over a confirmed native audio connection on loopback.
 #![allow(clippy::unwrap_used)]
-#[path = "support/agent_mcp_fixture.rs"]
-mod agent;
-use connect_client::{events::*, ConnectClient};
-use connect_protocol::{Operation, Outcome, Response};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use connect_client::{
+    application::{ApplicationClient, ApplicationClientConfig},
+    canonical::{CanonicalClient, CanonicalClientConfig, CanonicalHttpClient, CommandScope},
+    events::*,
+    ClientConfig, MessageDraft,
+};
+use connect_protocol::{
+    provisioning::*,
+    session_control::{Action, Request},
+    Operation, Outcome, Response,
+};
+use connect_server::{
+    canonical::{CanonicalServerConfig, RunningCanonicalServer},
+    cli::init,
+    config::ServerConfig,
+};
 use connect_store::Scope;
 use serde_json::{json, Value};
-async fn post(http: &reqwest::Client, base: &str, token: &str, operation: &Operation) -> Value {
-    http.post(format!("{base}/v1/operations"))
+use std::{path::Path, time::Duration};
+#[path = "support/canonical_listener_fixture.rs"]
+mod canonical_listener_fixture;
+use canonical_listener_fixture::*;
+#[allow(dead_code)]
+#[path = "support/canonical_native_connections/identities.rs"]
+mod identities;
+
+async fn post(
+    http: &reqwest::Client,
+    base: &str,
+    path: &str,
+    token: &str,
+    operation: &Value,
+) -> Value {
+    let response = http
+        .post(format!("{base}/{path}"))
         .bearer_auth(token)
         .json(operation)
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    response.json().await.unwrap()
 }
+
+async fn observations(config: ApplicationClientConfig, request: Operation) -> ObservationPage {
+    let mut app = ApplicationClient::open(config).await.unwrap();
+    let Outcome::SessionObservations(page) =
+        app.execute(request.try_into().unwrap()).await.unwrap()
+    else {
+        panic!("expected an observation page");
+    };
+    page
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_and_http_share_snapshot_catchup_private_observations_and_restart_boundaries() {
-    let mut f = agent::Fixture::start().await;
-    let mut config = f.issue_as_operator(&f.agent, Scope::collaboration(vec!["*".into()]));
-    let peer_config = f.issue_as_operator(&f.peer, Scope::collaboration(vec!["*".into()]));
-    let publisher = f.issue_as_operator(&f.agent, Scope::operator());
-    let mut client = ConnectClient::open(config.clone()).await.unwrap();
-    let mut peer = ConnectClient::open(peer_config.clone()).await.unwrap();
+    let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+    identities::ready_endpoint_with_capabilities(&f, vec!["audio".into()]).await;
+    let mut config = f.client.clone();
+    let mut peer_config = canonical_http_config(&f);
+    let expires = chrono::Utc::now().timestamp() + 600;
+    let peer_token = f
+        .server
+        .store
+        .issue(
+            &f.peer.identity_id,
+            Scope::collaboration(vec!["*".into()]),
+            expires,
+        )
+        .unwrap()
+        .token;
+    peer_config.credential = peer_token.clone();
+    let publisher = f
+        .server
+        .store
+        .issue(&config.identity_id, Scope::operator(), expires)
+        .unwrap();
+    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+    let mut peer = CanonicalHttpClient::open(peer_config.clone())
+        .await
+        .unwrap();
+    let mut room =
+        connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
+    room.tenant_id = Some("tnt_default".into());
     let cid = client
-        .create("events-room", vec![f.peer.identity_id.clone()])
+        .create_conversation("events-room", room)
         .await
         .unwrap()
         .id;
+
     let snapshot = client
-        .conversation_snapshot(
-            &cid,
-            SnapshotQuery {
-                limit: Some(1),
-                ..Default::default()
-            },
-        )
+        .conversation_snapshot(&cid, serde_json::from_value(json!({"limit":1})).unwrap())
         .await
         .unwrap();
     assert!(snapshot.has_more);
-    let original_page = snapshot.next.clone().unwrap();
-    let mut next = snapshot.next.clone();
+    let original_page = snapshot.next_page.clone().unwrap();
+    let mut next = snapshot.next_page.clone();
     let mut parts = vec![];
     while let Some(page) = next {
         let page = client
             .conversation_snapshot(
                 &cid,
-                SnapshotQuery {
-                    page: Some(page),
-                    limit: Some(1),
-                },
+                serde_json::from_value(json!({"page":page,"limit":1})).unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(page.cursor, snapshot.cursor);
         parts.extend(page.items.into_iter().filter_map(|item| {
-            if let SnapshotItem::Participant(p) = item {
+            if let SnapshotItem::Participant(p) = serde_json::from_value(item).unwrap() {
                 Some(p)
             } else {
                 None
             }
         }));
-        next = page.next;
+        next = page.next_page;
     }
     assert_eq!(parts.len(), 2);
     let accepted = client
-        .send("message", &cid, "durable catch-up")
-        .await
-        .unwrap();
-    let native = client
-        .conversation_events(
+        .send_message(
+            "message",
             &cid,
-            EventQuery {
-                after: Some(snapshot.cursor.clone()),
-                ..Default::default()
-            },
+            "message-one",
+            MessageDraft::text_all("durable catch-up"),
         )
         .await
         .unwrap();
-    assert_eq!(native.events.len(), 1);
-    assert!(matches!(&native.events[0].data,JournalData::Message(m)if m.id==accepted.message_id));
+    let catchup = json!({"after":snapshot.cursor, "live":false, "limit":10});
+    let native = client
+        .subscribe_conversation(&cid, serde_json::from_value(catchup.clone()).unwrap())
+        .await
+        .unwrap();
+    let events: Vec<_> = native
+        .frames
+        .iter()
+        .filter(|e| e.kind() == "conversation.event")
+        .collect();
+    assert_eq!(events.len(), 1);
+    let event = &events[0].original()["payload"];
+    assert_eq!(event["data"]["data"]["kind"], "message");
+    assert_eq!(event["data"]["data"]["data"]["id"], accepted.message_id);
     let base = format!("http://{}", f.server.http_address.unwrap());
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    let snapshot_op = Operation::ConversationSnapshot {
-        conversation_id: cid.clone(),
-        query: SnapshotQuery {
-            limit: Some(1),
-            ..Default::default()
-        },
-    };
-    let snapshot_json = post(&http, &base, &config.credential, &snapshot_op).await;
-    let parsed: Response = serde_json::from_value(snapshot_json.clone()).unwrap();
-    assert!(
-        matches!(parsed.result.unwrap(),Outcome::ConversationSnapshot(page)if page.conversation_id==cid&&page.revision==0)
-    );
-    let events_op = Operation::ConversationEvents {
-        conversation_id: cid.clone(),
-        query: EventQuery {
-            after: Some(snapshot.cursor.clone()),
-            ..Default::default()
-        },
-    };
-    let events_json = post(&http, &base, &config.credential, &events_op).await;
-    let parsed: Response = serde_json::from_value(events_json.clone()).unwrap();
-    assert!(
-        matches!(parsed.result.unwrap(),Outcome::ConversationEvents(page)if page.events[0].event_id==native.events[0].event_id)
-    );
-    let waiting_op = Operation::ConversationEvents {
-        conversation_id: cid.clone(),
-        query: EventQuery {
-            after: Some(native.cursor),
-            wait_ms: 300,
-            ..Default::default()
-        },
-    };
-    let waiting_http = http.clone();
-    let waiting_base = base.clone();
-    let token = config.credential.clone();
-    let waiting =
-        tokio::spawn(async move { post(&waiting_http, &waiting_base, &token, &waiting_op).await });
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let during = client
-        .send("during-wait", &cid, "arrived while polling")
+    let http =
+        tokio::task::spawn_blocking(|| reqwest::Client::builder().no_proxy().build().unwrap())
+            .await
+            .unwrap();
+    let wire = |kind: &str, body: Value| json!({"v":2, "id":format!("event_{}",uuid::Uuid::new_v4().simple()),"ts":chrono::Utc::now(),"type":kind,"cid":cid,"payload":body});
+    let snapshot_op = wire("conversation.get", json!({"limit":1}));
+    let snapshot_json = post(
+        &http,
+        &base,
+        "v2/commands",
+        &config.credential,
+        &snapshot_op,
+    )
+    .await;
+    let frame = &snapshot_json["envelopes"][0];
+    assert_eq!(frame["cid"], cid);
+    assert_eq!(frame["type"], "conversation.snapshot");
+    assert_eq!(frame["payload"]["revision"], 0);
+    let events_op = wire("conversation.subscribe", catchup);
+    let events_json = post(&http, &base, "v2/commands", &config.credential, &events_op).await;
+    assert!(events_json["envelopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+            |e| e["type"] == "conversation.event" && e["payload"]["event_id"] == event["event_id"]
+        ));
+
+    // A live native subscription returns an explicit registration ACK. Send
+    // via HTTP only after that boundary, then wait for the correlated event.
+    let cursor = &native.ack().unwrap().details.as_ref().unwrap()["cursor"];
+    let live = client
+        .subscribe_conversation(
+            &cid,
+            serde_json::from_value(json!({"live":true,"after":cursor})).unwrap(),
+        )
         .await
         .unwrap();
-    let waited = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+    assert_eq!(live.ack().unwrap().details.as_ref().unwrap()["live"], true);
+    let mut sender = CanonicalHttpClient::open(canonical_http_config(&f))
         .await
-        .unwrap()
         .unwrap();
-    let parsed: Response = serde_json::from_value(waited).unwrap();
-    assert!(
-        matches!(parsed.result.unwrap(),Outcome::ConversationEvents(page)if page.events.iter().any(|e|matches!(&e.data,JournalData::Message(m)if m.id==during.message_id)))
-    );
-    let sid = client
-        .session_invite("invite", &cid, &f.peer.identity_id, vec!["audio".into()])
+    let during = sender
+        .send_message(
+            "during-wait",
+            &cid,
+            "message-two",
+            MessageDraft::text_all("arrived during subscription"),
+        )
         .await
-        .unwrap()
-        .id;
-    peer.session_accept("accept", &cid, &sid).await.unwrap();
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let next = client.receive().await.unwrap();
+            if next.kind() == "conversation.event" {
+                assert_eq!(next.original()["in_reply_to"], live.request_id);
+                assert_eq!(
+                    next.original()["payload"]["data"]["data"]["data"]["id"],
+                    during.message_id
+                );
+                break;
+            }
+        }
+    })
+    .await
+    .expect("live delivery");
+    client.shutdown().await.unwrap();
+
+    let sid = "events-session".to_owned();
     let pid = parts
         .iter()
         .find(|p| p.identity_id == config.identity_id)
         .unwrap()
         .participant_id
         .clone();
-    let server = connect_server::config::ServerConfig::load(&f.server_config_path()).unwrap();
-    {
-        let c = rusqlite::Connection::open(&server.database).unwrap();
-        c.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-        c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('observation-device',?1,'tnt_default','fixture','fixture')",[&config.identity_id]).unwrap();
-        c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES('observation-endpoint',?1,'tnt_default','observation-device','fixture','fixture://source','[\"audio\"]','verified','isolated-fixture',?2)",rusqlite::params![config.identity_id,chrono::Utc::now().timestamp()]).unwrap();
-        c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) VALUES(?1,?2,'tnt_default',?3,1,'participant','present') ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET role=excluded.role,state=excluded.state",rusqlite::params![sid,cid,pid]).unwrap();
-        c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id) VALUES('observation-connection',?1,?2,1,?3,'tnt_default','observation-endpoint',1,'active',?4)",rusqlite::params![sid,pid,config.identity_id,f.server.store.runtime_epoch()]).unwrap();
-    }
+    let target = parts
+        .iter()
+        .find(|p| p.identity_id == f.peer.identity_id)
+        .unwrap()
+        .participant_id
+        .clone();
+    let caps = json!({"audio":["g.711-mu"]});
+    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+    client
+        .session_command(Request {
+            operation_id: "invite".into(),
+            conversation_id: cid.clone(),
+            session_id: sid.clone(),
+            by_participant: None,
+            expected_revision: None,
+            action: Action::Invite {
+                participants: vec![target.clone()],
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: caps.clone(),
+            },
+        })
+        .await
+        .unwrap();
+    peer.session_command(Request {
+        operation_id: "accept".into(),
+        conversation_id: cid.clone(),
+        session_id: sid.clone(),
+        by_participant: None,
+        expected_revision: Some(0),
+        action: Action::Accept {
+            capabilities: caps.clone(),
+        },
+    })
+    .await
+    .unwrap();
+    // The inviting device hears the answer on its own connection.
+    let told = client.receive().await.unwrap();
+    assert_eq!(told.kind(), "session.accept", "{:?}", told.original());
+    assert_eq!(told.original()["cid"], cid);
+    assert_eq!(told.original()["sid"], sid);
+    assert_eq!(told.original()["operation_id"], "invite");
+    assert_eq!(told.original()["payload"]["by"], target);
+    assert_eq!(told.original()["payload"]["capabilities_answer"], caps);
+    let audio = client.prepare_public_native_audio(
+        CommandScope {
+            conversation_id:Some(cid.clone()), session_id:Some(sid.clone()),
+            connection_id:Some("observation-connection".into()), operation_id:Some("observation-offer".into()), expected_revision:Some(0),
+        },
+        json!({"substrate":"quic","capabilities":{"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_offered":[{"id":"observation-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]}),
+    ).await.unwrap();
     let source = f
         .server
         .store
         .bind_session_observation_source(
-            &publisher.credential_id,
-            "observation-connection",
+            &publisher.id,
+            audio.connection_id(),
             "fixture",
             "actual-fixture-route",
             &[pid],
@@ -186,24 +300,26 @@ async fn native_and_http_share_snapshot_catchup_private_observations_and_restart
             },
         )
         .unwrap();
-    let own = client
-        .session_observations(&cid, &sid, ObservationQuery::default())
-        .await
-        .unwrap();
-    assert_eq!(own.observations[0].observation_id, observation);
-    assert!(!own.routes[0].capabilities.speech);
-    let foreign = peer
-        .session_observations(&cid, &sid, ObservationQuery::default())
-        .await
-        .unwrap();
-    assert!(foreign.observations.is_empty());
-    assert!(foreign.routes.is_empty());
     let observation_op = Operation::SessionObservations {
         conversation_id: cid.clone(),
         session_id: sid.clone(),
         query: ObservationQuery::default(),
     };
-    let observations_json = post(&http, &base, &config.credential, &observation_op).await;
+    let mut app_config = canonical_http_config(&f);
+    let own = observations(app_config.clone(), observation_op.clone()).await;
+    assert_eq!(own.observations[0].observation_id, observation);
+    assert!(!own.routes[0].capabilities.speech);
+    let foreign = observations(peer_config, observation_op.clone()).await;
+    assert!(foreign.observations.is_empty());
+    assert!(foreign.routes.is_empty());
+    let observations_json = post(
+        &http,
+        &base,
+        "v1/operations",
+        &config.credential,
+        &serde_json::to_value(&observation_op).unwrap(),
+    )
+    .await;
     let parsed: Response = serde_json::from_value(observations_json.clone()).unwrap();
     assert!(
         matches!(parsed.result.unwrap(),Outcome::SessionObservations(page)if page.observations[0].observation_id==observation)
@@ -228,7 +344,7 @@ async fn native_and_http_share_snapshot_catchup_private_observations_and_restart
         .nth(2)
         .unwrap()
         .to_path_buf();
-    let data=json!({"base":base,"token":config.credential,"foreign_token":peer_config.credential,"cid":cid,"sid":sid,"cursor":snapshot.cursor,"message_id":accepted.message_id,"observation_id":observation}).to_string();
+    let data=json!({"base":base,"token":config.credential,"foreign_token":peer_token,"cid":cid,"sid":sid,"cursor":snapshot.cursor,"message_id":accepted.message_id,"observation_id":observation}).to_string();
     tokio::task::spawn_blocking(move || {
         use std::io::Write;
         for (program, script) in [
@@ -270,7 +386,11 @@ async fn native_and_http_share_snapshot_catchup_private_observations_and_restart
         for (name, request, response) in [
             ("snapshot", snapshot_op, snapshot_json),
             ("events", events_op, events_json),
-            ("observations", observation_op, observations_json),
+            (
+                "observations",
+                serde_json::to_value(observation_op).unwrap(),
+                observations_json,
+            ),
         ] {
             std::fs::write(
                 dir.join(format!("{name}.json")),
@@ -279,27 +399,29 @@ async fn native_and_http_share_snapshot_catchup_private_observations_and_restart
             .unwrap();
         }
     }
-    client.close().await;
-    peer.close().await;
-    f = f.restart().await;
-    config.endpoint = f.server.address;
-    client = ConnectClient::open(config).await.unwrap();
+    audio.shutdown().await.unwrap();
+    f.server.shutdown().await.unwrap();
+    let server = RunningCanonicalServer::start(f.config).await.unwrap();
+    config.endpoint = server.address;
+    app_config.endpoint = server.http_address.unwrap();
+    let mut client = CanonicalClient::open(config).await.unwrap();
     assert!(
-        matches!(client.conversation_snapshot(&cid,SnapshotQuery{page:Some(original_page),limit:Some(1)}).await.unwrap_err(),connect_client::ClientError::Application(error)if error.code=="resync-required")
+        matches!(client.conversation_snapshot(&cid,serde_json::from_value(json!({"page":original_page,"limit":1})).unwrap()).await.unwrap_err(),connect_client::ClientError::Application(error)if error.code=="resync-required")
     );
-    let after_restart = client
-        .session_observations(
-            &cid,
-            &sid,
-            ObservationQuery {
+    let after_restart = observations(
+        app_config,
+        Operation::SessionObservations {
+            conversation_id: cid,
+            session_id: sid,
+            query: ObservationQuery {
                 after: Some(own.cursor),
                 ..Default::default()
             },
-        )
-        .await
-        .unwrap();
+        },
+    )
+    .await;
     assert!(after_restart.resync_required);
     assert!(after_restart.observations.is_empty());
-    client.close().await;
-    f.close().await;
+    client.shutdown().await.unwrap();
+    server.shutdown().await.unwrap();
 }

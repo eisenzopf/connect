@@ -15,6 +15,10 @@ Conversation revision; a Conversation role change requires its separate branded
 revision. These assertions are never replaced with newer observations or a new
 mutation ID.
 
+A Conversation role change also lasts beyond this call. The host refuses it as
+`forbidden` unless the caller is the Conversation's creator, a member with the
+`manager` role or an administrator. Anyone else uses `role: { scope: 'session' }`.
+
 An optional consultation supplies the original branded operation reference.
 The adapter preserves its saved host record and retained context; the Rust SDK
 performs any original-record lookup within the remaining request deadline and

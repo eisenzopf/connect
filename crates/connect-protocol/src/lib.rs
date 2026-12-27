@@ -83,6 +83,9 @@ impl Request {
     }
 }
 
+// New operations go at the end of this list. The published HTTP reference
+// numbers the operations by their place in it, and a published number is
+// never given to another operation.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -363,6 +366,20 @@ pub enum Operation {
         artifact_id: String,
     },
     Health {},
+    /// End the hold on a call that another copy of this installation accepted.
+    CallRelease {
+        request_id: String,
+        conversation_id: String,
+        call_id: String,
+        release: transitions::CopiedCallRelease,
+    },
+    /// End the hold on a SIP leg that another copy of this installation accepted.
+    SipRelease {
+        request_id: String,
+        conversation_id: String,
+        sip_leg_id: String,
+        release: transitions::CopiedCallRelease,
+    },
 }
 
 impl std::fmt::Debug for Operation {
@@ -427,6 +444,9 @@ impl Operation {
             | Self::CallEnd {
                 conversation_id, ..
             }
+            | Self::CallRelease {
+                conversation_id, ..
+            }
             | Self::SessionInvite {
                 conversation_id, ..
             }
@@ -452,6 +472,9 @@ impl Operation {
                 conversation_id, ..
             }
             | Self::SipEnd {
+                conversation_id, ..
+            }
+            | Self::SipRelease {
                 conversation_id, ..
             }
             | Self::ContextView {
@@ -534,6 +557,7 @@ impl Operation {
             Self::CallStart { .. } => "call_start",
             Self::CallStatus { .. } => "call_status",
             Self::CallEnd { .. } => "call_end",
+            Self::CallRelease { .. } => "call_release",
             Self::SessionInvite { .. } => "session_invite",
             Self::SessionAccept { .. } => "session_accept",
             Self::SessionReject { .. } => "session_reject",
@@ -543,6 +567,7 @@ impl Operation {
             Self::SipDial { .. } => "sip_dial",
             Self::SipStatus { .. } => "sip_status",
             Self::SipEnd { .. } => "sip_end",
+            Self::SipRelease { .. } => "sip_release",
             Self::ContextView { .. } => "context_view",
             Self::AvailabilitySet { .. } => "availability_set",
             Self::AvailabilityGet { .. } => "availability_get",
@@ -584,6 +609,8 @@ impl Operation {
             | Self::ContactPairingComplete { .. }
             | Self::ContactPairingRevoke { .. }
             | Self::ContactState { .. } => "resolve",
+            // The Store asks for `operation.observe` as well.
+            Self::CallRelease { .. } | Self::SipRelease { .. } => "operation.reconcile",
             Self::Task { request } => request.command.required_scope(),
             Self::Capabilities { .. } => "resolve",
             Self::BrowserBinding { .. } => "session_get",
@@ -615,6 +642,7 @@ impl Operation {
             | Self::Send { request_id, .. }
             | Self::CallStart { request_id, .. }
             | Self::CallEnd { request_id, .. }
+            | Self::CallRelease { request_id, .. }
             | Self::SessionInvite { request_id, .. }
             | Self::SessionAccept { request_id, .. }
             | Self::SessionReject { request_id, .. }
@@ -622,6 +650,7 @@ impl Operation {
             | Self::SessionEnd { request_id, .. }
             | Self::SipDial { request_id, .. }
             | Self::SipEnd { request_id, .. }
+            | Self::SipRelease { request_id, .. }
             | Self::AvailabilitySet { request_id, .. }
             | Self::ArtifactBegin { request_id, .. }
             | Self::ArtifactAppend { request_id, .. }
@@ -732,6 +761,10 @@ pub struct SipLeg {
     pub end_requested: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Only a status read of an uncertain leg shows this: whether it still
+    /// blocks its Conversation, or no longer does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custody: Option<transitions::CallCustody>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -893,6 +926,10 @@ pub struct Call {
     pub state: String,
     pub provider_id: Option<String>,
     pub ended_reason: Option<String>,
+    /// Only a status read of an uncertain call shows this: whether it still
+    /// blocks its Conversation, or no longer does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custody: Option<transitions::CallCustody>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

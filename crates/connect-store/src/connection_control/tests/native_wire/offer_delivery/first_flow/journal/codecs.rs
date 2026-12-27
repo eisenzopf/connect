@@ -70,12 +70,11 @@ async fn change_codec(
 }
 
 #[tokio::test]
-async fn started_uses_latest_confirmed_bindings_and_preserves_first_observation() {
+async fn start_observations_use_latest_confirmed_bindings_and_preserve_the_first_flow() {
     let f = Fixture::new();
     let _watcher = f.store.start_media_authorization_watcher().unwrap();
     let (db, mut signed) = roster(&f).await;
     f.store.endpoint_directory().unwrap();
-    let before = cursor(&f, &f.keys[0]);
     let mut leases = Vec::new();
     for (i, (owner, request)) in signed.iter_mut().enumerate() {
         let (_, audience, handle, effect, lease) =
@@ -102,41 +101,29 @@ async fn started_uses_latest_confirmed_bindings_and_preserves_first_observation(
         }
         leases.push(lease);
     }
-    let events = lifecycle(&f, &before);
-    let started = events
-        .iter()
-        .find_map(|event| match event {
-            JournalData::SessionStarted(start) => Some(start),
-            _ => None,
-        })
+    // The Session owner starts from these observations. Each one carries its
+    // own latest confirmed codecs, never the first agreement of another.
+    let offers = f
+        .store
+        .observed_session_offers(&f.cid, "session", None)
         .unwrap();
-    assert_ne!(
-        started.negotiated_capabilities,
-        observed(&leases[0]).negotiated_capabilities,
-        "The changed codec cannot be projected globally as the first observed agreement"
-    );
-    let connections = started.negotiated_capabilities["connections"]
-        .as_array()
-        .unwrap();
-    assert_eq!(connections.len(), 4);
+    assert_eq!(offers.len(), 4);
     for lease in &leases {
-        let item = connections
+        let (offer, ready) = offers
             .iter()
-            .find(|c| c["connid"] == lease.origin().connection_id())
+            .find(|(_, r)| r.connection.connid == lease.origin().connection_id())
             .unwrap();
+        assert!(offer.current());
         if lease.origin().participant_id() == f.pids[0] {
             assert_eq!(
-                item["capabilities"]["audio_codecs"][0],
+                ready.capabilities["audio_codecs"][0],
                 json!({"name":"opus","params":{"channels":1,"sample_rate":48000,"fmtp":null}})
             );
         } else {
-            assert_eq!(
-                item["capabilities"],
-                observed(lease).negotiated_capabilities
-            );
+            assert_eq!(ready.capabilities, observed(lease).negotiated_capabilities);
         }
     }
     assert_eq!(f.count("connections"), 0);
     drop(leases);
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }

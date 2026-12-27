@@ -65,11 +65,27 @@ async fn socket(
     origins: &[&str],
     trusted: bool,
 ) -> Result<Socket, String> {
+    socket_at(
+        f.server.websocket_address.unwrap(),
+        &f.client.trust_certificate,
+        path,
+        origins,
+        trusted,
+    )
+    .await
+}
+async fn socket_at(
+    address: std::net::SocketAddr,
+    trust: &Path,
+    path: &str,
+    origins: &[&str],
+    trusted: bool,
+) -> Result<Socket, String> {
     let mut roots = rustls::RootCertStore::empty();
     if trusted {
         roots
             .add(rustls::pki_types::CertificateDer::from(
-                std::fs::read(&f.client.trust_certificate).unwrap(),
+                std::fs::read(trust).unwrap(),
             ))
             .unwrap();
     }
@@ -77,7 +93,7 @@ async fn socket(
         .with_root_certificates(roots)
         .with_no_client_auth();
     let work = async {
-        let tcp = tokio::net::TcpStream::connect(f.server.websocket_address.unwrap())
+        let tcp = tokio::net::TcpStream::connect(address)
             .await
             .map_err(|_| "TCP refused".to_string())?;
         let tls = tokio_rustls::TlsConnector::from(Arc::new(tls))
@@ -87,7 +103,7 @@ async fn socket(
             )
             .await
             .map_err(|_| "TLS refused".to_string())?;
-        let mut request = format!("wss://{}{path}", f.server.websocket_address.unwrap())
+        let mut request = format!("wss://{address}{path}")
             .into_client_request()
             .unwrap();
         for origin in origins {
@@ -107,6 +123,8 @@ async fn socket(
 #[path = "canonical_websocket_control/release_retries.rs"]
 mod release_retries;
 struct Peer {
+    /// Public Session notices pushed on this socket, in arrival order.
+    notices: Vec<Value>,
     releases: Option<release_retries::Releases>,
     socket: Socket,
     signer: Sig9421Signer,
@@ -118,6 +136,9 @@ impl Peer {
         Self::open_config(f, &f.client).await
     }
     async fn open_config(f: &Fixture, config: &CanonicalClientConfig) -> Self {
+        Self::open_at(f.server.websocket_address.unwrap(), config).await
+    }
+    async fn open_at(address: std::net::SocketAddr, config: &CanonicalClientConfig) -> Self {
         let secret = std::fs::read(&config.signing_private_key).unwrap();
         let signer = if config.signing_algorithm == "ES256" {
             Sig9421Signer::es256(&config.signing_key_id, &secret)
@@ -141,8 +162,11 @@ impl Peer {
             },
         );
         let mut peer = Self {
+            notices: Vec::new(),
             releases: None,
-            socket: socket(f, MOUNT, &[ORIGIN], true).await.unwrap(),
+            socket: socket_at(address, &config.trust_certificate, MOUNT, &[ORIGIN], true)
+                .await
+                .unwrap(),
             signer,
             verifier: Sig9421Verifier::new(Arc::new(resolver)),
             context,
@@ -187,7 +211,26 @@ impl Peer {
         .unwrap();
         id
     }
+    /// A Session starts by itself once every accepted participant's media
+    /// flows, so its notices can arrive between any two command replies. So can
+    /// the notice that another peer's operation on this connection changed.
     async fn read_verified(&mut self) -> Envelope {
+        loop {
+            let frame = self.read_frame().await;
+            let notice = matches!(
+                frame.kind(),
+                "operation.updated"
+                    | "session.started"
+                    | "session.participant.joined"
+                    | "session.participant.left"
+            );
+            if !notice || frame.original().get("in_reply_to").is_some() {
+                return frame;
+            }
+            self.notices.push(frame.original().clone());
+        }
+    }
+    async fn read_frame(&mut self) -> Envelope {
         let text = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match self.socket.next().await {
@@ -264,6 +307,20 @@ async fn count(f: &Fixture, want: usize) {
     .await
     .expect("shared physical count deadline");
 }
+/// One sealed fact holds the command, however often it was repeated. The
+/// retired operations table gets no second copy.
+fn stored_once(f: &Fixture, mutation: &str) {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let db = rusqlite::Connection::open_with_flags(&f.config.database, flags).unwrap();
+    let count = |sql| {
+        db.query_row(sql, [mutation], |r| r.get::<_, u64>(0))
+            .unwrap()
+    };
+    let journal = "SELECT count(*) FROM durable_journal_facts WHERE mutation_id=?1";
+    assert_eq!(count(journal), 1, "{mutation}");
+    let retired = "SELECT count(*) FROM operations WHERE operation_id=?1";
+    assert_eq!(count(retired), 0, "{mutation}");
+}
 async fn control(algorithm: &str) {
     let f = configured(algorithm, 8, None).await;
     let discovery = connect_client::canonical::CanonicalHttpClient::open(canonical_http_config(&f))
@@ -302,13 +359,7 @@ async fn control(algorithm: &str) {
         status.state,
         rvoip_uctp::v2::payloads::OperationState::Completed
     );
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    assert_eq!(db.query_row("SELECT count(*) FROM operations WHERE operation_id='wss-original-create' AND owner_id=?1",[&f.client.identity_id],|r|r.get::<_,u64>(0)).unwrap(),1);
-    drop(db);
+    stored_once(&f, "wss-original-create");
     native.shutdown().await.unwrap();
     f.server.shutdown().await.unwrap();
     second.closed().await;
@@ -492,21 +543,7 @@ async fn production_sdk(algorithm: &str) {
     assert_eq!(value["passed"], true);
     println!("wss_sdk_evidence {value}");
     count(&f, 0).await;
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM operations WHERE operation_id='wss-sdk-original'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    drop(db);
+    stored_once(&f, "wss-sdk-original");
     f.server.shutdown().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

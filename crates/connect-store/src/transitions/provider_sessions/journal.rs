@@ -33,6 +33,11 @@ struct Admission {
     policy: ProviderSessionVoicePolicy,
     expires: i64,
     principals: Vec<i64>,
+    /// The installation copy that accepted this call. Another copy of the
+    /// same state never dials or ends it, because the original may be on it.
+    /// Absent means unknown, so not this copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation_copy: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,8 +139,11 @@ struct Calls {
     routes: routes::Routes,
     by_id: BTreeMap<String, Arc<Call>>,
     resources: BTreeMap<Resource, String>,
-    historical: BTreeSet<Resource>,
+    historical: BTreeMap<Resource, BTreeSet<String>>,
     historical_ids: BTreeMap<String, Vec<String>>,
+    // Immutable pre-journal identities are loaded once with their capacity.
+    // They may prevent a conflicting admission but supply no current grant.
+    originals: BTreeMap<String, HistoricalOrigin>,
     retained: u64,
     active: u64,
     rooms: BTreeMap<String, BTreeSet<String>>,
@@ -144,9 +152,34 @@ struct Calls {
     effects: BTreeMap<String, (usize, usize)>,
     notices: BTreeMap<i64, ProviderSessionVoiceView>,
     times: BTreeMap<i64, i64>,
+    /// When a provider read last found a call live. Never durable.
+    live: BTreeMap<String, std::time::Instant>,
+    /// When an end of such a call was first refused for want of that read.
+    asked: BTreeMap<String, std::time::Instant>,
 }
 #[derive(Default)]
 pub(crate) struct Index(RwLock<Calls>);
+
+pub(super) type HistoricalOrigin = (String, String, String, i64);
+
+pub(super) struct AdmissionSnapshot {
+    pub(super) saved: Option<Arc<Call>>,
+    pub(super) historical: Option<HistoricalOrigin>,
+    pub(super) total: u64,
+    pub(super) active: u64,
+}
+
+impl Index {
+    pub(super) fn admission_snapshot(&self, id: &str) -> Result<AdmissionSnapshot> {
+        let state = self.0.read().map_err(err)?;
+        Ok(AdmissionSnapshot {
+            saved: state.by_id.get(id).cloned(),
+            historical: state.originals.get(id).cloned(),
+            total: state.retained.saturating_add(state.by_id.len() as u64),
+            active: state.active.saturating_add(state.pending.len() as u64),
+        })
+    }
+}
 
 impl Index {
     pub(crate) fn take_sms_links(&self) -> Result<BTreeMap<i64, ([u8; 32], String, i64)>> {
@@ -221,6 +254,15 @@ impl Call {
     }
 }
 impl Calls {
+    // Imported owners reserve names even after termination. An exact replay
+    // of the same owner is allowed, even if it was present at activation.
+    fn collides(&self, key: &Resource, owner: &str) -> bool {
+        self.historical
+            .get(key)
+            .is_some_and(|ids| ids.len() > 1 || !ids.contains(owner))
+            || self.resources.get(key).is_some_and(|id| id != owner)
+    }
+
     fn publish(&mut self, next: Call, seq: i64, at: i64, event: bool) {
         let id = &next.id;
         let source = &next.admission.source;
@@ -281,6 +323,13 @@ fn fact(d: &Decision, body: Vec<u8>, deliveries: Vec<Delivery>) -> Result<Fact> 
         deliveries,
     })
 }
+impl Index {
+    /// After a takeover the search for incoming calls starts at that moment.
+    pub(crate) fn search_from(&self, since: i64) -> Result<()> {
+        self.0.write().map_err(err)?.routes.start_at(since);
+        Ok(())
+    }
+}
 impl Store {
     pub fn check_provider_effect(entry: &Entry) -> Result<()> {
         let f = &entry.fact;
@@ -322,7 +371,8 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
         .prepare(
             "SELECT json_extract(policy_json,'$.provider'),
         json_extract(policy_json,'$.route_reference'), json_extract(source_json,'$.route_owner_id'),
-        provider_id, closed_at IS NULL, id, json_extract(source_json,'$.request.conversation_id')
+        provider_id, closed_at IS NULL, id, json_extract(source_json,'$.request.conversation_id'),
+        caller_credential_id, source_json, policy_json, expires_at
         FROM main.provider_session_voice",
         )
         .map_err(err)?;
@@ -334,15 +384,28 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
             .entry(row.get(6).map_err(err)?)
             .or_default()
             .push(row.get(5).map_err(err)?);
+        let legacy_id: String = row.get(5).map_err(err)?;
+        let original = (
+            row.get(7).map_err(err)?,
+            row.get(8).map_err(err)?,
+            row.get(9).map_err(err)?,
+            row.get(10).map_err(err)?,
+        );
+        if rows.originals.insert(legacy_id, original).is_some() {
+            return Err(Error::storage());
+        }
         rows.retained += 1;
         rows.active += u64::from(row.get::<_, bool>(4).map_err(err)?);
         if let Some(id) = row.get::<_, Option<String>>(3).map_err(err)? {
-            rows.historical.insert((
-                row.get(0).map_err(err)?,
-                row.get(1).map_err(err)?,
-                row.get(2).map_err(err)?,
-                id,
-            ));
+            rows.historical
+                .entry((
+                    row.get(0).map_err(err)?,
+                    row.get(1).map_err(err)?,
+                    row.get(2).map_err(err)?,
+                    id,
+                ))
+                .or_default()
+                .insert(row.get(5).map_err(err)?);
         }
     }
     let mut pending = contacts::Replay::default();
@@ -428,14 +491,7 @@ fn commit(
     let (tenant, actor, room) = scope
         .or_else(|| old.map(|p| (p.tenant, p.actor, p.room)))
         .ok_or_else(Error::storage)?;
-    let (installation, seq): (String, i64) = tx
-        .query_row(
-            "SELECT id,(SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts)
-            FROM installation WHERE singleton=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(err)?;
+    let (installation, seq) = crate::ephemeral_journal::application_address(&tx)?;
     let d = Decision {
         installation,
         seq,
@@ -529,6 +585,7 @@ pub(super) fn prepare(
         policy: origin.policy.clone(),
         expires: origin.expires,
         principals,
+        installation_copy: Some(store.authority.state_identity().into()),
     });
     commit(
         store,
@@ -691,6 +748,34 @@ pub(super) fn issue(
         quarantine,
     )))
 }
+/// Remember a read that found a call of another copy live, for one end of it
+/// after a takeover.
+pub(super) fn seen_live(c: &Connection, captured: &ProviderSessionVoiceCapture) -> Result<()> {
+    if matches!(
+        captured.action,
+        ProviderSessionVoiceAction::Start | ProviderSessionVoiceAction::End
+    ) || !matches!(
+        captured.observation.state,
+        State::Voice(VoiceState::Starting | VoiceState::Active)
+    ) {
+        return Ok(());
+    }
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let mut rows = index.0.write().map_err(err)?;
+    rows.live.insert(captured.origin.id.clone(), captured.began);
+    Ok(())
+}
+/// Whether a read made for this end found the call live. Uses the read up.
+pub(super) fn take_live(c: &Connection, id: &str) -> Result<bool> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let mut rows = index.0.write().map_err(err)?;
+    let live = rows.live.remove(id);
+    let asked = *rows
+        .asked
+        .entry(id.into())
+        .or_insert_with(std::time::Instant::now);
+    Ok(live.is_some_and(|read| crate::proves_live(read, asked)))
+}
 pub(super) fn observe(
     store: &Store,
     tx: rusqlite::Transaction<'_>,
@@ -698,19 +783,13 @@ pub(super) fn observe(
     call: &Call,
 ) -> Result<()> {
     let origin = &captured.origin;
-    let mut collision = false;
-    if let Some(provider) = &captured.provider_id {
-        collision=tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_session_voice WHERE id!=?1 AND provider_id=?2
-            AND json_extract(policy_json,'$.provider')=?3 AND json_extract(policy_json,'$.route_reference')=?4
-            AND json_extract(source_json,'$.route_owner_id')=?5)",
-            params![origin.id,provider,origin.policy.provider,origin.policy.route_reference,origin.source.route_owner_id], |r|r.get(0)).map_err(err)?;
+    let collision = if let Some(provider) = &captured.provider_id {
         let index = installed(&tx).ok_or_else(Error::storage)?;
         let rows = index.0.read().map_err(err)?;
-        collision |= rows
-            .resources
-            .get(&call.resource(provider))
-            .is_some_and(|id| id != &origin.id);
-    }
+        rows.collides(&call.resource(provider), &origin.id)
+    } else {
+        false
+    };
     let answer = Answer {
         action: captured.action,
         provider: captured.provider_id.clone(),
@@ -738,6 +817,10 @@ pub(super) fn refuse(
     id: &str,
     code: &str,
 ) -> Result<bool> {
+    let code = match get(&tx, id)? {
+        Some(call) if call.foreign(store) => crate::RESTORED_COPY,
+        _ => code,
+    };
     commit(
         store,
         tx,
@@ -766,4 +849,59 @@ pub(super) fn test_route_position(c: &Connection, id: &str) -> Result<(i64, i64)
 #[cfg(test)]
 pub(super) fn test_private_reason(c: &Connection, id: &str) -> Result<Option<String>> {
     Ok(get(c, id)?.ok_or_else(Error::storage)?.reason.clone())
+}
+
+/// Observe the actual admitted call's attempts, including a cleanup bound
+/// to that call's creation. No attempt can be borrowed from another call.
+#[cfg(test)]
+pub(super) fn test_effects(
+    c: &Connection,
+    invitation: Option<&str>,
+) -> Result<Vec<(String, Option<String>)>> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(err)?;
+    let mut attempts = Vec::new();
+    let label = |a: &Attempt| {
+        match a.state {
+            Status::Submitting => "submitting",
+            Status::Unknown => "unknown",
+            Status::Confirmed => "confirmed",
+            Status::Failed => "failed",
+        }
+        .to_owned()
+    };
+    for (id, call) in &state.by_id {
+        if invitation.is_some_and(|i| i != call.admission.source.invitation_record_id) {
+            continue;
+        }
+        if let Some(create) = &call.create {
+            attempts.push((label(create), None));
+        }
+        if let Some(end) = &call.end {
+            if call.create.is_none() {
+                return Err(Error::storage());
+            }
+            attempts.push((label(end), Some(id.clone())));
+        }
+    }
+    attempts.sort_by_key(|(_, id)| id.is_some());
+    Ok(attempts)
+}
+
+#[cfg(test)]
+pub(super) fn test_revision(c: &Connection, id: &str) -> Result<u64> {
+    Ok(get(c, id)?.ok_or_else(Error::storage)?.revision)
+}
+
+/// The external resource and cleanup address a call may use, if any.
+#[cfg(test)]
+pub(super) fn test_binding(c: &Connection, id: &str) -> Result<(Option<String>, Option<String>)> {
+    let call = get(c, id)?.ok_or_else(Error::storage)?;
+    Ok((call.provider.clone(), call.control.clone()))
+}
+/// The unattributed answer retained beside, never inside, that binding.
+#[cfg(test)]
+pub(super) fn test_quarantine(c: &Connection, id: &str) -> Result<String> {
+    let call = get(c, id)?.ok_or_else(Error::storage)?;
+    serde_json::to_string(call.quarantine.as_ref().ok_or_else(Error::storage)?).map_err(err)
 }

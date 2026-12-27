@@ -2,6 +2,8 @@
 use super::*;
 mod commit;
 use crate::canonical_media::webrtc::RtcInvocation;
+#[cfg(feature = "test-support")]
+pub(crate) use commit::HeldStart;
 use connect_store::NativeReadyObservation;
 use rvoip_core::{
     ids::ParticipantId,
@@ -164,53 +166,22 @@ impl Runtime {
             .prepare()
             .await
             .map_err(denied)?;
-        let store = self.media.store.clone();
-        let origin = entry.origin.clone();
         let lease = owned.lease.clone().ok_or_else(Error::forbidden)?;
-        let owner = lease.clone();
-        let credential_for_read = credential.to_owned();
-        let remaining = deadline
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_secs(2));
-        // Await this original bounded blocking acquisition; cancellation must
-        // not detach a task that could still return a live authority interval.
-        let until = deadline.min(Instant::now() + remaining);
-        let wait =
-            connect_store::AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-        let (proof, read) = self
-            .owned_store_call(move || {
-                loop {
-                    if Instant::now() >= until {
-                        return Err(Error::new(
-                            "authority-busy",
-                            "RTC original observation metadata is busy",
-                        ));
-                    }
-                    let observed = owner.resume(&store, &credential_for_read, &origin, &wait);
-                    match observed {
-                        Err(error)
-                            if matches!(&owner, OfferAttempt::Private(_))
-                                && error.code == "authority-busy"
-                                && Instant::now() < until =>
-                        {
-                            // No control effect has started. Every failed proof/read
-                            // is already dropped before waiting, so a queued writer
-                            // can enter. Reuse the original wait, never renew it or
-                            // reenter a reader retained from the previous attempt.
-                            std::thread::sleep(
-                                Duration::from_millis(5)
-                                    .min(until.saturating_duration_since(Instant::now())),
-                            );
-                        }
-                        result => return result,
-                    }
-                }
-            })
-            .await
-            .map_err(|error| {
-                tracing::debug!(code=%error.code, "RTC initial authority observation refused");
-                error
-            })?;
+        let until = deadline.min(Instant::now() + Duration::from_secs(2));
+        let observed = lease
+            .resume(
+                self,
+                credential,
+                &entry.origin,
+                until,
+                operation_stop,
+                &physical.lifetime,
+            )
+            .await;
+        let (proof, read) = observed.map_err(|error| {
+            tracing::debug!(code=%error.code, "RTC initial authority observation refused");
+            error
+        })?;
         if self.stop.is_cancelled()
             || operation_stop.is_cancelled()
             || physical.lifetime.is_cancelled()
@@ -265,7 +236,7 @@ impl Runtime {
         };
         invocation.check(&self.media).map_err(denied)?;
         if let OfferAttempt::Session(operation) = &lease {
-            if handoff_preparation || owned.transport.is_none() {
+            if owned.transport.is_none() {
                 return Err(Error::forbidden());
             }
             operation.committing()?;
@@ -386,7 +357,7 @@ impl Runtime {
             bindings,
         };
         ready
-            .commit(credential, &invocation, &lease, owned.transport.as_ref())
+            .commit(&invocation, &lease, owned.transport.as_ref())
             .await?;
         // All newly acquired readers disappear here, before idle monitoring.
         drop(invocation);
@@ -403,26 +374,12 @@ impl Runtime {
                 _ = self.stop.cancelled() => return Err(Error::forbidden()),
                 _ = ready.physical.lifetime.cancelled() => return Err(Error::forbidden()),
                 _ = attempt.closed() => return Err(Error::forbidden()),
-                result = async {
-                    loop {
-                        if Instant::now() >= deadline {
-                            return Err(Error::new(
-                                "authority-busy",
-                                "RTC established media publication did not settle",
-                            ));
-                        }
-                        match entry.install_established_unary(&self.media.store, &ready.controller) {
-                            Ok(true) => return Ok(()),
-                            Ok(false) => return Err(Error::forbidden()),
-                            Err(error) if error.code == "authority-busy" => {
-                                tokio::time::sleep_until(
-                                    deadline.min(Instant::now() + Duration::from_millis(5)),
-                                ).await;
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                } => result?,
+                // The enclosing select owns every stop.
+                installed = super::recovery::metadata(deadline, || {
+                    entry.install_established_unary(&self.media.store, &ready.controller)
+                }) => if !installed? {
+                    return Err(Error::forbidden());
+                },
             }
         }
         self.enroll_selected_media_routes(&sid, id, &entry.enrollment);

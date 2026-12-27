@@ -100,6 +100,29 @@ struct Shard {
     deadlines: Deadlines,
 }
 
+/// Test fault applied by [`Runtime::on_resolve_for_test`] before a lookup.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolveFault {
+    /// Look the key up unchanged.
+    Keep,
+    /// Remove the live slot without ending its Session, so the key is
+    /// missing. [`Runtime::restore_evicted_for_test`] can bring it back.
+    Evict,
+    /// Move the same Session object to a new slot generation.
+    Rematerialize,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+type ResolveHook = Box<dyn FnMut(&SessionKey) -> ResolveFault + Send>;
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+struct TestFaults {
+    resolve: Mutex<Option<ResolveHook>>,
+    evicted: Mutex<HashMap<SessionKey, Session>>,
+}
+
 pub struct Runtime {
     model: crate::RuntimeModel,
     shards: Box<[Mutex<Shard>]>,
@@ -108,6 +131,8 @@ pub struct Runtime {
     turns: AtomicU64,
     lookups: AtomicU64,
     fired: AtomicU64,
+    #[cfg(any(test, feature = "test-support"))]
+    faults: TestFaults,
 }
 
 impl Runtime {
@@ -126,7 +151,76 @@ impl Runtime {
             turns: AtomicU64::new(0),
             lookups: AtomicU64::new(0),
             fired: AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            faults: TestFaults::default(),
         }
+    }
+
+    /// Test-only: consult `hook` at the start of every [`Runtime::resolve`].
+    /// It runs before the shard lock is taken and must not call back into
+    /// this runtime. Production builds have no such hook.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn on_resolve_for_test(
+        &self,
+        hook: impl FnMut(&SessionKey) -> ResolveFault + Send + 'static,
+    ) {
+        *self
+            .faults
+            .resolve
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hook));
+    }
+
+    /// Test-only: reinstall a Session that [`ResolveFault::Evict`] removed,
+    /// in a new slot generation, with its state unchanged.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn restore_evicted_for_test(&self, key: &SessionKey) -> Result<SlotRef, RuntimeError> {
+        let session = self
+            .faults
+            .evicted
+            .lock()
+            .map_err(|_| RuntimeError::Poisoned)?
+            .remove(key)
+            .ok_or(RuntimeError::UnknownSession)?;
+        self.install(key.clone(), session)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn resolve_fault(&self, key: &SessionKey, shard: u32) -> Result<(), RuntimeError> {
+        let fault = match self
+            .faults
+            .resolve
+            .lock()
+            .map_err(|_| RuntimeError::Poisoned)?
+            .as_mut()
+        {
+            Some(hook) => hook(key),
+            None => return Ok(()),
+        };
+        if fault == ResolveFault::Keep {
+            return Ok(());
+        }
+        let mut s = self.lock(shard)?;
+        let Some((index, generation)) = s.index.remove(key) else {
+            return Ok(());
+        };
+        s.keys.remove(&index);
+        let session = s
+            .slab
+            .remove(index, generation)
+            .ok_or(RuntimeError::Stale)?;
+        if fault == ResolveFault::Evict {
+            self.faults
+                .evicted
+                .lock()
+                .map_err(|_| RuntimeError::Poisoned)?
+                .insert(key.clone(), session);
+            return Ok(());
+        }
+        let (index, generation) = s.slab.insert(session);
+        s.index.insert(key.clone(), (index, generation));
+        s.keys.insert(index, key.clone());
+        Ok(())
     }
 
     fn shard_of(&self, key: &SessionKey) -> u32 {
@@ -190,6 +284,8 @@ impl Runtime {
     pub fn resolve(&self, key: &SessionKey) -> Result<SlotRef, RuntimeError> {
         self.lookups.fetch_add(1, Ordering::Relaxed);
         let shard = self.shard_of(key);
+        #[cfg(any(test, feature = "test-support"))]
+        self.resolve_fault(key, shard)?;
         let s = self.lock(shard)?;
         let (index, generation) = *s.index.get(key).ok_or(RuntimeError::UnknownSession)?;
         Ok(SlotRef {
@@ -197,6 +293,14 @@ impl Runtime {
             index,
             generation,
         })
+    }
+
+    /// The Session behind a handle that is still current.
+    pub fn key(&self, slot: SlotRef) -> Result<SessionKey, RuntimeError> {
+        let s = self.lock(slot.shard)?;
+        let current = s.slab.get(slot.index, slot.generation);
+        let key = current.and_then(|_| s.keys.get(&slot.index));
+        key.cloned().ok_or(RuntimeError::Stale)
     }
 
     /// Run one bounded synchronous turn on a Session. Any `Effect::Schedule`

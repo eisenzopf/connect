@@ -46,7 +46,8 @@ fn real_task_question_waits_for_its_own_reply_and_resumes_after_restore() {
     );
     let backup = f._dir.path().join("reply.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = crate::Store::open(&backup, connect_protocol::Limits::default()).unwrap();
+    let restored =
+        crate::Store::open_owned_for_test(&backup, connect_protocol::Limits::default()).unwrap();
     assert!(matches!(
         restored.execute_task(&f.key.id, &ask).unwrap(),
         TaskOutcome::Tool(TaskToolResult::Completed { .. })

@@ -7,6 +7,9 @@ use crate::{
 use connect_protocol::{Error, Result};
 use std::sync::Arc;
 impl SnapshotFacts for NativeReplacementSceneRead {
+    fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        self.watch_media(watch);
+    }
     fn current(&self) -> bool {
         NativeReplacementSceneRead::current(self)
     }

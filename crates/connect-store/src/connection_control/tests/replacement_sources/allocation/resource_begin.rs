@@ -169,7 +169,10 @@ fn resource_begin_keeps_original_io(start: bool) {
         "native-replacement-allocate"
     };
     // Confirmed in memory; the switch-over writes it (D4).
-    assert!(record.effects.iter().all(|effect| effect.provider != provider));
+    assert!(record
+        .effects
+        .iter()
+        .all(|effect| effect.provider != provider));
     let phase = provider.strip_prefix("native-replacement-").unwrap();
     let held = store.replacement_setup.held_for_test(phase);
     assert!(held.len() == 1 && held[0].observation.is_some());
@@ -183,5 +186,3 @@ fn signed_allocation_read_begin_preserves_original_snapshot_epoch_and_live_io() 
 fn signed_start_read_begin_preserves_original_snapshot_epoch_and_live_io() {
     resource_begin_keeps_original_io(true);
 }
-
-mod guards;

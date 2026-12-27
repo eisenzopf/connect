@@ -128,7 +128,10 @@ impl Invocation {
     pub(super) fn owner(&self, id: &ConnectionId) -> ControlResult<MediaOwner> {
         self.check()?;
         if let Some(retained) = self.retained_sip.get(id) {
-            if !self.final_turn || !retained.is_current() || !self.read.has_current_source(id.as_str()) {
+            if !self.final_turn
+                || !retained.is_current()
+                || !self.read.has_current_source(id.as_str())
+            {
                 return Err(StreamControlError::Authority);
             }
             return Ok(retained.owner.clone());

@@ -485,7 +485,20 @@ async fn provider_without_voice_start_refuses_before_provider_io() {
 struct IncomingDriver {
     control: Arc<Driver>,
     scans: AtomicUsize,
+    scan_events: tokio::sync::watch::Sender<usize>,
     created_at: std::sync::OnceLock<i64>,
+}
+impl IncomingDriver {
+    async fn wait_for_scan(&self, after: usize) {
+        let mut events = self.scan_events.subscribe();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            events.wait_for(|count| *count > after),
+        )
+        .await
+        .expect("discovery wake")
+        .expect("driver remains installed");
+    }
 }
 #[async_trait::async_trait]
 impl VoiceConnector for IncomingDriver {
@@ -504,7 +517,8 @@ impl VoiceConnector for IncomingDriver {
         &self,
         q: &VoiceQuery,
     ) -> std::result::Result<Vec<connect_connector_api::InboundCall>, Failure> {
-        self.scans.fetch_add(1, Ordering::SeqCst);
+        let count = self.scans.fetch_add(1, Ordering::SeqCst) + 1;
+        self.scan_events.send_replace(count);
         let call = self
             .control
             .remote(if self.control.ended.load(Ordering::SeqCst) {
@@ -558,6 +572,7 @@ async fn incoming_setup(
     let driver = Arc::new(IncomingDriver {
         control: Driver::new(false, no_start),
         scans: AtomicUsize::new(0),
+        scan_events: tokio::sync::watch::channel(0).0,
         created_at: std::sync::OnceLock::new(),
     });
     let incoming = connect_store::ProviderVoiceIngressPolicy {
@@ -662,11 +677,7 @@ async fn overlapping_inbound_rooms_remain_private_across_scanners_and_worker_res
     let restarted =
         Worker::with_routes_and_ingress(&f.server.service, vec![route.clone()], vec![incoming])
             .unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(5);
-    while driver.scans.load(Ordering::SeqCst) == scans {
-        assert!(tokio::time::Instant::now() < until);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    driver.wait_for_scan(scans).await;
     assert_eq!(
         f.server
             .store
@@ -898,6 +909,11 @@ async fn inbound_discovery_reaches_native_sdk_and_restart_never_redials() {
         connect_protocol::events::ProviderCallDirection::Inbound
     );
     assert!(!first.remote_identity_verified);
+    let before = driver.scans.load(Ordering::SeqCst);
+    assert_eq!(before, 1);
+    assert_eq!(worker.request_reconciliation().unwrap(), 1);
+    driver.wait_for_scan(before).await;
+    assert_eq!(driver.control.starts.load(Ordering::SeqCst), 0);
     let snapshot = client
         .conversation_snapshot(&cid, serde_json::from_value(json!({})).unwrap())
         .await
@@ -913,11 +929,7 @@ async fn inbound_discovery_reaches_native_sdk_and_restart_never_redials() {
     let scans = driver.scans.load(Ordering::SeqCst);
     let restarted =
         Worker::with_routes_and_ingress(&f.server.service, vec![route], vec![incoming]).unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(5);
-    while driver.scans.load(Ordering::SeqCst) <= scans {
-        assert!(tokio::time::Instant::now() < until);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    driver.wait_for_scan(scans).await;
     let ended = view(
         &mut client,
         &cid,

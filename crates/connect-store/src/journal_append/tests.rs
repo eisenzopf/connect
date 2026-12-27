@@ -2,6 +2,7 @@
 use super::*;
 use crate::{AuthorityMode, AuthorityScope, Scope, Store};
 use connect_protocol::{Limits, Operation, Outcome};
+mod checks;
 mod lifecycle;
 mod runtime;
 
@@ -17,7 +18,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let mut ids = vec![];
         let mut keys = vec![];
         for alias in ["alice", "bob", "carol", "dave"] {
@@ -62,7 +64,12 @@ const RAW_SQL: &str = "INSERT INTO journal(id,recipient,conversation_id,kind,mes
 /// The exact text of a trigger in its historical migration.
 fn historical_trigger(migration: &str, name: &str) -> String {
     let start = migration.find(&format!("CREATE TRIGGER {name} ")).unwrap();
-    let end = start + migration[start..].find("\nEND;").unwrap() + "\nEND;".len();
+    let terminator = if name == "journal_fact_immutable" {
+        " END;"
+    } else {
+        "\nEND;"
+    };
+    let end = start + migration[start..].find(terminator).unwrap() + terminator.len();
     migration[start..end].to_owned()
 }
 
@@ -80,7 +87,28 @@ fn former_triggers() -> String {
             include_str!("../../migrations/027_event_provenance.sql"),
             "journal_fact_metadata",
         ),
+        // Migration 156 forbids all post-insert changes. Restore the original
+        // guard as well as its derivation trigger for this historical comparison.
+        historical_trigger(
+            include_str!("../../migrations/027_event_provenance.sql"),
+            "journal_fact_immutable",
+        ),
     ]
+    .map(|sql| {
+        // The former bodies read rooms and members from their tables. The
+        // installed owner holds both now; keep every derivation as it was.
+        let room = "(SELECT revision FROM conversations WHERE id=NEW.conversation_id)";
+        // The Session table is retired: no Session row exists to read.
+        let session = |id: &str| format!("(SELECT state_revision FROM sessions WHERE id={id})");
+        crate::membership::journal::parent_schema::bind_reads(
+            &sql.replace(room, "connect_room_column_v1(NEW.conversation_id,9)")
+                .replace(&session("json_extract(NEW.session_json,'$.id')"), "NULL")
+                .replace(
+                    &session("json_extract(NEW.data_json,'$.source_id')"),
+                    "NULL",
+                ),
+        )
+    })
     .join("\n")
 }
 
@@ -119,12 +147,13 @@ fn compare(f: &Fixture, setup: &str, row: JournalRow<'_>) -> (Option<Derived>, O
     c.execute_batch("ROLLBACK TO sp_now; RELEASE sp_now")
         .unwrap();
     c.execute_batch(&format!(
-        "SAVEPOINT sp_before; DROP TRIGGER journal_append_derived; {}\n{setup}",
+        "SAVEPOINT sp_before; DROP TRIGGER journal_append_only; DROP TRIGGER journal_fact_immutable; {}\n{setup}",
         former_triggers()
     ))
     .unwrap();
     let before = c
         .execute(RAW_SQL, [&envelope])
+        .map_err(|error| eprintln!("former triggers refused: {error}"))
         .ok()
         .map(|_| derived(&c, &row.id));
     c.execute_batch("ROLLBACK TO sp_before; RELEASE sp_before")
@@ -265,8 +294,10 @@ fn an_append_derives_what_the_former_triggers_derived() {
     assert!(now.0.is_some() && now.1 == Some(1));
 }
 
+/// The checks are part of the append's own statement (see `checks`). The
+/// table keeps one guard: no other INSERT may reach it.
 #[test]
-fn a_raw_insert_without_the_derived_values_is_refused() {
+fn an_insert_outside_the_append_is_refused() {
     let f = Fixture::new();
     let bob = f.ids[1].as_str();
     let proof = f
@@ -276,120 +307,32 @@ fn a_raw_insert_without_the_derived_values_is_refused() {
         ])
         .unwrap();
     let c = f.store.connection_with_authority(&proof).unwrap();
-    let (participant, epoch): (String, u64) = c
-        .query_row(
-            "SELECT participant_id,membership_epoch FROM participants WHERE conversation_id=?1 AND identity_id=?2",
-            [&f.cid, bob],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    let source = r#"{"kind":"connect-journal","correlation_id":"c"}"#;
-    let insert = |id: &str,
-                  revision: Option<u64>,
-                  source: Option<&str>,
-                  observed: i64,
-                  member: Option<(&str, u64)>| {
+    let member = crate::audience::member(&c, bob, &f.cid, true).unwrap();
+    let insert = |sequence: Option<i64>| {
         c.execute(
-            "INSERT INTO journal(id,recipient,conversation_id,kind,resource_revision,source_json,observed_at,recipient_participant_id,recipient_epoch)
-             VALUES(?1,?2,?3,'conversation_changed',?4,?5,?6,?7,?8)",
-            rusqlite::params![id, bob, f.cid, revision, source, observed, member.map(|m| m.0), member.map(|m| m.1)],
+            "INSERT INTO journal(sequence,id,recipient,conversation_id,kind,resource_revision,source_json,observed_at,recipient_participant_id,recipient_epoch)
+             VALUES(?1,'raw',?2,?3,'conversation_changed',1,?4,1,?5,?6)",
+            rusqlite::params![
+                sequence,
+                bob,
+                f.cid,
+                r#"{"kind":"connect-journal","correlation_id":"c"}"#,
+                member.participant_id,
+                member.membership_epoch
+            ],
         )
     };
-    let member = Some((participant.as_str(), epoch));
-    let refused = |result: rusqlite::Result<usize>| {
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("journal append requires"), "{error}");
-    };
-    as_append(|| {
-        refused(c.execute(
-            "INSERT INTO journal(id,recipient,conversation_id,kind) VALUES('raw-bare',?1,?2,'conversation_changed')",
-            [bob, &f.cid],
-        ));
-        refused(insert("raw-no-time", Some(1), Some(source), 0, member));
-        refused(insert("raw-no-revision", None, Some(source), 1, member));
-        refused(insert("raw-no-provenance", Some(1), None, 1, member));
-        refused(insert(
-            "raw-bad-provenance",
-            Some(1),
-            Some(r#"{"kind":1,"correlation_id":"c"}"#),
-            1,
-            member,
-        ));
-        refused(insert("raw-no-epoch", Some(1), Some(source), 1, None));
-        // Who may read a row is decided by its binding: an epoch the recipient
-        // never held or another member's participant is refused, as is a binding
-        // for a non-member. (An earlier epoch is the historical-fact case.)
-        refused(insert(
-            "raw-future-epoch",
-            Some(1),
-            Some(source),
-            1,
-            Some((&participant, epoch + 1)),
-        ));
-        let carol: String = c
-            .query_row(
-                "SELECT participant_id FROM participants WHERE conversation_id=?1 AND identity_id=?2",
-                [&f.cid, &f.ids[2]],
-                |r| r.get(0),
-            )
-            .unwrap();
-        refused(insert(
-            "raw-other-participant",
-            Some(1),
-            Some(source),
-            1,
-            Some((&carol, epoch)),
-        ));
-        refused(c.execute(
-            "INSERT INTO journal(id,recipient,conversation_id,kind,resource_revision,source_json,observed_at,recipient_participant_id,recipient_epoch)
-             VALUES('raw-non-member',?1,?2,'conversation_changed',1,?3,1,?4,1)",
-            rusqlite::params![f.ids[3], f.cid, source, participant],
-        ));
-        // A revision the old trigger read from a row must be that row's.
-        let receipt = r#"{"receipt":{"message_id":"m","participant_id":"p","membership_epoch":1,"channel":"native","delivery_id":"d","provenance":"client_reported"}}"#;
-        let with_revision = |id: &str, revision: u64| {
-            c.execute(
-                "INSERT INTO journal(id,recipient,conversation_id,kind,resource_revision,source_json,observed_at,recipient_participant_id,recipient_epoch,data_json)
-                 VALUES(?1,?2,?3,'message_receipt',?4,?5,1,?6,?7,?8)",
-                rusqlite::params![id, bob, f.cid, revision, source, participant, epoch, receipt],
-            )
-        };
-        refused(with_revision("raw-wrong-revision", 5));
-        assert_eq!(with_revision("raw-receipt-revision", 0).unwrap(), 1);
-        // The mutation context names an operation the body does not carry.
-        c.execute_batch(&format!(
-            "SAVEPOINT ctx; INSERT INTO journal_context VALUES(1,'{bob}','op');"
-        ))
-        .unwrap();
-        let result = c.execute(
-            "INSERT INTO journal(id,recipient,conversation_id,kind,resource_revision,source_json,observed_at,recipient_participant_id,recipient_epoch,data_json)
-             VALUES('raw-no-operation',?1,?2,'conversation_changed',1,?3,1,?4,?5,'{}')",
-            rusqlite::params![bob, f.cid, source, participant, epoch],
+    // Also not with a sequence of its own.
+    for sequence in [None, Some(1)] {
+        let refused = insert(sequence).unwrap_err().to_string();
+        assert!(
+            refused.contains("written only by the journal append"),
+            "{refused}"
         );
-        c.execute_batch("ROLLBACK TO ctx; RELEASE ctx").unwrap();
-        refused(result);
-    });
-    // Each refusal above is the check's own: inside the append marker a
-    // complete row is accepted, and the same row outside it is refused.
-    as_append(|| {
-        assert_eq!(
-            insert("raw-complete", Some(1), Some(source), 1, member).unwrap(),
-            1
-        )
-    });
-    refused(insert(
-        "raw-outside-append",
-        Some(1),
-        Some(source),
-        1,
-        member,
-    ));
-    // So no INSERT outside the append can name its own sequence.
-    refused(c.execute(
-        "INSERT INTO journal(sequence,id,recipient,conversation_id,kind,resource_revision,source_json,observed_at,recipient_participant_id,recipient_epoch)
-         VALUES(1,'raw-sequence',?1,?2,'conversation_changed',1,?3,1,?4,?5)",
-        rusqlite::params![bob, f.cid, source, participant, epoch],
-    ));
+    }
+    // The refusal is the guard's own: with the append's mark the same complete
+    // row is stored.
+    assert_eq!(as_append(|| insert(None)).unwrap(), 1);
 }
 
 thread_local! {
@@ -412,9 +355,14 @@ fn one_append_runs_one_statement() {
             AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap()
         ])
         .unwrap();
-    let mut c = f.store.connection_with_authority(&proof).unwrap();
     for kind in ["conversation_changed", "operation_updated", "voice_x"] {
+        // One command, one Store unit: the unit's release publishes its
+        // journal order, so the next append reads no table to recover it.
+        let mut c = f.store.connection_with_authority(&proof).unwrap();
         TRACED.with(|t| t.borrow_mut().clear());
+        // Every command appends inside its own transaction. Open it here so
+        // the trace holds the append alone, not the fallback transaction.
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
         // SQLite has one trace observer: the Store's profile hook is replaced
         // for this one statement and installed again after it.
         c.trace(Some(traced));
@@ -423,6 +371,7 @@ fn one_append_runs_one_statement() {
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::watch(&mut c);
         result.unwrap();
+        c.execute_batch("COMMIT").unwrap();
         let lines = TRACED.with(|t| t.borrow().clone());
         let statements = lines
             .iter()
@@ -497,10 +446,8 @@ fn appends_take_sequences_above_every_earlier_one() {
     );
     // A removed tail is never reused: AUTOINCREMENT keeps its high-water mark.
     let high = last(&c);
-    c.execute_batch(
-        "SAVEPOINT tail; DROP TRIGGER connect_writer_journal_delete; DROP TRIGGER journal_retention_gap;",
-    )
-    .unwrap();
+    c.execute_batch("SAVEPOINT tail; DROP TRIGGER connect_writer_journal_delete;")
+        .unwrap();
     c.execute("DELETE FROM journal WHERE sequence=?1", [high])
         .unwrap();
     append(

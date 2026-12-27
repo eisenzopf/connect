@@ -1,4 +1,5 @@
 use super::*;
+use connect_protocol::transitions::OperationState;
 fn require(
     c: &Connection,
     issuer: &str,
@@ -6,13 +7,8 @@ fn require(
 ) -> Result<(Actor, String, Vec<AuthorityScope>)> {
     let actor = actor_from_connection_at(c, issuer, crate::now())?;
     actor.require("admin")?;
-    let tenant: String = c
-        .query_row(
-            "SELECT tenant_id FROM identities WHERE id=?1 AND revoked=0",
-            [&actor.identity_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::forbidden())?;
+    let tenant =
+        crate::authority_facts::tenant(c, &actor.identity_id)?.ok_or_else(Error::forbidden)?;
     crate::provisioning::require_identity(c, &actor, &tenant, &row.request.identity_id, false)?;
     if tenant != row.tenant {
         return Err(Error::forbidden());
@@ -24,15 +20,20 @@ fn require(
     if let Some(credential) = &row.credential {
         // This exact issuer credential invalidates its delegated subjects too.
         // Match the credential trigger footprint, never a broad descendant tree.
-        let mut statement = c.prepare("SELECT DISTINCT child.identity_id FROM user_delegations d JOIN credentials child ON child.id=d.credential_id WHERE d.issuer_credential_id=?1 ORDER BY child.identity_id").map_err(|_| Error::storage())?;
-        let subjects = statement
-            .query_map([credential], |row| row.get::<_, String>(0))
-            .map_err(|_| Error::storage())?;
+        let subjects = if let Some(index) = journal::index(c) {
+            // Current enrollment grants cannot delegate. A bootstrap child
+            // still requires every original issuer-specific subject fence.
+            index.enrollment_rows.delegates(credential)?
+        } else {
+            let mut statement = c.prepare("SELECT DISTINCT child.identity_id FROM user_delegations d JOIN credentials child ON child.id=d.credential_id WHERE d.issuer_credential_id=?1 ORDER BY child.identity_id").map_err(|_| Error::storage())?;
+            let rows = statement
+                .query_map([credential], |row| row.get::<_, String>(0))
+                .map_err(|_| Error::storage())?;
+            rows.collect::<rusqlite::Result<std::collections::HashSet<_>>>()
+                .map_err(|_| Error::storage())?
+        };
         for subject in subjects {
-            scopes.push(AuthorityScope::identity(
-                &subject.map_err(|_| Error::storage())?,
-                AuthorityMode::Write,
-            )?);
+            scopes.push(AuthorityScope::identity(&subject, AuthorityMode::Write)?);
         }
     }
     Ok((actor, tenant, AuthorityScope::merged(&scopes)?))
@@ -70,7 +71,7 @@ impl Store {
         if !self.authority_covers(&authority, &scopes) {
             return Err(Error::forbidden());
         }
-        crate::operations::reject_control_id(&tx, &actor, operation_id)?;
+        reject_control(&tx, &actor, operation_id)?;
         let intent = crate::provisioning::canonical_json(
             &serde_json::json!({"enrollment_id":enrollment_id}),
         )?;
@@ -83,6 +84,8 @@ impl Store {
                 "completed".into(),
                 false,
             ))
+        } else if index.is_some() {
+            None
         } else {
             tx.query_row("SELECT command_type,digest,state,tombstoned FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?
         };
@@ -121,6 +124,7 @@ impl Store {
                         .stage_provisioning("signing-key", &row.request.key_id)?;
                 }
             } else {
+                crate::authority_facts::refuse_retired_write(&tx)?;
                 if let Some(credential) = &row.credential {
                     tx.execute(
                         "UPDATE main.credentials SET revoked=1 WHERE id=?1",
@@ -139,7 +143,7 @@ impl Store {
                         return Err(conflict());
                     }
                 } else if !managed {
-                    tx.execute("UPDATE operations SET state='cancelled',revision=revision+1,updated_at=?4 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND state='accepted'",params![tenant,row.issuer_identity,row.request.completion_operation_id,crate::now()]).map_err(|_|Error::storage())?;
+                    crate::operations::update_operation(&tx, crate::operations::Prior::state(OperationState::Accepted), "UPDATE operations SET state='cancelled',revision=revision+1,updated_at=?4 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND state='accepted'",params![tenant,row.issuer_identity,row.request.completion_operation_id,crate::now()])?;
                 }
                 tx.execute(
                     "UPDATE client_enrollments SET state='revoked' WHERE id=?1",
@@ -203,7 +207,7 @@ impl Store {
             .iter()
             .map(AuthorityScope::read_scope)
             .collect::<Vec<_>>();
-        let recorded: bool = journal::recorded_revoke(&tx,&actor,&current,operation_id,&intent)? || tx.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND command_type='enrollment.revoke' AND digest=?4 AND state='completed' AND tombstoned=0)",params![tenant,actor.identity_id,operation_id,digest(&intent)],|row|row.get(0)).map_err(|_|Error::storage())?;
+        let recorded: bool = journal::recorded_revoke(&tx,&actor,&current,operation_id,&intent)? || !journal::installed(&tx) && tx.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND command_type='enrollment.revoke' AND digest=?4 AND state='completed' AND tombstoned=0)",params![tenant,actor.identity_id,operation_id,digest(&intent)],|row|row.get(0)).map_err(|_|Error::storage())?;
         if !self.authority_covers(&authority, &scopes)
             || !recorded
             || current.state != "revoked"

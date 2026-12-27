@@ -60,8 +60,17 @@ impl AssistantVapiProfile {
 pub enum AssistantVapiStatus {
     Preparing,
     ContextReady,
-    Updating { delivery_id: String },
-    Stopped { problem: Option<String> },
+    Updating {
+        delivery_id: String,
+    },
+    /// The group changed and no call could start for it. The assistant is
+    /// present and silent until the group changes again.
+    Paused {
+        problem: String,
+    },
+    Stopped {
+        problem: Option<String>,
+    },
 }
 /// Retain and drain this owned job on shutdown. Drop requests cancellation; the
 /// job retains captured observations through bounded cleanup. It never adopts
@@ -73,6 +82,46 @@ struct Cleanup {
 impl Cleanup {
     fn confirmed(&self) -> bool {
         self.provider.load(Ordering::Acquire) && self.native.load(Ordering::Acquire)
+    }
+}
+/// The native peer of one call. A call that can be followed by another one
+/// gives it back instead of closing it.
+struct NativePeer {
+    audio: PublicNativeAudio,
+    back: Option<oneshot::Sender<Returned>>,
+}
+struct Returned {
+    audio: PublicNativeAudio,
+    /// People joined or left since the last check the call passed.
+    changed: bool,
+}
+impl NativePeer {
+    fn owned(audio: PublicNativeAudio) -> Self {
+        Self { audio, back: None }
+    }
+    fn returning(audio: PublicNativeAudio, back: oneshot::Sender<Returned>) -> Self {
+        Self {
+            audio,
+            back: Some(back),
+        }
+    }
+    /// True when the peer was handed over, or closed and drained.
+    async fn release(self, reusable: bool, changed: bool) -> bool {
+        let audio = match self.back.filter(|_| reusable) {
+            Some(back) => {
+                let returned = Returned {
+                    audio: self.audio,
+                    changed,
+                };
+                match back.send(returned) {
+                    Ok(()) => return true,
+                    Err(returned) => returned.audio,
+                }
+            }
+            None => self.audio,
+        };
+        audio.close();
+        audio.shutdown().await.is_ok()
     }
 }
 pub struct AssistantVapiContextSession {
@@ -136,7 +185,7 @@ impl AssistantVapiContextSession {
             selection,
             profile,
             secrets,
-            Some(audio),
+            Some(NativePeer::owned(audio)),
         )
         .await
     }
@@ -146,7 +195,7 @@ impl AssistantVapiContextSession {
         selection: AssistantContextRead,
         profile: AssistantVapiProfile,
         secrets: ProviderSecrets,
-        mut audio: Option<PublicNativeAudio>,
+        mut peer: Option<NativePeer>,
     ) -> std::pin::Pin<Box<impl Future<Output = Result<Self>> + Send>> {
         // Keep the large setup state out of every caller's async state machine.
         // The original task, cancellation and cleanup remain in the same flow.
@@ -166,9 +215,8 @@ impl AssistantVapiContextSession {
             {
                 Ok(context) => context,
                 Err(error) => {
-                    if let Some(audio) = audio.take() {
-                        audio.close();
-                        if audio.shutdown().await.is_err() {
+                    if let Some(peer) = peer.take() {
+                        if !peer.release(true, false).await {
                             return Err(problem_error("public-native-drain-unconfirmed"));
                         }
                     }
@@ -185,9 +233,10 @@ impl AssistantVapiContextSession {
             // endpoint-drain boundaries. An operation error is a separate outcome.
             let cleanup = Arc::new(Cleanup {
                 provider: AtomicBool::new(true),
-                native: AtomicBool::new(audio.is_none()),
+                native: AtomicBool::new(peer.is_none()),
             });
             let completed = cleanup.clone();
+            let group = context.clone();
             let task = tokio::spawn(owned_context_work(async move {
                 let mut result = run(
                     service,
@@ -196,14 +245,20 @@ impl AssistantVapiContextSession {
                     secrets,
                     &token,
                     &tx,
-                    audio.as_mut(),
+                    peer.as_mut().map(|peer| &mut peer.audio),
                     &mut requests,
                     &completed.provider,
                 )
                 .await;
-                if let Some(audio) = audio {
-                    audio.close();
-                    let drained = audio.shutdown().await.is_ok();
+                if let Some(peer) = peer {
+                    // Nobody may hear two calls, so the next one needs proof
+                    // that this one is closed.
+                    let reusable = !token.is_cancelled()
+                        && completed.provider.load(Ordering::Acquire)
+                        && result
+                            .as_ref()
+                            .is_err_and(|e| e.code != "assistant-native-ended");
+                    let drained = peer.release(reusable, group.group_changed()).await;
                     completed.native.store(drained, Ordering::Release);
                     if !drained && result.is_ok() {
                         result = Err(Error::new(
@@ -331,6 +386,7 @@ where
                     .is_err()
                     || tokio::time::Instant::now() >= until
                 {
+                    tracing::warn!(target: "connect_server::assistant_vapi", reason = %e.message, "Assistant metadata admission reached its deadline");
                     return Err(e);
                 }
             }
@@ -355,7 +411,8 @@ async fn current_io<T>(
     tokio::select! {biased;
         _=&mut deadline=>Err(problem_error("provider-context-timeout")),
         _=read.invalidated()=>Err(Error::forbidden()),
-        value=&mut io=>value,
+        // Disclosure authority is rechecked when the IO completes.
+        value=&mut io=>if read.current() { value } else { Err(Error::forbidden()) },
     }
 }
 async fn memory_read(
@@ -648,7 +705,7 @@ async fn run(
             let p = receipt.clone();
             move || s.record_native_assistant_closed(&p)
         })
-        .await?;
+        .await.inspect_err(|e| tracing::warn!(target: "connect_server::assistant_vapi", code = %e.code, "Recording confirmed provider cleanup failed"))?;
         provider_closed.store(true, Ordering::Release);
     } else {
         let receipt = Arc::new(end);
@@ -686,7 +743,7 @@ async fn monitor(
             request=updates.recv()=>match request {
                 Some(request)=>{
                     drop(guard);
-                    updates::process(service,context,applied,socket,stop,status,ended,capture,request).await?;
+                    updates::exchange(service,context,applied,socket,stop,status,ended,capture,request).await?;
                     guard=memory_read(service,context,applied).await?;
                 },
                 None=>return Ok(false)

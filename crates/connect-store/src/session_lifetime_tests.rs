@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used)]
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, IssuedCredential, Store};
 use connect_protocol::{Limits, Operation, Outcome};
 
 struct Fixture {
     _directory: tempfile::TempDir,
+    // Session commands run in the installed Session host.
+    host: crate::connection_control::TaskSessionHost,
     store: Store,
     owner: String,
     key: IssuedCredential,
@@ -14,8 +17,11 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let store = Store::initialize_owned_for_test(
+            &directory.path().join("state.sqlite3"),
+            Limits::default(),
+        )
+        .unwrap();
         let owner = store.create_identity("owner").unwrap().id;
         let other = store.create_identity("other").unwrap().id;
         let expires = crate::now() + 600;
@@ -43,6 +49,7 @@ impl Fixture {
         else {
             panic!("conversation");
         };
+        let host = store.session_host_for_test();
         let Outcome::Session(session) = store
             .execute(
                 &key.id,
@@ -69,6 +76,7 @@ impl Fixture {
             .unwrap();
         Self {
             _directory: directory,
+            host,
             store,
             owner,
             key,
@@ -174,7 +182,7 @@ fn lost_membership_unknown_and_storage_failure_never_classify_as_terminal() {
                 "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
                 rusqlite::params![f.conversation, f.owner],
             )
-            .unwrap();
+            .changed();
     }
     assert_eq!(
         f.store

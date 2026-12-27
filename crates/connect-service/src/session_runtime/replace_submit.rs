@@ -32,6 +32,8 @@ pub(crate) struct Caller {
     pub(crate) may_replace: bool,
     pub(crate) may_read_operation: bool,
     pub(crate) may_cancel_operation: bool,
+    /// Reconcile and observe together: a release attests its own evidence.
+    pub(crate) may_release: bool,
     /// Assigned at provisioning; an unprovisioned identity cannot submit.
     pub(crate) keys: Option<DurableKeys>,
     /// Unix seconds at which the credential lapses.
@@ -49,6 +51,7 @@ impl Caller {
             may_replace: binding.may_replace,
             may_read_operation: binding.may_read_operation,
             may_cancel_operation: binding.may_cancel_operation,
+            may_release: binding.may_release,
             keys: binding.durable_keys,
             expires_at: principal.expires_at.map(|at| at.timestamp()),
         }
@@ -254,6 +257,7 @@ pub(crate) fn admission(
             conversation: old.conversation.to_string(),
             conversation_k,
             authority: Some(super::durable_sink::ReplacementAuthority {
+                private_consultation: None,
                 transport: None,
                 actor_participant_id: participant.as_str().to_owned(),
                 actor_epoch: old.membership_epoch.ok_or_else(Error::forbidden)?,
@@ -318,7 +322,17 @@ fn finish_fields(
     outcome: Option<&Finish>,
 ) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
     match outcome {
-        Some(Finish::Completed { result_json }) => (serde_json::from_str(result_json).ok(), None),
+        Some(Finish::Completed { result_json }) => {
+            // Keep the sealed physical tuples and credential IDs in the
+            // movement journal. Expose only the protocol activation proof.
+            let mut result = serde_json::from_str::<serde_json::Value>(result_json).ok();
+            if let Some(fields) = result.as_mut().and_then(serde_json::Value::as_object_mut) {
+                fields.remove("private_successor");
+                fields.remove("private_receiver_revisions");
+                fields.remove("retained_receiver_revision");
+            }
+            (result, None)
+        }
         Some(
             finish @ (Finish::Failed { .. } | Finish::ExpiredAfterTeardown | Finish::Interrupted),
         ) => (None, Some(serde_json::json!({ "code": finish.code() }))),
@@ -374,6 +388,12 @@ pub(crate) fn live_record(
     view: &AcceptView,
     status: &ReplaceStatus,
 ) -> OperationRecord {
+    // A finished replacement shows what it saved. Until then its attempt is
+    // known to the durable writer only, and a live view lists none.
+    let effects = match status {
+        ReplaceStatus::Finished(done) => done.effects.clone(),
+        _ => Vec::new(),
+    };
     let (state, cancel_requested, result, problem) = match status {
         ReplaceStatus::Accepted => (OperationState::Accepted, false, None, None),
         ReplaceStatus::Preparing => (OperationState::Preparing, false, None, None),
@@ -402,8 +422,9 @@ pub(crate) fn live_record(
         cancel_requested,
         result,
         problem,
-        effects: Vec::new(),
+        effects,
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
     }
 }
@@ -429,8 +450,9 @@ pub(crate) fn stored_record(operation: &str, record: &DurableRecord) -> Operatio
         cancel_requested: false,
         result,
         problem,
-        effects: Vec::new(),
+        effects: record.effects.clone(),
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
     }
 }
@@ -479,11 +501,35 @@ pub(crate) fn decision_record(
             "Cancellation was not registered by the original owner",
         ));
     };
-    let record_id = decision_id(cancel_operation, target_record);
-    Ok(OperationRecord {
-        operation_id: cancel_operation.to_owned(),
-        record_id,
-        command_type: "operation.cancel".into(),
+    Ok(decision_receipt(
+        "operation.cancel",
+        cancel_operation,
+        target_record,
+        conversation_id,
+        session_id,
+        now,
+        serde_json::json!({
+            "target_operation_id": target_operation,
+            "state_at_decision": state,
+            "disposition": disposition,
+        }),
+    ))
+}
+
+/// One committed decision about a target. Its own state is always final.
+pub(super) fn decision_receipt(
+    command: &str,
+    operation: &str,
+    target_record: &str,
+    conversation_id: Option<String>,
+    session_id: Option<String>,
+    now: i64,
+    result: serde_json::Value,
+) -> OperationRecord {
+    OperationRecord {
+        operation_id: operation.to_owned(),
+        record_id: decision_id(command, operation, target_record),
+        command_type: command.into(),
         conversation_id,
         session_id,
         connection_id: None,
@@ -495,29 +541,55 @@ pub(crate) fn decision_record(
         created_at: now,
         updated_at: now,
         cancel_requested: false,
-        result: Some(serde_json::json!({
-            "target_operation_id": target_operation,
-            "state_at_decision": state,
-            "disposition": disposition,
-        })),
+        result: Some(result),
         problem: None,
         effects: Vec::new(),
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
-    })
+    }
 }
 
 /// Each immutable decision names one installation-scoped target record.
 /// Delimit the target separately from the caller's logical mutation ID.
-pub(super) fn decision_id(cancel: &str, target: &str) -> String {
+pub(super) fn decision_id(command: &str, operation: &str, target: &str) -> String {
     let mut id = Sha256::new();
-    id.update(b"connect:operation.cancel:v1\0");
+    id.update(b"connect:");
+    id.update(command.as_bytes());
+    id.update(b":v1\0");
     id.update(target.as_bytes());
     id.update([0]);
-    id.update(cancel.as_bytes());
-    format!("can_{}", hex::encode(id.finalize()))
+    id.update(operation.as_bytes());
+    let kind = if command == "operation.cancel" {
+        "can"
+    } else {
+        "rec"
+    };
+    format!("{kind}_{}", hex::encode(id.finalize()))
 }
 
 #[cfg(test)]
 #[path = "replace_submit_tests.rs"]
 mod tests;
+
+#[test]
+fn private_movement_evidence_stays_out_of_the_sdk_reply() {
+    let result = serde_json::json!({
+        "private_successor": {"target":{"credential_id":"restricted"}},
+        "private_receiver_revisions": {"private-controller":[4,5]},
+        "retained_receiver_revision": {"runtime_connection_id":"restricted"},
+        "native_activation": {"audience":{"scope":"private-consultation","original_operation":"consult"}},
+        "activation_state":"ready"
+    });
+    let done = Finish::Completed {
+        result_json: result.to_string(),
+    };
+    let (wire, problem) = finish_fields(Some(&done));
+    assert!(problem.is_none());
+    assert_eq!(
+        wire,
+        Some(serde_json::json!({
+            "native_activation": result["native_activation"],"activation_state":"ready"
+        }))
+    );
+}

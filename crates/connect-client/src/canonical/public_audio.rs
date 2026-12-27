@@ -143,11 +143,20 @@ impl PublicNativeAudio {
         let mut response_seen = false;
         let mut reply_scope = scope.clone();
         let mut frames = 0;
+        // A non-terminal status Get arms the server's operation interest. The
+        // next Get waits for that operation's signed notice; a notice seen
+        // while a Get is in flight resumes at once after its reply.
+        let mut status_read = false;
+        let mut noticed = false;
+        let mut parked = false;
         loop {
-            if frames >= MAX_BATCH_FRAMES {
-                return Err(ClientError::Protocol);
+            // Only an outstanding batch is bounded; a parked wait has none.
+            if !parked {
+                if frames >= MAX_BATCH_FRAMES {
+                    return Err(ClientError::Protocol);
+                }
+                frames += 1;
             }
-            frames += 1;
             let frame = self.peer.client.receive_wire().await?;
             if matches!(frame.kind(), "auth.bye" | "identity.assurance-changed") {
                 self.peer.client.queue_event(frame)?;
@@ -162,7 +171,20 @@ impl PublicNativeAudio {
                 && frame.scope(Scope::Session) == scope.session_id.as_deref()
                 && frame.scope(Scope::Connection) == scope.connection_id.as_deref();
             if frame.scope(Scope::Reply) != Some(id.as_str()) && !parameter_request {
+                let notice = frame.kind() == "operation.updated"
+                    && frame.scope(Scope::Reply).is_none()
+                    && frame.scope(Scope::Operation) == Some(operation_id);
                 self.peer.client.queue_event(frame)?;
+                if notice {
+                    if parked {
+                        parked = false;
+                        id = self.status_get(operation_id, &mut reply_scope).await?;
+                        response_seen = false;
+                        frames = 0;
+                    } else {
+                        noticed = true;
+                    }
+                }
                 continue;
             }
             check_reply_scope(
@@ -205,7 +227,13 @@ impl PublicNativeAudio {
                         .answer_connection_offer(&frame, answer, &scope)
                         .await?;
                 }
-                Payload::Error(error) => return Err(super::remote_error(error.code)),
+                Payload::Error(error) => {
+                    return Err(super::remote_problem(
+                        error.code,
+                        &error.category,
+                        &error.reason,
+                    ))
+                }
                 Payload::OperationUpdated(update) if !response_seen => {
                     completed = receipt.observe(
                         update,
@@ -220,20 +248,16 @@ impl PublicNativeAudio {
                         // Acceptance is durable, not completed media. Observe
                         // only this original operation after draining its ACK;
                         // never resubmit the subscription or renew its timeout.
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                        reply_scope.operation_id = None;
-                        reply_scope.expected_revision = None;
-                        id = self
-                            .peer
-                            .client
-                            .send(
-                                Payload::OperationGet(payloads::OperationGet {
-                                    operation_id: Identifier::try_from(operation_id.to_owned())
-                                        .map_err(|_| ClientError::Protocol)?,
-                                }),
-                                reply_scope.clone(),
-                            )
-                            .await?;
+                        // The first Get follows at once; later Gets need a
+                        // notice for this operation. The original deadline
+                        // still bounds the whole wait.
+                        if status_read && !noticed {
+                            parked = true;
+                            continue;
+                        }
+                        status_read = true;
+                        noticed = false;
+                        id = self.status_get(operation_id, &mut reply_scope).await?;
                         response_seen = false;
                         frames = 0;
                         continue;
@@ -249,6 +273,21 @@ impl PublicNativeAudio {
                 _ => return Err(ClientError::Protocol),
             }
         }
+    }
+    /// One authorized read of the original operation; never a resubmission.
+    async fn status_get(&mut self, operation_id: &str, scope: &mut CommandScope) -> Result<String> {
+        scope.operation_id = None;
+        scope.expected_revision = None;
+        self.peer
+            .client
+            .send(
+                Payload::OperationGet(payloads::OperationGet {
+                    operation_id: Identifier::try_from(operation_id.to_owned())
+                        .map_err(|_| ClientError::Protocol)?,
+                }),
+                scope.clone(),
+            )
+            .await
     }
     pub fn send_pcmu(&mut self, bytes: &[u8]) -> Result<()> {
         self.peer.send_pcmu(bytes)

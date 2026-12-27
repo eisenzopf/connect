@@ -391,6 +391,20 @@ pub struct OperationRecord {
     pub effects: Vec<OperationEffect>,
     pub causal_event_ids: Vec<String>,
     pub events_omitted: u64,
+    /// What the server still holds for a telephone call lost in a restart.
+    /// Absent for every other operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custody: Option<CallCustody>,
+}
+/// It says nothing about the outcome or about the phone.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallCustody {
+    /// A connection slot, and the Session or Conversation cannot finish.
+    Held,
+    /// Someone released it. The slot is free again.
+    Released,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,8 +474,89 @@ pub enum OperationAction {
         operation_id: String,
         target_operation_id: String,
         outcome: ReconcileOutcome,
+        /// Evidence recorded earlier. Absent for `unresolved`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         evidence_id: String,
+        /// Present for `unresolved`, and only then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<CustodyRelease>,
     },
+}
+/// Ends what the server still holds for a telephone call lost in a restart.
+/// The call's recorded outcome does not change, and nothing is sent.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustodyRelease {
+    /// The revision of the call that this decision was made for.
+    pub expected_revision: u64,
+    /// What the caller knows about the call: 1 to 512 bytes, no control
+    /// characters. It is kept as the caller's claim and not shown to others.
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 512)))]
+    pub attestation: String,
+    /// The caller knows that this call was dialled without a ring limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_ring_limit: bool,
+}
+/// Ends the hold on a call that another copy of this installation accepted, in
+/// a server opened from its backup, or on a SIP leg that a crash of this server
+/// left uncertain. The call stays `uncertain`, nothing is sent, and this server
+/// never dials or ends the call because of it.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopiedCallRelease {
+    /// What the caller knows about the call: 1 to 512 bytes, no control
+    /// characters. It is kept as the caller's claim and not shown to others.
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 512)))]
+    pub attestation: String,
+    /// The original server is stopped or no longer has the call. Without this
+    /// the release is refused, unless an operator recorded for this copy that
+    /// it takes over from the original. Leave it out for a leg that this
+    /// server dialled itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub original_stopped: bool,
+    /// Nobody is on this call any more: it has ended, or it was never answered
+    /// and its phone can no longer ring. A carrier can keep
+    /// a call up after the server stopped. Without this the release is
+    /// refused, also after a takeover.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub call_over: bool,
+    /// The caller knows that the call does not say which server accepted it,
+    /// and `original_stopped` speaks for every server that may have.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accepted_by_unknown: bool,
+    /// Only for a SIP leg that this server dialled itself, before a restart:
+    /// the caller knows that it was dialled without a ring limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_ring_limit: bool,
+}
+impl CustodyRelease {
+    pub fn well_formed(&self) -> bool {
+        (1..=512).contains(&self.attestation.len())
+            && !self.attestation.chars().any(char::is_control)
+    }
+}
+impl OperationAction {
+    /// A reconcile names recorded evidence or releases a lost call, never both.
+    pub fn well_formed(&self) -> bool {
+        match self {
+            Self::Reconcile {
+                outcome,
+                evidence_id,
+                release,
+                ..
+            } => match release {
+                Some(release) => {
+                    *outcome == ReconcileOutcome::Unresolved
+                        && evidence_id.is_empty()
+                        && release.well_formed()
+                }
+                None => *outcome != ReconcileOutcome::Unresolved && !evidence_id.is_empty(),
+            },
+            _ => true,
+        }
+    }
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -470,6 +565,10 @@ pub enum ReconcileOutcome {
     Completed,
     Cancelled,
     Failed,
+    // The recorded outcome stays. Only what the server holds ends. Keep this
+    // an ordinary comment and the value last: a documented value changes the
+    // shape of the published list, and the published values keep their places.
+    Unresolved,
 }
 impl ReconcileOutcome {
     pub fn state(self) -> OperationState {
@@ -477,6 +576,7 @@ impl ReconcileOutcome {
             Self::Completed => OperationState::Completed,
             Self::Cancelled => OperationState::Cancelled,
             Self::Failed => OperationState::Failed,
+            Self::Unresolved => OperationState::Unknown,
         }
     }
 }

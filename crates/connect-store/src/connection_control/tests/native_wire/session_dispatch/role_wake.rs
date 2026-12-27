@@ -25,12 +25,40 @@ pub(super) async fn activate_signed(
     (lease, request)
 }
 
+/// Sign the connection's offer with exactly these streams.
+pub(super) async fn activate_offering(
+    f: &Fixture,
+    writer: &durable::Durable,
+    principal: durable::PrincipalKey,
+    idx: usize,
+    streams: Vec<serde_json::Value>,
+) -> (crate::SessionOfferLease, crate::PeerAuthorityRequest) {
+    f.bind_principal(principal, idx);
+    let mut request = f.native_request_for(idx, 600, &format!("active-{idx}"));
+    let crate::PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
+        unreachable!()
+    };
+    offer.offer["streams_offered"] = streams.into();
+    let lease = activate_request(f, writer, principal, idx, &request).await;
+    (lease, request)
+}
+
 impl Fixture {
     fn bind_principal(&self, principal: durable::PrincipalKey, idx: usize) {
         let identity = self.store.revalidate(&self.keys[idx]).unwrap().identity_id;
         self.store
             .record_identity_durable_keys(&identity, principal.tenant().get(), principal.get())
             .unwrap();
+    }
+
+    pub(in crate::connection_control::tests) async fn signed_consultation_offer(
+        &self,
+        idx: usize,
+        request: &crate::PeerAuthorityRequest,
+    ) -> crate::SessionOfferLease {
+        let writer = self.store.test_writer().unwrap();
+        let principal = self.durable_principal(&writer, idx).await;
+        activate_request(self, &writer, principal, idx, request).await
     }
 
     /// A publisher may already have an enrolled peer key after a prior offer.
@@ -47,7 +75,7 @@ impl Fixture {
     }
 }
 
-async fn activate_request(
+pub(super) async fn activate_request(
     f: &Fixture,
     writer: &durable::Durable,
     principal: durable::PrincipalKey,
@@ -62,15 +90,22 @@ async fn activate_request(
     let (handle, key) = issue(writer, principal, &plan, false).await;
     let signal = writer.claim_offer(&handle, key).unwrap();
     let lease = f.store.session_offer_lease(&plan, &proof, signal).unwrap();
+    // The private preparation includes the actual mute step before readiness.
+    let mut readiness = serde_json::json!({
+        "streams":["audio"], "participant_revision":1, "stream_revision":1,
+    });
+    if let Some(parent) = plan.view().private_consultation.as_deref() {
+        readiness["stream_revision"] = 2.into();
+        readiness["private_consultation"] = serde_json::json!({
+            "profile":"connect-private-audio-v1", "operation_record_id":parent,
+            "prepared_muted":true,
+        });
+    }
+    let payload = serde_json::to_vec(&readiness).unwrap();
     let result = writer
         .write_retained(move |tx| {
             tx.settle_effect(key, durable::Settlement::Confirmed, None)?;
-            tx.finish_kept(
-                &handle,
-                durable::Outcome::Succeeded(Some(
-                    br#"{"streams":["audio"],"participant_revision":1,"stream_revision":1}"#,
-                )),
-            )
+            tx.finish_kept(&handle, durable::Outcome::Succeeded(Some(&payload)))
         })
         .await
         .unwrap()
@@ -83,17 +118,10 @@ async fn pair(f: &Fixture, writer: &Arc<durable::Durable>) -> [crate::SessionOff
     f.store.bind_session_writer(writer).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let (host, guest) = writer
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            Ok((
-                tx.provision_principal(tenant, "host")?,
-                tx.provision_principal(tenant, "guest")?,
-            ))
-        })
-        .await
-        .unwrap()
-        .value;
+    let (host, guest) = (
+        f.durable_principal(&writer, 0).await,
+        f.durable_principal(&writer, 1).await,
+    );
     [
         activate(f, writer, host, 0).await,
         activate(f, writer, guest, 1).await,

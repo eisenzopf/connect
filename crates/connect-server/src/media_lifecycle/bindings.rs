@@ -12,9 +12,12 @@ pub(super) async fn finish_connection(
     connection_id: &ConnectionId,
     end: SipConnectionEnd,
 ) {
+    state.released(&super::Target::Binding(connection_id.clone()));
+    if let Some(session) = state.sessions.get(connection_id) {
+        state.retry_after_release(super::Target::Projection(session.clone()));
+    }
+    state.visible_bindings.remove(connection_id);
     state.credentials.remove(connection_id);
-    let durable_session = state.sessions.remove(connection_id);
-    let routed = state.routed_connections.remove(connection_id);
     let sip_leg = state.sip_legs.remove(connection_id);
     for waiting in state.waiting_by_session.values_mut() {
         waiting.retain(|candidate| candidate != connection_id);
@@ -32,18 +35,21 @@ pub(super) async fn finish_connection(
         }
     }
     state.vapi.end_connection(connection_id).await;
-    let persisted = if routed {
-        durable_session.as_deref().map_or(Ok(None), |session_id| {
-            store
-                .end_routed_inbound_session(session_id, "media-leg-ended")
-                .map(Some)
-        })
-    } else {
-        store.unbind_session_connection(connection_id.as_str())
-    };
-    if let Err(error) = persisted {
-        tracing::warn!(code = error.code, "could not persist media termination");
+    // Physical absence retires the socket immediately. It cannot acknowledge
+    // the Session End, even when the original credential has since expired.
+    if let Err(error) = store.unbind_session_connection(connection_id.as_str()) {
+        tracing::warn!(code = error.code, "could not retire media socket");
     }
+    if state.routed_connections.contains(connection_id) {
+        if let Some(sid) = state.sessions.get(connection_id) {
+            if let Err(error) = state.route_work.end(store, sid, "media-leg-ended").await {
+                // The worker now owns the exact unsettled End until drain.
+                tracing::error!(code = error.code, "Routed Session End remains unsettled");
+            }
+        }
+        state.routed_connections.remove(connection_id);
+    }
+    state.sessions.remove(connection_id);
     if sip_leg.is_some() {
         if let Err(error) = store.observe_sip_connection_end(
             connection_id.as_str(),
@@ -58,8 +64,8 @@ pub(super) async fn finish_connection(
         }
     }
     if let Some(peer) = paired {
-        let _ = orchestrator
-            .end_connection(peer, EndReason::BridgeTorn)
+        state
+            .end_bound(orchestrator, &peer, EndReason::BridgeTorn)
             .await;
     }
 }
@@ -78,7 +84,7 @@ pub(super) async fn bind_or_end_routed_connection(
         tracing::warn!(%connection_id, reason, "media connection could not become ready");
         if routed {
             if let Some(session_id) = state.sessions.get(connection_id) {
-                if let Err(error) = store.end_routed_inbound_session(session_id, reason) {
+                if let Err(error) = state.route_work.end(store, session_id, reason).await {
                     tracing::error!(
                         code = error.code,
                         %session_id,
@@ -87,9 +93,10 @@ pub(super) async fn bind_or_end_routed_connection(
                 }
             }
         }
-        let _ = orchestrator
-            .end_connection(
-                connection_id.clone(),
+        state
+            .end_bound(
+                orchestrator,
+                connection_id,
                 EndReason::Failed {
                     detail: reason.into(),
                 },
@@ -106,6 +113,12 @@ pub(super) async fn bind_and_pair_connection(
     connection_id: &ConnectionId,
     routed: bool,
 ) -> std::result::Result<(), &'static str> {
+    if state
+        .cleanup
+        .contains(&super::Target::Binding(connection_id.clone()))
+    {
+        return Err("media-retirement-pending");
+    }
     let (Some(credential), Some(durable_session)) = (
         state.credentials.get(connection_id),
         state.sessions.get(connection_id),
@@ -167,6 +180,9 @@ async fn pair_connection(
         .or_default();
     let peer_index = waiting.iter().position(|candidate| {
         candidate != connection_id
+            && !state
+                .cleanup
+                .contains(&super::Target::Binding(candidate.clone()))
             && (if video {
                 // The durable authority boundary admits only Session participants;
                 // require distinct authenticated identities for a video pairing.
@@ -238,8 +254,8 @@ async fn pair_connection(
                         state.video_bridges.insert(connection_id.clone(), bridge);
                     }
                     _ => {
-                        let _ = orchestrator
-                            .end_connection(peer, EndReason::BridgeTorn)
+                        state
+                            .end_bound(orchestrator, &peer, EndReason::BridgeTorn)
                             .await;
                         return Err("video-stream-bridge-failed");
                     }
@@ -261,4 +277,156 @@ async fn pair_connection(
             Err("cross-transport-bridge-failed")
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completed_busy_end_survives_socket_loss_and_fails_drain_with_the_original_body() {
+    use connect_protocol::{session_control::Action, Error, Operation, Outcome};
+    use connect_service::Service;
+    use connect_store::Scope;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(Store::initialize(&dir.path().join("route.sqlite3"), Default::default()).unwrap());
+    let human = store.create_identity("human").unwrap().id;
+    let bot = store.create_identity("bot").unwrap().id;
+    let expires = chrono::Utc::now().timestamp() + 600;
+    let admin = store.issue(&human, Scope::operator(), expires).unwrap();
+    let caller = store
+        .issue(&human, Scope::communications(vec![bot.clone()]), expires)
+        .unwrap();
+    let assistant = store
+        .issue(&bot, Scope::communications(vec![human.clone()]), expires)
+        .unwrap();
+    let (service, core) = Service::connector_host(
+        store.clone(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    service.activate_session_journal().await.unwrap();
+    let Outcome::Conversation(room) = service
+        .execute(
+            caller.id.clone(),
+            Operation::Create {
+                request_id: "create".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![
+                    bot.clone()
+                ]),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("missing conversation");
+    };
+    store
+        .configure_route(
+            &admin.id,
+            &connect_store::Route {
+                id: "vapi".into(),
+                identity_id: bot.clone(),
+                credential_id: assistant.id,
+                conversation_id: room.id.clone(),
+                connector: "vapi".into(),
+                target: "12345678-1234-1234-1234-123456789012".into(),
+                source: None,
+                enabled: true,
+                incoming_to: connect_protocol::messages::MessageAudience::all(),
+            },
+        )
+        .unwrap();
+    let sid = store
+        .admit_routed_inbound_session(&caller.id, &room.id, &bot)
+        .unwrap()
+        .session
+        .id;
+    let id = ConnectionId::from_string("physical");
+    assert_eq!(
+        store
+            .bind_session_connection(&caller.id, &sid, id.as_str())
+            .unwrap()
+            .state,
+        "ready"
+    );
+
+    // Fail after the original worker has actually returned. There is no
+    // cancelled future left to carry this error to shutdown.
+    let attempts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = attempts.clone();
+    store
+        .install_runtime_session_commands(move |issuer, request, _| {
+            captured.lock().unwrap().push((issuer, request));
+            Err(Error::new("authority-busy", "held for test"))
+        })
+        .unwrap();
+    let mut state = MediaState::default();
+    state.sessions.insert(id.clone(), sid.clone());
+    state.routed_connections.insert(id.clone());
+    finish_connection(&core, &store, &mut state, &id, SipConnectionEnd::Ended).await;
+    assert_eq!(
+        store
+            .authorize_session_binding(&caller.id, &sid)
+            .unwrap()
+            .state,
+        "accepted"
+    );
+    assert_eq!(
+        state.route_work.settle(&store).await.unwrap_err().code,
+        "authority-busy"
+    );
+    assert_eq!(
+        state
+            .route_work
+            .end(&store, &sid, "server-shutdown")
+            .await
+            .unwrap_err()
+            .code,
+        "authority-busy"
+    );
+    assert_eq!(attempts.lock().unwrap().len(), 1);
+    assert_eq!(
+        store.require_routed_inbound_drain().unwrap_err().code,
+        "incomplete-drain"
+    );
+
+    // Even a second Store caller must use the identical reason and revision.
+    assert_eq!(
+        store
+            .end_routed_inbound_session(&sid, "different")
+            .unwrap_err()
+            .code,
+        "authority-busy"
+    );
+    {
+        let received = attempts.lock().unwrap();
+        assert_eq!(received.len(), 2);
+        assert!(received[0] == received[1]);
+        let (issuer, original) = &received[0];
+        assert_eq!(issuer, &caller.id);
+        assert_eq!(original.operation_id, format!("route-end-{sid}"));
+        assert!(original.expected_revision.is_some());
+        assert!(
+            matches!(&original.action, Action::End { reason, .. } if reason == "media-leg-ended")
+        );
+    }
+    // The Store also catches unbound obligations, e.g. an admission rollback.
+    let worker = super::MediaLifecycle::start(
+        core,
+        store.clone(),
+        service.readiness.clone(),
+        None,
+        Default::default(),
+    )
+    .unwrap();
+    assert!(worker
+        .shutdown()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("incomplete-drain"));
+    assert_eq!(attempts.lock().unwrap().len(), 2);
+    service.drain_canonical_runtime().await.unwrap();
 }

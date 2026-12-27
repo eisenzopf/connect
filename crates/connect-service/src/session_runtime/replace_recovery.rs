@@ -13,6 +13,10 @@ mod closeouts;
 mod lifetimes;
 use super::durable_binding::JournalWriter;
 use super::durable_sink::{offer_id, replacement_id, session_end_id};
+use super::replace::{
+    custody::{Dials, Lost},
+    decisions::Snapshot as Decisions,
+};
 use connect_durable as durable;
 use connect_session_runtime::recovery::{
     self, EffectPhase, OperationClose, OperationPhase, Reach, RecoveryInput, RecoveryPlan, Rehold,
@@ -35,6 +39,8 @@ pub(crate) struct Recovered {
     /// An unsettled dial is returned to its adapter for teardown by the
     /// Call-ID recorded before dispatch. A restart never redials.
     pub(crate) teardown: Vec<Teardown>,
+    /// Telephone moves whose outcome stays unknown, for an attributed release.
+    pub(crate) lost: Lost,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,19 +105,31 @@ fn effect_phase(state: durable::EffectState) -> EffectPhase {
 /// Close unfinished operations in one transaction, then retire prior device
 /// registrations before serving. `now_ms` is wall time in Unix milliseconds,
 /// the unit of `expires_at`. Each release is an idempotent lifetime observation.
+pub(crate) async fn recover_settled(
+    durable: &durable::Durable,
+    journal: Arc<dyn JournalWriter>,
+    decisions: Decisions,
+    now_ms: u64,
+) -> Result<Recovered, durable::Error> {
+    recover_with_cost(durable, journal, decisions, now_ms)
+        .await
+        .map(|(recovered, _)| recovered)
+}
+
+/// For a journal that holds no release.
+#[cfg(test)]
 pub(crate) async fn recover_unfinished(
     durable: &durable::Durable,
     journal: Arc<dyn JournalWriter>,
     now_ms: u64,
 ) -> Result<Recovered, durable::Error> {
-    recover_with_cost(durable, journal, now_ms)
-        .await
-        .map(|(recovered, _)| recovered)
+    recover_settled(durable, journal, Decisions::default(), now_ms).await
 }
 
 async fn recover_with_cost(
     durable: &durable::Durable,
     journal: Arc<dyn JournalWriter>,
+    decisions: Decisions,
     now_ms: u64,
 ) -> Result<(Recovered, durable::Cost), durable::Error> {
     let current_epoch = durable.owner_epoch();
@@ -125,6 +143,8 @@ async fn recover_with_cost(
                 let reads = tx.reads();
                 (reads.unfinished_operations()?, reads.unfinished_effects()?)
             };
+            let dials = Dials::new(tx.reads().telephone_dials()?, current_epoch)?;
+            let released = dials.released(&decisions)?;
             // The writer is shared. Recover only bound Session commands
             // and effects. Retain stable keys and input order, with one
             // index per collection instead of a scan for every decision.
@@ -182,6 +202,7 @@ async fn recover_with_cost(
                     epoch: record.owner_epoch.to_string().into(),
                     expires_at: record.expires_at.and_then(|at| u64::try_from(at).ok()),
                     reservation: reservation(record),
+                    released: released.contains(&record.op.get()),
                 });
             }
             let mut by_effect = HashMap::with_capacity(effects.len());
@@ -239,6 +260,23 @@ async fn recover_with_cost(
                 unresolved_ends.retain(&done)?;
                 closed.push(done);
             }
+            // A move that was already unknown, or is closed so now, keeps its
+            // hold until a release. Every other close-out holds nothing.
+            let unknown: std::collections::HashSet<_> = closed
+                .iter()
+                .filter(|done| done.status() == Ok(durable::Status::Unknown))
+                .map(|done| done.op.get())
+                .collect();
+            let mut lost = Lost::with_capacity(plan.rehold.len());
+            for input in &inputs {
+                let key = input.record.parse::<i64>().ok();
+                let record = key
+                    .and_then(|k| by_op.get(&k))
+                    .ok_or(durable::Error::Invalid("unknown lost move"))?;
+                if input.phase == OperationPhase::Unknown || unknown.contains(&record.op.get()) {
+                    dials.lose(record, &input.original, &released, &ids, &mut lost);
+                }
+            }
             // A failed lookup or a later batch failure aborts the entire
             // job. Keep the Store change guard in the job until COMMIT,
             // including when the original caller stops awaiting the result.
@@ -267,6 +305,7 @@ async fn recover_with_cost(
                     effects: closed_effects,
                     rehold: plan.rehold,
                     teardown,
+                    lost,
                 },
                 unit,
             ))
@@ -282,4 +321,4 @@ async fn recover_with_cost(
 
 #[cfg(test)]
 #[path = "replace_recovery_tests.rs"]
-mod tests;
+pub(super) mod tests;

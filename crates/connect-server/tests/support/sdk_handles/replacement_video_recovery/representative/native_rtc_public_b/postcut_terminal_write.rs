@@ -1,32 +1,31 @@
-//! A real failed UPDATE on the original operation after Core published the cut.
+//! Abort only the issued cut's actual terminal journal append. Physical
+//! publication and the next signed status are independently observed.
+use super::{movement, OperationState, MIXED};
 use rusqlite::Connection;
-use serde_json::{Value, json};
-use std::path::Path;
+use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{timeout_at, Instant};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
-pub(super) const TARGET: &str = "connect_store::replacement_terminal_sql";
+pub(super) const TARGET: &str = "connect_durable::movement_terminal_sql";
 
 #[derive(Default)]
 struct StatementFailure {
-    record: Option<String>,
+    original: Option<i64>,
+    attempt: Option<i64>,
     code: Option<i64>,
 }
 
 impl Visit for StatementFailure {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "operation_record" {
-            self.record = Some(value.to_owned());
-        }
-    }
-
     fn record_i64(&mut self, field: &Field, value: i64) {
-        if field.name() == "sqlite_extended_code" {
-            self.code = Some(value);
+        match field.name() {
+            "original_seq" => self.original = Some(value),
+            "attempt_seq" => self.attempt = Some(value),
+            "sqlite_extended_code" => self.code = Some(value),
+            _ => {}
         }
     }
 
@@ -34,61 +33,92 @@ impl Visit for StatementFailure {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct FailedUpdates {
-    first: Arc<Mutex<Option<String>>>,
+pub(super) struct FailedAppends {
+    first: Arc<Mutex<Option<(i64, i64)>>>,
     observed: Arc<Notify>,
 }
 
-impl<S: Subscriber> Layer<S> for FailedUpdates {
+impl<S: Subscriber> Layer<S> for FailedAppends {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let mut failure = StatementFailure::default();
         event.record(&mut failure);
         if failure.code == Some(i64::from(rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER)) {
-            if let Some(record) = failure.record {
-                self.first.lock().unwrap().get_or_insert(record);
+            if let (Some(original), Some(attempt)) = (failure.original, failure.attempt) {
+                self.first
+                    .lock()
+                    .unwrap()
+                    .get_or_insert((original, attempt));
                 self.observed.notify_one();
             }
         }
     }
 }
 
-impl FailedUpdates {
-    pub(super) async fn require_original(&self, record: &str, until: Instant) {
-        timeout_at(until, self.observed.notified())
-            .await
-            .expect("ordinary terminal UPDATE must really fail at SQLite after Core switched");
-        assert_eq!(self.first.lock().unwrap().as_deref(), Some(record));
-    }
-}
-
 pub(super) struct AbortOriginalCompletion {
     db: Connection,
+    original: i64,
+    attempt: i64,
 }
 
 impl AbortOriginalCompletion {
-    pub(super) fn install(path: &Path, record: &str, until: Instant) -> rusqlite::Result<Self> {
-        let db = Connection::open(path)?;
-        db.busy_timeout(until.saturating_duration_since(Instant::now()))?;
-        let literal: String = db.query_row("SELECT quote(?1)", [record], |row| row.get(0))?;
+    /// Hold the same SQLite writer from before owner projection through
+    /// installation. Commit only the trigger, so no terminal INSERT can
+    /// race between dropping the writer and arming the fault.
+    pub(super) fn install(db: Connection, record: &str, candidate: &str) -> Self {
+        assert!(!db.is_autocommit());
+        let pending = movement::cut(&db, record, candidate, false);
+        let original = pending["original_seq"].as_i64().unwrap();
+        let attempt = pending["attempt_seq"].as_i64().unwrap();
         db.execute_batch(&format!(
-            "CREATE TRIGGER cos05_abort_original_completion BEFORE UPDATE OF state ON operations
-             WHEN NEW.record_id={literal} AND NEW.state='completed'
-             BEGIN SELECT RAISE(ABORT,'COS-05 original terminal write failure'); END"
-        ))?;
-        Ok(Self { db })
+            "CREATE TRIGGER cos05_abort_original_completion BEFORE INSERT ON durable_journal_facts
+             WHEN NEW.subject_kind=12 AND NEW.original_seq={original} AND NEW.attempt_seq={attempt}
+                 AND NEW.kind=5 AND NEW.terminal=1
+             BEGIN SELECT RAISE(ABORT,'COS-05 original terminal append failure'); END;
+             COMMIT"
+        ))
+        .expect("install the original cut fault before releasing SQLite");
+        Self {
+            db,
+            original,
+            attempt,
+        }
     }
 
-    pub(super) fn failed_projection(&self, record: &str, target: &str) -> Value {
-        let state = projection(&self.db, record, target);
-        assert_eq!(state["state"], "preparing");
-        assert_eq!(state["activated"], 0);
-        state
+    pub(super) async fn require_original(&self, failures: &FailedAppends, until: Instant) {
+        timeout_at(until, failures.observed.notified())
+            .await
+            .expect("the actual terminal journal INSERT must fail after Core switched");
+        assert_eq!(
+            *failures.first.lock().unwrap(),
+            Some((self.original, self.attempt))
+        );
+        // The failed statement is observed inside the writer. Require the
+        // writer transaction to have ended before inspecting the ledger.
+        self.db
+            .busy_timeout(until.saturating_duration_since(Instant::now()))
+            .unwrap();
+        self.db.execute_batch("BEGIN IMMEDIATE; ROLLBACK").unwrap();
+    }
+
+    pub(super) fn failed_projection(
+        &self,
+        record: &str,
+        target: &str,
+        state: OperationState,
+    ) -> Value {
+        assert_eq!(state, OperationState::Committing);
+        let pending = projection(&self.db, record, target, state);
+        assert_eq!(pending["original_seq"], self.original);
+        assert_eq!(pending["attempt_seq"], self.attempt);
+        assert_eq!(pending["confirmed"], 0);
+        assert_eq!(pending["activated"], 0);
+        pending
     }
 
     pub(super) fn restore(self) {
         self.db
             .execute_batch("DROP TRIGGER cos05_abort_original_completion")
-            .expect("restore the ordinary terminal write");
+            .expect("restore the ordinary terminal append");
     }
 }
 
@@ -100,21 +130,20 @@ impl Drop for AbortOriginalCompletion {
     }
 }
 
-pub(super) fn projection(db: &Connection, record: &str, target: &str) -> Value {
-    let (operation, state, candidate, effect, effects, attempts, confirmed, activated):
-        (String, String, String, String, i64, i64, i64, i64) = db.query_row(
-        "SELECT o.operation_id,o.state,n.candidate_connection_id,e.id,
-            (SELECT count(*) FROM operation_effects WHERE operation_record_id=o.record_id AND provider='native-replacement-commit'),
-            e.attempt,e.state='confirmed',
-            (SELECT count(*) FROM native_replacement_public_video_phases WHERE operation_record_id=o.record_id AND phase='activated')
-         FROM operations o JOIN native_replacements n ON n.operation_record_id=o.record_id
-         JOIN operation_effects e ON e.operation_record_id=o.record_id AND e.provider='native-replacement-commit'
-         WHERE o.record_id=?1",
-        [record], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)),
-    ).unwrap();
-    assert_eq!(operation, super::MIXED);
-    assert_eq!(candidate, target);
-    assert_eq!((effects, attempts, confirmed), (1, 1, 1));
-    json!({"operation_id":operation,"record_id":record,"target":candidate,"state":state,
-        "effect_id":effect,"commit_effects":effects,"attempts":attempts,"confirmed":confirmed,"activated":activated})
+pub(super) fn projection(
+    db: &Connection,
+    record: &str,
+    target: &str,
+    state: OperationState,
+) -> Value {
+    let settled = match state {
+        OperationState::Committing => false,
+        OperationState::Completed => true,
+        _ => panic!("unexpected signed movement status {state:?}"),
+    };
+    let cut = movement::cut(db, record, target, settled);
+    json!({"operation_id":MIXED,"record_id":record,"target":target,"state":state.as_str(),
+        "original_seq":cut["original_seq"],"attempt_seq":cut["attempt_seq"],"journal_revision":cut["revision"],
+        "effect_id":cut["effect"],"commit_effects":cut["attempts"],"attempts":cut["attempts"],
+        "confirmed":cut["confirmed"],"activated":cut["activated"]})
 }

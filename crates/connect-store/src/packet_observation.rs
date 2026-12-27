@@ -53,12 +53,17 @@ struct State {
 // Store cannot make its Drop close a SQLite handle under a caller's guard.
 struct Ownership {
     id: u64,
-    /// Notified after a scope, observation, slot or phase change, for
+    /// Notified after a scope, observation or phase change, for
     /// admissions waiting on `retain_packet_observers_until`.
     changed: Arc<crate::wake::Signal>,
+    /// A reserved slot remains busy across both SQL intervals. Waiters for
+    /// usable slots cannot be woken by a partial unlock or an observer exit.
+    claim_released: Arc<crate::wake::Signal>,
     // The service only needs the final release, never a per-packet wake.
     retirement: event_listener::Event,
     state: Mutex<State>,
+    state_waiting: AtomicBool,
+    state_released: Arc<crate::wake::Signal>,
     failed: AtomicBool,
     // Resource-free claims only. A transaction may release SQL while retaining
     // its original slot; no claim owns a Connection, permission or IO grant.
@@ -246,6 +251,8 @@ impl Drop for SlotClaim {
         {
             self.ownership.failed.store(true, Ordering::Release);
         }
+        // Both ordinary and compound guards release SQL before this claim.
+        self.ownership.claim_released.notify();
         // Release the exact original claim FIRST, before observational teardown.
         if let Some(timing) = &self.timing {
             self.ownership.claim_diagnostics.claims[timing.phase.load(Ordering::Relaxed)].exit(
@@ -287,8 +294,6 @@ impl Reservation<'_> {
 }
 pub(crate) struct Guard<'a> {
     slot: MutexGuard<'a, Slot>,
-    // Declared after the slot: reports its unlock to waiting admissions.
-    _released: crate::wake::Released,
     id: ObserverId,
     _observation: &'a Observation,
     _reservation: Option<&'a Reservation<'a>>,
@@ -344,9 +349,12 @@ impl Observers {
                     next_generation: 0,
                     phase: Phase::Idle,
                 }),
+                state_waiting: AtomicBool::new(false),
+                state_released: crate::wake::Signal::new(),
                 failed: AtomicBool::new(false),
                 claims: std::array::from_fn(|_| AtomicU64::new(0)),
                 changed: crate::wake::Signal::new(),
+                claim_released: crate::wake::Signal::new(),
                 retirement: event_listener::Event::new(),
                 claim_clock: std::time::Instant::now(),
                 claim_diagnostics: ClaimDiagnostics::default(),
@@ -400,12 +408,7 @@ impl Observers {
             }
         }
         let opened = open(&self.0.database);
-        let mut s = self
-            .0
-            .ownership
-            .state
-            .lock()
-            .map_err(|_| Error::storage())?;
+        let mut s = self.0.ownership.lock_state()?;
         if !matches!(s.phase,Phase::Opening(g) if g==generation) {
             self.0.ownership.failed.store(true, Ordering::Release);
             drop(s);
@@ -457,6 +460,9 @@ impl Observers {
     pub(crate) fn changed(&self) -> (&Arc<crate::wake::Signal>, u64) {
         let signal = &self.0.ownership.changed;
         (signal, signal.seen())
+    }
+    pub(crate) fn claim_released(&self) -> &Arc<crate::wake::Signal> {
+        &self.0.ownership.claim_released
     }
     pub(crate) fn observe(&self) -> Result<Observation> {
         let mut s = self.0.ownership.try_state()?;
@@ -511,7 +517,6 @@ impl Observers {
             }
             return Ok(Guard {
                 slot: g,
-                _released: crate::wake::Released(self.0.ownership.changed.clone()),
                 id: ObserverId {
                     pool: self.0.ownership.id,
                     generation: observation.generation,
@@ -632,7 +637,6 @@ impl Observers {
         }
         Ok(Guard {
             slot: sql,
-            _released: crate::wake::Released(self.0.ownership.changed.clone()),
             id: reservation.id,
             _observation: observation,
             _reservation: Some(reservation),
@@ -705,12 +709,7 @@ impl Observers {
                 Err(error) if error.code == "authority-busy" => {}
                 Err(error) => return Err(error),
             }
-            let state = self
-                .0
-                .ownership
-                .state
-                .lock()
-                .map_err(|_| Error::storage())?;
+            let state = self.0.ownership.lock_state()?;
             if !matches!(state.phase, Phase::Retiring { closing: false, .. }) {
                 return Ok(());
             }
@@ -769,12 +768,7 @@ impl Observers {
                 failed.push(c);
             }
         }
-        let mut s = self
-            .0
-            .ownership
-            .state
-            .lock()
-            .map_err(|_| Error::storage())?;
+        let mut s = self.0.ownership.lock_state()?;
         if !matches!(s.phase,Phase::Retiring {generation:g,closing:true} if g==generation) {
             self.0.ownership.failed.store(true, Ordering::Release);
             drop(s);
@@ -800,18 +794,64 @@ impl Observers {
         }
     }
 }
+// The metadata mutex can be held by a reader that neither drops a physical
+// scope nor releases a SQL slot. Report that exact unlock, after the guard
+// drops, only when an admission armed a release witness.
+struct StateGuard<'a> {
+    state: MutexGuard<'a, State>,
+    _release: StateRelease<'a>,
+}
+impl Deref for StateGuard<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+impl DerefMut for StateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+}
+struct StateRelease<'a>(&'a Ownership);
+impl Drop for StateRelease<'_> {
+    fn drop(&mut self) {
+        if self.0.state_waiting.swap(false, Ordering::AcqRel) {
+            self.0.state_released.notify();
+        }
+    }
+}
 impl Ownership {
-    fn try_state(&self) -> Result<MutexGuard<'_, State>> {
+    fn guard<'a>(&'a self, state: MutexGuard<'a, State>) -> StateGuard<'a> {
+        StateGuard {
+            state,
+            _release: StateRelease(self),
+        }
+    }
+    fn lock_state(&self) -> Result<StateGuard<'_>> {
+        Ok(self.guard(self.state.lock().map_err(|_| Error::storage())?))
+    }
+    fn try_state(&self) -> Result<StateGuard<'_>> {
         if self.failed.load(Ordering::Acquire) {
             return Err(Error::storage());
         }
-        self.state.try_lock().map_err(|e| match e {
-            TryLockError::WouldBlock => busy("Packet observer ownership is busy"),
-            TryLockError::Poisoned(_) => Error::storage(),
+        let acquire = || {
+            self.state
+                .try_lock()
+                .map(|guard| self.guard(guard))
+                .map_err(|e| match e {
+                    TryLockError::WouldBlock => busy("Packet observer ownership is busy"),
+                    TryLockError::Poisoned(_) => Error::storage(),
+                })
+        };
+        // Recheck the mutex alone. A missing physical scope or a failed
+        // generation cannot be retried on an unrelated metadata release.
+        crate::installation_ownership::native_work_recheck(acquire(), &self.state_released, || {
+            self.state_waiting.store(true, Ordering::Release);
+            acquire()
         })
     }
     fn release(&self, generation: u64, physical: bool) {
-        let Ok(mut s) = self.state.lock() else {
+        let Ok(mut s) = self.lock_state() else {
             self.failed.store(true, Ordering::Release);
             return;
         };

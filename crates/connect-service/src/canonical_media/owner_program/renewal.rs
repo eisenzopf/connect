@@ -88,7 +88,7 @@ impl Sender {
         slot: SlotRef,
         phone: u64,
     ) -> Option<[u64; 2]> {
-        let &(peer, remote) = self.retained.owner_attachment.get()?;
+        let (peer, remote) = self.retained.session_attachment()?;
         (peer == slot).then_some(if self.from_target {
             [phone, remote]
         } else {
@@ -158,6 +158,8 @@ impl Sender {
                 })?
         };
         let next = Arc::new(Direction {
+            credential: old.credential.clone(),
+            private: None,
             publication: old.publication.clone(),
             attempt: old.attempt.clone(),
             view: old.view.clone(),

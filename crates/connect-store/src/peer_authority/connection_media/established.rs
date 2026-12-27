@@ -1,6 +1,7 @@
 //! Bind signed ordinary Native, WebRTC and WebTransport RTP routes to process-owned epochs.
 use super::*;
 pub(crate) mod handoff_cut;
+mod negotiated;
 mod private_consultation;
 mod private_replacement;
 mod private_return;
@@ -9,8 +10,10 @@ mod session;
 mod sip_peer;
 use crate::media_authorization::established::{Key, Route};
 use connect_protocol::provisioning::EndpointTransport;
+use negotiated::NegotiatedRtp;
 pub use private_consultation::NativePrivateConsultationSeal;
 pub(super) use private_consultation::PreparedPrivateAudio;
+pub(crate) use private_consultation::{attach_physical_bindings, same_origin};
 pub(crate) use replacement_cut::CutRoutes;
 pub use replacement_cut::{NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest};
 pub(crate) use sip_peer::EstablishedSipPeer;
@@ -130,6 +133,41 @@ impl EstablishedRtpFormat {
             codec: normalize_codec(codec),
         })
     }
+
+    /// Every RTP format one participant may use in a Session: its medium is
+    /// enabled, and both the Session offer and this answer name the codec.
+    pub(crate) fn enabled(
+        media: &[String],
+        offered: &serde_json::Value,
+        accepted: &serde_json::Value,
+    ) -> BTreeSet<Self> {
+        let codecs = |capabilities: &serde_json::Value, medium: &str| {
+            capabilities[medium]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|codec| codec.as_str())
+                .map(normalize_codec)
+                .collect::<BTreeSet<_>>()
+        };
+        let mut enabled = BTreeSet::new();
+        for medium in media {
+            if !matches!(medium.as_str(), "audio" | "video" | "screen") {
+                continue;
+            }
+            let accepted = codecs(accepted, medium);
+            enabled.extend(
+                codecs(offered, medium)
+                    .into_iter()
+                    .filter(|codec| accepted.contains(codec))
+                    .map(|codec| Self {
+                        medium: medium.clone(),
+                        codec,
+                    }),
+            );
+        }
+        enabled
+    }
 }
 
 /// Desired immutable media permissions, derived from actual selected Ports.
@@ -155,16 +193,22 @@ struct Rights {
     role: String,
     endpoint_transport: EndpointTransport,
     endpoint_address: String,
-    media_formats: BTreeSet<EstablishedRtpFormat>,
+    media: NegotiatedRtp,
     offer: serde_json::Value,
 }
 impl Rights {
+    /// Hold only the formats one route uses in its one direction.
+    fn select(&mut self, receives: bool, formats: &BTreeSet<EstablishedRtpFormat>) -> Result<()> {
+        self.media.select(receives, formats, &self.session)?;
+        self.session = self.session.selected(formats)?;
+        Ok(())
+    }
     fn covered_by(&self, current: &Self) -> bool {
         self.session == current.session
             && self.role == current.role
             && self.endpoint_transport == current.endpoint_transport
             && self.endpoint_address == current.endpoint_address
-            && self.media_formats.is_subset(&current.media_formats)
+            && self.media.covered_by(&current.media, &current.session)
             && self.offer == current.offer
     }
     fn capture(view: &PeerConnectionProjection) -> Result<Self> {
@@ -187,7 +231,7 @@ impl Rights {
             role: view.presence_role.clone(),
             endpoint_transport: view.endpoint_transport.clone(),
             endpoint_address: view.endpoint_address.clone(),
-            media_formats: session_media_formats(view),
+            media: NegotiatedRtp::of(view),
             offer: view.offer.clone(),
         })
     }
@@ -203,37 +247,13 @@ fn owns_rtp_transport(transport: &EndpointTransport) -> bool {
 // The installed RTP grant uses the endpoint, enabled Session media, Session
 // offer and participant acceptance. Reliable Data has separate authority.
 fn session_media_formats(view: &PeerConnectionProjection) -> BTreeSet<EstablishedRtpFormat> {
-    let codec_names = |values: &serde_json::Value| {
-        values
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|codec| codec.as_str())
-            .map(normalize_codec)
-            .collect::<BTreeSet<_>>()
-    };
     let session = &view.session.session;
     let Some(offered) = &session.capabilities_offer else {
         return BTreeSet::new();
     };
-    let mut enabled = BTreeSet::new();
-    for medium in &session.media {
-        if !matches!(medium.as_str(), "audio" | "video" | "screen")
-            || !view.endpoint_capabilities.contains(medium)
-        {
-            continue;
-        }
-        let offered = codec_names(&offered[medium]);
-        let accepted = codec_names(&view.accepted_capabilities[medium]);
-        enabled.extend(
-            offered
-                .intersection(&accepted)
-                .map(|codec| EstablishedRtpFormat {
-                    medium: medium.clone(),
-                    codec: codec.clone(),
-                }),
-        );
-    }
+    let mut enabled =
+        EstablishedRtpFormat::enabled(&session.media, offered, &view.accepted_capabilities);
+    enabled.retain(|format| view.endpoint_capabilities.contains(&format.medium));
     enabled
 }
 
@@ -385,18 +405,28 @@ pub(super) fn attach_origin_keys(
         return Ok(());
     }
     for id in &origin.binding.credentials {
-        keys.insert(Key::new("credential", id, None));
-        let delegation = crate::user_delegation::parent(c, id)?;
-        if let Some((issuer, identity)) = delegation {
-            keys.insert(Key::new("credential", &issuer, None));
-            keys.insert(Key::new("identity", &identity, None));
-        }
-        let enrollment = crate::enrollment::credential_binding(c, id)?
-            .map(|binding| (binding.enrollment_id, binding.completion_record_id));
-        if let Some((enrollment, record)) = enrollment {
-            keys.insert(Key::new("enrollment", &enrollment, None));
-            keys.insert(Key::new("offer", &record, None));
-        }
+        attach_credential_keys(c, id, keys)?;
+    }
+    Ok(())
+}
+
+/// A credential also depends on whoever delegated it and on its enrollment.
+pub(crate) fn attach_credential_keys(
+    c: &Connection,
+    id: &str,
+    keys: &mut BTreeSet<Key>,
+) -> Result<()> {
+    keys.insert(Key::new("credential", id, None));
+    let delegation = crate::user_delegation::parent(c, id)?;
+    if let Some((issuer, identity)) = delegation {
+        keys.insert(Key::new("credential", &issuer, None));
+        keys.insert(Key::new("identity", &identity, None));
+    }
+    let enrollment = crate::enrollment::credential_binding(c, id)?
+        .map(|binding| (binding.enrollment_id, binding.completion_record_id));
+    if let Some((enrollment, record)) = enrollment {
+        keys.insert(Key::new("enrollment", &enrollment, None));
+        keys.insert(Key::new("offer", &record, None));
     }
     Ok(())
 }
@@ -529,21 +559,15 @@ impl Seal {
     }
     fn selected(&self, footprint: &EstablishedRtpFootprint) -> Result<Arc<Self>> {
         let mut selected = self.clone();
-        if !footprint
-            .target
-            .is_subset(&self.captured.target.media_formats)
-        {
-            return Err(Error::forbidden());
-        }
+        // A unary route admits what its own person sends. A receive route
+        // carries the source's media to the target.
+        let receives = selected.captured.source.is_some();
         selected
             .captured
             .target
-            .media_formats
-            .clone_from(&footprint.target);
+            .select(receives, &footprint.target)?;
         match (&mut selected.captured.source, &footprint.source) {
-            (Some(rights), Some(formats)) if formats.is_subset(&rights.media_formats) => {
-                rights.media_formats.clone_from(formats);
-            }
+            (Some(rights), Some(formats)) => rights.select(false, formats)?,
             (None, None) => {}
             _ => return Err(Error::forbidden()),
         }
@@ -555,7 +579,7 @@ impl Seal {
         let sides = std::iter::once((&self.target, &self.captured.target))
             .chain(self.source.as_ref().zip(self.captured.source.as_ref()));
         for (origin, rights) in sides {
-            for format in &rights.media_formats {
+            for format in rights.media.formats() {
                 attach_format_keys(origin, format, &mut keys);
             }
         }

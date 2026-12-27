@@ -33,7 +33,7 @@ fn counts(s: &Store) -> (u64, u64, u64, u64, u64, u64) {
 fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let s = Store::initialize(&path, Default::default()).unwrap();
+    let s = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let writer = bind_test_writer(&s, &[]);
     let admin = s.create_identity("alice").unwrap();
     let key = s.issue(&admin.id, Scope::operator(), now() + 3600).unwrap();
@@ -44,6 +44,25 @@ fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents(
     let issued = s
         .issue_as(&a, &bob.id, Scope::operator(), now() + 3600)
         .unwrap();
+    let check_refresh = |store: &Store| {
+        let mut connection = store.connection().unwrap();
+        thread_local! {static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
+        READS.set(0);
+        connection.trace(Some(|sql| {
+            let sql = sql.to_ascii_lowercase();
+            if sql.contains("from credentials") || sql.contains("from main.credentials") {
+                READS.set(READS.get() + 1);
+            }
+        }));
+        crate::identity::direct::Directory::refresh_subject(&connection, &bob.id).unwrap();
+        connection.trace(None);
+        assert_eq!(
+            READS.get(),
+            0,
+            "a journal-born subject cannot have bootstrap credentials"
+        );
+    };
+    check_refresh(&s);
     let keys = s.identity_durable_keys(&bob.id).unwrap().keys.unwrap();
     assert_eq!(
         s.credential_metadata(&issued.id).unwrap().durable_keys,
@@ -76,9 +95,10 @@ fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents(
     let committed = counts(&s);
     drop(s);
     drop(writer);
-    let s = Store::open(&path, Default::default()).unwrap();
+    let s = Store::open_owned_for_test(&path, Default::default()).unwrap();
     let _writer = bind_test_writer(&s, &[]);
     assert_eq!(counts(&s), committed);
+    check_refresh(&s);
     let a = s.authenticate(&key.token).unwrap();
     assert_eq!(s.resolve(&a, "connect:bob@local").unwrap().id, bob.id);
     assert_eq!(s.identity_durable_keys(&bob.id).unwrap().keys, Some(keys));
@@ -99,7 +119,8 @@ fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents(
 #[test]
 fn identity_assignment_failure_releases_alias_and_never_publishes_the_proposal() {
     let dir = tempfile::tempdir().unwrap();
-    let s = Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+    let s = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+        .unwrap();
     let _writer = bind_test_writer(&s, &[]);
     s.connection().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_identity BEFORE INSERT ON main.durable_journal_facts
        WHEN NEW.subject_kind=28 AND NEW.revision=3 BEGIN SELECT RAISE(ABORT,'injected refusal'); END;").unwrap();
@@ -119,6 +140,10 @@ fn credentials_issued_before_assignment_bind_once_without_updating_installation_
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
     let s = Store::initialize(&path, Default::default()).unwrap();
+    // Exercise adoption of a credential that predates the first assignment.
+    s.session_capacity(crate::runtime_transition_journal())
+        .unwrap();
+    assert!(!s.has_session_journal());
     let a = s.create_identity("alice").unwrap();
     let key = s.issue(&a.id, Scope::operator(), now() + 3600).unwrap();
     assert!(s
@@ -158,6 +183,12 @@ fn standalone_self_revocation_commits_only_the_historical_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
     let store = Store::initialize(&path, Default::default()).unwrap();
+    // Historical standalone provisioning shares the real installation budget
+    // but has no journal yet. A mounted revoke is a different receipt.
+    store
+        .session_capacity(crate::runtime_transition_journal())
+        .unwrap();
+    assert!(!store.has_session_journal());
     let owner = store.create_identity("self-admin").unwrap();
     let key = store
         .issue(&owner.id, Scope::operator(), now() + 3600)
@@ -167,7 +198,16 @@ fn standalone_self_revocation_commits_only_the_historical_receipt() {
         identity_id: owner.id.clone(),
         expected_revision: 0,
     };
-    let outcome = store.execute_provisioning(&key.id, revoke.clone()).unwrap();
+    assert_eq!(
+        store
+            .execute_provisioning(&key.id, revoke.clone())
+            .unwrap_err()
+            .code,
+        "authority-unavailable"
+    );
+    let outcome = store
+        .import_provisioning_for_test(&key.id, revoke.clone())
+        .unwrap();
     assert!(matches!(
         &outcome,
         connect_protocol::provisioning::ProvisioningOutcome::Identity {
@@ -216,7 +256,7 @@ fn cold_issuer_replay_rejects_future_assignments_and_tampered_proof() {
     use crate::identity::History;
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("state.sqlite3");
-    let s = Store::initialize(&db, Default::default()).unwrap();
+    let s = Store::initialize_owned_for_test(&db, Default::default()).unwrap();
     let writer = bind_test_writer(&s, &[]);
     let owner = s.create_identity("history-owner").unwrap();
     let grant = s.issue(&owner.id, Scope::operator(), now() + 3600).unwrap();
@@ -251,4 +291,54 @@ fn cold_issuer_replay_rejects_future_assignments_and_tampered_proof() {
     assert!(history.before(&conn, first).is_err());
     assert_eq!(conn.execute("UPDATE durable_journal_facts SET body=CAST(json_set(CAST(body AS TEXT),'$.decision.person.alias','changed') AS BLOB) WHERE seq=?1", [first]).unwrap(),1);
     assert!(History::default().before(&conn, last + 1).is_err());
+}
+
+#[test]
+fn installed_identity_frontier_refuses_a_second_allocator_before_any_sql_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
+    let writer = bind_test_writer(&store, &[]);
+    let first = store.create_identity("first").unwrap();
+    let (tenant, original) = store
+        .identity_durable_keys(&first.id)
+        .unwrap()
+        .keys
+        .unwrap();
+    let before = counts(&store);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let rejected = runtime.block_on(writer.write(move |tx| {
+        let key = tx
+            .reads()
+            .tenant_by_id("tnt_default")?
+            .expect("journal tenant");
+        assert_eq!(key.get(), tenant);
+        assert!(matches!(
+            tx.provision_tenant("new-tenant"),
+            Err(connect_durable::Error::Forbidden(_))
+        ));
+        tx.provision_principal(key, "crossed")
+    }));
+    assert!(matches!(
+        rejected,
+        Err(connect_durable::Error::Forbidden(_))
+    ));
+    assert_eq!(counts(&store), before);
+    let second = store.create_identity("second").unwrap();
+    let keys = store
+        .identity_durable_keys(&second.id)
+        .unwrap()
+        .keys
+        .unwrap();
+    assert_eq!(keys, (tenant, original + 1));
+    drop(writer);
+    drop(store);
+    let cold = Store::open_owned_for_test(&path, Default::default()).unwrap();
+    assert_eq!(
+        cold.identity_durable_keys(&second.id).unwrap().keys,
+        Some(keys)
+    );
 }

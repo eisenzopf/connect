@@ -8,7 +8,7 @@ use connect_protocol::{
     },
     Error, Result,
 };
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 
 pub(super) fn create(
     c: &Connection,
@@ -19,11 +19,9 @@ pub(super) fn create(
 ) -> Result<TaskRecord> {
     authority::definition(c, actor, definition)?;
     super::sms::admit(c, definition)?;
-    let (retained,active):(u32,u32)=c.query_row("SELECT COUNT(*),COALESCE(SUM(state IN ('ready','running','waiting') AND expires_at>?1),0) FROM tasks",[timestamp],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
-    let (added, live) = super::journal::counts(c, timestamp)?;
-    if retained.saturating_add(added) >= MAX_RETAINED_TASKS
-        || active.saturating_add(live) >= MAX_ACTIVE_TASKS
-    {
+    crate::authority_facts::require_session_writer(c)?;
+    let (retained, active) = super::journal::counts(c, timestamp)?;
+    if retained >= MAX_RETAINED_TASKS || active >= MAX_ACTIVE_TASKS {
         return Err(Error::new(
             "capacity-exceeded",
             "Task admission capacity exceeded",
@@ -42,17 +40,12 @@ pub(super) fn create(
         updated_at: timestamp,
         reason: None,
     };
-    if super::journal::installed(c).is_some() {
-        store
-            .require_runtime_owner()?
-            .facts()
-            .session_budget()
-            .activate(c)?;
-        store.authority_writer_boundary.task_obligation(1)?;
-        return Ok(record);
-    }
-    c.execute("INSERT INTO tasks(id,owner_id,credential_id,conversation_id,scope_json,state,revision,expires_at,initiating_event_id,created_at,updated_at,reason) VALUES(?1,?2,?3,?4,?5,'ready',0,?6,?7,?8,?8,NULL)",params![record.id,record.owner_id,actor.credential_id,record.conversation_id,storage::json(&record.scope)?,record.expires_at,record.initiating_event_id,timestamp]).map_err(|_|Error::storage())?;
-    storage::event(c, actor, &record, store)?;
+    store
+        .require_runtime_owner()?
+        .facts()
+        .session_budget()
+        .activate(c)?;
+    store.authority_writer_boundary.task_obligation(1)?;
     Ok(record)
 }
 pub(crate) fn advance(
@@ -140,35 +133,11 @@ fn update(
         }
         return Ok(record);
     }
-    // Historical task rows keep their original authority bindings.
-
-    c.execute(
-        "UPDATE tasks SET state=?1,revision=?2,reason=?3,updated_at=?4 WHERE id=?5",
-        params![
-            storage::state_name(next)?,
-            record.revision,
-            record.reason,
-            timestamp,
-            record.id
-        ],
-    )
-    .map_err(|_| Error::storage())?;
-    if next.is_terminal() && super::effect_journal::installed(c).is_none() {
-        // In an installed owner, terminality is the revocation barrier
-        // for all imported and journal-issued grants of this task.
-        c.execute(
-            "UPDATE task_grants SET revoked=1 WHERE task_id=?1",
-            [&record.id],
-        )
-        .map_err(|_| Error::storage())?;
-        // A journaled effect and its dispatch decision are one commit.
-        // An observable prepared-only receipt cannot exist in this model.
-        c.execute("UPDATE task_effects SET state='cancelled',updated_at=?1 WHERE task_id=?2 AND state='prepared'",params![timestamp,record.id]).map_err(|_|Error::storage())?;
-    }
-    if !bundled {
-        storage::event(c, actor, &record, store)?;
-    }
-    Ok(record)
+    // Only the installed task owner records a transition.
+    Err(Error::new(
+        "authority-unavailable",
+        "No Session owner is installed; nothing was recorded",
+    ))
 }
 
 /// The caller already revalidated an explicit task-cancel grant inside this

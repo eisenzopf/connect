@@ -20,9 +20,7 @@ impl Store {
             &context.attempt,
             &origin.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -76,6 +74,8 @@ impl Store {
     /// A single current-authority callback attempt for an active media loop.
     /// Neither the process SQL mutex, SQLite writer nor authority writer queue
     /// is waited on. A busy result retains the caller's same logical source ID.
+    /// Audio reads are asked to let go, and stay asked while the caller keeps
+    /// the wait of its attempt.
     pub fn try_record_private_provider_transcript(
         &self,
         context: &PrivateProviderContext,
@@ -135,7 +135,7 @@ impl Store {
             AuthorityScope::merged(&scopes)
         };
         let held = if immediate {
-            self.try_acquire_authority(&derive()?)?
+            self.try_recording_writer(&derive()?)?
         } else {
             self.stable_authority(
                 &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
@@ -148,9 +148,7 @@ impl Store {
             self.connection()?
         };
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         bound(self, &tx, context)?;
         let facts = resolve(self, &tx, context)?;
         let mut needed = scopes(self, &tx, context, true)?;
@@ -189,17 +187,9 @@ impl Store {
         } else {
             facts.candidate.as_str()
         };
-        let (sender, pid, epoch): (String, String, u64) = tx
-            .query_row(
-                "SELECT identity_id,participant_id,membership_epoch FROM current_native_connections WHERE id=?1",
-                [sender_connection],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(|_| Error::storage())?;
-        if !facts
-            .audience
-            .contains(&(sender.clone(), pid.clone(), epoch))
-        {
+        let sender = private_member(&tx, context, &facts, sender_connection)?;
+        let sender = (sender.identity, sender.participant, sender.epoch);
+        if !facts.audience.contains(&sender) {
             return Err(Error::forbidden());
         }
         let digest = hex::encode(Sha256::digest(
@@ -237,53 +227,18 @@ impl Store {
                     &context.delivery,
                     &facts.conversation,
                     &facts.audience,
-                    &sender,
+                    &sender.0,
                     &id,
                     body,
                     facts.expires_at,
                 )
                 .map(Some);
         }
-        if !crate::conversations::capacity(
-            &tx,
-            facts.audience.len() as u64,
-            body.len() as u64,
-            self,
-        )? {
-            return Err(Error::new(
-                "capacity-exceeded",
-                "Private transcript capacity exceeded",
-            ));
-        }
-        tx.execute("INSERT INTO messages(id,conversation_id,sender,body,audience_mode,sender_participant_id,content_type,body_encoding,label,accepted_at) VALUES(?1,?2,?3,?4,'explicit',?5,'text/plain','utf8','voice_transcript',?6)",params![id,facts.conversation,sender,body,pid,crate::now()]).map_err(|_|Error::storage())?;
-        for (identity, pid, epoch) in &facts.audience {
-            tx.execute("INSERT INTO message_audiences(message_id,conversation_id,participant_id,membership_epoch,purpose) VALUES(?1,?2,?3,?4,?5)",params![id,facts.conversation,pid,epoch,if identity==&sender{"sender"}else{"recipient"}]).map_err(|_|Error::storage())?;
-        }
-        tx.execute("INSERT INTO private_content_sources(kind,source_id,conversation_id,operation_record_id,connection_id) VALUES('message',?1,?2,?3,?4)",params![id,facts.conversation,context.consultation_record_id(),facts.candidate]).map_err(|_|Error::storage())?;
-        let data = json!({"source_kind":"message","source_id":id,"session_id":context.selection.origin.request.session_id,"connection_id":facts.candidate}).to_string();
-        let rows: Vec<_> = facts
-            .audience
-            .iter()
-            .map(|(identity, pid, epoch)| crate::journal_append::JournalRow {
-                message_id: Some(&id),
-                data_json: Some(data.clone()),
-                recipient_participant_id: Some(pid),
-                recipient_epoch: Some(*epoch),
-                ..crate::journal_append::JournalRow::new(
-                    format!("evt_{}", uuid::Uuid::new_v4()),
-                    identity,
-                    &facts.conversation,
-                    "voice_transcript",
-                )
-            })
-            .collect();
-        crate::journal_append::append_all(&tx, &rows)?;
-        if !owner.current() {
-            return Err(Error::forbidden());
-        }
-        let message = crate::messages::get(&tx, &facts.conversation, &id)?;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(Some(message))
+        // Only the installed consultation owner records a transcript.
+        Err(Error::new(
+            "authority-unavailable",
+            "No Session owner holds this consultation; nothing was recorded",
+        ))
     }
 }
 
@@ -306,9 +261,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -347,7 +300,10 @@ pub(crate) fn recovery_disposition(
     store: &Store,
 ) -> Result<Option<connect_protocol::transitions::OperationState>> {
     use connect_protocol::transitions::OperationState;
-    if row.record.state.terminal() || row.record.state == OperationState::Unknown {
+    if row.record.state.terminal()
+        || row.record.state == OperationState::Unknown
+        || crate::transitions::private_execution::provider_ending(c, store, &row.record.record_id)?
+    {
         return Ok(None);
     }
     let (started,runtime,credential):(bool,String,String)=c.query_row("SELECT p.started,p.runtime_epoch,l.credential_id FROM issued_private_provider_contexts p JOIN issued_native_consultation_legs l ON l.operation_record_id=p.operation_record_id WHERE p.operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
@@ -419,25 +375,30 @@ pub(crate) fn recover_one(
     };
     // Only an actual started attempt can yield Unknown. No SQL/file authority
     // is renewed here, and no remote provider work can be reconstructed.
-    if row.record.state == OperationState::Accepted && next == OperationState::Unknown {
-        c.execute(
+    let mut held = row.record.state;
+    if held == OperationState::Accepted && next == OperationState::Unknown {
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(OperationState::Accepted),
             "UPDATE operations SET state='preparing' WHERE record_id=?1",
             [&row.record.record_id],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
+        held = OperationState::Preparing;
         progress(c, &row.record.record_id, store)?;
     }
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(held),
         "UPDATE operations SET state=?2 WHERE record_id=?1",
         params![row.record.record_id, next.as_str()],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     progress(c, &row.record.record_id, store)?;
     crate::transitions::workers::invalidate(c, &row.record.record_id)?;
     Ok(true)
 }
 
 fn mark_interrupted(c: &Connection, root: &str, store: &Store) -> Result<()> {
+    use connect_protocol::transitions::OperationState;
     let state: String = c
         .query_row(
             "SELECT state FROM private_execution_operations WHERE record_id=?1",
@@ -445,23 +406,28 @@ fn mark_interrupted(c: &Connection, root: &str, store: &Store) -> Result<()> {
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;
-    if state == "accepted" {
-        c.execute(
+    let mut held: OperationState =
+        serde_json::from_value(state.into()).map_err(|_| Error::storage())?;
+    if held == OperationState::Accepted {
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(OperationState::Accepted),
             "UPDATE operations SET state='preparing' WHERE record_id=?1",
             [root],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
+        held = OperationState::Preparing;
         progress(c, root, store)?;
     }
     if matches!(
-        state.as_str(),
-        "accepted" | "preparing" | "committing" | "interrupted"
+        held,
+        OperationState::Preparing | OperationState::Committing | OperationState::Interrupted
     ) {
-        c.execute(
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(held),
             "UPDATE operations SET state='unknown' WHERE record_id=?1",
             [root],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         progress(c, root, store)?;
         crate::transitions::workers::invalidate(c, root)?;
     }
@@ -487,9 +453,7 @@ impl Store {
             &context.attempt,
             &origin.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -540,9 +504,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -597,9 +559,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,

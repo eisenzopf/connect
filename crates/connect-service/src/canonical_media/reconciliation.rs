@@ -8,6 +8,9 @@ use connect_store::{
     CredentialMetadata, NativeMediaRead, NativeReconciliationRead, NativeSessionCodecRead,
     PeerDeviceClaim, PeerSigningKey,
 };
+use rvoip_core::staged_streams::{
+    subscription_observation::SubscriptionCommitObservation, StreamController,
+};
 use rvoip_uctp::v2::native_negotiation::NativeOfferPlan;
 use rvoip_uctp::v2::native_session_codecs::{NativeSessionCodecInvocation, NativeSessionCodecPlan};
 use rvoip_uctp::v2::{
@@ -93,6 +96,9 @@ pub(crate) struct Grant {
     invocation: Option<tokio_util::sync::CancellationToken>,
     sources: BTreeMap<ConnectionId, StreamSource>,
     pub proposal: Mutex<Option<Envelope>>,
+    /// This one attempt's Core commit. Absent for a codec change, whose
+    /// outcome carries its own bindings.
+    commit: Option<Arc<SubscriptionCommitObservation>>,
 }
 pub(crate) fn selected_streams(plan: &NativeOfferPlan) -> Result<Vec<Value>, DispatchError> {
     plan.selected().iter().map(|s|Ok(json!({
@@ -121,6 +127,17 @@ impl Grant {
             && self.scope.connection_generation == scope.connection_generation
             && self.scope.credential_revision == scope.credential_revision
             && self.scope.conversation == scope.conversation
+    }
+    /// Historical evidence of this attempt's commit. It grants nothing.
+    pub fn committed(
+        &self,
+        revision: u64,
+    ) -> Option<Vec<connect_protocol::native_streams::CodecBinding>> {
+        crate::canonical_native_streams::committed_projection(
+            self.commit.as_ref()?,
+            self.scope.stream_revision,
+            revision,
+        )
     }
     fn owner(&self, route: bool) -> ControlResult<MediaOwner> {
         if !self.current() {
@@ -244,6 +261,7 @@ impl Policy {
         entry: Arc<Connection>,
         scope: &NativeRequestScope,
         plan: NativeSubscriptionPlan,
+        controller: &Arc<StreamController>,
         operation: String,
         cancel: tokio_util::sync::CancellationToken,
         invocation: tokio_util::sync::CancellationToken,
@@ -266,6 +284,10 @@ impl Policy {
             operation,
             cancel,
             Some(invocation),
+            Some(Arc::new(SubscriptionCommitObservation::new(
+                controller,
+                scope.stream_revision,
+            ))),
         )
     }
     pub(crate) fn codec_grant(
@@ -292,6 +314,7 @@ impl Policy {
             operation,
             cancel,
             None,
+            None,
         )
     }
     fn server_grant(
@@ -306,6 +329,7 @@ impl Policy {
         operation: String,
         cancel: tokio_util::sync::CancellationToken,
         invocation: Option<tokio_util::sync::CancellationToken>,
+        commit: Option<Arc<SubscriptionCommitObservation>>,
     ) -> Result<Arc<Grant>, DispatchError> {
         let view = source.media().target();
         let s = &scope.origin;
@@ -360,6 +384,7 @@ impl Policy {
             invocation,
             sources,
             proposal: Mutex::new(None),
+            commit,
         });
         grant.owner(false).map_err(|_| DispatchError::Authority)?;
         Ok(grant)
@@ -393,6 +418,7 @@ impl Policy {
             intent,
         )?;
         let owner = grant.owner(false)?;
+        let commit = grant.commit.clone().ok_or(StreamControlError::Authority)?;
         MediaControl::new(
             Box::new(Held {
                 inv: Invocation::Subscription(inv.clone()),
@@ -402,6 +428,7 @@ impl Policy {
             inv.cancellation(),
             inv.deadline(),
         )
+        .map(|control| control.with_subscription_observation(commit))
     }
     pub(super) fn codec_control(
         &self,
@@ -488,7 +515,7 @@ impl MediaAuthorityLease for Held {
         &self.owner
     }
     fn stages_selected_rtp(&self) -> bool {
-        self.grant.connection.has_ordinary_established_rtp()
+        self.grant.connection.stages_control_rtp()
     }
 
     fn stage_selected_rtp(

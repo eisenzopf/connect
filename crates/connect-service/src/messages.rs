@@ -183,6 +183,7 @@ mod authority_tests {
             .issue(&identity, Scope::collaboration(vec!["*".into()]), expiry)
             .unwrap();
         let admin = store.issue(&identity, Scope::operator(), expiry).unwrap();
+        let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let Outcome::Conversation(conversation) = store
             .execute(
                 &user.id,
@@ -240,7 +241,9 @@ mod authority_tests {
             weak.upgrade().is_some(),
             "blocking work must retain its original authority after caller cancellation"
         );
-        let second = Store::open_administration(&path, Limits::default()).unwrap();
+        // The serving installation owns every credential decision, so the
+        // concurrent revocation enters through its own Store.
+        let second = store.clone();
         let operator = second.revalidate(&admin.id).unwrap();
         let target = user.id.clone();
         let writer = tokio::task::spawn_blocking(move || second.revoke(&operator, &target));

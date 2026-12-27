@@ -188,15 +188,7 @@ fn public_sources(
         source.target().connection.connection_id.as_str(),
         read.retained().target().connection.connection_id.as_str(),
     ] {
-        if crate::connection_control::private_consultation::for_connection(
-            store,
-            c,
-            id,
-            crate::connection_control::private_consultation::Purpose::Media,
-        )?
-        .is_some()
-            || crate::connection_control::private_consultation::private_partner(c, id)?.is_some()
-        {
+        if crate::connection_control::private_consultation::open_partner(c, id)?.is_some() {
             return Ok(false);
         }
     }

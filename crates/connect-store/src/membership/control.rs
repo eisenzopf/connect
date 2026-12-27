@@ -11,6 +11,12 @@ pub(crate) fn cleanup_receipt(
     actor: &Actor,
     request: &MembershipRequest,
 ) -> Result<bool> {
+    if !matches!(
+        request.change,
+        MembershipAction::Leave {} | MembershipAction::Remove { .. }
+    ) {
+        return Ok(false);
+    }
     let own = match audience::member(c, &actor.identity_id, &request.conversation_id, false) {
         Ok(member) => Some(member),
         Err(error) if error.code == "forbidden" => None,
@@ -24,10 +30,8 @@ pub(crate) fn cleanup_receipt(
     {
         return Ok(false);
     }
-    if let Some(saved) = super::journal::saved(c, &actor.identity_id, &request.operation_id)? {
-        return Ok(saved.result.is_ok()
-            && saved.conversation_id.as_ref() == Some(&request.conversation_id)
-            && saved.participant == Some((own.participant_id, own.membership_epoch)));
+    if let Some(index) = journal::index(c) {
+        return index.cleanup(&own, &request.operation_id);
     }
     c.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN operation_control_receipts x ON x.operation_record_id=o.record_id WHERE o.owner_id=?1 AND o.operation_id=?2 AND o.conversation_id=?3 AND o.state='completed' AND json_extract(o.intent_json,'$.op')='membership' AND x.actor_participant_id=?4 AND x.actor_membership_epoch=?5)",params![actor.identity_id,request.operation_id,request.conversation_id,own.participant_id,own.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())
 }
@@ -68,7 +72,36 @@ pub(crate) fn origin(c: &Connection, actor: &Actor, request: &MembershipRequest)
     Err(Error::forbidden())
 }
 fn participant(c: &Connection, request: &MembershipRequest, id: &str) -> Result<String> {
-    c.query_row("SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.participant_id=?2 AND i.revoked=0",params![request.conversation_id,id],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
+    // Cleanup and replays can name retired appearances. They still require
+    // the original room binding and a non-revoked, same-tenant identity.
+    let (cid, who) = journal::appearance(c, id)?
+        .filter(|(cid, _)| cid == &request.conversation_id)
+        .ok_or_else(Error::forbidden)?;
+    let member = audience::member(c, &who, &cid, false)?;
+    if member.participant_id != id {
+        return Err(Error::forbidden());
+    }
+    Ok(who)
+}
+pub(super) fn invitation_issuer(
+    c: &Connection,
+    request: &MembershipRequest,
+    invitation_id: &str,
+) -> Result<(InvitationView, String)> {
+    if let Some(index) = journal::index(c) {
+        return index.invitation(&request.conversation_id, invitation_id);
+    }
+    let issuer: String = c
+        .query_row(
+            "SELECT inviter_id FROM membership_invitations WHERE id=?1 AND conversation_id=?2",
+            params![invitation_id, request.conversation_id],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::forbidden())?;
+    Ok((
+        invitation(c, invitation_id, &request.conversation_id)?,
+        issuer,
+    ))
 }
 pub(crate) fn resources(
     c: &Connection,
@@ -84,21 +117,12 @@ pub(crate) fn resources(
         | MembershipAction::Invite {
             identity_id, kind, ..
         } => {
-            crate::provisioning::require_identity(
-                c,
-                actor,
-                &tenant(c, actor, &request.conversation_id)?,
-                identity_id,
-                true,
-            )?;
-            let actual: String = c
-                .query_row(
-                    "SELECT kind FROM identities WHERE id=?1",
-                    [identity_id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
-            if actual != kind.as_str() {
+            let person = crate::identity::directory::lookup(c, identity_id)?;
+            if !actor.permits_recipient(identity_id)
+                || person.revoked
+                || person.tenant_id != journal::room(c, &request.conversation_id)?.tenant
+                || person.kind != kind.as_str()
+            {
                 return Err(Error::forbidden());
             }
             result.push(identity_id.clone());
@@ -106,13 +130,15 @@ pub(crate) fn resources(
         MembershipAction::Join { invitation_id }
         | MembershipAction::Decline { invitation_id }
         | MembershipAction::CancelInvitation { invitation_id } => {
-            let invite = invitation(c, invitation_id, &request.conversation_id)?;
+            let (invite, issuer) = invitation_issuer(c, request, invitation_id)?;
             if !actor.permits_recipient(&invite.identity_id) {
                 return Err(Error::forbidden());
             }
             result.push(invite.identity_id);
-            let live:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM membership_invitations x JOIN identities i ON i.id=x.inviter_id AND i.tenant_id=x.tenant_id AND i.revoked=0 WHERE x.id=?1 AND x.conversation_id=?2)",params![invitation_id,request.conversation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if !live {
+            let person = crate::identity::directory::lookup(c, &issuer)?;
+            if person.revoked
+                || person.tenant_id != journal::room(c, &request.conversation_id)?.tenant
+            {
                 return Err(Error::forbidden());
             }
         }
@@ -140,26 +166,31 @@ pub(crate) fn resources(
             }
         }
         MembershipAction::RevokeHistoryShare { sharing_id } => {
-            let owner: Option<String> = c
-                .query_row(
-                    "SELECT owner_id FROM history_shares WHERE id=?1 AND conversation_id=?2",
-                    params![sharing_id, request.conversation_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|_| Error::storage())?;
-            let owner = owner.ok_or_else(Error::forbidden)?;
+            let (owner, targets) = if let Some(index) = journal::index(c) {
+                index.share_scope(&request.conversation_id, sharing_id)?
+            } else {
+                let owner: String = c
+                    .query_row(
+                        "SELECT owner_id FROM history_shares WHERE id=?1 AND conversation_id=?2",
+                        params![sharing_id, request.conversation_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| Error::storage())?
+                    .ok_or_else(Error::forbidden)?;
+                let mut st=c.prepare("SELECT DISTINCT p.identity_id FROM history_share_items x JOIN participants p ON p.participant_id=x.participant_id AND p.conversation_id=x.conversation_id WHERE x.sharing_id=?1").map_err(|_|Error::storage())?;
+                let targets = st
+                    .query_map([sharing_id], |r| r.get::<_, String>(0))
+                    .map_err(|_| Error::storage())?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(|_| Error::storage())?;
+                (owner, targets)
+            };
             if owner != actor.identity_id && !actor.permits("admin") {
                 return Err(Error::forbidden());
             }
             result.push(owner);
-            let mut st=c.prepare("SELECT DISTINCT p.identity_id FROM history_share_items x JOIN participants p ON p.participant_id=x.participant_id AND p.conversation_id=x.conversation_id WHERE x.sharing_id=?1").map_err(|_|Error::storage())?;
-            result.extend(
-                st.query_map([sharing_id], |r| r.get::<_, String>(0))
-                    .map_err(|_| Error::storage())?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(|_| Error::storage())?,
-            );
+            result.extend(targets);
         }
         MembershipAction::Leave {} => (),
     }
@@ -195,22 +226,21 @@ pub(crate) fn scopes(
     | MembershipAction::Decline { invitation_id }
     | MembershipAction::CancelInvitation { invitation_id } = &request.change
     {
-        let issuer: String = c
-            .query_row(
-                "SELECT inviter_id FROM membership_invitations WHERE id=?1 AND conversation_id=?2",
-                params![invitation_id, request.conversation_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::forbidden())?;
+        let (_, issuer) = invitation_issuer(c, request, invitation_id)?;
         scopes.push(AuthorityScope::identity(&issuer, AuthorityMode::Read)?);
     }
-    let exists: bool = c
-        .query_row(
+    // A name from another command still goes through the shared receipt /
+    // operation namespace before staging any change.
+    let exists = if let Some(index) = journal::index(c) {
+        index.prior_member(&actor.identity_id, &request.operation_id)?
+    } else {
+        c.query_row(
             "SELECT EXISTS(SELECT 1 FROM operations WHERE owner_id=?1 AND operation_id=?2)",
             params![actor.identity_id, request.operation_id],
             |r| r.get(0),
         )
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     if exists {
         scopes.extend(crate::transitions::operation_source_scopes(
             c,
@@ -227,66 +257,6 @@ pub(crate) fn scopes(
         )?);
     }
     AuthorityScope::merged(&scopes)
-}
-pub(crate) fn apply(
-    c: &Connection,
-    actor: &Actor,
-    request: &MembershipRequest,
-    store: &Store,
-) -> Result<MembershipOutcome> {
-    let base = provisioned_revision(c, &request.conversation_id)?;
-    let closure = crate::session_media::conversation_close(c, &request.conversation_id)?;
-    let expected = match &closure {
-        Some(crate::RuntimeConversationClose::Closed { revision: at, .. }) => {
-            crate::session_media::closed_revision(base, *at)?
-        }
-        _ => base,
-    };
-    if expected != request.expected_revision {
-        return Err(conflict());
-    }
-    let closed: bool = crate::authority_facts::one(
-        c,
-        "SELECT closed FROM conversations WHERE id=?1",
-        rusqlite::params![&request.conversation_id],
-        |r| r.get(0),
-    )?;
-    if (closed || closure.is_some())
-        && !matches!(
-            request.change,
-            MembershipAction::Leave {}
-                | MembershipAction::Remove { .. }
-                | MembershipAction::RevokeHistoryShare { .. }
-        )
-    {
-        return Err(Error::new("conversation-closed", "Conversation is closed"));
-    }
-    let share = mutations::PreparedShare::for_request(c, request)?;
-    let journal_events = share
-        .as_ref()
-        .map_or(store.limits.participants, |share| share.journal_events());
-    if !crate::conversations::capacity(c, journal_events as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable membership event capacity exceeded",
-        ));
-    }
-    let mut result = mutations::apply(c, actor, request, store, share.as_ref())?;
-    c.execute(
-        "UPDATE conversations SET revision=?2 WHERE id=?1 AND revision=?3",
-        params![request.conversation_id, base + 1, base],
-    )
-    .map_err(|_| Error::storage())?;
-    let current = revision(c, &request.conversation_id)?;
-    match &mut result {
-        MembershipOutcome::Invitation { invitation, .. } => {
-            invitation.conversation_revision = current
-        }
-        MembershipOutcome::Participant { revision, .. }
-        | MembershipOutcome::Sharing { revision, .. } => *revision = current,
-    }
-    mutations::emit(c, actor, request, &result, None, current, share.as_ref())?;
-    Ok(result)
 }
 pub(crate) fn check_origin(
     c: &Connection,

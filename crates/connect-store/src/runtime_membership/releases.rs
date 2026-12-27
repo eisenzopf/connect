@@ -293,14 +293,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let (installation, seq) = tx
-            .query_row(
-                "SELECT id,(SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts)
-            FROM installation WHERE singleton=1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(err)?;
+        let (installation, seq) = crate::ephemeral_journal::application_address(&tx)?;
         let d = Decision {
             binding,
             installation,

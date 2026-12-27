@@ -30,15 +30,12 @@ impl Returning {
             .f
             .store
             .complete_native_consultation(&receipt)
-            .unwrap()
             .unwrap();
-        scene
-            .change_fixture()
-            .execute(
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                [&scene.root.credential],
-            )
-            .unwrap();
+        Self::of(scene, departed)
+    }
+    /// The return of a completed talk.
+    fn of(scene: Scene, departed: bool) -> Self {
+        scene.f.revoke_key(&scene.root.credential);
         if departed {
             scene
                 .f
@@ -109,11 +106,11 @@ impl Returning {
         let s = &self.scene;
         let c = s.f.store.connection().unwrap();
         let mut revisions=s.native.iter().map(|p| {
-            let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1", [p.connection_id()], |r|r.get(0)).unwrap();
+            let revision:u64=c.query_row("SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1", [p.connection_id()], |r|r.get(0)).unwrap();
             (p.runtime_connection_id().to_owned(),json!(revision))
         }).collect::<serde_json::Map<_,_>>();
         if alive {
-            let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1", [s.phone.connection_id()], |r|r.get(0)).unwrap();
+            let revision:u64=c.query_row("SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1", [s.phone.connection_id()], |r|r.get(0)).unwrap();
             revisions.insert(s.phone.runtime_connection_id().into(), json!(revision));
         }
         let departed = if alive {
@@ -135,6 +132,10 @@ impl Returning {
             .unwrap()
     }
     fn applied(&self, alive: bool) -> crate::NativeConsultationReturnApplied {
+        let (attempt, plan) = self.begun(alive);
+        self.restored(attempt, &plan)
+    }
+    fn begun(&self, alive: bool) -> (crate::NativeConsultationReturnAttempt, serde_json::Value) {
         let lease = self.prepared(alive);
         let plan = lease.plan().unwrap();
         let read = self
@@ -150,6 +151,13 @@ impl Returning {
             .begin_native_consultation_return(lease, read)
             .unwrap();
         drop(read);
+        (attempt, plan)
+    }
+    fn restored(
+        &self,
+        attempt: crate::NativeConsultationReturnAttempt,
+        plan: &serde_json::Value,
+    ) -> crate::NativeConsultationReturnApplied {
         let revisions = plan["expected_receiver_revisions"]
             .as_object()
             .unwrap()
@@ -226,15 +234,7 @@ fn private_sip_return_has_only_original_closure_control_and_restored_native_edge
             .unwrap()
             .scope;
     scope.operations.retain(|p| p != "stream.subscribe");
-    s.change_fixture()
-        .execute(
-            "UPDATE credentials SET operations=?2 WHERE id=?1",
-            params![
-                s.policy.endpoint_credential_id,
-                serde_json::to_string(&scope.operations).unwrap()
-            ],
-        )
-        .unwrap();
+    s.f.set_operations(&s.policy.endpoint_credential_id, &scope.operations);
     let read = r.read(true).unwrap();
     assert!(!read.sip(s.phone.connection_id()).unwrap().may_receive());
 }
@@ -299,17 +299,18 @@ fn private_sip_return_waits_for_original_captured_absence_and_preserves_public_n
     let c = s.f.store.connection().unwrap();
     let sibling: (String, u64) = c
         .query_row(
-            "SELECT state,generation FROM connections WHERE id=?1",
+            "SELECT state,generation FROM current_native_connections WHERE id=?1",
             [s.native[2].connection_id()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
     assert_eq!(sibling, ("ready".into(), 1));
     assert_eq!(
-        c.query_row("SELECT count(*) FROM native_consultation_legs", [], |r| r
-            .get::<_, u64>(
-            0
-        ))
+        c.query_row(
+            "SELECT count(*) FROM issued_native_consultation_legs",
+            [],
+            |r| r.get::<_, u64>(0)
+        )
         .unwrap(),
         0
     );
@@ -332,15 +333,7 @@ fn private_sip_return_closure_survives_candidate_media_withdrawal_without_packet
                 .unwrap()
                 .scope;
         scope.operations.retain(|p| !removed.contains(&p.as_str()));
-        s.change_fixture()
-            .execute(
-                "UPDATE credentials SET operations=?2 WHERE id=?1",
-                params![
-                    s.policy.endpoint_credential_id,
-                    serde_json::to_string(&scope.operations).unwrap()
-                ],
-            )
-            .unwrap();
+        s.f.set_operations(&s.policy.endpoint_credential_id, &scope.operations);
         assert!(s.packets().is_err());
         let read = r.read(true).unwrap();
         let phone = read.sip(s.phone.connection_id()).unwrap();
@@ -356,7 +349,7 @@ fn private_sip_return_closure_survives_candidate_media_withdrawal_without_packet
         drop(phone);
         drop(read);
         // Withdrawal of codec preferences cannot obstruct closure either.
-        s.change_fixture().execute("UPDATE session_presence_capabilities SET capabilities_json=?2 WHERE participant_id=?1", params![s.f.pids[2], json!({"audio":["g.711-a"]}).to_string()]).unwrap();
+        s.narrow_codecs(2);
         assert!(r.read(true).unwrap().current());
         let receipt = r.applied(true);
         s.f.store
@@ -369,7 +362,7 @@ fn private_sip_return_closure_survives_candidate_media_withdrawal_without_packet
             .complete_native_consultation_return(&receipt)
             .unwrap()
             .is_none());
-        assert!(s.f.store.connection().unwrap().query_row("SELECT connected_at IS NOT NULL AND retired_at IS NULL FROM initial_telephone_answers WHERE operation_record_id=?1", [s.phone.record_id()], |r|r.get::<_,bool>(0)).unwrap());
+        assert!(s.f.store.connection().unwrap().query_row("SELECT connected_at IS NOT NULL AND retired_at IS NULL FROM issued_initial_telephone_answers WHERE operation_record_id=?1", [s.phone.record_id()], |r|r.get::<_,bool>(0)).unwrap());
     }
 }
 
@@ -377,12 +370,7 @@ fn private_sip_return_closure_survives_candidate_media_withdrawal_without_packet
 fn private_sip_return_accepts_exact_previously_observed_departure_without_current_route_loan() {
     let r = Returning::new(true);
     let s = &r.scene;
-    s.change_fixture()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&s.policy.route_credential_id],
-        )
-        .unwrap();
+    s.f.revoke_key(&s.policy.route_credential_id);
     let read = r.read(false).unwrap();
     assert!(read.sip(s.phone.connection_id()).is_none());
     drop(read);
@@ -459,16 +447,14 @@ fn private_sip_return_refuses_missing_duplicate_foreign_sources_and_changed_plan
             .connection()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM operation_effects WHERE operation_record_id=?1",
+                "SELECT count(*) FROM issued_consultation_effects WHERE operation_record_id=?1",
                 [r.origin.record_id()],
                 |r| r.get::<_, u64>(0)
             )
             .unwrap(),
         0
     );
-    s.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&r.key])
-        .unwrap();
+    s.f.revoke_key(&r.key);
     assert!(r.read(true).is_err());
 }
 
@@ -508,7 +494,7 @@ fn private_sip_return_uncertainty_is_once_only_and_keeps_both_original_private_f
     );
     assert_eq!(
         c.query_row(
-            "SELECT state FROM operations WHERE record_id=?1",
+            "SELECT state FROM private_execution_operations WHERE record_id=?1",
             [r.origin.record_id()],
             |r| r.get::<_, String>(0)
         )
@@ -523,9 +509,7 @@ fn private_sip_return_recording_survives_ended_return_grant_and_foreign_runtime_
     let r = Returning::new(false);
     let s = &r.scene;
     let receipt = r.applied(true);
-    s.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&r.key])
-        .unwrap();
+    s.f.revoke_key(&r.key);
     s.f.store
         .record_native_consultation_return_applied(&receipt)
         .unwrap();
@@ -548,7 +532,7 @@ fn private_sip_return_recording_survives_ended_return_grant_and_foreign_runtime_
     let path = s.f._dir.path().join("sip-return-backup.sqlite3");
     let snapshot = s.f.store.backup(&path).unwrap();
     assert_eq!(Store::inspect_snapshot(&path).unwrap(), snapshot);
-    let restored = Store::open(&path, Limits::default()).unwrap();
+    let restored = open_backup(&s.f, &path).unwrap();
     assert!(restored
         .complete_native_consultation_return(&receipt)
         .is_err());
@@ -569,9 +553,11 @@ fn restored_private_sip_candidate_loses_signal_context_before_physical_cleanup()
         assert!(s.signal(0, direction).unwrap().current());
     }
     let receipt = r.applied(true);
+    let commits = super::phase::Commits::watch(&s.f.store);
     s.f.store
         .record_native_consultation_return_applied(&receipt)
         .unwrap();
+    assert!(commits.take() > 0, "closed without a commit");
     assert!(s.packets().is_err());
     assert!(s.packet_pair(0).is_err());
     assert_eq!(
@@ -579,18 +565,13 @@ fn restored_private_sip_candidate_loses_signal_context_before_physical_cleanup()
         crate::PrivateInitialTelephonePhase::Closed
     );
     // Cleanup attribution survives route withdrawal; it grants no new IO.
-    s.change_fixture()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&s.policy.route_credential_id],
-        )
-        .unwrap();
+    s.f.revoke_key(&s.policy.route_credential_id);
     assert_eq!(
         s.phase().unwrap(),
         crate::PrivateInitialTelephonePhase::Closed
     );
     assert!(s.f.store.connection().unwrap().query_row(
-        "SELECT connected_at IS NOT NULL AND retired_at IS NULL FROM initial_telephone_answers WHERE operation_record_id=?1",
+        "SELECT connected_at IS NOT NULL AND retired_at IS NULL FROM issued_initial_telephone_answers WHERE operation_record_id=?1",
         [s.phone.record_id()],|r|r.get::<_,bool>(0)).unwrap());
     for direction in [FromTelephone, ToTelephone] {
         assert!(s.signal(0, direction).is_err());
@@ -598,6 +579,59 @@ fn restored_private_sip_candidate_loses_signal_context_before_physical_cleanup()
             .f
             .store
             .try_sip_signal_read(&crate::SipSignalOrigin::Initial(s.phone.clone()), direction)
+            .is_err());
+    }
+}
+
+/// A telephone's private route is installed by code of its own. It stops for
+/// the same reasons as the route between two devices: the return happened, or
+/// nobody can tell whether it did.
+#[test]
+fn a_return_stops_the_packets_of_a_consulted_telephone_once_it_may_have_happened() {
+    for undo in ["applied", "uncertain", "expired"] {
+        let scene = Scene::with_controller(Some("sip-return-controller"));
+        let store = &scene.f.store;
+        let _watch = store.start_media_authorization_watcher().unwrap();
+        let (receipt, seal) = scene.captured_and_sealed();
+        store.complete_native_consultation(&receipt).unwrap();
+        let request = crate::SipPrivateRequest {
+            phone: crate::SipCutPeer::Initial(scene.phone.clone()),
+            native: scene.native[0].clone(),
+            phone_audio: crate::EstablishedRtpFormat::new("audio", "PCMU").unwrap(),
+            native_audio: crate::EstablishedRtpFormat::new("audio", "opus").unwrap(),
+        };
+        // One permit covers what the agent and the telephone send each other.
+        let route = store
+            .install_confirmed_sip_private_audio(&request, &seal)
+            .unwrap()
+            .into_binding(());
+        let packet = route.packet_epoch();
+        let r = Returning::of(scene, false);
+        let store = &r.scene.f.store;
+        let (attempt, plan) = r.begun(true);
+        assert!(route.admit().is_ok(), "a return that only began");
+        let mut _clock = None;
+        match undo {
+            "applied" => {
+                let receipt = r.restored(attempt, &plan);
+                let recorded = store.record_native_consultation_return_applied(&receipt);
+                recorded.unwrap();
+            }
+            "uncertain" => store
+                .native_consultation_return_uncertain(&attempt)
+                .unwrap(),
+            _ => {
+                drop(attempt);
+                let late = r.origin.request().expires_at + 1;
+                _clock = Some(crate::test_clock::Clock::at(late));
+                assert!(route.admit().is_ok(), "the deadline alone");
+                assert_eq!(store.recover_transition_work(100).unwrap(), 1);
+            }
+        }
+        assert!(route.admit().is_err(), "a packet passes: {undo}");
+        assert!(!packet.current(), "a packet in hand passes: {undo}");
+        assert!(store
+            .install_confirmed_sip_private_audio(&request, &seal)
             .is_err());
     }
 }

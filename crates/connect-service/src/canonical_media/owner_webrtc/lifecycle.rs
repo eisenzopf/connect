@@ -18,6 +18,23 @@ pub(in crate::canonical_media) enum Lifecycle {
 }
 
 impl Lifecycle {
+    pub(in crate::canonical_media) fn closing(&self) -> bool {
+        matches!(self, Self::WebRtc(source) if source.retirement.closing.is_cancelled())
+    }
+
+    /// Only the driver that owns the original reserved physical binding can
+    /// certify its retirement. A missing route cannot stand in for its join.
+    pub(in crate::canonical_media) async fn stop_rtc(
+        &self,
+        stop: &CancellationToken,
+        deadline: Instant,
+    ) -> Option<bool> {
+        match self {
+            Self::Native(_) => None,
+            Self::WebRtc(source) => Some(source.retirement.join(stop, deadline).await),
+        }
+    }
+
     pub(in crate::canonical_media) fn begin_movement(&self) {
         if let Self::Native(n) = self {
             n.begin_movement()
@@ -28,7 +45,8 @@ impl Lifecycle {
             Self::Native(n) => n.activate(entry),
             Self::WebRtc(source) => {
                 let origin = &entry.origin;
-                if origin.offer_record_id() != source.record
+                if source.retirement.closing.is_cancelled()
+                    || origin.offer_record_id() != source.record
                     || origin.runtime_connection_id() != source.id.as_str()
                     || origin.generation() != source.generation
                     || origin.runtime_successor_current() != Some(true)
@@ -37,7 +55,7 @@ impl Lifecycle {
                 }
                 source
                     .installed
-                    .set(Arc::downgrade(&entry))
+                    .set(Arc::downgrade(&entry).into())
                     .map_err(|_| Error::forbidden())?;
                 if let Some(root) = source.root.upgrade() {
                     if let Some(receipt) =
@@ -57,13 +75,14 @@ pub(in crate::canonical_media) struct Source {
     id: ConnectionId,
     record: String,
     generation: u64,
-    root: Weak<NativeMove>,
+    root: crate::back_reference::BackRef<NativeMove>,
     offer: ReplacementOffer,
     video: Option<Arc<crate::canonical_webrtc::ReservedReplacementVideo>>,
-    installed: OnceLock<Weak<Connection>>,
+    installed: OnceLock<crate::back_reference::BackRef<Connection>>,
     pub(super) markers: Arc<super::receipt::Markers>,
     pub(super) receipt: OnceLock<Arc<super::ReadyReceipt>>,
     adopted: CancellationToken,
+    retirement: super::retirement::Retirement,
 }
 
 impl ReplacementSource for Source {
@@ -77,6 +96,9 @@ impl ReplacementSource for Source {
         Ok(self.offer.clone())
     }
     fn current(&self) -> Result<()> {
+        if self.retirement.closing.is_cancelled() {
+            return Err(Error::forbidden());
+        }
         if let Some(installed) = self.installed.get() {
             let entry = installed.upgrade().ok_or_else(Error::forbidden)?;
             return if entry.origin.runtime_successor_current() == Some(true) {
@@ -117,15 +139,21 @@ pub(in crate::canonical_media) struct Custody {
     pub(in crate::canonical_media) before_activation: Option<crate::canonical_native::Reply>,
     cancel: CancellationToken,
     physical: CancellationToken,
-    endpoint: Weak<Physical>,
+    endpoint: crate::back_reference::BackRef<Physical>,
     deadline: Instant,
 }
 
 impl Drop for Custody {
     fn drop(&mut self) {
+        self.source.retirement.finish(false);
         // Seal even a cancelled pre-adoption worker. A late activation
         // cannot publish an inbox with no physical owner left to receive it.
-        if let Some(entry) = self.source.installed.get_or_init(Weak::new).upgrade() {
+        if let Some(entry) = self
+            .source
+            .installed
+            .get_or_init(Default::default)
+            .upgrade()
+        {
             entry.physical_retirement.end.close();
         }
     }
@@ -144,7 +172,7 @@ impl Custody {
             id: root.candidate.clone(),
             record: start.record.clone(),
             generation: start.pending.generation(),
-            root: Arc::downgrade(root),
+            root: Arc::downgrade(root).into(),
             video: root.allocated.get().and_then(|a| a.video.clone()),
             offer: ReplacementOffer {
                 participant_id: start.target.connection.participant_id.clone(),
@@ -154,6 +182,7 @@ impl Custody {
             markers: Default::default(),
             receipt: OnceLock::new(),
             adopted: CancellationToken::new(),
+            retirement: Default::default(),
         });
         Self {
             source,
@@ -163,16 +192,21 @@ impl Custody {
             before_activation,
             cancel: root.cancel.clone(),
             physical: physical.lifetime.clone(),
-            endpoint: Arc::downgrade(physical),
+            endpoint: Arc::downgrade(physical).into(),
             deadline,
         }
     }
-    async fn lifetime(&self, runtime: &Runtime, driver: &dyn ReplacementAttempt) -> Option<End> {
+    async fn lifetime(
+        &self,
+        runtime: &Arc<Runtime>,
+        driver: &dyn ReplacementAttempt,
+    ) -> Option<End> {
         let terminal = async {
             tokio::select! { biased;
                 _=runtime.stop.cancelled()=>{},
                 _=self.physical.cancelled()=>{},
                 _=driver.closed()=>{},
+                _=self.source.retirement.closing.cancelled()=>{},
             }
         };
         tokio::pin!(terminal);
@@ -186,20 +220,26 @@ impl Custody {
             )=>resolved?,
         };
         let endpoint = self.endpoint.upgrade()?;
-        runtime
-            .await_successor_end(&self.source.id, &entry, &endpoint, terminal)
-            .await
+        // The new browser is a physical connection of its own. Its first
+        // real audio is observed apart from the predecessor's.
+        tokio::select! { biased;
+            end = runtime.await_successor_end(&self.source.id, &entry, &endpoint, terminal) => end,
+            never = runtime.follow_rtc_flow(
+                &self.source.id, &entry.physical_retirement, &endpoint.lifetime
+            ) => match never {},
+        }
     }
     pub(in crate::canonical_media) async fn finish(
         self,
-        runtime: &Runtime,
+        runtime: &Arc<Runtime>,
         started: bool,
     ) -> Result<()> {
         let explicit = match &self.driver {
             Some(driver) if started => self.lifetime(runtime, driver.as_ref()).await,
             _ => None,
         };
-        let installed = self.source.installed.get_or_init(Weak::new);
+        self.source.retirement.closing.cancel();
+        let installed = self.source.installed.get_or_init(Default::default);
         if let Some(entry) = installed.upgrade() {
             entry.physical_retirement.end.close();
         } else if started {
@@ -233,6 +273,9 @@ impl Custody {
             .await
             .map_err(|_| Error::new("cleanup-unconfirmed", "Original RTC route did not retire"));
         let joined = result.and(route);
+        // Publish the original join before waiting on projection. The
+        // projecting owner can itself be waiting for this exact result.
+        self.source.retirement.finish(joined.is_ok());
         if let Some(entry) = installed.upgrade() {
             entry.physical_retirement.before_detach(&runtime.stop).await;
             if let Some(positive) = explicit.filter(|_| joined.is_ok()) {

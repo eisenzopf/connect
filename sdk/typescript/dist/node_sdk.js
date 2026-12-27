@@ -160,6 +160,7 @@ function snapshot(value, key) {
         "cancelRequested",
         "expiresAt",
         "problem",
+        "custody",
     ]) ||
         !equalKey(readKey(value.key), key) ||
         typeof value.state !== "string" ||
@@ -176,7 +177,10 @@ function snapshot(value, key) {
             typeof value.cancelRequested !== "boolean") ||
         (value.expiresAt !== null &&
             value.expiresAt !== undefined &&
-            !Number.isSafeInteger(value.expiresAt)))
+            !Number.isSafeInteger(value.expiresAt)) ||
+        (value.custody !== undefined &&
+            value.custody !== "held" &&
+            value.custody !== "released"))
         return protocol();
     return freeze({
         key,
@@ -192,6 +196,7 @@ function snapshot(value, key) {
             ? {}
             : { expiresAt: value.expiresAt }),
         ...(value.problem == null ? {} : { problem: value.problem }),
+        ...(value.custody === undefined ? {} : { custody: value.custody }),
     });
 }
 function kind(name, command, decode) {
@@ -652,7 +657,7 @@ export class NodeClient {
         return operation;
     }
     /** Internal to owned handles; public behavior remains typed, not raw JSON. */
-    [runOperation](saved, expected, action, options, decode, key, mutating = false) {
+    [runOperation](saved, expected, action, options, decode, key, mutating = false, observeError) {
         const k = kinds.get(expected);
         if (!k)
             invalid();
@@ -660,7 +665,7 @@ export class NodeClient {
         return this.helper.request({
             type: "operation", reference: saved, kind: k.name, action,
             ...(receipt && !mutating ? { acknowledgement: { ...receipt } } : {}),
-        }, options, decode, key, mutating);
+        }, options, decode, key, mutating, observeError);
     }
     [sendMessage](id, input, options) {
         if (!input ||
@@ -1044,6 +1049,12 @@ export class SdkOperation {
     kind;
     decode;
     #observedRecord;
+    observeError = (value) => {
+        if (this.#observedRecord !== undefined && value.recordId !== this.#observedRecord)
+            return protocol();
+        this.observe(value);
+        return freeze(value);
+    };
     observe(value) {
         const observed = snapshot(value, this.reference);
         if (this.reference.command === codecCommand &&
@@ -1108,7 +1119,7 @@ export class SdkOperation {
             if (!["ready", "committing", "completed"].includes(s.state))
                 return protocol();
             return s;
-        }, this.reference);
+        }, this.reference, false, this.observeError);
     }
     wait(options) {
         return this.client[runOperation](this.saved, this.kind, { type: "wait" }, options, (value) => {
@@ -1121,7 +1132,7 @@ export class SdkOperation {
                 snapshot: s,
                 value: this.decode(value.value),
             });
-        }, this.reference);
+        }, this.reference, false, this.observeError);
     }
     cancel(options) {
         return this.decide({ type: "cancel", mutation: mutation(options) }, options, this.client.operationKinds.operation_cancel);
@@ -1137,6 +1148,33 @@ export class SdkOperation {
             type: "reconcile",
             outcome: input.outcome,
             evidence_id: input.evidenceId,
+            mutation: mutation(options),
+        }, options, this.client.operationKinds.operation_reconcile);
+    }
+    /** End what the server still holds for a telephone call that it lost in a
+     * restart. The recorded outcome stays and nothing is sent to the phone. */
+    releaseLostCall(input, options) {
+        if (this.reference.command === codecCommand)
+            throw new NodeSdkError("unsupported", "not-submitted");
+        if (!input ||
+            !Number.isSafeInteger(input.expectedRevision) ||
+            input.expectedRevision < 0 ||
+            typeof input.attestation !== "string" ||
+            !input.attestation ||
+            new TextEncoder().encode(input.attestation).length > 512 ||
+            /[\x00-\x1f\x7f-\x9f]/u.test(input.attestation) ||
+            (input.withoutRingLimit !== undefined &&
+                typeof input.withoutRingLimit !== "boolean"))
+            invalid();
+        return this.decide({
+            type: "release_lost_call",
+            release: {
+                expected_revision: input.expectedRevision,
+                attestation: input.attestation,
+                ...(input.withoutRingLimit
+                    ? { without_ring_limit: true }
+                    : {}),
+            },
             mutation: mutation(options),
         }, options, this.client.operationKinds.operation_reconcile);
     }
@@ -1209,8 +1247,8 @@ export function createAdministrativeOperations(helper, validateReference) {
         [returnConsultation]() {
             throw new NodeSdkError("unsupported", "not-submitted");
         },
-        [runOperation](saved, _kind, action, options, decode, key, mutating = false) {
-            return helper.request({ type: "administrative_operation", reference: saved, action }, options, decode, key, mutating);
+        [runOperation](saved, _kind, action, options, decode, key, mutating = false, observeError) {
+            return helper.request({ type: "administrative_operation", reference: saved, action }, options, decode, key, mutating, observeError);
         },
     };
     return {

@@ -91,6 +91,20 @@ fn fact(
     Ok(value)
 }
 impl Store {
+    /// As `complete_native_offer_with_peer`; a busy refusal also leaves the
+    /// exact contended release in `wake`, armed and rechecked.
+    pub fn complete_native_offer_with_peer_recovering(
+        &self,
+        credential: &str,
+        lease: &NativeOfferLease,
+        proof: &PeerAuthorityGuard,
+        observation: &dyn NativeOfferRuntimeObservation,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<OperationRecord> {
+        wake.recording(|| {
+            self.complete_native_offer_with_peer(credential, lease, proof, observation)
+        })
+    }
     pub fn complete_native_offer_with_peer(
         &self,
         credential: &str,
@@ -127,9 +141,7 @@ impl Store {
         }
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, Self::peer_scopes(proof))?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_peer_source(&tx, proof, credential)?;
         let row = bound(&tx, lease)?;
         let actor = actor_from_connection(&tx, credential)?;
@@ -245,8 +257,15 @@ impl Store {
         .map_err(|_| Error::storage())?;
         // Release pending reservations and replace them with active cleanup room
         // before inserting the completed fact and ready audience fanout.
-        tx.execute_cached("UPDATE operations SET state='completed',revision=revision+1,updated_at=?2,result_json=?3 WHERE record_id=?1", params![lease.record,now,details]).map_err(|_|Error::storage())?;
-        tx.execute_cached("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)", params![lease.record,lease.connection,self.runtime_epoch(),lease.generation]).map_err(|_|Error::storage())?;
+        crate::operations::update_operation(&tx, crate::operations::Prior::state(row.record.state), "UPDATE operations SET state='completed',revision=revision+1,updated_at=?2,result_json=?3 WHERE record_id=?1", params![lease.record,now,details])?;
+        crate::operations::budget::open_lifetime(
+            &tx,
+            &lease.record,
+            &lease.connection,
+            self.runtime_epoch(),
+            lease.generation,
+            false,
+        )?;
         rows::event(&tx, &lease.record, "operation_updated", self)?;
         fact(&tx, self, &row, "connection_ready")?;
         if observation.observe()? != observed || observation.bindings()? != bindings {
@@ -287,6 +306,17 @@ impl Store {
     }
     /// Bounded metadata-only custody while ordinary snapshot readers overlap.
     /// The same wait covers SQL and authority admission; SQLite stays immediate.
+    /// As `settle_native_offer_cleanup_with_wait`; a busy refusal also leaves
+    /// the exact contended release in `wake`, armed and rechecked.
+    pub fn settle_native_offer_cleanup_recovering(
+        &self,
+        lease: &NativeOfferLease,
+        observation: &dyn NativeOfferRuntimeObservation,
+        wait: &crate::AuthorityWait,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<()> {
+        wake.recording(|| self.settle_native_offer_cleanup_with_wait(lease, observation, wait))
+    }
     pub fn settle_native_offer_cleanup_with_wait(
         &self,
         lease: &NativeOfferLease,
@@ -386,9 +416,7 @@ impl Store {
         };
         let mut c = connection()?;
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let row = bound(&tx, lease)?;
         admission::require_row(self, &held, &row)?;
         if let Some(cmd) = native_command::get(&tx, &lease.record)? {
@@ -469,11 +497,11 @@ impl Store {
                 rows::change(&tx, &current, OperationState::Failed, None, self)?;
             }
         }
-        tx.execute_cached(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1",
+        crate::operations::budget::retire_lifetimes(
+            &tx,
+            "operation_record_id=?1",
             [&lease.record],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         if !retired {
             // Absence of this old Core route cannot retire a live successor.
             // Session end/leave fences the original by one generation before
@@ -623,9 +651,7 @@ impl Store {
         // pre-DML Busy and all original guards leave with this invocation.
         let mut c = self.try_connection()?;
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let fresh = match lease.scoped_original_retire_facts(self, &tx) {
             Ok(facts) => facts,
             Err(error)
@@ -645,7 +671,11 @@ impl Store {
         let permit = self
             .authority_writer_boundary
             .native_scoped_mutation_ledger(self, &tx, &held, plan)?;
-        tx.execute_cached("UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1 AND retired=0", [&lease.record]).map_err(|_|Error::storage())?;
+        crate::operations::budget::retire_lifetimes(
+            &tx,
+            "operation_record_id=?1",
+            [&lease.record],
+        )?;
         let retired: bool = tx
             .query_row_cached(
                 "SELECT state='retired' FROM current_native_connections WHERE id=?1",

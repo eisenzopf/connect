@@ -59,6 +59,7 @@ pub(super) fn execute(
     if let Some((_, saved)) = storage::saved(c, actor, id, &intent)? {
         return Ok(saved);
     }
+    crate::authority_facts::require_session_writer(c)?;
     authority::continuation(c, &storage::load(c, &task.id)?, timestamp, false)?;
     let claim = match &request.command {
         TaskCommand::Claim {
@@ -130,33 +131,18 @@ pub(super) fn execute(
         }
         _ => return Err(Error::forbidden()),
     };
-    if super::journal::installed(c).is_some() {
-        let outcome = TaskOutcome::Claim(Some(claim));
-        if !super::journal::stage(
-            c,
-            actor,
-            id,
-            &intent,
-            &task.id,
-            &outcome,
-            store,
-            Some(timestamp),
-        )? {
-            return Err(Error::storage());
-        }
-        return Ok(outcome);
-    }
-    c.execute("INSERT INTO task_claims(task_id,step_id,worker_id,revision,expires_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(task_id,step_id) DO UPDATE SET worker_id=excluded.worker_id,revision=excluded.revision,expires_at=excluded.expires_at",params![claim.task_id,claim.step_id,claim.worker_id,claim.revision,claim.expires_at]).map_err(|_|Error::storage())?;
-    let mut record = task.clone();
-    record.updated_at = timestamp;
-    storage::event_data(
+    let outcome = TaskOutcome::Claim(Some(claim));
+    if !super::journal::stage(
         c,
         actor,
-        &record,
-        &TaskEventData::Claim(claim.clone()),
+        id,
+        &intent,
+        &task.id,
+        &outcome,
         store,
-    )?;
-    let outcome = TaskOutcome::Claim(Some(claim));
-    storage::save_outcome(c, actor, id, &intent, &task.id, &outcome, store)?;
+        Some(timestamp),
+    )? {
+        return Err(Error::storage());
+    }
     Ok(outcome)
 }

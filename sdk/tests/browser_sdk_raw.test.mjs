@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {readFile} from 'node:fs/promises';
 import {BrowserSdkClient,browserSdkFeatures} from '../typescript/dist/browser.js';
 import {fixture} from './fixtures/browser_control_peer.mjs';
 const opts={timeoutMs:300},request=(type='operation.get',extra={})=>({v:2,id:'caller-metadata',ts:'2026-01-01T00:00:00Z',type,cid:'room',payload:{operation_id:'decision-original',vendor:{retained:[true,null,1]}},...extra});
@@ -13,6 +14,7 @@ function scenario(run,{path='wss-webrtc',algorithm='EdDSA',fault}={}){
  },{algorithm,wtMode:path==='webtransport'?'ok':undefined,handler:async({peer,frame})=>{
   if(!['operation.cancel','operation.get','conversation.subscribe'].includes(frame.type))return false;
   const scope={cid:frame.cid,sid:frame.sid,connid:frame.connid,operation_id:frame.operation_id},emit=(type,payload,headers=scope,extensions)=>peer.emit(type,payload,frame.id,headers,extensions);
+  if(mode?.problem)return emit('error',mode.problem).then(()=>true);
   if(mode==='revoked')return emit('error',{code:403,category:'auth',reason:'forbidden'}).then(()=>true);
   if(mode==='lost-ack'||mode==='stall')return true;
   if(mode==='unavailable')return emit('error',{code:503,category:'server',reason:'temporarily_unavailable'}).then(()=>true);
@@ -39,7 +41,7 @@ for(const fault of ['lost-ack','unavailable'])test('raw '+fault+' retains one lo
  await assert.rejects(()=>client.raw.request(client.raw.validate(cancellation()),{timeoutMs:25}),keyError(fault==='lost-ack'?'deadline':'application','uncertain'));setMode(undefined);await client.reconnect({timeoutMs:500});const read=await client.raw.request(client.raw.validate(request()),opts);assert.equal(read[0].value.payload.result.target_operation_id,'original');assert.equal(f.sent.filter(v=>v.type==='operation.cancel').length,1);
 },{fault}));
 test('raw current refusal cannot return previously observed data or cached permission',()=>scenario(async({client,f,setMode})=>{
- const valid=client.raw.validate(request());await client.raw.request(valid,opts);setMode('revoked');await assert.rejects(()=>client.raw.request(valid,opts),{kind:'authentication',certainty:'refused'});assert.equal(f.sent.filter(v=>v.type==='operation.get').length,2);
+ const valid=client.raw.validate(request());await client.raw.request(valid,opts);setMode('revoked');await assert.rejects(()=>client.raw.request(valid,opts),{kind:'authentication',certainty:'read-only'});assert.equal(f.sent.filter(v=>v.type==='operation.get').length,2);
 }));
 test('raw local validation and unsupported request classification perform no IO',()=>scenario(async({client,f})=>{
  const before=f.sent.length;assert.throws(()=>client.raw.validate(request('operation.get',{cid:'resource\n'})),{kind:'validation',certainty:'not-submitted'});await assert.rejects(()=>client.raw.request({value:request()},opts),{kind:'validation'});
@@ -60,3 +62,18 @@ test('raw submitted abort preserves uncertainty without an automatic cancellatio
 for(const path of ['webtransport','wss-webrtc'])for(const graph of ['deep','wide'])test('raw '+path+' preserves a '+graph+' fixed-wire extension beyond application JSON defaults',()=>scenario(async({client,f})=>{
  let vendor=graph==='wide'?Array(120000).fill(0):null;if(graph==='deep')for(let i=0;i<125;i++)vendor={node:vendor};const input=request();input.payload.vendor=vendor;const result=await client.raw.request(client.raw.validate(input),{timeoutMs:2000});if(graph==='wide')assert.equal(result[0].value.vendor.length,120000);else{let value=result[0].value.vendor;for(let i=0;i<125;i++)value=value.node;assert.equal(value,null);}assert(Object.isFrozen(result[0].value.vendor));assert.equal(f.sent.filter(v=>v.type==='operation.get').length,1);
 },{path,fault:'echo'}));
+
+test('signed browser replies use the contract kind and certainty for each public problem', async () => {
+  const table = JSON.parse(await readFile(new URL('../../contracts/fixtures/problem-status-kinds.json', import.meta.url), 'utf8'));
+  for (const row of table.rows) {
+    const {code, category, reason, kind, keyed, unkeyed} = row;
+    await scenario(async ({client}) => {
+      await assert.rejects(client.raw.request(client.raw.validate(cancellation()), opts), keyError(kind, keyed));
+      await assert.rejects(client.raw.request(client.raw.validate(request()), opts), error => {
+        assert.equal(error.kind, kind, reason);
+        assert.equal(error.certainty, unkeyed, reason);
+        return true;
+      });
+    }, {fault: {problem: {code, category, reason}}});
+  }
+});

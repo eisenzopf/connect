@@ -8,6 +8,10 @@ use std::panic::AssertUnwindSafe;
 const ORIGINAL: &str = "browser-wire-original-move";
 
 pub(super) async fn target(f: &Fixture) -> CanonicalClientConfig {
+    enrolled_target(f).await.0
+}
+/// The second Device and its enrolled Endpoint.
+pub(super) async fn enrolled_target(f: &Fixture) -> (CanonicalClientConfig, String) {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.extend([
         "connection.replace".into(),
@@ -29,7 +33,7 @@ pub(super) async fn target(f: &Fixture) -> CanonicalClientConfig {
     target.signing_key_id = "browser-wire-target-key".into();
     target.signing_private_key = f.temp.path().join("browser-wire-target.der");
     let public = signing(&target.signing_private_key, &target.signing_algorithm);
-    enroll(f, &target, 712).await;
+    let endpoint = enroll(f, &target, 712).await;
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     f.server
         .store
@@ -49,7 +53,7 @@ pub(super) async fn target(f: &Fixture) -> CanonicalClientConfig {
             },
         )
         .unwrap();
-    target
+    (target, endpoint)
 }
 fn acknowledge(directory: &Path, stage: &str) {
     let pending = directory.join(format!("{stage}.ack.pending"));

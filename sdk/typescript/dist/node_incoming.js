@@ -1,4 +1,4 @@
-import { discardReaderReply, readerBudget, readerOptions, readerWait } from "./node_readers.js";
+import { cancelReaderWait, discardReaderReply, readerBudget, readerOptions, readerWait } from "./node_readers.js";
 import { randomUUID } from "node:crypto";
 import { NodeSdkError, object } from "./sdk_helper.js";
 import { identifier } from "./uctp_wire.js";
@@ -111,7 +111,17 @@ export function createIncoming(helper, session, options) {
                     if (flight === original)
                         flight = undefined;
                 });
-                const value = await readerWait(original, expires, signal, stopped.signal);
+                const value = await readerWait(original, expires, signal, stopped.signal)
+                    .catch((error) => {
+                    if (signal?.aborted && !closed && flight === original)
+                        cancelReaderWait(() => helper.request({ type: "incoming_cancel", reader_id: reader }, { timeoutMs: 2000 }, (value) => {
+                            if (!object(value, ["reader_id", "cancelled"]) ||
+                                value.reader_id !== reader ||
+                                typeof value.cancelled !== "boolean")
+                                return bad();
+                        }));
+                    throw error;
+                });
                 if (signal?.aborted || closed)
                     throw new NodeSdkError("cancelled", "read-only");
                 if (flight === original)

@@ -187,11 +187,7 @@ async fn voice_question_and_decision_survive_restart_then_chat_replies_once_in_s
     native.close_native_audio(&audio).await.unwrap();
     native.close().await;
     voice.cancel().await.unwrap();
-    let media::Fixture {
-        h,
-        task,
-        peer_config: _,
-    } = f;
+    let media::Fixture { h, task, .. } = f;
     let mut h = h.restart().await;
     assert!(tokio::net::TcpStream::connect(address).await.is_err());
     h.owner

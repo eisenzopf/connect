@@ -1,6 +1,7 @@
 //! Fresh complete private-route planning views. These do not reserve an engine attempt.
 use super::consultation_sip;
 use super::*;
+use crate::connection_control::private_consultation::open_partner;
 use crate::{NativeConsultationOrigin, SipAudienceOrigin, SipAudienceRead};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -194,7 +195,7 @@ impl NativeConsultationSelection {
             )
             .chain(self.outside.iter().map(Arc::as_ref))
         {
-            let revision:u64=c.query_row("SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1",[source.connection_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let revision = receiver_revision(c, source)?;
             if plan["expected_receiver_revisions"][source.runtime_connection_id()].as_u64()
                 != Some(revision)
             {
@@ -267,7 +268,7 @@ impl NativeConsultationRead {
         self.selection
             .predecessor
             .as_ref()
-            .map(|prior| prior.record.as_str())
+            .and_then(ConsultationPredecessor::standing)
     }
 
     pub(super) fn private_native_origins(&self) -> impl Iterator<Item = &NativeMediaOrigin> {
@@ -277,11 +278,33 @@ impl NativeConsultationRead {
             .filter_map(ConsultationMediaOrigin::native)
     }
 
-    pub fn private_selection_is_native(&self) -> bool {
-        self.selection
+    /// The person consulted, unless a telephone carries them.
+    pub fn native_candidate(&self) -> Option<&NativeMediaOrigin> {
+        let primary = self.selection.origin.request().connection_id.as_deref();
+        self.private_native_origins()
+            .find(|origin| Some(origin.connection_id()) != primary)
+    }
+
+    /// Each private phone beside each signed native member of the same pair.
+    pub(super) fn private_sip_pairs(
+        &self,
+    ) -> impl Iterator<Item = (crate::SipCutPeer, Arc<NativeMediaOrigin>)> + '_ {
+        let phones = self
+            .selection
             .private
             .iter()
-            .all(|member| member.native().is_some())
+            .filter_map(ConsultationMediaOrigin::sip);
+        phones.flat_map(|phone| {
+            self.selection
+                .private
+                .iter()
+                .filter_map(move |member| match member {
+                    ConsultationMediaOrigin::Native(native) => {
+                        Some((phone.cut_peer(), native.clone()))
+                    }
+                    ConsultationMediaOrigin::Sip(_) => None,
+                })
+        })
     }
 
     pub fn is_private_sip(&self, id: &str) -> bool {
@@ -364,6 +387,16 @@ impl NativeConsultationRead {
             .map(Arc::as_ref)
     }
 }
+#[cfg(test)]
+impl Store {
+    pub(crate) fn other_private_partner_for_test(
+        &self,
+        bystander: &NativeMediaOrigin,
+    ) -> Result<Option<String>> {
+        let c = self.connection()?;
+        open_partner(&c, bystander.connection_id())
+    }
+}
 fn selected_views(
     store: &Store,
     c: &Connection,
@@ -439,9 +472,40 @@ fn selected_views(
     } else {
         None
     };
-    let original_remote: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM handoff_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)", params![origin.record,remote.participant_id(),remote.membership_epoch()], |r| r.get(0)).map_err(|_|Error::storage())?;
-    if !original_remote {
+    // Read this exact admission once. Mounted originals have no operation
+    // member rows and must not be inferred from other Session appearances.
+    let admission =
+        crate::runtime_membership::topology::attempts::control::admission(c, origin.record_id())?;
+    let original_member = |participant: &str, epoch: u64| -> Result<bool> {
+        if let Some(issued) = &admission {
+            return Ok(issued
+                .members
+                .get(participant)
+                .is_some_and(|(_, e)| *e == epoch));
+        }
+        if origin
+            .owner
+            .upgrade()
+            .is_some_and(|o| o.session_writer.get().is_some())
+        {
+            return Err(Error::forbidden());
+        }
+        c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)",
+            params![origin.record, participant, epoch],
+            |r| r.get(0),
+        ).map_err(|_| Error::storage())
+    };
+    if !original_member(remote.participant_id(), remote.membership_epoch())? {
         return Err(Error::forbidden());
+    }
+    // The signed native primary and the private SIP leg share one original
+    // consultation admission. Only selected members need to be in that
+    // admission. A public sibling still needs its own current route below.
+    for phone in private.iter().filter_map(ConsultationMediaOrigin::sip) {
+        if !original_member(phone.participant_id(), phone.membership_epoch())? {
+            return Err(Error::forbidden());
+        }
     }
     let sips = remote
         .sip()
@@ -498,8 +562,7 @@ fn selected_views(
         {
             return Err(Error::forbidden());
         }
-        let original:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM handoff_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)",params![origin.record,target.participant_id(),target.membership_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !original
+        if !original_member(target.participant_id(), target.membership_epoch())?
             && !outside
                 .iter()
                 .any(|p| p.connection_id() == target.connection_id())
@@ -538,12 +601,14 @@ fn selected_views(
                 None => views(store, c, target, None),
             }
             .map_err(|e| phase_error(role, e))?;
-        if !crate::transitions::consultation_source::ready(
-            store,
-            c,
-            target.connection_id(),
-            &target_view.connection.state,
-        )? {
+        if target.session_active().is_none()
+            && !crate::transitions::consultation_source::ready(
+                store,
+                c,
+                target.connection_id(),
+                &target_view.connection.state,
+            )?
+        {
             return Err(Error::forbidden());
         }
         scopes.extend(needed);
@@ -560,15 +625,12 @@ fn selected_views(
     {
         return Err(Error::forbidden());
     }
-    let mut roster=c.prepare("SELECT m.runtime_connection_id FROM current_native_connections n JOIN current_native_offers m ON m.connection_id=n.id JOIN current_native_lifetimes l ON l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=n.observed_runtime_id WHERE n.session_id=?1 AND n.state IN ('ready','active') AND n.observed_runtime_id=?2 AND l.retired=0").map_err(|_|Error::storage())?;
-    let actual = roster
-        .query_map(params![request.session_id, store.runtime_epoch()], |r| {
-            r.get::<_, String>(0)
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<BTreeSet<_>>>()
-        .map_err(|_| Error::storage())?;
-    if actual != runtime_ids {
+    let actual = installed_roster(store, c, &request.session_id)?;
+    if !actual
+        .iter()
+        .map(String::as_str)
+        .eq(connections.iter().copied())
+    {
         return Err(Error::new(
             "authority-unavailable",
             "Native consultation scene selection changed",
@@ -611,11 +673,7 @@ fn selected_views(
     // only their already authorized physical partner pairs, under fresh current
     // views; never add a route from either group into the new private pair.
     for target in outside {
-        let Some(partner) = crate::connection_control::private_consultation::private_partner(
-            c,
-            target.connection_id(),
-        )?
-        else {
+        let Some(partner) = open_partner(c, target.connection_id())? else {
             continue;
         };
         if let Some(source) = outside.iter().find(|s| s.connection_id() == partner) {
@@ -635,7 +693,8 @@ fn selected_views(
         }
     }
     let (private_scopes, private_expiry) =
-        consultation_sip::private::private_facts(store, c, origin, private)?;
+        consultation_sip::private::private_facts(store, c, origin, private)
+            .map_err(|e| phase_error("private pair", e))?;
     scopes.extend(private_scopes);
     expiry = expiry.min(private_expiry);
     if crate::now() >= expiry {

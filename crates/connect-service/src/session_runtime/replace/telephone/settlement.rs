@@ -1,6 +1,6 @@
 //! Join the Session's terminal decision and the SIP adapter's physical
-//! outcome. The Session index serializes these small transitions. No lock
-//! survives an adapter call, a write, or a wait for either one.
+//! outcome. The Session index serializes these small transitions. Neither
+//! the index lock nor a Conversation receipt survives the adapter call.
 use super::super::*;
 use crate::session_runtime::terminal::Ticket;
 use tokio_util::sync::CancellationToken;
@@ -21,6 +21,7 @@ pub(crate) enum Physical {
 pub(super) enum ResultOfCall {
     Closed(Physical),
     Published,
+    WithdrawnCut,
 }
 
 struct Waiting {
@@ -38,6 +39,9 @@ pub(crate) struct Settlement {
     pub(super) delivery: Option<tokio::sync::oneshot::Sender<super::handoff::Issued>>,
     pub(super) armed: bool,
     pub(super) attempts: super::begin::Attempts,
+    // Transferred only after Core attests publication. The original Finish
+    // releases the Session revision after durable commit and local projection.
+    pub(in crate::session_runtime::replace) turn: Option<tokio::sync::OwnedMutexGuard<()>>,
     waiting: Option<Waiting>,
     writing: Option<Finish>,
 }
@@ -121,7 +125,7 @@ impl Live {
         use ResultOfCall::*;
         let decided = match (physical, finish) {
             (Published, Finish::Completed { .. }) => finish.clone(),
-            (Published, _) => Finish::Unknown,
+            (Published, _) | (WithdrawnCut, _) => Finish::UnknownAfterCut,
             (Closed(Physical::Gone), Finish::Completed { .. })
             | (Closed(Physical::Uncertain), _) => Finish::Unknown,
             (Closed(Physical::Gone), finish) if *finish == Finish::expired() => {
@@ -143,6 +147,13 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     pub(crate) fn telephone_published(&self, stamp: &Registration, attempt: &CutAttempt) -> bool {
         self.join_telephone(stamp, ResultOfCall::Published, Some(attempt))
     }
+    pub(in crate::session_runtime::replace) fn telephone_withdrawn(
+        &self,
+        stamp: &Registration,
+        issued: &super::handoff::Issued,
+    ) -> bool {
+        self.join_telephone(stamp, ResultOfCall::WithdrawnCut, issued.consumed(stamp))
+    }
     fn join_telephone(
         &self,
         stamp: &Registration,
@@ -163,11 +174,14 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             if call.running.as_ref() != Some(stamp)
                 || call.physical.is_some()
                 || (call.writing_begin() && proof != ResultOfCall::Closed(Physical::Uncertain))
-                || (proof == ResultOfCall::Published
-                    && (!attempt.is_some_and(|a| call.issued(a))
-                        || entry.result_json.get().is_none()))
+                || (matches!(proof, ResultOfCall::Published | ResultOfCall::WithdrawnCut)
+                    && !attempt.is_some_and(|a| call.issued(a)))
+                || (proof == ResultOfCall::Published && entry.result_json.get().is_none())
             {
                 return false;
+            }
+            if matches!(proof, ResultOfCall::Closed(_)) {
+                call.turn = None;
             }
             call.physical = Some(proof);
             call.wake()

@@ -52,6 +52,23 @@ class _Reader(Generic[T]):
     def _decode_close(self, value: Any) -> None:
         raise NotImplementedError()
 
+    def _cancel_action(self) -> dict:
+        raise NotImplementedError()
+
+    def _decode_cancel(self, value: Any) -> None:
+        raise NotImplementedError()
+
+    def _cancel_wait(self, task: asyncio.Task) -> None:
+        """End the helper's parked wait by reader ID. Its reply is a hint only;
+        the abandoned original still settles and never advances the cursor."""
+        if self._closed or task.done() or self._flight is not task:
+            return
+        try:
+            cancel = self._helper._own(self._helper.request(self._cancel_action(), RequestOptions(2000), self._decode_cancel))
+        except SdkError:
+            return
+        cancel.add_done_callback(lambda done: done.cancelled() or done.exception())
+
     def _delivered(self, value: T) -> None:
         pass
 
@@ -110,13 +127,22 @@ class _Reader(Generic[T]):
                 try:
                     await self._wait(abandoned, expires, selected)
                 except SdkError as error:
-                    if error.kind != "deadline" or not abandoned.done():
+                    if error.kind not in ("deadline", "cancelled") or not abandoned.done():
                         raise
                 if self._flight is abandoned:
                     self._flight = None
             task = self._request(ready, expires)
-            reply = await self._wait(task, expires, selected)
+            try:
+                reply = await self._wait(task, expires, selected)
+            except SdkError as error:
+                if error.kind == "cancelled" and cancelled(selected.signal):
+                    self._cancel_wait(task)
+                raise
+            except asyncio.CancelledError:
+                self._cancel_wait(task)
+                raise
             if self._closed or cancelled(selected.signal):
+                self._cancel_wait(task)
                 raise SdkError("cancelled", "read-only")
             if self._flight is task:
                 self._flight = None

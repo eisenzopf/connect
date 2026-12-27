@@ -7,7 +7,8 @@ use connect_store::{
     InitialTelephoneMediaSnapshot, InitialTelephoneMediaSnapshotLease,
     InitialTelephoneMediaSnapshotStamp,
 };
-use std::{collections::BTreeMap, sync::Mutex};
+use rvoip_core::staged_streams::metadata_release::ReleaseMutex;
+use std::collections::BTreeMap;
 type Native = crate::canonical_media::Connection;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
@@ -45,14 +46,14 @@ impl Route {
 }
 pub(crate) struct Routes {
     published: ArcSwap<BTreeMap<Option<Key>, Arc<Route>>>,
-    registration: Mutex<()>,
+    registration: ReleaseMutex<()>,
     installed: PacketRoutes,
 }
 impl Default for Routes {
     fn default() -> Self {
         Self {
             published: ArcSwap::from_pointee(BTreeMap::new()),
-            registration: Mutex::new(()),
+            registration: ReleaseMutex::new(()),
             installed: PacketRoutes::default(),
         }
     }
@@ -158,7 +159,7 @@ impl Leg {
             return Ok(());
         }
         let _registration = routes.registration.try_lock().map_err(|e| match e {
-            std::sync::TryLockError::WouldBlock => StreamControlError::NotReady,
+            std::sync::TryLockError::WouldBlock => StreamControlError::MetadataBusy,
             std::sync::TryLockError::Poisoned(_) => StreamControlError::Authority,
         })?;
         let current = routes.published.load_full();
@@ -186,6 +187,33 @@ impl Leg {
         );
         routes.published.store(Arc::new(next));
         Ok(())
+    }
+
+    /// Resolve when any receive route enrolled so far is published, refused
+    /// or revoked after this call. `None` when there is none to wait for.
+    pub(in crate::initial_telephone) fn snapshot_changes(
+        &self,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+        let mut listeners: Vec<_> = self
+            .snapshots
+            .published
+            .load()
+            .values()
+            .filter(|route| route.live())
+            .map(|route| route.snapshot.changes())
+            .collect();
+        (!listeners.is_empty()).then(|| {
+            Box::pin(std::future::poll_fn(move |cx| {
+                let changed = listeners.iter_mut().any(|listener| {
+                    std::future::Future::poll(std::pin::Pin::new(listener), cx).is_ready()
+                });
+                if changed {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            })) as _
+        })
     }
 
     /// The dialog watcher can use the same enrolled unary grant as the media

@@ -157,6 +157,7 @@ pub(crate) fn install(store: &Arc<Store>) -> Arc<AtomicUsize> {
                     problem: None,
                     effects: vec![],
                     causal_event_ids: vec![],
+                    custody: None,
                     events_omitted: 0,
                 },
                 view,

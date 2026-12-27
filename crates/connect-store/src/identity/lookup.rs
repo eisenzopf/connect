@@ -109,7 +109,20 @@ pub(crate) fn task_issuer(
     }
     current(c, query!("id"), id, at, true)
 }
+// Tests count admissions at the actual lookup boundary. A mounted actor
+// read executes no credential query, so SQL traces cannot detect retries.
+#[cfg(test)]
+thread_local! {
+    static ACTOR_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(crate) fn actor_reads() -> usize {
+    ACTOR_READS.get()
+}
+
 pub(super) fn for_id(c: &Connection, id: &str, at: i64) -> Result<Actor> {
+    #[cfg(test)]
+    ACTOR_READS.set(ACTOR_READS.get() + 1);
     if let Some(grant) = super::direct::Directory::metadata(c, id, at)? {
         return Ok(grant.actor);
     }

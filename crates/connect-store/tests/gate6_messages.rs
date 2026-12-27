@@ -1,5 +1,6 @@
 //! Addressed fanout, replay, references and provider selection through public APIs.
 #![allow(clippy::unwrap_used)]
+use connect_durable::session_journal::SUBJECT_MESSAGE;
 use connect_protocol::{
     membership::*, messages::*, provisioning::IdentityKind, Limits, Operation, Outcome,
 };
@@ -17,7 +18,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap(),
         );
         let mut ids = vec![];
         let mut keys = vec![];
@@ -63,6 +65,9 @@ impl Fixture {
         c
     }
     fn participant(&self, n: usize) -> String {
+        self.member(n).participant_id
+    }
+    fn member(&self, n: usize) -> MemberView {
         self.store
             .membership_snapshot(&self.keys[0], &self.cid)
             .unwrap()
@@ -70,7 +75,23 @@ impl Fixture {
             .into_iter()
             .find(|m| m.identity_id == self.ids[n])
             .unwrap()
-            .participant_id
+    }
+    fn inbox(&self, key: &str) -> Vec<connect_protocol::Event> {
+        let Outcome::Inbox { events, .. } = self
+            .store
+            .execute(
+                key,
+                &Operation::Inbox {
+                    cursor: None,
+                    limit: 100,
+                    wait_ms: 0,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("inbox")
+        };
+        events
     }
     fn to(&self, ns: &[usize]) -> MessageAudience {
         MessageAudience::Participants(ns.iter().map(|n| self.participant(*n)).collect())
@@ -174,17 +195,43 @@ impl Fixture {
             )
             .unwrap();
     }
-    fn count(&self, table: &str) -> u64 {
-        assert!([
-            "messages",
-            "journal",
-            "operation_control_receipts",
-            "provider_jobs"
-        ]
-        .contains(&table));
+    fn journal_counts(&self) -> (u64, u64) {
         self.c()
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .query_row(
+                "SELECT (SELECT count(*) FROM durable_journal_facts),
+                    (SELECT count(*) FROM durable_journal_deliveries)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap()
+    }
+    fn message_count(&self) -> u64 {
+        let (facts, legacy): (u64, u64) = self
+            .c()
+            .query_row(
+                "SELECT (SELECT count(*) FROM durable_journal_facts WHERE subject_kind=?1),
+                    (SELECT count(*) FROM messages) + (SELECT count(*) FROM message_audiences)
+                    + (SELECT count(*) FROM journal WHERE kind='message')",
+                [SUBJECT_MESSAGE],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0);
+        facts
+    }
+    fn provider_intents(&self) -> u64 {
+        let (intents, legacy): (u64, u64) = self
+            .c()
+            .query_row(
+                "SELECT coalesce(sum(json_array_length(CAST(body AS TEXT),'$.change.jobs')),0),
+                    (SELECT count(*) FROM provider_jobs)
+             FROM durable_journal_facts WHERE subject_kind=?1",
+                [SUBJECT_MESSAGE],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0);
+        intents
     }
 }
 #[test]
@@ -197,12 +244,12 @@ fn one_many_all_are_frozen_and_offline_replay_never_refans_out() {
     let many = f.send(0, "many", MessageDraft::text(f.to(&[1, 2]), "selected"));
     let all = f.op("all", MessageDraft::text_all("everyone now"));
     let receipt = f.store.execute(&f.keys[0], &all).unwrap();
-    let before = f.count("journal");
+    let before = f.journal_counts();
     f.join(3);
-    let after_join = f.count("journal");
-    assert!(after_join >= before);
+    let after_join = f.journal_counts();
+    assert!(after_join.0 > before.0 && after_join.1 >= before.1);
     assert_eq!(f.store.execute(&f.keys[0], &all).unwrap(), receipt);
-    assert_eq!(f.count("journal"), after_join);
+    assert_eq!(f.journal_counts(), after_join);
     assert!(f.history(3).is_empty());
     assert_eq!(
         f.history(2)
@@ -219,7 +266,7 @@ fn one_many_all_are_frozen_and_offline_replay_never_refans_out() {
     );
     let backup = f._dir.path().join("backup.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(restored.execute(&f.keys[0], &all).unwrap(), receipt);
     let Outcome::Inbox { events, .. } = restored
         .execute(
@@ -274,7 +321,18 @@ fn narrowed_sender_can_address_one_peer_and_changed_intent_cannot_reuse_receipt(
             .code,
         "forbidden"
     );
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.message_count(), 1);
+    let narrowed = f
+        .store
+        .issue(
+            &f.ids[1],
+            Scope::messaging(vec![f.ids[2].clone()]),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    assert!(f.inbox(&narrowed.id).is_empty());
+    assert_eq!(f.inbox(&f.keys[1]).len(), 1);
+    assert!(f.inbox(&f.keys[2]).is_empty());
 }
 #[test]
 fn binary_metadata_and_order_independent_recipient_sets_round_trip() {
@@ -323,7 +381,7 @@ fn binary_metadata_and_order_independent_recipient_sets_round_trip() {
             .code,
         "invalid-request"
     );
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.message_count(), 1);
 }
 #[test]
 fn private_reply_cannot_widen_and_revoked_parent_reference_is_hidden() {
@@ -373,34 +431,45 @@ fn private_reply_cannot_widen_and_revoked_parent_reference_is_hidden() {
         MembershipAction::RevokeHistoryShare { sharing_id },
     );
     assert!(f.history(2).is_empty());
-    assert_eq!(f.count("messages"), 2);
+    assert_eq!(f.message_count(), 2);
 }
 #[test]
 fn failure_of_one_journal_recipient_rolls_back_every_message_write_and_retry_is_safe() {
     let f = Fixture::new();
-    let before = (
-        f.count("messages"),
-        f.count("journal"),
-        f.count("operation_control_receipts"),
-    );
+    let before = f.journal_counts();
+    let (_, principal) = f
+        .store
+        .identity_durable_keys(&f.ids[1])
+        .unwrap()
+        .keys
+        .unwrap();
     let c = f.c();
-    c.execute_batch(&format!("CREATE TRIGGER reject_test_message BEFORE INSERT ON journal WHEN NEW.kind='message' AND NEW.recipient='{}' BEGIN SELECT RAISE(FAIL,'fixture'); END",f.ids[1])).unwrap();
+    c.execute_batch(&format!(
+        "CREATE TRIGGER reject_test_message BEFORE INSERT ON durable_journal_deliveries
+         WHEN NEW.recipient_k={principal} AND EXISTS(SELECT 1 FROM durable_journal_facts f
+            WHERE f.seq=NEW.seq AND f.subject_kind={SUBJECT_MESSAGE} AND f.mutation_id='atomic')
+         BEGIN SELECT RAISE(ABORT,'fixture'); END;"
+    ))
+    .unwrap();
     let op = f.op("atomic", MessageDraft::text_all("one transaction"));
     assert_eq!(
         f.store.execute(&f.keys[0], &op).unwrap_err().code,
         "storage-unavailable"
     );
+    assert_eq!(f.journal_counts(), before);
+    assert_eq!(f.message_count(), 0);
     assert_eq!(
-        (
-            f.count("messages"),
-            f.count("journal"),
-            f.count("operation_control_receipts")
-        ),
-        before
+        recovered(&f, &f.keys[0], "atomic").unwrap_err().code,
+        "forbidden"
     );
+    for n in 0..3 {
+        assert!(f.history(n).is_empty());
+        assert!(f.inbox(&f.keys[n]).is_empty());
+    }
     c.execute_batch("DROP TRIGGER reject_test_message").unwrap();
     f.store.execute(&f.keys[0], &op).unwrap();
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.journal_counts(), (before.0 + 1, before.1 + 3));
+    assert_eq!(f.message_count(), 1);
     assert_eq!(f.history(2).len(), 1);
 }
 #[test]
@@ -426,7 +495,7 @@ fn simultaneous_matching_sends_create_one_message_and_one_fanout() {
         .map(|h| h.join().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(results[0], results[1]);
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.message_count(), 1);
     assert_eq!(f.history(1).len(), 1);
     assert!(f.history(2).is_empty());
 }
@@ -440,7 +509,7 @@ fn selected_provider_only_receives_private_send_and_answer_goes_only_to_question
         "private",
         MessageDraft::text(f.to(&[1]), "for one assistant"),
     );
-    assert_eq!(f.count("provider_jobs"), 1);
+    assert_eq!(f.provider_intents(), 1);
     let job = f.store.claim_provider_job().unwrap().unwrap();
     assert_eq!(job.route.identity_id, f.ids[1]);
     f.store
@@ -458,7 +527,7 @@ fn selected_provider_only_receives_private_send_and_answer_goes_only_to_question
     );
     assert!(f.history(2).is_empty());
     assert!(f.store.claim_provider_job().unwrap().is_none());
-    assert_eq!(f.count("provider_jobs"), 1);
+    assert_eq!(f.provider_intents(), 1);
 }
 #[test]
 fn unsupported_binary_delivery_is_explicit_without_dispatch_or_blocking_later_text() {
@@ -548,23 +617,22 @@ fn leave_and_rejoin_do_not_restore_original_message_receipts_or_queue_authority(
     f.bind(1, f.to(&[0]));
     let operation = f.op("old", MessageDraft::text(f.to(&[1]), "old epoch"));
     f.store.execute(&f.keys[0], &operation).unwrap();
+    let old_epoch = f.member(0).membership_epoch;
+    // Only a manager can invite the creator back.
+    f.membership(
+        0,
+        "promote",
+        MembershipAction::UpdateRole {
+            participant_id: f.member(1).participant_id,
+            role: "manager".into(),
+        },
+    );
     f.membership(0, "leave", MembershipAction::Leave {});
-    let old_epoch: f64 = f
-        .c()
-        .query_row(
-            "SELECT membership_epoch FROM participants WHERE identity_id=?1 AND conversation_id=?2",
-            rusqlite::params![f.ids[0], f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
     let revision = f
-        .c()
-        .query_row(
-            "SELECT revision FROM conversations WHERE id=?1",
-            [&f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
+        .store
+        .membership_snapshot(&f.keys[1], &f.cid)
+        .unwrap()
+        .revision;
     let MembershipOutcome::Invitation { invitation, .. } = f
         .store
         .execute_membership(
@@ -586,13 +654,10 @@ fn leave_and_rejoin_do_not_restore_original_message_receipts_or_queue_authority(
         panic!()
     };
     let revision = f
-        .c()
-        .query_row(
-            "SELECT revision FROM conversations WHERE id=?1",
-            [&f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
+        .store
+        .membership_snapshot(&f.keys[1], &f.cid)
+        .unwrap()
+        .revision;
     f.store
         .execute_membership(
             &f.keys[0],
@@ -606,15 +671,8 @@ fn leave_and_rejoin_do_not_restore_original_message_receipts_or_queue_authority(
             },
         )
         .unwrap();
-    let epoch: u64 = f
-        .c()
-        .query_row(
-            "SELECT membership_epoch FROM participants WHERE identity_id=?1 AND conversation_id=?2",
-            rusqlite::params![f.ids[0], f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(epoch as f64 > old_epoch);
+    assert!(f.member(0).membership_epoch > old_epoch);
+    assert!(f.inbox(&f.keys[0]).is_empty());
     assert_eq!(
         f.store.execute(&f.keys[0], &operation).unwrap_err().code,
         "forbidden"
@@ -625,7 +683,7 @@ fn leave_and_rejoin_do_not_restore_original_message_receipts_or_queue_authority(
     );
     assert!(f.history(0).is_empty());
     assert!(f.store.claim_provider_job().unwrap().is_none());
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.message_count(), 1);
 }
 #[test]
 fn attachment_references_require_ready_matching_metadata_and_each_recipient_access() {
@@ -714,7 +772,7 @@ fn attachment_references_require_ready_matching_metadata_and_each_recipient_acce
     assert!(serde_json::from_value::<MessageDraft>(external).is_err());
     let backup = f._dir.path().join("typed-backup.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     let Outcome::History { messages, .. } = restored
         .message_history(&f.keys[1], &f.cid, &HistoryQuery::default())
         .unwrap()
@@ -848,7 +906,7 @@ fn unsupported_typed_task_effect_is_terminal_without_external_dispatch() {
         "provider-failed"
     );
     assert!(f.store.claim_provider_job().unwrap().is_none());
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.message_count(), 1);
 }
 
 #[test]
@@ -859,13 +917,10 @@ fn in_flight_legacy_reply_cannot_borrow_readmission_or_a_read_share_for_old_auth
     let job = f.store.claim_provider_job().unwrap().unwrap();
     f.membership(1, "leave-bot", MembershipAction::Leave {});
     let revision = f
-        .c()
-        .query_row(
-            "SELECT revision FROM conversations WHERE id=?1",
-            [&f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
+        .store
+        .membership_snapshot(&f.keys[0], &f.cid)
+        .unwrap()
+        .revision;
     let MembershipOutcome::Invitation { invitation, .. } = f
         .store
         .execute_membership(
@@ -906,7 +961,9 @@ fn in_flight_legacy_reply_cannot_borrow_readmission_or_a_read_share_for_old_auth
         },
     );
     assert_eq!(f.history(1).len(), 1);
-    let before = f.count("messages");
+    // A new read grant cannot redeliver a prior epoch's addressed event.
+    assert!(f.inbox(&f.keys[1]).is_empty());
+    let before = f.message_count();
     assert_eq!(
         f.store
             .finish_provider_job(
@@ -919,7 +976,7 @@ fn in_flight_legacy_reply_cannot_borrow_readmission_or_a_read_share_for_old_auth
             .code,
         "forbidden"
     );
-    assert_eq!(f.count("messages"), before);
+    assert_eq!(f.message_count(), before);
 }
 
 fn recovered(
@@ -950,7 +1007,11 @@ fn ordinary_message_recovery_uses_one_shared_receipt_and_same_id_never_refans_ou
         record.result,
         Some(serde_json::to_value(&accepted).unwrap())
     );
-    assert!(!record.causal_event_ids.is_empty());
+    let sender = f.inbox(&f.keys[0]);
+    let recipient = f.inbox(&f.keys[1]);
+    assert_eq!((sender.len(), recipient.len()), (1, 1));
+    assert_eq!(record.causal_event_ids, vec![sender[0].id.clone()]);
+    assert_ne!(sender[0].id, recipient[0].id);
     assert_eq!(
         f.c()
             .query_row(
@@ -964,13 +1025,16 @@ fn ordinary_message_recovery_uses_one_shared_receipt_and_same_id_never_refans_ou
     assert_eq!(
         f.c()
             .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id='recover-message'",
-                [],
-                |r| r.get::<_, i64>(0)
+                "SELECT (SELECT count(*) FROM durable_journal_facts WHERE subject_kind=?1 AND mutation_id='recover-message'),
+                        (SELECT count(*) FROM operations WHERE operation_id='recover-message'),
+                        (SELECT count(*) FROM operation_control_receipts)",
+                [SUBJECT_MESSAGE],
+                |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, u64>(2)?))
             )
             .unwrap(),
-        1
+        (1, 0, 0)
     );
+    let counts = f.journal_counts();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(f.store.execute(&f.keys[0], &request).unwrap(), accepted);
     assert_eq!(
@@ -1000,9 +1064,11 @@ fn ordinary_message_recovery_uses_one_shared_receipt_and_same_id_never_refans_ou
         "conflict"
     );
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    assert_eq!(f.journal_counts(), counts);
     let backup = f._dir.path().join("receipt-restart.sqlite3");
     f.store.backup(&backup).unwrap();
-    let reopened = Store::open(&backup, connect_protocol::Limits::default()).unwrap();
+    let reopened =
+        Store::open_owned_for_test(&backup, connect_protocol::Limits::default()).unwrap();
     assert_eq!(
         reopened
             .execute_operation_action(
@@ -1014,7 +1080,7 @@ fn ordinary_message_recovery_uses_one_shared_receipt_and_same_id_never_refans_ou
             .unwrap(),
         record
     );
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.message_count(), 1);
     assert_eq!(
         recovered(&f, &f.keys[1], "recover-message")
             .unwrap_err()
@@ -1026,22 +1092,34 @@ fn ordinary_message_recovery_uses_one_shared_receipt_and_same_id_never_refans_ou
 fn ordinary_rejection_and_receipt_storage_failure_have_distinct_atomic_recovery() {
     use connect_protocol::transitions::OperationState;
     let f = Fixture::new();
+    let counts = f.journal_counts();
     let empty = f.op("rejected-message", MessageDraft::text(f.to(&[1]), ""));
     assert_eq!(
         f.store.execute(&f.keys[0], &empty).unwrap_err().code,
         "invalid-request"
     );
-    let rejected = recovered(&f, &f.keys[0], "rejected-message").unwrap();
-    assert_eq!(rejected.state, OperationState::Failed);
-    assert!(rejected.result.is_none());
+    // Invalid shape fails before admission (connect-operations § admission).
+    assert_eq!(
+        recovered(&f, &f.keys[0], "rejected-message")
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(f.journal_counts(), counts);
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
         f.store.execute(&f.keys[0], &empty).unwrap_err().code,
         "invalid-request"
     );
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    assert_eq!(f.journal_counts(), counts);
     let c = f.c();
-    c.execute_batch("CREATE TRIGGER reject_control_receipt BEFORE INSERT ON operation_control_receipts BEGIN SELECT RAISE(ABORT,'isolated receipt write failure'); END;").unwrap();
+    c.execute_batch(&format!(
+        "CREATE TRIGGER reject_control_receipt BEFORE INSERT ON durable_journal_facts
+         WHEN NEW.subject_kind={SUBJECT_MESSAGE} AND NEW.mutation_id='storage-retry'
+         BEGIN SELECT RAISE(ABORT,'isolated receipt write failure'); END;"
+    ))
+    .unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let request = f.op(
         "storage-retry",
@@ -1056,6 +1134,7 @@ fn ordinary_rejection_and_receipt_storage_failure_have_distinct_atomic_recovery(
         recovered(&f, &f.keys[0], "storage-retry").unwrap_err().code,
         "forbidden"
     );
+    assert_eq!(f.journal_counts(), counts);
     c.execute_batch("DROP TRIGGER reject_control_receipt")
         .unwrap();
     f.store.execute(&f.keys[0], &request).unwrap();
@@ -1063,7 +1142,17 @@ fn ordinary_rejection_and_receipt_storage_failure_have_distinct_atomic_recovery(
         recovered(&f, &f.keys[0], "storage-retry").unwrap().state,
         OperationState::Completed
     );
-    assert_eq!(f.count("messages"), 1);
+    assert_eq!(f.message_count(), 1);
+    assert_eq!(f.journal_counts(), (counts.0 + 1, counts.1 + 2));
+    f.send(
+        0,
+        "rejected-message",
+        MessageDraft::text(f.to(&[1]), "corrected"),
+    );
+    assert_eq!(
+        recovered(&f, &f.keys[0], "rejected-message").unwrap().state,
+        OperationState::Completed
+    );
 }
 #[test]
 fn ordinary_receipt_rotation_requires_current_original_permission_and_immutable_origin() {
@@ -1118,6 +1207,13 @@ fn ordinary_receipt_rotation_requires_current_original_permission_and_immutable_
         );
     }
     let c = f.c();
+    let (seq, mut body): (i64, Vec<u8>) = c.query_row(
+        "SELECT seq,body FROM durable_journal_facts WHERE subject_kind=?1 AND mutation_id='rotate-receipt'",
+        [SUBJECT_MESSAGE], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    f.store.verify_sdk_original_for_test(seq, &body).unwrap();
+    body[0] ^= 1;
+    assert!(f.store.verify_sdk_original_for_test(seq, &body).is_err());
     for sql in [
         "UPDATE operation_control_receipts SET resources_json='[]'",
         "DELETE FROM operation_control_receipts",

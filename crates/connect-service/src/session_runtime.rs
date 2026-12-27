@@ -217,6 +217,10 @@ pub(crate) struct SessionRuntime {
     owners: std::sync::Mutex<Projections>,
     joins: terminal::Joins,
     publications: publications::Publications,
+    /// Published roster handoff cuts by Store record, until their signed
+    /// commit or failure: the reservation that commit may record.
+    pub(crate) handoff_reservations:
+        std::sync::Mutex<std::collections::HashMap<String, (SlotRef, CutAttempt)>>,
 }
 
 /// One attachment as the registry projects it, native or phone: the
@@ -236,6 +240,7 @@ pub(crate) struct Attachment<'a> {
 }
 
 mod attachments;
+pub(crate) use attachments::NativeAttachment;
 mod projections;
 pub(crate) mod publications;
 mod terminal;
@@ -296,6 +301,7 @@ impl SessionRuntime {
             status: Default::default(),
             owners: Default::default(),
             publications: Default::default(),
+            handoff_reservations: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         });
         let mut handles = Vec::with_capacity(4 + this.runtime.shard_count());
@@ -312,14 +318,14 @@ impl SessionRuntime {
             stop.clone(),
         )));
         handles.push(tokio::spawn(owner_worker(
-            Arc::downgrade(&this),
+            Arc::downgrade(&this).into(),
             owner_rx,
             carriers.clone(),
             depths.clone(),
             stop.clone(),
         )));
         handles.push(tokio::spawn(store_worker(
-            Arc::downgrade(&this),
+            Arc::downgrade(&this).into(),
             store_rx,
             carriers,
             depths,
@@ -347,6 +353,36 @@ impl SessionRuntime {
         self.clock.elapsed().as_millis() as u64
     }
 
+    pub(crate) fn bind_video_drain(
+        &self,
+        slot: SlotRef,
+        attempt: &connect_session_runtime::CutAttempt,
+        until: tokio::time::Instant,
+    ) -> bool {
+        let limit = until.saturating_duration_since(self.clock).as_millis() as u64;
+        self.turn(slot, |s| (s.bind_video_drain(attempt, limit), Vec::new()))
+            .unwrap_or(false)
+    }
+
+    // Observe only an existing physical retirement, even while shutdown
+    // refuses new commands. The shard checks the publication stamp again.
+    pub(crate) fn finish_video_drain(
+        &self,
+        slot: SlotRef,
+        attempt: &connect_session_runtime::CutAttempt,
+        reason: connect_session_runtime::RetireReason,
+        presentation: TrackId,
+    ) {
+        let track = TrackKey {
+            track: presentation,
+            direction: connect_session_runtime::Direction::Receive,
+        };
+        let _ = self.apply_turn(slot, |s| {
+            let effects = s.finish_video_drain(attempt, reason, &[track], self.now());
+            ((), effects)
+        });
+    }
+
     pub(crate) fn depths(&self) -> LaneDepths {
         let d = &self.lanes.depths;
         LaneDepths {
@@ -363,6 +399,10 @@ impl SessionRuntime {
 
     pub(crate) fn resolve(&self, key: &SessionKey) -> Result<SlotRef, RuntimeError> {
         self.runtime.resolve(key)
+    }
+
+    pub(crate) fn key(&self, slot: SlotRef) -> Result<SessionKey, RuntimeError> {
+        self.runtime.key(slot)
     }
 
     /// Project the already-authorized public revision and exact membership.
@@ -451,9 +491,12 @@ impl SessionRuntime {
         let (((value, effects), release, joined), changed) =
             self.runtime
                 .turn_with_deadline(slot, self.now(), |session| {
-                    let outcome = f(session);
+                    let (value, mut effects) = f(session);
+                    // Whatever this turn changed, it may have taken away one
+                    // of the people of a private consultation.
+                    effects.extend(session.consultations_changed());
                     (
-                        outcome,
+                        (value, effects),
                         session.can_release() && !session.membership_holds_slot(),
                         session.awaiting_terminal_commit()
                             || (session.can_release() && session.membership_holds_slot()),
@@ -656,7 +699,7 @@ async fn notice_worker(
 }
 
 async fn owner_worker(
-    owner: std::sync::Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     mut rx: UnboundedReceiver<(SlotRef, OriginalId)>,
     carriers: Arc<dyn Carriers>,
     depths: Arc<Depths>,
@@ -721,6 +764,7 @@ pub(crate) mod durable_binding;
 pub(crate) mod durable_keys;
 pub(crate) mod durable_open;
 pub(crate) mod durable_sink;
+pub(crate) mod effect_entry;
 pub(crate) mod ending;
 pub(crate) mod offer_journal;
 #[cfg(test)]

@@ -13,6 +13,10 @@ pub struct ConsultationInitialization {
 #[async_trait]
 pub trait ConsultationInitializer: Send + Sync {
     async fn initialize(&self, request: ConsultationInitialization) -> Result<()>;
+    /// Stop the audio of one consultation. Returns once nothing more can be
+    /// heard or said through it. Its cleanup at the provider goes on, and
+    /// nobody waits for that. Without such a consultation there is nothing to do.
+    async fn silence(&self, record_id: &str) -> Result<()>;
     /// Stop new effects immediately; owned jobs still retain their receipts.
     fn cancel(&self);
     async fn drain(&self) -> Result<()>;

@@ -2,6 +2,7 @@ use super::{
     fixture::Fixture,
     recall_helpers::{grant, page, request, send},
 };
+use crate::changed_rows::Changed as _;
 use crate::{Scope, Store};
 use connect_protocol::{tasks::*, Limits};
 
@@ -86,7 +87,7 @@ fn current_grant_and_backing_authority_apply_to_every_continuation_page() {
                         "UPDATE participants SET active=0 WHERE conversation_id=?1",
                         [&f.cid],
                     )
-                    .unwrap();
+                    .changed();
                 f.now
             }
             "cancel" => {
@@ -169,7 +170,7 @@ fn cursor_newer_than_restored_snapshot_is_rejected_without_reset_or_leak() {
     f.store.backup(&backup).unwrap();
     send(&f, &f.cid, "two", "after backup");
     let (_, cursor, _) = page(f.run(&request(&task, None, 100)).unwrap());
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(
         restored
             .execute_task(&f.key.id, &request(&task, cursor, 100))

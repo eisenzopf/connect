@@ -35,6 +35,11 @@ impl Admission {
 }
 
 impl Open {
+    /// The original's own deadline, in Unix milliseconds.
+    pub(crate) fn expires_at_ms(&self) -> i64 {
+        self.request.until
+    }
+
     /// Only a successful receipt permits one external negotiation.
     pub(crate) fn begin(&self) -> Pending<()> {
         let open = self.clone();

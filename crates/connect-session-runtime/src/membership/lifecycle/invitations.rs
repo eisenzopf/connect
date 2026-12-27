@@ -15,15 +15,7 @@ impl SessionMembership {
         targets: usize,
         fits: bool,
     ) -> Result<Engagement, Refusal> {
-        let current = match self.phase {
-            Phase::Ended(_) => Engagement::Ended,
-            _ if self.joining.is_some() => Engagement::Ending,
-            Phase::Reserved => Engagement::Absent,
-            Phase::Invited => Engagement::Inviting,
-            Phase::Accepted if self.grace.is_some() => Engagement::Grace,
-            // A roster acceptance alone carries no media readiness witness.
-            Phase::Accepted => Engagement::Negotiating,
-        };
+        let current = self.chart_engagement();
         let inputs = GuardValues {
             fact_current_authority: authorized,
             event_revision: expected,
@@ -103,7 +95,7 @@ impl SessionMembership {
             .count();
         let fits = additional <= self.limits.participants.saturating_sub(self.live);
         if self.reserve_invitation(self.is_manager(actor), expected, invited.len(), fits)?
-            != Engagement::Negotiating
+            != self.chart_engagement()
         {
             return Err(Refusal::Unavailable);
         }

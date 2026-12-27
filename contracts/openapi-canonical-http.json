@@ -200,6 +200,23 @@
               }
             }
           },
+          "500": {
+            "description": "Internal failure (internal/internal_error); the effect of a keyed mutation is uncertain. Recover by status under the original logical ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ReplyBatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Rejection"
+                    }
+                  ]
+                }
+              }
+            }
+          },
           "501": {
             "description": "Recognized but uninstalled command or unsupported HTTP live mode.",
             "content": {
@@ -217,8 +234,42 @@
               }
             }
           },
+          "502": {
+            "description": "An upstream media or provider step failed (provider/upstream_failed); the effect of a keyed mutation is uncertain.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ReplyBatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Rejection"
+                    }
+                  ]
+                }
+              }
+            }
+          },
           "503": {
-            "description": "Authority or storage unavailable; retain the original logical ID.",
+            "description": "Authority, storage or Session owner temporarily unavailable; retain the original logical ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ReplyBatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Rejection"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request deadline passed while it waited for admission (timeout/deadline_exceeded); nothing was recorded. Retry with the original logical ID.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3755,6 +3806,12 @@
           "webrtc_public_video_bridge": {
             "$ref": "#/components/schemas/WireWebRtcPublicVideoBridgeSnapshot"
           },
+          "custody": {
+            "enum": [
+              "held",
+              "released"
+            ]
+          },
           "receiver_video_pre_cut_keyframes": {
             "type": "array",
             "items": {
@@ -5595,6 +5652,29 @@
         ],
         "additionalProperties": true
       },
+      "WireOperationRelease": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "attestation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "without_ring_limit": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "attestation"
+        ],
+        "additionalProperties": false
+      },
       "WireOperationReconcile": {
         "type": "object",
         "properties": {
@@ -5605,19 +5685,53 @@
             "enum": [
               "completed",
               "cancelled",
-              "failed"
+              "failed",
+              "unresolved"
             ]
           },
           "evidence_id": {
             "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "release": {
+            "$ref": "#/components/schemas/WireOperationRelease"
           }
         },
         "required": [
           "operation_id",
-          "outcome",
-          "evidence_id"
+          "outcome"
         ],
-        "additionalProperties": true
+        "additionalProperties": true,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "outcome": {
+                  "const": "unresolved"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "release"
+              ],
+              "not": {
+                "required": [
+                  "evidence_id"
+                ]
+              }
+            },
+            "else": {
+              "required": [
+                "evidence_id"
+              ],
+              "not": {
+                "required": [
+                  "release"
+                ]
+              }
+            }
+          }
+        ]
       },
       "WireConversationGet": {
         "type": "object",
@@ -9036,8 +9150,11 @@
               413,
               429,
               488,
+              500,
               501,
-              503
+              502,
+              503,
+              504
             ]
           },
           "category": {
@@ -9050,7 +9167,10 @@
               "authorization",
               "capacity",
               "conflict",
-              "media"
+              "media",
+              "timeout",
+              "provider",
+              "internal"
             ]
           },
           "reason": {

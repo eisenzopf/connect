@@ -6,13 +6,13 @@ use connect_store::{
 };
 
 pub(super) struct SignedMember {
-    original: Weak<Connection>,
+    original: crate::back_reference::BackRef<Connection>,
     credential: ArcSwapOption<RtpCredentialOwner>,
 }
 impl SignedMember {
     pub(super) fn new(entry: &Arc<Connection>) -> Self {
         Self {
-            original: Arc::downgrade(entry),
+            original: Arc::downgrade(entry).into(),
             credential: ArcSwapOption::empty(),
         }
     }
@@ -132,6 +132,31 @@ impl Drop for StagedPrivateCredentials {
     }
 }
 impl Policy {
+    /// A phone called for a private consultation has no ordinary route.
+    /// `stage_private_credential_routes` stages its pair with the successor
+    /// and withholds it when the successor lost a right. That covers only the
+    /// two members of the selected pair. Any other route of such a phone is
+    /// still refused.
+    pub(in crate::canonical_media::established_native) fn staged_with_private_phone(
+        &self,
+        target: &ConnectionId,
+        source: Option<&ConnectionId>,
+    ) -> connect_protocol::Result<bool> {
+        let mut phone = false;
+        for id in std::iter::once(target).chain(source) {
+            phone |= self
+                .initial_target(id)
+                .map_err(crate::canonical_media::sip_installed::packet_prepare_error)?
+                .is_some_and(|leg| !leg.uses_installed_rtp());
+        }
+        Ok(phone
+            && self.private_rtp.snapshot().groups().any(|group| {
+                group.selected()
+                    && group.members.contains_key(target)
+                    && source.is_none_or(|source| group.members.contains_key(source))
+            }))
+    }
+
     pub(crate) fn stage_private_credential_routes(
         &self,
         owners: &BTreeMap<ConnectionId, Arc<RtpCredentialOwner>>,

@@ -43,6 +43,18 @@ the public leg.
 Cancel/return restores the earlier authorized speaking relationship. If the
 remote hangs up, end or explicitly settle the affected engagement and cancel
 pending media. Holding a connection does not fabricate a continuing remote call.
+An applied private consultation stays open for its private members, as
+`contracts/private-consultation.md` states.
+
+A consultation is `completed` as soon as the private switch is recorded. That says who
+is connected to whom, not that somebody has spoken: a muted or silent consultant
+is healthy. The consultant's first private sound is a separate recorded fact. A
+handoff that names the consultation is refused with `not-ready` until that fact
+exists, and accepted afterwards under the same operation ID. A return never needs
+it. Nothing that happens after the switch changes the consultation's result. If the
+agent or the consultant is lost, the server gives the call back and records that
+beside it. Only a server that stops between the switch and its record leaves the
+operation `unknown`.
 
 ## Participant handoff
 
@@ -57,9 +69,12 @@ and retired connection IDs. A model action request is merely intent.
 `expected_conversation_revision` and atomically update the Conversation role
 defaults and selected Session's responsibility. Explicit `session` scope changes
 only that live engagement. Other active Sessions retain their admitted role
-assignments. `leave` retires the source's Session presence, not its Conversation
-membership or historical access. Ordinary message arrival advances journal order,
-not these topology/membership revisions.
+assignments. `conversation` scope makes the outgoing Participant an observer in the
+Conversation, so it needs the authority to change roles in `connect-audiences.md`,
+"Membership and effective access". Any other caller is refused as `forbidden` and
+uses `session` scope, also when it left `role_scope` out. `leave` retires the source's Session
+presence, not its Conversation membership or historical access. Ordinary message
+arrival advances journal order, not these topology/membership revisions.
 
 Both AI-to-human and human-to-AI use the same operation. The outgoing observer
 has no automatic access to private streams or historical content. Failed target
@@ -97,7 +112,11 @@ qualification remain separate.
 A later handoff consumes the current actual source audience, with fresh target
 IO and independent current authorization. Prior unselected Observers receive
 empty programmes and gain no access to the later audience or its physical
-metadata. Completed operation replay cannot restore an earlier audience. An
+metadata. The same applies to anyone else who heard the retained remote, on a
+device or by phone, and isn't named in the handoff. Completed operation replay
+cannot restore an earlier audience. A phone that a handoff retained can't be put
+on hold for a private consultation yet: that is refused as `forbidden`, and the
+call goes on. An
 unrelated audience commit can invalidate a closed target's old IO proof; its
 bounded owner can obtain fresh actual output through the same guarded writer.
 
@@ -153,8 +172,27 @@ excludes the retained remote, and includes the Participant of an explicit primar
 Connection. Initial admission creates no media switch. Once the registered private
 candidate has completed its signed muted preparation, exact authenticated replay
 can queue one actual private audio audience application and silent remote hold.
-Native human completion additionally requires actual decoded audio and exact
-private preparation. Current configured provider initialization and authorized
+The recorded switch completes the consultation. Its exact private preparation is
+checked before the switch.
+A consultant that is neither a person nor an AI is refused before it, with
+`unsupported-consultant`. Once the switch is recorded, the consultation can only
+end `completed`. A server stop, the deadline, a cancel, a refused completion and a
+lost confirmation don't change that: the consultation is then completed from the
+recorded switch. If the talk ends or loses its audio, that and its reason are
+recorded separately. The consultation ends `unknown` only when the switch may have
+happened and no record says so. A return sent before the completion is recorded
+is refused with `not-ready`. Nothing is kept under its operation ID. The
+completion moves the Session to its next revision, so the client sends the same
+operation ID again with the current revision. A return isn't held back to wait
+for the completion, because the revision it carries would be stale afterwards.
+The SDKs pass this refusal up to the application unchanged. They don't yet
+read the consultation again and repeat the return on its operation notice.
+
+The live Session decides a return. If the record says that the talk is private and
+the Session never learned that the switch happened, a return is refused with
+`forbidden` for the rest of the call. The private talk goes on, nothing gives the
+caller back by mistake, and the call can still be ended.
+Current configured provider initialization and authorized
 restoration are installed and qualified in the G6-039 completion audit. See
 [native consultation](../docs/developer/native-consultation.md).
 
@@ -167,13 +205,15 @@ This scoped preparation does not complete the consultation or initialize provide
 memory. See the native consultation implementation boundary above.
 
 Schema 49 installs the primary's private original-audience floor before possible
-audience IO. Actual Core application confirms only the audience effect. Decoded
-audio is recorded separately. Schema 50 native human completion additionally binds
-the exact current physical scene and verified private preparation into a separate
-active lifetime, increments the Session revision once and releases the execution
-lease. Established media follows current peer/membership authority independently
+audience IO. Actual Core application confirms only the audience effect. The
+consultation completes right after that record. The completion increments the
+Session revision once and releases the execution lease. The begin before it bound the exact current
+physical scene and the verified private preparation. The pair's audio lasts from the
+recorded switch, before this completion. The first decoded private sound is recorded
+separately and changes neither the operation nor a revision. See
+[private consultation](private-consultation.md#how-long-the-private-audio-lasts). Established media follows current peer/membership authority independently
 of the original execution credential; replay still requires current authorization.
-AI provider context readiness remains required before AI completion.
+AI provider context readiness remains required before an AI consultant is switched in.
 Whole-Session provider transcript/context paths require Connection-bound context
 after a private candidate has existed, including after restoration. Known applied audience effects survive actual media interruption, and
 uncertainty does not authorize replay or remove the private floor.
@@ -216,8 +256,7 @@ Schema52's internal provider initialization has separate single-attempt creation
 and export phases. Private JSON is unavailable until a captured actual fresh
 provider reference has been recorded and checked against existing public/private
 instances. Native AI audience preparation and begin refuse without independent
-confirmed initialization; completion additionally needs actual decoded media and
-current exact physical sources. Captured delivery/termination records are historical
+confirmed initialization and current exact physical sources. Captured delivery/termination records are historical
 observations, not current IO grants or remote cleanup commands. The Store contract
 and controlled probes are documented in [private provider context](../docs/developer/private-provider-context.md);
 actual provider orchestration and its complete behavior evidence remain required.
@@ -240,10 +279,10 @@ remains. A possible submission cannot be cancelled with this receipt or retried.
 Primary publication is suspended while that provisional preparation is unsubmitted,
 so its queued speech cannot later be reclassified as public during settlement.
 
-Provider creation and termination remain independent. An abandoned or expired
-unstarted native preparation stays `unknown` while its provider may still exist;
-only captured provider termination permits the no-IO failure to settle. Recording
-outages roll back the entire settlement and retry metadata with the same receipt.
+Provider creation and termination remain independent. An abandoned or expired unstarted
+native preparation stays open while its provider's owner can report the end. Captured
+termination settles it as a no-IO failure; without one it finishes `unknown`, for good.
+Recording outages roll back the settlement and retry metadata with the same receipt.
 This receipt grants no new media IO, even when the execution credential is gone.
 
 The private PCMU profile also bounds locally queued provider audio to 1280 bytes
@@ -334,3 +373,55 @@ recreate access. Before commit a superseded grant cannot authorize the original
 decision. Preserve known release observations under independent recording
 authority. On restart rebuild outstanding custody before serving the scope.
 A stored acceptance never proves a live attachment or completed cleanup.
+
+## Session membership during negotiation
+
+An accepted appearance can leave before the first confirmed media flow.
+A manager can change a live appearance’s Session role while the Session is
+negotiating or active. Both requests must name the current epoch and satisfy
+their authority and revision guards. The negotiation branches use
+`ORCH-SESSION-UPDATE/leave-negotiating` and `ORCH-SESSION-UPDATE/role-negotiating`.
+The active branches use `ORCH-SESSION-UPDATE/leave` and `ORCH-SESSION-UPDATE/role`.
+Only a correlated applied change can record the update. Neither command
+establishes readiness, starts media or transfers a Conversation role.
+A priority withdrawal of authority follows its own revocation rule.
+
+Before media start, an authorized manager may prepare a compatible medium
+upgrade or codec policy for a negotiating Session. This records the policy
+only. Live adapter actions still need an eligible, bound target and a separate
+observation. A Session in grace, an outstanding invitation without acceptance
+or a closing Session cannot prepare either policy change. The negotiation
+rules preserve the exact revision and the same applied-witness requirements
+as their active counterparts.
+
+## Consulting after a handoff
+
+The agent who took a call over may ask a colleague in private. The new private
+audience takes over the audience of the newest completed `session.handoff` whose
+target and retained Connections are exactly the new primary and held remote,
+whether that handoff was direct or ended a consultation, and whether its source
+left or observes. A consultation that such a handoff ended no longer holds the
+retained remote; any other active or uncertain consultation still does. An
+observer hears nothing of the private audience and hears the public call again
+after its return.
+
+An agent who received the call through a consulted handoff may pass it on. A
+private invitation is spent only for the Connection to which a completed handoff
+gave the call when it ended that very consultation. Until then it still refuses
+every handoff by that Connection, and a consultation that no completed handoff
+ended still holds its remote.
+
+That agent becomes public at the confirmed commit of the handoff, for presence,
+key tones and device changes too. Accepting or preparing the handoff changes
+nothing, and while its commit is unknown the agent stays private.
+
+A handoff closes the audience of the previous one only while that audience is
+still the public one. Once a consultation has taken the audience over, the
+consultation's own end or return accounts for it, and the next handoff neither
+closes it again nor names it as its predecessor. Everyone who could hear in it
+and has no part in the new audience is excluded from the new one.
+
+An accepted consultation that is refused before its private audience is
+submitted ends as `failed` with a problem code. Missing the short scheduling
+interval gives `preflight-timeout`. An attempt that may have been submitted stays
+`unknown`, and an original whose private Connection is not ready stays `accepted`.

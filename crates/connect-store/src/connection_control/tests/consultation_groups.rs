@@ -11,10 +11,7 @@ fn active_consultation_reserves_its_held_remote_and_private_receivers_before_com
         f.store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         let before = (f.count("operations"), f.count("operation_effects"));
         let command = TransitionCommand {
             operation_id: "competing-overlapping-context".into(),
@@ -54,10 +51,7 @@ fn candidate_lookup_ignores_unrelated_completed_context_and_its_revoked_executio
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     let operator = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&operator, &execution).unwrap();
     let remote = consultation_reads::ready(&f, 3);
@@ -108,15 +102,127 @@ fn candidate_lookup_requires_its_current_original_root_and_exact_native_incarnat
         .store
         .native_consultation_candidate_matches(&parent, &candidate)
         .is_err());
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET generation=generation+1 WHERE id=?1",
-            [candidate.connection_id()],
-        )
-        .unwrap();
+    f.retire_offer(&candidate);
     assert!(f
         .store
         .native_consultation_candidate_matches(&parent, &candidate)
         .is_err());
     assert_eq!(f.count("native_consultation_attempts"), 0);
+}
+
+#[test]
+fn mounted_candidate_matching_and_provider_admission_use_issued_appearances() {
+    use crate::connection_control::private_consultation::require_connection_context;
+    use crate::private_provider::require_for_native;
+    thread_local! { static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    fn trace(sql: &str) {
+        if sql.contains("issued_native_consultation_legs")
+            || sql.contains("consultation_candidate_bindings")
+            || sql.contains("l.retired=0 JOIN current_native_offers")
+        {
+            READS.set(READS.get() + 1);
+        }
+    }
+
+    let (f, siblings, _, root) =
+        consultation_reads::fixture_with_consultant(IdentityKind::Human, false);
+    {
+        let mut c = f.store.connection().unwrap();
+        c.trace(Some(|_| READS.set(READS.get() + 1)));
+        require_connection_context(&c, "session").unwrap();
+        assert_eq!(
+            require_for_native(&c, &f.store, root.record_id(), "{}")
+                .unwrap_err()
+                .code,
+            "not-ready"
+        );
+        c.trace(None);
+        assert_eq!(READS.get(), 0);
+    }
+    let candidate = consultation_audiences::candidate(&f, &root);
+    f.store.connection().unwrap().trace(Some(trace));
+    assert!(f
+        .store
+        .native_consultation_candidate_matches(&root, &candidate)
+        .unwrap());
+    assert!(!f
+        .store
+        .native_consultation_candidate_matches(&root, &siblings[2])
+        .unwrap());
+    {
+        let mut c = f.store.connection().unwrap();
+        c.trace(Some(|_| READS.set(READS.get() + 1)));
+        require_for_native(&c, &f.store, root.record_id(), "{}").unwrap();
+        assert_eq!(
+            require_connection_context(&c, "session").unwrap_err().code,
+            "private-context-required"
+        );
+        require_connection_context(&c, "other").unwrap();
+        c.trace(None);
+        assert_eq!(READS.get(), 0);
+    }
+    f.retire_offer(&candidate);
+    f.store.connection().unwrap().trace(Some(trace));
+    assert!(f
+        .store
+        .native_consultation_candidate_matches(&root, &candidate)
+        .is_err());
+    let mut c = f.store.connection().unwrap();
+    assert!(require_connection_context(&c, "session").is_err());
+    c.trace(None);
+    assert_eq!(READS.get(), 0);
+    drop(c);
+
+    let (other, _, _, ai, _) = consultation_audiences::unprepared_fixture(IdentityKind::Ai, false);
+    let mut c = other.store.connection().unwrap();
+    c.trace(Some(|_| READS.set(READS.get() + 1)));
+    assert_eq!(
+        require_for_native(&c, &other.store, ai.record_id(), "{}")
+            .unwrap_err()
+            .code,
+        "not-ready"
+    );
+    c.trace(None);
+    assert_eq!(READS.get(), 0);
+}
+
+#[test]
+fn mounted_native_retained_proof_is_runtime_scoped_and_ends_at_retirement_without_sql() {
+    use crate::transitions::authority::{issued_connection, retained_ready};
+    thread_local! { static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    let (f, sources, _, _) = consultation_reads::fixture();
+    let connection = sources[1].connection_id();
+    for retired in [false, true] {
+        if retired {
+            f.retire_offer(&sources[1]);
+        }
+        let mut c = f.store.connection().unwrap();
+        c.trace(Some(|_| READS.set(READS.get() + 1)));
+        let slot = issued_connection(&c, connection, f.store.runtime_epoch())
+            .unwrap()
+            .unwrap();
+        assert_eq!(slot.participant, sources[1].participant_id());
+        assert_eq!(
+            slot.generation,
+            sources[1].generation() + u64::from(retired)
+        );
+        assert_eq!(slot.retained, !retired);
+        assert_eq!(
+            retained_ready(&c, connection, "ready", &f.store).unwrap(),
+            !retired
+        );
+        assert!(
+            !issued_connection(&c, connection, "another-runtime")
+                .unwrap()
+                .unwrap()
+                .retained
+        );
+        assert!(
+            issued_connection(&c, "absent-slot", f.store.runtime_epoch())
+                .unwrap()
+                .is_none()
+        );
+        c.trace(None);
+        assert_eq!(READS.get(), 0);
+    }
 }

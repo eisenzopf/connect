@@ -1,10 +1,60 @@
 use super::*;
 
+impl SessionMembership {
+    /// A controlled Session host can stage a paired decision with no
+    /// publication of its provisional roster or routes.
+    #[cfg(feature = "test-support")]
+    pub fn preview_for_test(&self, session: &Session) -> Result<(Self, Session), Refusal> {
+        self.preview(session)
+    }
+
+    /// Integration-test fixtures only (feature `test-support`, never on in
+    /// production): take one decision directly, without a journal proposal.
+    #[cfg(feature = "test-support")]
+    pub fn decide_for_test(
+        &mut self,
+        session: &mut Session,
+        request: &MembershipRequest,
+    ) -> Result<Answer, Refusal> {
+        let reserved = request.in_window(session)?.is_some();
+        request.decide(self, session, reserved)
+    }
+}
+
 impl MembershipRequest {
+    /// The published handoff cut whose reservation this exact confirmation
+    /// commits: same move, same attempt, base `expected`.
+    pub(super) fn reserved(&self, session: &Session) -> Option<crate::CutAttempt> {
+        match (&self.action, self.expected) {
+            (
+                MembershipAction::ConfirmTopology {
+                    handoff: Some(_),
+                    reservation: Some(attempt),
+                },
+                Some(base),
+            ) if session.reserved_for(attempt, base) => Some(attempt.clone()),
+            _ => None,
+        }
+    }
+
+    /// While a published handoff holds the next revision, only its own
+    /// confirmation may be staged. Nothing else may build on that revision.
+    pub(super) fn in_window(
+        &self,
+        session: &Session,
+    ) -> Result<Option<crate::CutAttempt>, Refusal> {
+        let reserved = self.reserved(session);
+        if session.handoff_reservation.is_some() && reserved.is_none() {
+            return Err(Refusal::StaleRevision);
+        }
+        Ok(reserved)
+    }
+
     pub(super) fn decide(
         &self,
         roster: &mut SessionMembership,
         session: &mut Session,
+        reserved: bool,
     ) -> Result<Answer, Refusal> {
         let original = &self.original;
         let actor = &self.actor;
@@ -31,8 +81,14 @@ impl MembershipRequest {
                     EndDispatch::Join { ticket, .. } => roster.project_end(session, &ticket),
                 }
             }
-            MembershipAction::ConfirmTopology { handoff } => {
+            MembershipAction::ConfirmTopology { handoff, .. } => {
                 let command = Command::new(original, actor, Verb::ConfirmTopology);
+                // A reserved handoff already holds `expected + 1`.
+                let expected = if reserved {
+                    expected.and_then(|base| base.checked_add(1))
+                } else {
+                    expected
+                };
                 if let Some(revision) = roster.begin(command, expected, false)? {
                     return Ok(Answer::Replay { revision });
                 }
@@ -71,16 +127,21 @@ impl MembershipRequest {
                         departed = Some(outgoing.clone());
                     }
                 }
-                Ok(roster.commit(
-                    session,
-                    command,
-                    departed.as_ref(),
-                    Fact::TopologyConfirmed {
-                        departed: departed.clone(),
-                    },
-                    effects,
-                    releases,
-                ))
+                let fact = Fact::TopologyConfirmed {
+                    departed: departed.clone(),
+                };
+                Ok(if reserved {
+                    roster.commit_reserved(
+                        session,
+                        command,
+                        departed.as_ref(),
+                        fact,
+                        effects,
+                        releases,
+                    )
+                } else {
+                    roster.commit(session, command, departed.as_ref(), fact, effects, releases)
+                })
             }
             MembershipAction::Parameters { codec } => {
                 let command = Command::new(original, actor, Verb::Parameters);
@@ -92,7 +153,7 @@ impl MembershipRequest {
                     return Err(Refusal::Forbidden);
                 }
                 use connect_orchestration::typed::connection_selection::{
-                    step, Event, GuardValues, SessionEngagement, State,
+                    step, Event, GuardValues, State,
                 };
                 use connect_orchestration::Effect;
                 let event = if *codec {
@@ -109,11 +170,7 @@ impl MembershipRequest {
                 };
                 let (_, row) = step(
                     State {
-                        session_engagement: if roster.phase == Phase::Accepted {
-                            SessionEngagement::Active
-                        } else {
-                            SessionEngagement::Negotiating
-                        },
+                        session_engagement: roster.chart_engagement(),
                         ..Default::default()
                     },
                     event,
@@ -200,6 +257,7 @@ impl SessionMembership {
             session: self.session.clone(),
             creator: self.creator.clone(),
             phase: self.phase,
+            started: self.started,
             routes: if self.phase == Phase::Reserved {
                 std::sync::Weak::new()
             } else {
@@ -253,6 +311,15 @@ impl SessionMembership {
 
 impl Proposal {
     pub(super) fn check_base(&self, session: &Session) -> Result<(), Refusal> {
+        if self.end_fence.is_none() && session.fenced_for_end() {
+            return Err(Refusal::Ended);
+        }
+        self.check_written(session)
+    }
+
+    /// What the journal already holds still applies after the server's own
+    /// fence. Without it the roster could not follow, nor record that end.
+    fn check_written(&self, session: &Session) -> Result<(), Refusal> {
         let intent = self.decision.intent.as_ref().ok_or(Refusal::Unavailable)?;
         if self.revoked {
             return Err(Refusal::Forbidden);
@@ -266,14 +333,17 @@ impl Proposal {
             {
                 return Err(Refusal::Unavailable);
             }
-        } else if session.fenced_for_end() {
-            return Err(Refusal::Ended);
         }
         if matches!(intent.fact, Fact::SessionOpened { .. }) {
             if !session.can_claim_membership(intent.conversation.as_str(), intent.base_revision) {
                 return Err(Refusal::WrongScope);
             }
-        } else if session.topology_revision() != intent.base_revision {
+        } else if session.topology_revision() != intent.base_revision
+            && !self
+                .reserved
+                .as_ref()
+                .is_some_and(|attempt| session.reserved_for(attempt, intent.base_revision))
+        {
             return Err(Refusal::StaleRevision);
         }
         Ok(())
@@ -284,7 +354,12 @@ impl Proposal {
         session: &mut Session,
         current: &mut SessionMembership,
     ) -> Result<Decision, Refusal> {
-        self.check_base(session)?;
+        match &current.joining {
+            Some(Joining::Interrupted(_) | Joining::Failed(_)) if self.end_fence.is_none() => {
+                self.check_written(session)?
+            }
+            _ => self.check_base(session)?,
+        }
         if self.end_fence.is_some() {
             session.terminal_commit = None;
         }
@@ -302,6 +377,8 @@ impl Proposal {
             }
             _ => {}
         }
+        // A start may have committed after this preview. Never roll it back.
+        candidate.started = current.started;
         candidate.routes = Arc::downgrade(&session.route_view());
         let effects = &mut self.decision.effects;
         let had_public = session.public_participants() > 0;
@@ -310,6 +387,8 @@ impl Proposal {
         } else {
             candidate.grace = current.grace.clone();
             candidate.grace_generation = current.grace_generation;
+            // The server may have ended the Session while this was written.
+            candidate.joining = current.joining.take();
             // Media observations can arrive between stage and acknowledgement.
             // Carry only connections of the same still-current appearance.
             candidate.connections.clear();
@@ -343,8 +422,12 @@ impl Proposal {
             // A grace timer depends on actual public flow at publication.
             // Never retain the isolated preview's clock or route handle.
             if candidate.live == 0 || (had_public && session.public_participants() == 0) {
-                candidate.lost_last(session);
+                candidate.lost_last(session, had_public || candidate.started);
             }
+        }
+        if self.reserved.is_some() {
+            // The handoff's revision is now the journal's.
+            session.handoff_reservation = None;
         }
         effects.extend(session.install_topology_revision(intent.revision));
         *current = self.roster;

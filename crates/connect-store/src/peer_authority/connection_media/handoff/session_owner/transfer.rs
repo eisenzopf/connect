@@ -13,15 +13,21 @@ impl Store {
         let Some(primary) = primary else {
             return Ok(None);
         };
-        let Some(owner) = self.media_authorization.session_owners.get(session)? else {
-            return Ok(None);
+        // Most handoffs run without an enrolled Session owner: every direct one,
+        // and each consulted one beside another attachment. Their predecessor
+        // comes from the completed handoff itself.
+        let Some(owner) = self
+            .media_authorization
+            .session_owners
+            .get(session)?
+            .filter(|owner| {
+                owner.published()
+                    && owner.incoming.source.connection_id() == primary
+                    && owner.retained.source.connection_id() == retained
+            })
+        else {
+            return ConsultationPredecessor::latest(self, db, session, primary, retained);
         };
-        if !owner.published()
-            || owner.incoming.source.connection_id() != primary
-            || owner.retained.source.connection_id() != retained
-        {
-            return Ok(None);
-        }
         let record = {
             let decision = owner.decisions.lock().map_err(|_| Error::storage())?;
             decision
@@ -194,15 +200,7 @@ impl Store {
             })
             .transpose()?;
         let expected = BTreeSet::from([outgoing_conn, incoming_conn, retained_conn]);
-        let mut st = tx
-            .prepare_cached(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
-            .map_err(|_| Error::storage())?;
-        let actual = st
-            .query_map(params![session_id, self.runtime_epoch()], |r| r.get(0))
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<BTreeSet<String>>>()
-            .map_err(|_| Error::storage())?;
-        drop(st);
+        let actual = installed_roster(self, &tx, session_id)?;
         if actual.len() != 3 {
             return Err(Error::new(
                 "unsupported-owner-profile",
@@ -273,7 +271,7 @@ impl Store {
             let prior_floor = prior
                 .as_ref()
                 .filter(|p| p.outgoing(id))
-                .map(|p| p.parent.as_str());
+                .and_then(|p| p.parent.as_deref());
             let foreign_floor: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM native_private_content_floors WHERE connection_id=?1
                  AND operation_record_id!=?2 AND operation_record_id IS NOT ?3)",
@@ -311,7 +309,7 @@ impl Store {
             keys.insert(Key::new("owner-connection", id, None));
             keys.insert(Key::new("owner-endpoint", &source.endpoint_id, None));
             scopes.extend(required);
-            let revision:u64=crate::authority_facts::one(&tx, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![id,source.generation()], |r|r.get(0))?;
+            let revision = receiver_revision(&tx, source)?;
             if negotiated_revisions.is_some_and(|revisions| revisions.get(id) != Some(&revision)) {
                 return Err(Error::new(
                     "authority-busy",

@@ -5,8 +5,10 @@ impl ExternalAttempt {
     pub(super) fn takeover(stamp: &CutAttempt) -> Self {
         let original = &stamp.original;
         Self {
+            // Unlike the private idempotency key, this exact attempt ID is
+            // transmitted as handoff.published.effect_id. UCTP IDs exclude ':'.
             id: format!(
-                "{}:takeover:{}:{}",
+                "{}.takeover.{}.{}",
                 original, stamp.route_generation, stamp.sequence
             ),
             provider: "device-takeover",
@@ -208,7 +210,11 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
 impl<S: DurableSink, M: ReplaceMedia> OwnerEvents for ReplaceCarriers<S, M> {
     fn deliver(&self, slot: SlotRef, event: OwnerEvent) {
         if let OwnerEvent::CutResult { attempt, outcome } = &event {
-            let Some(owner) = self.owner.get().and_then(Weak::upgrade) else {
+            let Some(owner) = self
+                .owner
+                .get()
+                .and_then(crate::back_reference::BackRef::upgrade)
+            else {
                 return;
             };
             if !matches!(owner.complete_cut(slot, attempt, *outcome), Ok(Ok(()))) {
@@ -221,4 +227,23 @@ impl<S: DurableSink, M: ReplaceMedia> OwnerEvents for ReplaceCarriers<S, M> {
         let effects = self.media.event(slot, event, &live);
         self.take_effects(slot, original.as_ref(), effects);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn native_takeover_effect_is_a_stable_bounded_wire_identifier() {
+    let original = crate::session_runtime::durable_sink::replacement_id(1, 2, "handoff").unwrap();
+    let mut attempt = CutAttempt {
+        original,
+        route_generation: u64::MAX,
+        sequence: u64::MAX,
+    };
+    let first = ExternalAttempt::takeover(&attempt);
+    assert!(rvoip_uctp::v2::Identifier::try_from(first.id.clone()).is_ok());
+    assert_eq!(ExternalAttempt::takeover(&attempt), first);
+    attempt.sequence -= 1;
+    assert_ne!(ExternalAttempt::takeover(&attempt).id, first.id);
+    attempt.sequence += 1;
+    attempt.route_generation -= 1;
+    assert_ne!(ExternalAttempt::takeover(&attempt).id, first.id);
 }

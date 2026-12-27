@@ -74,16 +74,22 @@ fn unmounted_page(
     limit: u32,
 ) -> Result<(i64, Vec<TaskEvent>)> {
     let err = |_| Error::storage();
-    let maximum = c.query_row(
-        "SELECT COALESCE(MAX(sequence),0) FROM task_events",
-        [],
-        |row| row.get(0),
-    ).map_err(err)?;
-    let mut statement = c.prepare(
-        "SELECT sequence,id,task_id,actor_id,created_at,data_json FROM task_events
+    let maximum = c
+        .query_row(
+            "SELECT COALESCE(MAX(sequence),0) FROM task_events",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    let mut statement = c
+        .prepare(
+            "SELECT sequence,id,task_id,actor_id,created_at,data_json FROM task_events
          WHERE task_id=?1 AND sequence>?2 ORDER BY sequence LIMIT ?3",
-    ).map_err(err)?;
-    let mut rows = statement.query(params![task, position, limit]).map_err(err)?;
+        )
+        .map_err(err)?;
+    let mut rows = statement
+        .query(params![task, position, limit])
+        .map_err(err)?;
     let mut events = Vec::new();
     while let Some(row) = rows.next().map_err(err)? {
         events.push(historical(row)?);

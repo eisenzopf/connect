@@ -12,10 +12,10 @@ use std::{
     time::Instant,
 };
 
-type Database = Vec<(String, Vec<Vec<rusqlite::types::Value>>)>;
+pub(super) type Database = Vec<(String, Vec<Vec<rusqlite::types::Value>>)>;
 
 // Exact typed values stay in memory; no row contents or identifiers are logged.
-fn database(store: &Store) -> Database {
+pub(super) fn database(store: &Store) -> Database {
     let c = store.connection().unwrap();
     let mut names = c.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
     let names = names
@@ -49,7 +49,7 @@ fn database(store: &Store) -> Database {
 // resource record must retain their exact original values.
 fn audio_metadata(store: &Store) -> (Vec<rusqlite::types::Value>, String) {
     let c = store.connection().unwrap();
-    let mut statement = c.prepare("SELECT c.id,c.session_id,c.participant_id,c.membership_epoch,c.identity_id,c.endpoint_id,c.generation,c.state,c.revision,c.observed_runtime_id,o.offer_json FROM connections c JOIN connection_offers o ON o.connection_id=c.id WHERE c.id='connection-native'").unwrap();
+    let mut statement = c.prepare("SELECT c.id,c.session_id,c.participant_id,c.membership_epoch,c.identity_id,c.endpoint_id,c.generation,c.state,c.revision,c.observed_runtime_id,o.offer_json FROM current_native_connections c JOIN current_native_offers o ON o.connection_id=c.id WHERE c.id='connection-native'").unwrap();
     let n = statement.column_count();
     let connection = statement
         .query_row([], |r| {
@@ -58,7 +58,22 @@ fn audio_metadata(store: &Store) -> (Vec<rusqlite::types::Value>, String) {
                 .collect::<rusqlite::Result<Vec<rusqlite::types::Value>>>()
         })
         .unwrap();
-    let audio = c.query_row("SELECT json_group_array(json(j.value)) FROM native_stream_snapshots s,json_each(s.projection_json,'$.stream_metadata') j WHERE s.connection_id='connection-native' AND json_extract(j.value,'$.medium')='audio'", [], |r|r.get::<_,String>(0)).unwrap();
+    let (_, _, available, projection) =
+        crate::native_stream_projection::projected(&c, "connection-native")
+            .unwrap()
+            .unwrap();
+    assert!(available);
+    let projection: Value = serde_json::from_str(&projection).unwrap();
+    let audio = Value::from(
+        projection["stream_metadata"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|stream| stream["medium"] == "audio")
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .to_string();
     assert_ne!(
         audio, "[]",
         "real stored audio description must exist before the Data gate"
@@ -100,23 +115,7 @@ fn prepared(
 ) {
     let (f, mut request, _, origin) =
         parent_permissions_origin_filtered_media(true, true, false, true, true, &[], &[], true);
-    // Like the parent's ready fixture, these are controlled Store metadata,
-    // established under the real broad Writer before any retained media IO.
-    // Production replace/save builds the exact Audio+Data projection, not a
-    // hand-written permit or an invented media/current-authority grant.
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        crate::native_stream_projection::complete(
-            &c,
-            origin.connection_id(),
-            1,
-            1,
-            1,
-            Some(&[binding(false), binding(true)]),
-        )
-        .unwrap();
-    }
+    // The offer's ready report described both streams; see `binding`.
     let PeerCommand::NativeStream(wire) = &mut request.command else {
         panic!()
     };
@@ -349,5 +348,5 @@ fn captured_audio_gate_codec_and_subscription_still_fence_original_media_epochs(
     }
 }
 
-mod permit;
+pub(super) mod permit;
 mod public_controls;

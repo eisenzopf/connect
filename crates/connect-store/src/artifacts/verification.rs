@@ -60,6 +60,8 @@ pub(crate) struct Uploads {
     staged: Mutex<BTreeMap<String, Staged>>,
     proofs: Mutex<BTreeMap<String, Verified>>,
     pub(super) windows: Mutex<BTreeMap<String, super::read::Window>>,
+    #[cfg(feature = "test-support")]
+    progress: Mutex<Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>>,
     #[cfg(test)]
     pub(in crate::artifacts) hold: Mutex<Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>>,
 }
@@ -130,6 +132,8 @@ impl Uploads {
             staged: Mutex::new(BTreeMap::new()),
             proofs: Mutex::new(BTreeMap::new()),
             windows: Mutex::new(BTreeMap::new()),
+            #[cfg(feature = "test-support")]
+            progress: Mutex::new(None),
             #[cfg(test)]
             hold: Mutex::new(None),
         }
@@ -189,6 +193,8 @@ impl Uploads {
         &self,
         artifact: &Artifact,
         current_revision: u64,
+        now: i64,
+        current: bool,
     ) -> Result<(String, u64)> {
         let proofs = self.proofs.lock().map_err(|_| Error::storage())?;
         let proof = proofs
@@ -202,11 +208,30 @@ impl Uploads {
                     && p.revision == current_revision
             })
             .ok_or_else(Error::storage)?;
+        super::rules::verification(
+            artifact,
+            current_revision,
+            now,
+            current,
+            proof.revision,
+            &proof.blob,
+        )?;
         Ok((proof.blob.clone()?, proof.revision))
     }
 }
 
 impl Store {
+    /// Pause a multi-piece upload after the first piece has been hashed and
+    /// copied, while the verifier still has unread pieces. No registry lock is held.
+    #[cfg(feature = "test-support")]
+    pub fn set_artifact_verification_hook_for_test(
+        &self,
+        hook: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>,
+    ) -> Result<()> {
+        *self.uploads.progress.lock().map_err(|_| Error::storage())? = hook;
+        Ok(())
+    }
+
     /// All task/grant/command policies and the business receipt are checked
     /// again by the original transaction while this reservation remains live.
     pub(crate) fn prepare_artifact_io<'a>(
@@ -279,9 +304,9 @@ impl Store {
                 return Ok(None);
             }
             let tenant = crate::transitions::authority::tenant(&c, &actor)?;
-            Ok(Some((artifact, revision, tenant)))
+            Ok(Some((artifact, revision, tenant, actor.expires_at)))
         })();
-        let (artifact, revision, tenant) = match snapshot {
+        let (artifact, revision, tenant, actor_until) = match snapshot {
             Ok(Some(snapshot)) => snapshot,
             Ok(None) => return Ok(None),
             Err(e) if e.code != "storage-unavailable" => return Ok(None),
@@ -289,6 +314,17 @@ impl Store {
         };
         let key = (self.path.clone(), artifact.id.clone());
         let reservation = self.uploads.reserve(key, tenant)?;
+        // This permit owns the bounded IO slot. No worker may hash or
+        // stage bytes before the generated transition accepts its offset.
+        let at = crate::now();
+        super::rules::request(
+            operation,
+            &artifact,
+            revision,
+            at,
+            at < actor_until,
+            reservation.key.1 == artifact.id,
+        )?;
         if let Some((at, data)) = range {
             let result = stage(self, &artifact, at, data);
             self.uploads.staged.lock().map_err(io)?.insert(
@@ -598,6 +634,13 @@ fn verify_chunks(store: &Store, artifact: &Artifact, revision: u64) -> Result<St
         hash.update(&bytes);
         if let Some(temp) = candidate.as_mut() {
             temp.file.write_all(&bytes).map_err(io)?;
+        }
+        #[cfg(feature = "test-support")]
+        if offset == 0 && piece.size < artifact.size {
+            let hook = store.uploads.progress.lock().map_err(io)?.clone();
+            if let Some(hook) = hook {
+                hook(&artifact.id);
+            }
         }
         offset += piece.size;
     }

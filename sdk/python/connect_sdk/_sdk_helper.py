@@ -24,7 +24,8 @@ T = TypeVar("T")
 # The profile 4 reader action tags are fixed. Each wait yields a single
 # observation, failure or deadline. Controls remain strictly FIFO.
 _WAITS = frozenset(("events_poll", "incoming_poll"))
-_READERS = _WAITS | {"events_close", "incoming_close"}
+# A cancel ends one parked wait by its reader ID without closing the reader.
+_READERS = _WAITS | {"events_close", "incoming_close", "events_cancel", "incoming_cancel"}
 # Local expiry abandons the result. Allow the helper to return its own
 # deadline frame before declaring the entire child unresponsive.
 _REPLY_GRACE = 5.0
@@ -125,6 +126,7 @@ class _Job(Generic[T]):
     future: asyncio.Future[T]
     sent: bool = False
     operation_wait: bool = False
+    observe_error: Callable[[dict], None] | None = None
     timer: asyncio.TimerHandle | None = None
     watcher: asyncio.Task | None = None
 
@@ -216,7 +218,8 @@ class _SdkHelper:
         return future.result()
 
     async def request(self, action: dict, options: RequestOptions, decode: Callable[[Any], T],
-                      key: OperationKey | None = None, mutation=False) -> T:
+                      key: OperationKey | None = None, mutation=False,
+                      observe_error: Callable[[dict], None] | None = None) -> T:
         loop = asyncio.get_running_loop()
         started = loop.time()
         fail = lambda kind: SdkError(kind, "not-submitted" if mutation else "read-only", key)
@@ -248,7 +251,7 @@ class _SdkHelper:
         future = loop.create_future()
         future.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
         job = _Job("sdk_" + uuid.uuid4().hex, captured, options, deadline,
-                   decode, key, mutation, future, operation_wait=operation_wait)
+                   decode, key, mutation, future, operation_wait=operation_wait, observe_error=observe_error)
         grace = _REPLY_GRACE if reader and captured["type"] in _WAITS else 0
         job.timer = loop.call_at(job.deadline + grace, self._cancel, job, "deadline")
         if options.signal is not None:
@@ -350,6 +353,26 @@ class _SdkHelper:
             raise ValueError()
         startup = value["phase"] == "startup"
         if startup and (error["operation"] is not None or problem is not None or error["observation"] is not None or error["certainty"] not in ("not-submitted","read-only")):
+            raise ValueError()
+        # Rust retains the terminal snapshot or the completed observation whose
+        # result could not be projected. Never bind a late reply to a live handle.
+        snapshot = error["observation"]
+        terminal = error["certainty"] == "recorded" and error["kind"] in ("application", "cancelled")
+        if snapshot is not None:
+            if (job.observe_error is None or job.key is None or error["operation"] is None
+                    or problem is not None or type(snapshot) is not dict or snapshot.get("key") != error["operation"]):
+                raise ValueError()
+            if terminal:
+                if snapshot.get("state") != ("failed" if error["kind"] == "application" else "cancelled"):
+                    raise ValueError()
+            elif (snapshot.get("state") != "completed" or job.action["action"]["type"] != "wait"
+                  or error["certainty"] not in ("read-only", "uncertain")
+                  or error["kind"] not in ("protocol", "receipt-unavailable", "validation")):
+                raise ValueError()
+            if job.future.done():
+                return None, None
+            job.observe_error(snapshot)
+        elif terminal and job.observe_error is not None:
             raise ValueError()
         certainty = ("not-submitted" if job.mutation else "read-only") if startup else error["certainty"]
         return None, SdkError(error["kind"], certainty, job.key,

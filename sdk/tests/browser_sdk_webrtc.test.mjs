@@ -8,7 +8,7 @@ const input={conversationId:'room',sessionId:'session',connectionId:'connection'
 class Track extends EventTarget {kind='audio';readyState='live';enabled=true;stop(){this.readyState='ended';}}
 class Stream {constructor(tracks){this.tracks=tracks;}getTracks(){return this.tracks;}getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio');}getVideoTracks(){return this.tracks.filter(t=>t.kind==='video');}}
 function deferred(){let resolve,reject;return{promise:new Promise((yes,no)=>{resolve=yes;reject=no;}),get resolve(){return resolve;},get reject(){return reject;}};}
-async function scenario(run,{pending=false,gathering=false}={}){
+async function scenario(run,{pending=false,gathering=false,news}={}){
  const originals=new Map(),names=['RTCPeerConnection','RTCRtpSender','MediaStream','document','navigator'];let peer,permissions=0,permission=()=>Promise.reject(new DOMException('denied','NotAllowedError'));
  const elements=[];let playback=()=>Promise.resolve();
  const document=Object.assign(new EventTarget(),{visibilityState:'visible',createElement(kind){assert.equal(kind,'audio');const element={muted:false,srcObject:null,plays:0,pauses:0,play(){this.plays++;return playback(this);},pause(){this.pauses++;}};elements.push(element);return element;}});
@@ -28,6 +28,7 @@ async function scenario(run,{pending=false,gathering=false}={}){
  for(const name of names){originals.set(name,Object.getOwnPropertyDescriptor(globalThis,name));Object.defineProperty(globalThis,name,{configurable:true,writable:true,value:values[name]});}
  try{return await fixture(async f=>{const client=await BrowserClient.open(f.options);let begun;try{begun=BrowserRtcConnection.begin(client,{...input},'recipient',{}, {timeoutMs:300});return await run({client,f,begun,elements,setPlayback:fn=>playback=fn,peer:()=>peer,permissions:()=>permissions,setPermission:fn=>permission=fn});}finally{begun?.owner.close();client.close();}},{handler:async({peer,frame})=>{
   if(frame.type!=='connection.offer')return false;
+  if(news)await peer.emit(...news);
   await peer.emit('connection.answer',{substrate:'websocket+webrtc',substrate_setup:{kind:'websocket+webrtc',sdp},capabilities:{audio_codecs:[{name:'opus',params:{sample_rate:48000,channels:1}}]},streams_answered:[{id:'audio',kind:'audio',direction:'sendrecv',codec:{name:'opus',params:{sample_rate:48000,channels:1}}}]},frame.id,frame);return true;
  }});}finally{for(const name of names){const d=originals.get(name);if(d)Object.defineProperty(globalThis,name,d);else delete globalThis[name];}}
 }
@@ -36,6 +37,15 @@ test('WSS typed media offer requests no devices and separates signed answer acce
  assert.equal(f.sent.filter(v=>v.type==='connection.offer').length,1);assert.equal(f.sent.find(v=>v.type==='connection.offer').operation_id,'original-offer');
  const renderer=await owner.render({audio:false},{timeoutMs:100});owner.close();await renderer.finished;assert.equal(renderer.diagnostics.closed,true);assert.equal(client.closed,false);
 },{pending:true}));
+// Invite, be answered, prepare audio: the server tells the inviting device of
+// the answer on the stream that carries the replies to its audio offer.
+for(const [type,payload] of [['session.accept',{by:'callee',capabilities_answer:{audio:['opus']}}],['session.reject',{by:'callee',reason_code:486,reason:'Busy'}]])
+ test(`WSS ${type} for an earlier invitation before the audio answer reaches the application and audio starts`,()=>scenario(async({begun,client})=>{
+  const seen=[];client.onEvent(frame=>seen.push(frame));
+  await begun.accepted;const owner=await begun.ready;
+  assert.deepEqual(structuredClone(seen.filter(frame=>frame.type.startsWith('session.'))).map(({type,payload,in_reply_to,operation_id})=>({type,payload,in_reply_to,operation_id})),[{type,payload,in_reply_to:'invite-request',operation_id:'original-invite'}]);
+  owner.close();assert.equal(client.closed,false);
+ },{news:[type,payload,'invite-request',{cid:'room',sid:'session',operation_id:'original-invite'}]}));
 test('WSS explicit capture owns only selected tracks, pauses/resumes and ends with the Connection without closing control',()=>scenario(async({begun,peer,permissions,client})=>{
  const owner=await begun.ready,track=new Track(),capture=await owner.capture({audio:true,stream:new Stream([track])},{timeoutMs:100});assert.equal(permissions(),0);assert.equal(peer().getTransceivers()[0].sender.track,track);capture.pause();assert.equal(track.enabled,false);await capture.resume();assert.equal(track.enabled,true);
  document.visibilityState='hidden';document.dispatchEvent(new Event('visibilitychange'));assert.equal(track.enabled,false);await capture.resume();assert.equal(track.enabled,false);document.visibilityState='visible';await capture.resume();assert.equal(track.enabled,true);

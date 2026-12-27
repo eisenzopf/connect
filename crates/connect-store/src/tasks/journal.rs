@@ -24,13 +24,21 @@ type Key = (String, String);
 pub(crate) struct Work(RwLock<State>);
 #[derive(Default)]
 struct State {
-    originals: HashMap<Key, Arc<Decision>>,
+    originals: HashMap<Key, Receipt>,
+    imported_active: u64,
     tasks: HashMap<String, (TaskRecord, String, u64)>,
+    // Allocated only for a task with an observed native media binding.
+    media: HashMap<String, crate::runtime_membership::Generation>,
     initiating: std::collections::HashSet<String>,
     active: std::collections::BTreeSet<(i64, String)>,
     claims: HashMap<Key, TaskStepClaim>,
     leases: std::collections::BTreeSet<(i64, String, String)>,
     by_task: HashMap<String, std::collections::HashSet<String>>,
+}
+struct Receipt {
+    task: String,
+    digest: String,
+    outcome: TaskOutcome,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +166,59 @@ impl Work {
     /// remains an exact CAS predecessor after release, expiry and restart.
     pub(crate) fn activate(c: &Connection) -> Result<Self> {
         let mut state = State::default();
+        // Adopt the immutable pre-journal prefix once, in the same snapshot as
+        // claims. A missing ID cannot fall through to a mutable SQL parent.
+        let mut tasks = c.prepare(storage::BASE).map_err(err)?;
+        let mut rows = tasks.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let storage::StoredTask {
+                record,
+                credential_id,
+            } = storage::decode_task(row).map_err(err)?;
+            let epoch: u64 = row.get(12).map_err(err)?;
+            if let Some(id) = &record.initiating_event_id {
+                state.initiating.insert(id.clone());
+            }
+            if !record.state.is_terminal() {
+                state.active.insert((record.expires_at, record.id.clone()));
+            }
+            if state
+                .tasks
+                .insert(record.id.clone(), (record, credential_id, epoch))
+                .is_some()
+            {
+                return Err(Error::storage());
+            }
+        }
+        state.imported_active = state.active.len() as u64;
+        let mut requests = c
+            .prepare("SELECT actor_id,id,task_id,digest,result_json FROM task_requests")
+            .map_err(err)?;
+        let mut rows = requests.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let key = (row.get(0).map_err(err)?, row.get(1).map_err(err)?);
+            let task: String = row.get(2).map_err(err)?;
+            let digest = row.get(3).map_err(err)?;
+            let outcome =
+                serde_json::from_str(&row.get::<_, String>(4).map_err(err)?).map_err(err)?;
+            if !state.tasks.contains_key(&task)
+                || matches!(&outcome, TaskOutcome::Record(r) if r.id != task)
+                || matches!(&outcome, TaskOutcome::Claim(Some(claim)) if claim.task_id != task)
+                || state
+                    .originals
+                    .insert(
+                        key,
+                        Receipt {
+                            task,
+                            digest,
+                            outcome,
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(Error::storage());
+            }
+        }
         let mut query = c
             .prepare(
                 "SELECT c.task_id,c.step_id,c.worker_id,c.revision,c.expires_at,
@@ -196,7 +257,22 @@ impl Work {
         }
         Ok(Self(RwLock::new(state)))
     }
+    /// Pin terminality before revalidating a native task binding. The original
+    /// delegation and a later grant can have distinct backing credentials.
+    pub(crate) fn media_lifetime(
+        &self,
+        id: &str,
+    ) -> Result<(String, crate::runtime_membership::Generation)> {
+        let mut state = self.0.write().map_err(err)?;
+        let (record, owner, _) = state.tasks.get(id).ok_or_else(Error::forbidden)?;
+        if record.state.is_terminal() || record.expires_at <= crate::now() {
+            return Err(Error::forbidden());
+        }
+        let owner = owner.clone();
+        Ok((owner, state.media.entry(id.to_owned()).or_default().clone()))
+    }
     fn install(&self, v: Decision, effects: &super::EffectIndex) -> Result<()> {
+        let mut retired = crate::runtime_membership::Withdrawals::default();
         let key = (v.owner.clone(), v.id.clone());
         let mut state = self.0.write().map_err(err)?;
         if state.originals.contains_key(&key) {
@@ -223,8 +299,8 @@ impl Work {
                             r.id.clone(),
                             (r.as_ref().clone(), credential.clone(), *epoch),
                         );
-                    } else if state.tasks.contains_key(&r.id) {
-                        state.advance(r)?;
+                    } else {
+                        state.advance(r, &mut retired)?;
                     }
 
                     if r.state.is_terminal() {
@@ -281,7 +357,14 @@ impl Work {
         } else if matches!(v.outcome, TaskOutcome::Claim(_)) {
             return Err(Error::storage());
         }
-        state.originals.insert(key, Arc::new(v));
+        state.originals.insert(
+            key,
+            Receipt {
+                task: v.task,
+                digest: v.digest,
+                outcome: v.outcome,
+            },
+        );
         Ok(())
     }
     pub(crate) fn fold(
@@ -331,11 +414,7 @@ pub(super) fn prior(
     Ok(Some((value.task.clone(), value.outcome.clone())))
 }
 /// Resolve the current principal and room from the mounted directories.
-pub(crate) fn address(
-    c: &Connection,
-    identity: &str,
-    cid: &str,
-) -> Result<(i64, i64, i64)> {
+pub(crate) fn address(c: &Connection, identity: &str, cid: &str) -> Result<(i64, i64, i64)> {
     let room = crate::membership::journal::room(c, cid)?;
     let (tenant, principal) = crate::identity::directory::keys(c, identity, &room.tenant)?;
     Ok((tenant, principal, room.key))
@@ -425,24 +504,95 @@ impl Work {
     }
 }
 #[cfg(test)]
+impl Work {
+    pub(in crate::tasks) fn populate_capacity(
+        &self,
+        task: &TaskRecord,
+        credential: &str,
+        retained: u32,
+        active: u32,
+    ) {
+        let mut s = self.0.write().unwrap();
+        s.tasks.retain(|id, _| id == &task.id);
+        s.active.retain(|(_, id)| id == &task.id);
+        for i in 1..retained {
+            let mut record = task.clone();
+            record.id = format!("fixture-{i}");
+            if i < active {
+                s.active.insert((record.expires_at, record.id.clone()));
+            } else {
+                record.state = TaskState::Completed;
+            }
+            s.tasks
+                .insert(record.id.clone(), (record, credential.into(), 1));
+        }
+    }
+}
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cold_task_prefix_preserves_claim_receipt_and_one_terminal_charge() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE tasks(id,owner_id,credential_id,conversation_id,scope_json,state,revision,
+            expires_at,initiating_event_id,created_at,updated_at,reason,owner_membership_epoch);
+            CREATE TABLE task_requests(actor_id,id,task_id,digest,result_json);
+            CREATE TABLE task_claims(task_id,step_id,worker_id,revision,expires_at);
+            INSERT INTO task_claims VALUES('t','s','worker',4,40)").unwrap();
+        let scope = connect_protocol::tasks::TaskScope {
+            operations: vec![connect_protocol::tasks::TaskPermission::History],
+            recipients: vec!["owner".into()],
+            sms_enrollments: vec![],
+        };
+        c.execute("INSERT INTO tasks VALUES('t','owner','key','room',?1,'ready',0,100,'origin',1,1,NULL,3)",[storage::json(&scope).unwrap()]).unwrap();
+        let mut task = storage::load(&c, "t").unwrap().record;
+        let original = TaskOutcome::Record(Box::new(task.clone()));
+        c.execute(
+            "INSERT INTO task_requests VALUES('owner','create','t','hash',?1)",
+            [storage::json(&original).unwrap()],
+        )
+        .unwrap();
+        let work = Work::activate(&c).unwrap();
+        assert_eq!(work.adjust_usage(1).unwrap(), 1);
+        assert_eq!(work.claim("t", "s").unwrap().unwrap().revision, 4);
+        assert_eq!(work.0.read().unwrap().tasks["t"].2, 3);
+        assert_eq!(
+            work.0.read().unwrap().originals[&("owner".into(), "create".into())].outcome,
+            original
+        );
+        task.revision = 1;
+        task.state = TaskState::Cancelled;
+        task.updated_at = 2;
+        let mut decision = claim_at(0);
+        decision.outcome = TaskOutcome::Record(Box::new(task));
+        let effects = crate::tasks::EffectIndex::default();
+        decision.notice.as_mut().unwrap().anchor = 0;
+        work.install(decision, &effects).unwrap();
+        assert_eq!(work.adjust_usage(1).unwrap(), 0);
+        assert_eq!(work.running(10).unwrap(), 0);
+        c.execute("UPDATE task_requests SET task_id='another'", [])
+            .unwrap();
+        assert!(Work::activate(&c).is_err());
+    }
     fn historical_inbox() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE task_events(sequence INTEGER PRIMARY KEY, id TEXT,
              task_id TEXT, actor_id TEXT, created_at INTEGER, data_json TEXT)",
-        ).unwrap();
+        )
+        .unwrap();
         let state = storage::json(&TaskEventData::State {
             state: TaskState::Ready,
             revision: 0,
             reason: None,
-        }).unwrap();
+        })
+        .unwrap();
         c.execute(
             "INSERT INTO task_events VALUES(3,'first','t','owner',1,?1),
              (4,'next','t','owner',2,?1),(7,'other','other','actor',3,?1)",
             [state],
-        ).unwrap();
+        )
+        .unwrap();
         c
     }
 
@@ -545,7 +695,11 @@ mod tests {
     }
 }
 impl State {
-    fn advance(&mut self, next: &TaskRecord) -> Result<()> {
+    fn advance(
+        &mut self,
+        next: &TaskRecord,
+        retired: &mut crate::runtime_membership::Withdrawals,
+    ) -> Result<()> {
         let (old, _, _) = self.tasks.get_mut(&next.id).ok_or_else(Error::storage)?;
         if old.revision.checked_add(1) != Some(next.revision)
             || old.state.is_terminal()
@@ -563,14 +717,18 @@ impl State {
         }
         if next.state.is_terminal() {
             self.active.remove(&(old.expires_at, next.id.clone()));
+            if let Some(lifetime) = self.media.remove(&next.id) {
+                retired.invalidate(&lifetime);
+            }
         }
         *old = next.clone();
         Ok(())
     }
 }
 pub(crate) fn advance(work: &Work, next: &TaskRecord) -> Result<()> {
+    let mut retired = crate::runtime_membership::Withdrawals::default();
     let mut state = work.0.write().map_err(err)?;
-    state.advance(next)
+    state.advance(next, &mut retired)
 }
 pub(crate) fn managed(c: &Connection, id: &str) -> Result<bool> {
     let Some(index) = installed(c) else {
@@ -608,20 +766,15 @@ pub(super) fn counts(c: &Connection, at: i64) -> Result<(u32, u32)> {
         .count();
     Ok((state.tasks.len().try_into().map_err(err)?, active as u32))
 }
-pub(super) fn outstanding(c: &Connection) -> Result<u64> {
-    let Some(index) = installed(c) else {
-        return Ok(0);
-    };
-    let state = index.0.read().map_err(err)?;
-    Ok(state.active.len() as u64)
-}
 impl Work {
-    /// Add this index's live-task charge to a budget count restored on a
-    /// connection where it is not installed (the ordered durable writer).
-    /// The same one slot per live task that [`outstanding`] adds when it is.
+    /// The cold SQL fold already charged each active imported task. Replace
+    /// that prefix with the current count, including terminal journal events.
     pub(crate) fn adjust_usage(&self, usage: u64) -> Result<u64> {
-        let live = self.0.read().map_err(err)?.active.len() as u64;
-        usage.checked_add(live).ok_or_else(Error::storage)
+        let state = self.0.read().map_err(err)?;
+        usage
+            .checked_sub(state.imported_active)
+            .and_then(|n| n.checked_add(state.active.len() as u64))
+            .ok_or_else(Error::storage)
     }
 }
 pub(crate) fn origin_count(c: &Connection) -> Result<u64> {

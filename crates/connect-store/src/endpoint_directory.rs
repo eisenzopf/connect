@@ -105,6 +105,21 @@ impl Entries {
     }
 }
 
+/// Production latches both marks of a changing endpoint under one lock.
+/// These set one alone, to show that a reader refuses on either.
+#[cfg(test)]
+impl Index {
+    pub(crate) fn withdraw_only_for_test(&self, id: &str) {
+        let entries = self.0.get().unwrap().read().unwrap();
+        Withdrawals::default().invalidate(&entries.by_id[id].generation);
+    }
+
+    pub(crate) fn suspend_only_for_test(&self, id: &str) {
+        let mut entries = self.0.get().unwrap().write().unwrap();
+        entries.suspended.insert(id.to_owned(), Arc::new(()));
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Index(OnceLock<RwLock<Entries>>);
 pub(crate) type Suspended = HashMap<String, Arc<()>>;
@@ -122,9 +137,9 @@ impl Index {
                 if let Some(id) = key.endpoint_id() {
                     affected.insert(id.to_owned());
                 }
-                if let Some((id, device, transport)) = key.native_endpoint() {
+                if let Some((id, transport, device, owner)) = key.native_endpoint()? {
                     affected.insert(id.to_owned());
-                    entering.push((id, device, transport));
+                    entering.push((id, transport, device, owner));
                 }
                 if let Some(ids) = entries.dependents.get(key) {
                     affected.extend(ids.iter().cloned());
@@ -142,8 +157,8 @@ impl Index {
                 entries.suspended.insert(id.clone(), ticket.clone());
                 pending.insert(id, ticket);
             }
-            for (id, device, transport) in entering {
-                entries.native.suspend(id, device, transport);
+            for (id, transport, device, owner) in entering {
+                entries.native.suspend(id, &device, transport, owner);
             }
         }
         Ok(())
@@ -251,6 +266,10 @@ fn installed(
         secret_ref: e.secret_ref,
         route_owner: e.route_owner,
     }))
+}
+/// The endpoint as it is verified now, read on the caller's connection.
+pub(crate) fn current_in(c: &Connection, id: &str) -> Result<Option<VerifiedEndpoint>> {
+    one(c, id)
 }
 fn one(c: &Connection, id: &str) -> Result<Option<VerifiedEndpoint>> {
     if let Some(index) = crate::operations::application::installed(c) {

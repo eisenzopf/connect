@@ -1,5 +1,7 @@
 //! Supervised media event worker; bindings own route pairing and cleanup.
 mod bindings;
+mod cleanup;
+mod watches;
 use anyhow::Result;
 use bindings::{bind_and_pair_connection, bind_or_end_routed_connection, finish_connection};
 use connect_store::{SipConnectionEnd, Store};
@@ -17,6 +19,7 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+use watches::Target;
 
 pub(crate) struct MediaLifecycle {
     stop: CancellationToken,
@@ -50,9 +53,13 @@ enum Command {
 
 #[derive(Default)]
 struct MediaState {
+    watches: watches::Watches,
+    cleanup: cleanup::Cleanup,
+    visible_bindings: HashSet<ConnectionId>,
     credentials: HashMap<ConnectionId, String>,
     sessions: HashMap<ConnectionId, String>,
     routed_connections: HashSet<ConnectionId>,
+    route_work: crate::media_ingress::RoutedWork,
     sip_legs: HashMap<ConnectionId, String>,
     waiting_by_session: HashMap<String, Vec<ConnectionId>>,
     paired_connections: HashMap<ConnectionId, ConnectionId>,
@@ -76,45 +83,37 @@ impl MediaLifecycle {
         let (commands, mut command_receiver) = tokio::sync::mpsc::channel(32);
         let task = crate::worker::spawn(readiness, "media-lifecycle", stop.clone(), async move {
             let mut state = MediaState::default();
-            let mut expiry = tokio::time::interval(Duration::from_secs(1));
-            expiry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            tokio::select! {
+                biased;
+                _ = cancelled.cancelled() => {},
+                _ = state.recover(&orchestrator, &store, &prefix, &inbound_routes) => {},
+            }
             loop {
+                let expiry = state.vapi.next_expiry();
                 let event = tokio::select! {
                     _ = cancelled.cancelled() => break,
-                    _ = expiry.tick() => {
+                    _ = watches::deadline(expiry) => {
                         state.vapi.expire_setups().await;
-                        // Accepted durable Sessions survive socket loss. Explicit durable
-                        // terminal state must still release an idle Core projection.
-                        let projected: Vec<_> = orchestrator.externally_projected_session_ids()
-                            .into_iter().filter_map(|id| id.as_str().strip_prefix(&prefix).map(str::to_owned)).collect();
-                        match store.terminal_media_session_ids(&projected) {
-                            Ok(terminal) => for session in terminal {
-                                let id = rvoip_core::ids::SessionId::from_string(format!("{prefix}{session}"));
-                                let _ = orchestrator.end_session(id, EndReason::Normal).await;
-                            },
-                            Err(error) => tracing::warn!(code = error.code, "could not reconcile durable terminal media projections"),
+                        continue;
+                    },
+                    target = state.watches.next() => {
+                        let recheck = async {
+                            if state.cleanup.contains(&target) {
+                                state.reconcile(&orchestrator, &store, &prefix, target).await;
+                                return;
+                            }
+                            match target {
+                                Target::Projection(sid) => state.projection(&orchestrator, &store, &prefix, &sid).await,
+                                Target::Binding(id) => { state.supervise(&orchestrator, &store, &inbound_routes, &id).await; },
+                            }
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = cancelled.cancelled() => break,
+                            _ = recheck => {},
                         }
-                        let denied: Vec<_> = state.sessions.iter().filter_map(|(connection, session)| {
-                            let credential = state.credentials.get(connection)?;
-                            let allowed = if credential.starts_with(connect_protocol::tasks::TASK_PRINCIPAL_PREFIX) {
-                                store.authorize_native_task_session_binding(credential, session)
-                            } else {
-                                store.authorize_session_binding(credential, session)
-                            };
-                            let allowed = allowed.and_then(|value| {
-                                if value.media == ["audio", "video"]
-                                    && orchestrator.connection_transport(connection).is_ok_and(|transport|transport == rvoip_core::connection::Transport::WebRtc)
-                                {
-                                    let route = inbound_routes.webrtc.as_ref().ok_or_else(connect_protocol::Error::forbidden)?;
-                                    store.authorize_selected_browser_video(credential,
-                                        &crate::media_ingress::browser_route(route), &value.conversation_id, &value.id)
-                                        .map(|binding|binding.session)
-                                } else {Ok(value)}
-                            });
-                            allowed.err().map(|_| connection.clone())
-                        }).collect();
-                        for connection in denied {
-                            let _ = orchestrator.end_connection(connection, EndReason::Failed { detail: "media-authority-ended".into() }).await;
+                        if state.cleanup.expired() {
+                            break;
                         }
                         continue;
                     },
@@ -128,7 +127,10 @@ impl MediaLifecycle {
                             Command::RegisterOutbound { connection_id, credential_id, session_id, sip_leg_id, acknowledged } => {
                                 state.credentials.insert(connection_id.clone(), credential_id);
                                 state.sessions.insert(connection_id.clone(), session_id);
-                                state.sip_legs.insert(connection_id, sip_leg_id);
+                                state.sip_legs.insert(connection_id.clone(), sip_leg_id);
+                                // The SIP worker also guards dispatch and activation.
+                                // Keep this binding observed after its socket goes idle.
+                                state.supervise(&orchestrator, &store, &inbound_routes, &connection_id).await;
                                 let _ = acknowledged.send(());
                             }
                             Command::ActivateOutbound { connection_id, completed } => {
@@ -143,9 +145,9 @@ impl MediaLifecycle {
                                 .await;
                                 if let Err(reason) = result {
                                     tracing::warn!(%connection_id, reason, "outbound media connection could not become ready");
-                                    let _ = orchestrator
-                                        .end_connection(
-                                            connection_id,
+                                    state.end_bound(
+                                            &orchestrator,
+                                            &connection_id,
                                             EndReason::Failed { detail: reason.into() },
                                         )
                                         .await;
@@ -168,11 +170,36 @@ impl MediaLifecycle {
                 }
                 let handle_event = async {
                     match event {
+                        Ok(Event::SessionStarted {
+                            session_id,
+                            conversation_id,
+                            ..
+                        }) => {
+                            if conversation_id.as_str().starts_with(&prefix) {
+                                if let Some(id) = session_id.as_str().strip_prefix(&prefix) {
+                                    state.projection(&orchestrator, &store, &prefix, id).await;
+                                }
+                            }
+                        }
+                        Ok(
+                            Event::SessionEnded { session_id, .. }
+                            | Event::SessionFailed { session_id, .. },
+                        ) => {
+                            if let Some(id) = session_id.as_str().strip_prefix(&prefix) {
+                                state.released(&Target::Projection(id.to_owned()));
+                            }
+                        }
+                        Ok(Event::ParticipantLeft { session_id, .. }) => {
+                            if let Some(id) = session_id.as_str().strip_prefix(&prefix) {
+                                state.retry_after_release(Target::Projection(id.to_owned()));
+                            }
+                        }
                         Ok(Event::ConnectionInbound { connection_id, .. }) => {
                             if let Some(binding) = crate::media_ingress::admit(
                                 &orchestrator,
                                 &store,
                                 &inbound_routes,
+                                &mut state.route_work,
                                 connection_id.clone(),
                                 &namespace,
                             )
@@ -185,8 +212,16 @@ impl MediaLifecycle {
                                     .sessions
                                     .insert(connection_id.clone(), binding.session_id);
                                 if binding.owns_session {
-                                    state.routed_connections.insert(connection_id);
+                                    state.routed_connections.insert(connection_id.clone());
                                 }
+                                state
+                                    .supervise(
+                                        &orchestrator,
+                                        &store,
+                                        &inbound_routes,
+                                        &connection_id,
+                                    )
+                                    .await;
                             }
                         }
                         Ok(Event::ConnectionPrincipalAuthenticated {
@@ -227,6 +262,12 @@ impl MediaLifecycle {
                             state
                                 .credentials
                                 .insert(connection_id.clone(), principal.subject);
+                            if !state
+                                .supervise(&orchestrator, &store, &inbound_routes, &connection_id)
+                                .await
+                            {
+                                return;
+                            }
                             bind_or_end_routed_connection(
                                 &orchestrator,
                                 &store,
@@ -237,6 +278,9 @@ impl MediaLifecycle {
                             .await;
                         }
                         Ok(Event::ConnectionConnected { connection_id, .. }) => {
+                            if state.sessions.contains_key(&connection_id) {
+                                state.visible_bindings.insert(connection_id.clone());
+                            }
                             // SIP publishes Connected before its staged outbound
                             // activation receipt enables media writes. The
                             // outbound worker explicitly activates this binding
@@ -289,8 +333,11 @@ impl MediaLifecycle {
                         Ok(_) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             tracing::warn!(
-                            "media lifecycle observer lagged; durable state remains authoritative"
-                        );
+                                "media lifecycle observer lagged, recovering live projections"
+                            );
+                            state
+                                .recover(&orchestrator, &store, &prefix, &inbound_routes)
+                                .await;
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
                     }
@@ -301,28 +348,53 @@ impl MediaLifecycle {
                     _ = handle_event => {}
                 }
             }
+            let admission = state.route_work.join_pending(&store).await;
+            // Revisit cancellations and any releases missed during lag. Keep
+            // the rest of the shutdown budget for Vapi, bridges and bindings.
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                state.drain_pending(&orchestrator, &store, &prefix, &mut events),
+            )
+            .await;
+            // A cutoff in drain_pending can interrupt an original routed End.
+            let retirement = state.route_work.join_pending(&store).await;
+            let unresolved = state.cleanup.remaining();
             let vapi_shutdown = state.vapi.shutdown().await;
             for (_, bridge) in state.video_bridges.drain() {
                 bridge.shutdown().await;
             }
+            let mut socket_failure = None;
             for (connection_id, session_id) in state.sessions {
-                let result = if state.routed_connections.contains(&connection_id) {
-                    store
-                        .end_routed_inbound_session(&session_id, "server-shutdown")
-                        .map(|_| ())
-                } else {
-                    store
-                        .unbind_session_connection(connection_id.as_str())
-                        .map(|_| ())
-                };
-                if let Err(error) = result {
-                    tracing::warn!(
-                        code = error.code,
-                        %session_id,
-                        "could not persist media shutdown"
-                    );
+                if let Err(error) = store.unbind_session_connection(connection_id.as_str()) {
+                    tracing::warn!(code = error.code, "could not retire media socket");
+                    socket_failure = Some(error);
+                }
+                if state.routed_connections.contains(&connection_id) {
+                    if let Err(error) = state
+                        .route_work
+                        .end(&store, &session_id, "server-shutdown")
+                        .await
+                    {
+                        tracing::error!(
+                            code = error.code,
+                            "Routed Session shutdown remains unsettled"
+                        );
+                    }
                 }
             }
+            // All original work has now had its chance to finish. Report both
+            // completed refusals and routes whose rollback never produced a binding.
+            state.route_work.require_settlement(&store)?;
+            store.require_routed_inbound_drain()?;
+            admission?;
+            retirement?;
+            if let Some(error) = socket_failure {
+                return Err(error.into());
+            }
+            anyhow::ensure!(
+                unresolved == 0,
+                "{unresolved} media cleanup obligations remain unresolved"
+            );
             vapi_shutdown
         });
         Ok(Self {

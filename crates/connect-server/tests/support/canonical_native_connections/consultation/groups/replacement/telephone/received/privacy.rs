@@ -30,12 +30,25 @@ pub(in super::super) async fn signal(client: &mut CanonicalClient) -> Option<Env
     panic!("private received signal missing behind lifecycle frames")
 }
 pub(in super::super) async fn settled(
+    f: &Fixture,
     http: &mut CanonicalHttpClient,
     operation: &str,
     cid: &str,
 ) -> Value {
+    settled_with_tail(f, http, operation, cid, false).await
+}
+
+pub(in super::super) async fn settled_with_tail(
+    f: &Fixture,
+    http: &mut CanonicalHttpClient,
+    operation: &str,
+    cid: &str,
+    require_completion: bool,
+) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let mut final_read = false;
     loop {
+        let changed = f.server.service.journal_change_for_test();
         let row = http
             .operation_get(
                 operation,
@@ -54,13 +67,20 @@ pub(in super::super) async fn settled(
                 | OperationState::Cancelled
                 | OperationState::Unknown
         ) {
-            return serde_json::to_value(row).unwrap();
+            let answer = serde_json::to_value(&row).unwrap();
+            if !require_completion
+                || answer["state"] != "unknown"
+                || answer["problem"]["signal"]["local_work_complete"] == true
+            {
+                return answer;
+            }
         }
         assert!(
-            tokio::time::Instant::now() < deadline,
+            !final_read,
             "received private source did not settle: {row:?}"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        final_read = tokio::time::Instant::now() >= deadline
+            || tokio::time::timeout_at(deadline, changed).await.is_err();
     }
 }
 fn summary(row: &Value) -> &Value {
@@ -176,6 +196,7 @@ pub(crate) async fn exercise(
         baseline_public.scope(WireScope::Operation)
     );
     let baseline = settled(
+        f,
         &mut http,
         baseline_primary.scope(WireScope::Operation).unwrap(),
         cid,
@@ -237,7 +258,7 @@ pub(crate) async fn exercise(
         .unwrap()
         .unwrap();
     let private_operation = public_frame.scope(WireScope::Operation).unwrap().to_owned();
-    let private_status = settled(&mut http, &private_operation, cid).await;
+    let private_status = settled(f, &mut http, &private_operation, cid).await;
     assert_eq!(private_status["state"], "completed");
     let recipients = summary(&private_status)["recipients"].as_array().unwrap();
     assert_eq!(
@@ -327,6 +348,7 @@ pub(crate) async fn exercise(
         Some(private_operation.as_str())
     );
     let recovered = settled(
+        f,
         &mut http,
         recovered_primary.scope(WireScope::Operation).unwrap(),
         cid,
@@ -346,7 +368,7 @@ pub(crate) async fn exercise(
     ));
     drop(private_candidate);
     assert_eq!(
-        settled(&mut http, &private_operation, cid).await,
+        settled(f, &mut http, &private_operation, cid).await,
         private_status
     );
     assert_eq!(

@@ -10,6 +10,8 @@ fn subject() -> Subject {
     Subject::register(SUBJECT_CONVERSATION_CLOSE).unwrap()
 }
 
+#[path = "conversation_close/align004.rs"]
+mod align004;
 #[path = "conversation_close/mixed.rs"]
 mod mixed;
 
@@ -798,23 +800,25 @@ async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
         close
     };
     let mut denied = close();
-    // Reserve and admit the close, enter and reserve the child, approve
-    // its private issue and physical release, then deny receipt precommit.
+    // Reserve and admit the close, enter and reserve the child, approve its
+    // private issue, then lose the pin. The issue commit was the end's one
+    // authorization (OPS-006): physical release and the child's Settlement
+    // take no further check, so the Session reads ended at once and only
+    // the close's own record is left for an authorized retry (ALIGN-008).
     let checks = AtomicUsize::new(0);
-    denied.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 6);
+    denied.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 5);
     assert!(matches!(
         writer.close_explicit(denied).await,
         Err(Refusal::Forbidden)
     ));
-    let key = SessionKey {
-        tenant: dir.tenant.clone(),
-        session: SessionId::new("call").unwrap(),
-    };
-    let slot = writer.runtime.resolve(&key).unwrap();
-    assert!(writer
-        .runtime
-        .read(slot, |s| s.awaiting_terminal_commit())
-        .unwrap());
+    assert_eq!(
+        writer
+            .views
+            .session("call")
+            .map(|v| v.state.clone())
+            .as_deref(),
+        Some("ended")
+    );
     let issued = writer
         .journal
         .read(|r| r.session_recovery(0, 16))
@@ -822,8 +826,12 @@ async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
         .unwrap()
         .value;
     let issued = TestStore::after_assignments(&issued);
-    assert_eq!(issued.len(), 4);
-    assert_eq!(verified_close_entries(writer, issued).len(), 2);
+    assert_eq!(issued.len(), 5);
+    assert!(matches!(
+        issued[4].fact.phase,
+        Phase::Settlement { terminal: true, .. }
+    ));
+    let entries = verified_close_entries(writer, issued).len();
     assert!(matches!(
         writer.close_explicit(close()).await,
         Ok(Close::Closed { sequence: 8, .. })
@@ -835,9 +843,10 @@ async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
         .unwrap()
         .value;
     let settled = TestStore::after_assignments(&settled);
+    // The retry re-issues nothing: it appends only the close's Final.
     assert_eq!(settled.len(), 6);
-    assert_eq!(&settled[..4], issued);
-    assert_eq!(verified_close_entries(writer, settled).len(), 4);
+    assert_eq!(&settled[..5], issued);
+    assert_eq!(verified_close_entries(writer, settled).len(), entries + 1);
     service.drain_canonical_runtime().await.unwrap();
 }
 
@@ -953,4 +962,138 @@ async fn unissued_child_needs_fresh_same_scope_authority_on_the_live_cut() {
         Phase::Final { original_seq: 4 }
     ));
     service.drain_canonical_runtime().await.unwrap();
+}
+
+/// Independent review (ALIGN-004): lose the caller's pin at each later
+/// guard check, not only before the first child. Whatever point the pin is
+/// lost, a fresh Store-authorized retry of the same close must still be able
+/// to finish the never-issued tail (or report the close as closed), never
+/// stay Pending for the life of the process.
+#[tokio::test]
+async fn validator_a_pin_lost_at_any_check_never_strands_the_close() {
+    use crate::{session_runtime::durable_open::TestStore, Service};
+    for lose_after in 2..12usize {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = TestStore::create(&tmp.path().join("child-strand.sqlite"));
+        let service = Service::new(world.store.clone());
+        service.install_canonical_runtime().unwrap();
+        let runtime = service.canonical_runtime.get().unwrap();
+        service.activate_session_journal().await.unwrap();
+        let provision = world
+            .store
+            .runtime_session_directory(&world.conversation)
+            .unwrap();
+        let peer = provision
+            .members
+            .iter()
+            .find(|m| m.member.identity_id != world.owner)
+            .unwrap()
+            .member
+            .identity_id
+            .clone();
+        let mut open = req("open", None, invite(&[&peer]));
+        open.conversation_id = world.conversation.clone();
+        service
+            .execute(
+                world.key.clone(),
+                connect_protocol::Operation::SessionControl { request: open },
+            )
+            .await
+            .unwrap();
+        let writer = runtime.membership_writer().unwrap();
+        let dir = writer.activate(runtime, provision).await.unwrap();
+        // The same caller the service builds from this credential, so the
+        // first attempt and its Store-authorized retry are one original.
+        let caller = world.store.revalidate(&world.key).unwrap();
+        let close = || {
+            let mut close = command(&dir);
+            close.actor = Actor {
+                identity: dir.owner_identity.clone(),
+                admin: caller.permits("admin"),
+                manage_sessions: caller.permits("session.manage"),
+            };
+            close.epoch = dir.member(&world.owner).unwrap().epoch;
+            close.options.expected_revision = Some(dir.revision());
+            close
+        };
+        let mut denied = close();
+        let checks = Arc::new(AtomicUsize::new(0));
+        let counted = checks.clone();
+        denied.current = Arc::new(move || counted.fetch_add(1, Ordering::SeqCst) < lose_after);
+        let first = writer.close_explicit(denied).await;
+        let rows = writer
+            .journal
+            .read(|r| r.session_recovery(0, 32))
+            .await
+            .unwrap()
+            .value;
+        for r in &rows {
+            eprintln!(
+                "VALIDATOR   seq={} kind={} phase={:?} deliveries={}",
+                r.seq,
+                r.fact.subject_kind,
+                r.fact.phase,
+                r.fact.deliveries.len()
+            );
+        }
+        eprintln!(
+            "VALIDATOR   session_state={} fenced={}",
+            writer
+                .views
+                .session("call")
+                .map(|v| v.state.clone())
+                .unwrap_or_default(),
+            dir.owner.lock().unwrap().is_fenced()
+        );
+        let cut = close();
+        let retry = connect_protocol::Operation::Close {
+            conversation_id: world.conversation.clone(),
+            request_id: cut.operation.clone(),
+            options: cut.options.clone(),
+        };
+        let outcome = service.execute(world.key.clone(), retry).await;
+        eprintln!(
+            "VALIDATOR lose_after={lose_after} checks={} first={first:?} retry_closed={}",
+            checks.load(Ordering::SeqCst),
+            matches!(&outcome, Ok(connect_protocol::Outcome::Conversation(view)) if view.closed)
+        );
+        // Whatever point the pin is lost, nothing is stranded: before the
+        // child's end attempt the unissued tail resumes, and a committed
+        // attempt is dispatched and settled once without a third
+        // authorization check (OPS-006), so a fresh retry finishes the close.
+        assert!(
+            matches!(&outcome, Ok(connect_protocol::Outcome::Conversation(view)) if view.closed),
+            "lose_after={lose_after}: first={first:?} retry={outcome:?}"
+        );
+        service.drain_canonical_runtime().await.unwrap();
+    }
+}
+
+// An explicit close that finds receipt admission held queues behind the
+// writer, and a writer that outlives the deadline gives Deadline with nothing
+// recorded, so the same close then commits.
+#[tokio::test]
+async fn a_close_waits_for_a_held_receipt_writer_and_its_deadline_records_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("close-wait.sqlite"));
+    let dir = room();
+    let held = dir.receipts.clone().write_owned().await;
+    let mut late = command(&dir);
+    late.deadline = tick(w.clock) + 150;
+    let refused = w.close_explicit(late).await;
+    assert!(matches!(refused, Err(Refusal::Deadline)), "{refused:?}");
+    assert!(!dir.owner.lock().unwrap().is_fenced());
+    let close = w.close_explicit(command(&dir));
+    tokio::pin!(close);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut close)
+            .await
+            .is_err(),
+        "the close must wait while the writer holds receipts"
+    );
+    drop(held);
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), close)
+        .await
+        .expect("released receipts admit the waiting close");
+    assert!(matches!(closed, Ok(Close::Closed { .. })), "{closed:?}");
 }

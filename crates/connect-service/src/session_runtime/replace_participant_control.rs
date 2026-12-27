@@ -26,6 +26,7 @@
 //!   preparation driver does), never from a runtime worker.
 // Wired when the replace media path is assembled (RvoipReplaceMedia).
 #![cfg_attr(not(test), allow(dead_code))]
+use crate::lock_release;
 use connect_media::replace::{
     Confirmation, ControlError, EndpointSignal, LiveRefusal, OwnerEvent, ParticipantControl, Plan,
     Revisions, SlotRef,
@@ -157,6 +158,15 @@ pub(crate) struct Staged {
     pub(crate) host: Arc<dyn ControllerHost>,
 }
 
+impl Staged {
+    /// Only stage names and bounded result codes. The original record joins
+    /// these control calls to the signed start, without logging peer material.
+    fn trace(&self, stage: &'static str, code: &'static str) {
+        tracing::debug!(target: "connect_service::session_runtime::replacement",
+            record = %self.handle.intent().operation_id, stage, code, "Replacement audio control");
+    }
+}
+
 /// A registered replace's Core handle, as another adapter uses it.
 #[derive(Clone)]
 pub(crate) struct CoreReplacement {
@@ -199,6 +209,19 @@ fn kind(error: &ParticipantControlError) -> &'static str {
         E::Authority => "authority",
         E::Cancelled => "cancelled",
         E::Deadline => "deadline",
+    }
+}
+
+fn preroll_kind(error: &ParticipantControlError) -> &'static str {
+    use ParticipantControlError::Media;
+    match error {
+        Media(StreamControlError::Authority) => "media-authority",
+        Media(StreamControlError::NotReady) => "media-not-ready",
+        Media(StreamControlError::MetadataBusy) => "media-busy",
+        Media(StreamControlError::Model(_)) => "media-model",
+        Media(StreamControlError::Cancelled) => "media-cancelled",
+        Media(StreamControlError::Deadline) => "media-deadline",
+        _ => kind(error),
     }
 }
 
@@ -420,6 +443,32 @@ impl RvoipParticipantControl {
         }
     }
 
+    fn on_lock_release_retry<T>(
+        &self,
+        entry: &Entry,
+        mut call: impl FnMut() -> Result<T, ParticipantControlError>,
+    ) -> Result<T, LiveRefusal> {
+        loop {
+            match lock_release::attempt(lock_release::held_lock_conflict, &mut call) {
+                lock_release::Step::Ready(value) => return Ok(value),
+                lock_release::Step::Refuse(error) => return Err(refusal(&error)),
+                lock_release::Step::Wait(refused) => {
+                    let cancel = entry.cancel.clone();
+                    self.runtime
+                        .block_on(
+                            async move { lock_release::released(refused, &[&cancel], None).await },
+                        )
+                        .map_err(|stop| match stop {
+                            lock_release::Stop::NoSignal => {
+                                LiveRefusal::Missing("metadata release")
+                            }
+                            _ => LiveRefusal::Expired,
+                        })?;
+                }
+            }
+        }
+    }
+
     fn held(
         &self,
         entry: &Entry,
@@ -546,20 +595,19 @@ impl RvoipParticipantControl {
             .map(|a| a.operation_id().to_owned())
             .ok_or(LiveRefusal::Missing("activation"))?;
         let s = &entry.staged;
-        let endpoint = self.on_release_retry(&entry, || {
-            match s.core.prepare_staged_audio_endpoint(
+        // Core reports a held preparation lock as `Conflict`; wait for the
+        // lock it recorded, as for `MetadataBusy`.
+        let endpoint = self.on_lock_release_retry(&entry, || {
+            s.core.prepare_staged_audio_endpoint(
                 &s.session,
                 s.handle.prepared_binding().binding().connection(),
                 &operation,
-            ) {
-                Ok(endpoint) => Ok(Some(endpoint)),
-                Err(e) if busy(&e) => Ok(None),
-                Err(e) => Err(refusal(&e)),
-            }
+            )
         })?;
         let endpoint = Arc::new(endpoint);
         *lock(&entry.endpoint) = Some(endpoint.clone());
         self.watch_duplex(&entry, endpoint);
+        s.trace("endpoint", "prepared");
         Ok(())
     }
 
@@ -627,6 +675,7 @@ impl ParticipantControl for RvoipParticipantControl {
             s.core
                 .attach_staged_device_replacement_with_held(&s.handle, s.peer.clone(), &*held),
         ));
+        s.trace("attach", result.as_ref().err().map_or("attached", kind));
         match result {
             Ok(()) => Ok(()),
             Err(e) if busy(&e) => Err(self.on_release(&entry, refused)),
@@ -642,6 +691,7 @@ impl ParticipantControl for RvoipParticipantControl {
         let plan = s
             .core
             .plan_staged_device_replacement_muted_activation(&s.handle)
+            .inspect_err(|e| s.trace("plan", kind(e)))
             .map_err(|e| refusal(&e))?;
         let muted_only = plan.is_muted_endpoint_preparation();
         *lock(&entry.plan) = Some(plan);
@@ -669,6 +719,10 @@ impl ParticipantControl for RvoipParticipantControl {
             s.core
                 .activate_staged_device_replacement_with_held(&s.handle, planned, &*held),
         ));
+        s.trace(
+            "activate",
+            result.as_ref().err().map_or("activated", preroll_kind),
+        );
         let handle = match result {
             Ok(handle) => handle,
             Err(e) if busy(&e) => {
@@ -702,6 +756,7 @@ impl ParticipantControl for RvoipParticipantControl {
         let s = &entry.staged;
         for id in activation.commit().connections() {
             if !s.host.observe_audience(id, activation.commit()) {
+                s.trace("audience", "refused");
                 return Err(LiveRefusal::Forbidden);
             }
         }
@@ -716,6 +771,7 @@ impl ParticipantControl for RvoipParticipantControl {
             match s
                 .core
                 .prepare_staged_device_replacement_audio_with_held(&s.handle, &*held)
+                .inspect_err(|e| s.trace("preroll", preroll_kind(e)))
             {
                 Ok(AudioReplacementPreparationAttempt::Prepared(prepared)) => Ok(Some(prepared)),
                 Ok(AudioReplacementPreparationAttempt::MetadataBusy { .. }) => Ok(None),
@@ -726,6 +782,7 @@ impl ParticipantControl for RvoipParticipantControl {
         let audio = Arc::new(audio);
         *lock(&entry.audio) = Some(audio.clone());
         self.watch_delivery(&entry, audio);
+        s.trace("preroll", "prepared");
         Ok(())
     }
 

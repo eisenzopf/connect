@@ -308,7 +308,8 @@ impl Inbox {
             let keep = |k: &StreamKey| {
                 &k.conversation_id != cid || &k.session_id != sid || &k.connection_id != conn
             };
-            d.retired.extend(d.streams.keys().filter(|k| !keep(k)).cloned());
+            d.retired
+                .extend(d.streams.keys().filter(|k| !keep(k)).cloned());
             d.streams.retain(|k, _| keep(k));
             d.handles.retain(|_, k| keep(k));
             Ok(())

@@ -45,6 +45,29 @@ fn audience(
         .map(ParticipantId::from_string)
         .collect())
 }
+/// The name of one appearance or Connection in this one record. Readers see
+/// the names of what they may read, so a name must not tell how many others
+/// come before it. A finalizer that runs again gives the same name.
+fn name(kind: &str, record: &str, item: &Value) -> ConnectResult<String> {
+    use sha2::{Digest, Sha256};
+    let number = &item["membership_epoch"];
+    let id = item[format!("{kind}_id")]
+        .as_str()
+        .filter(|_| number.is_u64())
+        .ok_or_else(Error::storage)?;
+    let mut digest = Sha256::new().chain_update(b"connect-record-source-v1");
+    for part in [kind, record, id, &number.to_string()] {
+        digest = digest
+            .chain_update((part.len() as u64).to_be_bytes())
+            .chain_update(part);
+    }
+    let digest = hex::encode(&digest.finalize()[..16]);
+    let prefix = match kind {
+        "participant" => "appearance",
+        kind => kind,
+    };
+    Ok(format!("{prefix}.{digest}"))
+}
 fn source(
     id: &str,
     target: RecordTarget,
@@ -113,8 +136,12 @@ fn encode(
             &intent.policy,
         ),
     ];
+    let appearance_names = appearances
+        .iter()
+        .map(|p| name("participant", &intent.uuid, p))
+        .collect::<ConnectResult<Vec<_>>>()?;
     let parties=appearances.iter().enumerate().map(|(index,p)| {
-        rules.push(source(&format!("appearance.{index}"),RecordTarget::Party(index as u32),RecordAudience::Policy,&intent.policy));
+        rules.push(source(&appearance_names[index],RecordTarget::Party(index as u32),RecordAudience::Policy,&intent.policy));
         json!({"connect_participant_id":p["participant_id"],"membership_epoch":p["membership_epoch"],"role":p["role"],"state_at_terminal_intent":p["state"]})
     }).collect::<Vec<_>>();
     rules.push(source(
@@ -134,8 +161,8 @@ fn encode(
             "audience_omissions":snapshot["audience_count"].as_u64().ok_or_else(Error::storage)?.saturating_sub(array(snapshot,"audience")?.len() as u64),
             "reason_truncated":snapshot["reason_truncated"].as_u64().filter(|v|*v<=1).map(|v|v==1).ok_or_else(Error::storage)?}}),
     ];
-    for (index, connection) in connections.iter().enumerate() {
-        let group = format!("connection.{index}");
+    for connection in connections {
+        let group = name("connection", &intent.uuid, connection)?;
         // The named installation policy selects only this Connection's original
         // owner epoch for its lineage metadata. No shared Session grant selects
         // the source, and this never captures media/provider/context content.
@@ -147,7 +174,7 @@ fn encode(
                 appearance["participant_id"] == connection["participant_id"]
                     && appearance["membership_epoch"] == connection["membership_epoch"]
             })
-            .map(|(index, _)| format!("appearance.{index}"))
+            .map(|(index, _)| appearance_names[index].clone())
             .collect();
         rules.push(
             source(
@@ -175,21 +202,25 @@ impl Service {
         limit: usize,
     ) -> ConnectResult<durable::RecordIntentBatch> {
         let store = self.store.clone();
+        // The caller learns which lock refused this batch.
+        let scope = connect_store::ReleaseScope::current();
         let result = tokio::task::spawn_blocking(move || {
-            let pending = store.pending_record_intents(limit)?;
-            let mut batch = durable::RecordIntentBatch {
-                examined: pending.len(),
-                stored: 0,
-                failed: 0,
-            };
-            for id in pending {
-                match store.finalize_record_intent(&id, encode) {
-                    Ok(true) => batch.stored += 1,
-                    Ok(false) => (),
-                    Err(_) => batch.failed += 1,
+            crate::canonical_consultation::in_scope(scope, || {
+                let pending = store.pending_record_intents(limit)?;
+                let mut batch = durable::RecordIntentBatch {
+                    examined: pending.len(),
+                    stored: 0,
+                    failed: 0,
+                };
+                for id in pending {
+                    match store.finalize_record_intent(&id, encode) {
+                        Ok(true) => batch.stored += 1,
+                        Ok(false) => (),
+                        Err(_) => batch.failed += 1,
+                    }
                 }
-            }
-            Ok::<_, Error>(batch)
+                Ok::<_, Error>(batch)
+            })
         })
         .await
         .map_err(|_| Error::storage())?;
@@ -233,5 +264,50 @@ mod tests {
         let body: Value = serde_json::from_slice(record.body()).unwrap();
         assert_eq!(body["analysis"][1]["body"]["appearance_omissions"], 0);
         assert_eq!(body["analysis"][1]["body"]["connection_omissions"], 0);
+
+        // Everyone and every Connection keep their names wherever they stand in
+        // this record, and have other ones in every other record.
+        let names = |intent: &durable::RecordIntent| {
+            let bytes = encode(intent).unwrap().0;
+            let value = super::record(&bytes).unwrap();
+            let body: Value = serde_json::from_slice(value.body()).unwrap();
+            value
+                .manifest()
+                .sources()
+                .iter()
+                .filter_map(|source| {
+                    let what = match source.target() {
+                        RecordTarget::Party(index) => {
+                            assert!(source.id().starts_with("appearance."));
+                            &body["parties"][index as usize]["connect_participant_id"]
+                        }
+                        RecordTarget::Analysis(index) if index > 1 => {
+                            assert!(source.id().starts_with("connection."));
+                            &body["analysis"][index as usize]["body"]["connection_id"]
+                        }
+                        _ => return None,
+                    };
+                    Some((what.to_string(), source.id().to_owned()))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let original = names(&intent);
+        assert_eq!(original.len(), 256 + 512);
+        let mut other = intent;
+        for list in ["appearances", "connections"] {
+            other.snapshot[list].as_array_mut().unwrap().reverse();
+        }
+        assert_eq!(names(&other), original);
+        for list in ["appearances", "connections"] {
+            other.snapshot[list].as_array_mut().unwrap().truncate(12);
+        }
+        for (what, name) in names(&other) {
+            assert_eq!(name, original[&what], "others changed this name");
+        }
+        id[0] ^= 1;
+        other.uuid = uuid::Uuid::from_bytes(id).to_string();
+        let elsewhere = names(&other);
+        assert_eq!(elsewhere.len(), 12 + 12);
+        assert!(elsewhere.iter().all(|(what, name)| *name != original[what]));
     }
 }

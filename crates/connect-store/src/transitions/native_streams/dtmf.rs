@@ -325,7 +325,7 @@ impl Store {
         })
     }
     /// Fresh independent named signal admission. No initial invocation is held.
-    pub fn try_native_dtmf_read(&self, target: &NativeDtmfTarget) -> Result<NativeDtmfRead> {
+    pub fn try_native_dtmf_read(&self, target: &NativeDtmfTarget) -> Result<Arc<NativeDtmfRead>> {
         self.try_native_dtmf_read_waiting(target, &mut crate::NativeRecoveryWait::default())
     }
 
@@ -333,7 +333,7 @@ impl Store {
         &self,
         target: &NativeDtmfTarget,
         wake: &mut crate::NativeRecoveryWait,
-    ) -> Result<NativeDtmfRead> {
+    ) -> Result<Arc<NativeDtmfRead>> {
         let media = self.try_native_signal_read(&target.origin, &target.source.origin, wake)?;
         let c = wake.signal_sql(self)?;
         let (scopes, expires) =
@@ -349,7 +349,7 @@ impl Store {
             &target.registration,
             &target.snapshot,
         )?;
-        Ok(NativeDtmfRead {
+        Ok(Arc::new(NativeDtmfRead {
             _readers: target
                 .source
                 .receipt
@@ -360,23 +360,29 @@ impl Store {
             registration: target.registration.clone(),
             snapshot: target.snapshot.clone(),
             expires: expires.min(target.source.expires),
-        })
+        }))
     }
     /// Call after engine metadata preparation, before possible IO, under the
     /// same actual signal readers. Repeated acquisition is for the same frame.
-    pub fn try_start_native_dtmf_write(&self, read: &NativeDtmfRead, frame: &str) -> Result<()> {
+    pub fn try_start_native_dtmf_write(
+        &self,
+        read: &Arc<NativeDtmfRead>,
+        frame: &str,
+    ) -> Result<()> {
         self.try_start_native_dtmf_write_waiting(
             read,
             frame,
             &mut crate::NativeRecoveryWait::default(),
+            crate::session_signal::SignalReservation::direct(),
         )
     }
 
     pub fn try_start_native_dtmf_write_waiting(
         &self,
-        read: &NativeDtmfRead,
+        read: &Arc<NativeDtmfRead>,
         frame: &str,
         wake: &mut crate::NativeRecoveryWait,
+        reservation: Arc<crate::session_signal::SignalReservation>,
     ) -> Result<()> {
         id(frame)?;
         if !read.current() {
@@ -392,9 +398,17 @@ impl Store {
             &read.snapshot,
         )?;
         drop(c);
-        read.source
-            .receipt
-            .start(self, read.target.offer_record_id(), frame, "native")?;
+        // The blocking caller retains the actual reader through commit.
+        // A withdrawn job must never keep either authority interval alive.
+        let held = Arc::downgrade(read);
+        read.source.receipt.start(
+            self,
+            read.target.offer_record_id(),
+            frame,
+            "native",
+            reservation,
+            move || held.upgrade().is_some_and(|r| r.current()),
+        )?;
         if !read.current() {
             return Err(Error::forbidden());
         }

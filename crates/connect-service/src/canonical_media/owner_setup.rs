@@ -2,16 +2,40 @@
 //! connection generation and the public Session generation can differ.
 use super::*;
 use crate::session_runtime::durable_sink::AcceptedRef;
-use connect_durable::movement_ledger::{Setup, Step};
+use connect_durable::{
+    movement_ledger::{Setup, Step},
+    ReplacementTransport,
+};
 use connect_protocol::{connection_control::OfferIntent, provisioning::EndpointTransport};
 use sha2::{Digest, Sha256};
 
+// Both signed device paths require Prepare, Allocate and Start. A telephone
+// has its own SIP attempt and never acquires a signed device setup ticket.
+fn setup_transport(endpoint: &EndpointTransport) -> Option<ReplacementTransport> {
+    match endpoint {
+        EndpointTransport::Quic | EndpointTransport::Webtransport => {
+            Some(ReplacementTransport::Native)
+        }
+        EndpointTransport::Webrtc => Some(ReplacementTransport::Webrtc),
+        _ => None,
+    }
+}
+
 impl NativeMove {
     pub(crate) fn native_setup(&self) -> bool {
-        matches!(
-            self.endpoint.transport,
-            EndpointTransport::Quic | EndpointTransport::Webtransport
-        )
+        setup_transport(&self.endpoint.transport).is_some()
+    }
+
+    /// The Core generation is independent of the public attachment generation
+    /// checked by check_setup_generation. Both must match after the writer wait.
+    pub(in crate::canonical_media) fn confirms_physical_start(
+        endpoint: &EndpointTransport,
+        pending: u64,
+        observed: Option<(ReplacementTransport, u64)>,
+    ) -> bool {
+        pending != 0
+            && setup_transport(endpoint)
+                .is_some_and(|transport| observed == Some((transport, pending)))
     }
 
     /// Capture once, from this plan's accepted receipt. Looking up the
@@ -109,5 +133,27 @@ impl NativeMove {
             binding,
             request: Sha256::digest(&metadata).into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webrtc_setup_requires_its_own_confirmed_physical_generation() {
+        use EndpointTransport::{Quic, Telephone, Webrtc, Webtransport};
+        use ReplacementTransport::{Native, Webrtc as Rtc};
+        let confirms = NativeMove::confirms_physical_start;
+        assert!(confirms(&Webrtc, 7, Some((Rtc, 7))));
+        assert!(!confirms(&Webrtc, 7, Some((Native, 7))));
+        assert!(!confirms(&Webrtc, 7, Some((Rtc, 6))));
+        assert!(!confirms(&Webrtc, 7, None));
+        assert!(!confirms(&Webrtc, 0, Some((Rtc, 0))));
+        for endpoint in [Quic, Webtransport] {
+            assert!(confirms(&endpoint, 7, Some((Native, 7))));
+            assert!(!confirms(&endpoint, 7, Some((Rtc, 7))));
+        }
+        assert!(setup_transport(&Telephone).is_none());
     }
 }

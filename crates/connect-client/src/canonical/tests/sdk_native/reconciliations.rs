@@ -6,6 +6,7 @@ mod journal;
 pub(in crate::canonical) enum Case {
     Normal,
     Delay,
+    ParentLater,
     WrongParent,
     WrongRecord,
     WrongExpected,
@@ -207,6 +208,11 @@ async fn resend(writer: &mut quinn::SendStream, signer: &Sig9421Signer, offer: &
         .unwrap();
     writer.write_all(&bytes).await.unwrap();
 }
+/// The contract requires a notice for each committed change of an operation
+/// this peer has read. The peer reads again only for that notice.
+pub(super) async fn announce(writer: &mut quinn::SendStream, signer: &Sig9421Signer) {
+    sdk_worker::operation_wait::notice(writer, signer, "auto-selection", "completed").await;
+}
 pub(super) async fn emit(
     connection: &quinn::Connection,
     case: Case,
@@ -228,7 +234,22 @@ pub(super) async fn emit(
     let mut released = false;
     let mut sent_next = false;
     let mut started = false;
-    while let Some(request) = selections::maybe_read(reader).await {
+    loop {
+        let release = matches!(case, Case::Delay) && confirmed > 0 && !released;
+        let request = {
+            let next = selections::maybe_read(reader);
+            tokio::pin!(next);
+            tokio::select! {biased;
+                _ = signal.notified(), if release => {
+                    released = true;
+                    assert_eq!(queries, 1, "a read without a notice");
+                    announce(writer, signer).await;
+                    next.await
+                }
+                request = &mut next => request,
+            }
+        };
+        let Some(request) = request else { break };
         if matches!(case, Case::NoCaptureRetire) {
             if request.kind() == "connection.offer" {
                 fresh_after_retirement(connection, reader, writer, signer, &request).await;
@@ -256,6 +277,12 @@ pub(super) async fn emit(
         }
         if request.kind() == "stream.subscribe" {
             assert_eq!(request.scope(Scope::Operation), Some("selector"));
+            if matches!(case, Case::ParentLater) {
+                reply(writer, signer, &request, true, "accepted", case, false).await;
+                offer = Some(send_callback(writer, signer, caps, case).await);
+                started = true;
+                continue;
+            }
             reply(writer, signer, &request, true, "completed", case, false).await;
             continue;
         }
@@ -269,6 +296,9 @@ pub(super) async fn emit(
             );
             assert_eq!(request.scope(Scope::Operation), Some("auto-selection"));
             assert!(request.expected_revision().is_none());
+            if !matches!(case, Case::Delay) {
+                announce(writer, signer).await;
+            }
             continue;
         }
         if request.kind() == "error" {
@@ -287,6 +317,9 @@ pub(super) async fn emit(
             .as_str()
             .unwrap();
         if id == "selector" {
+            if matches!(case, Case::ParentLater) {
+                assert_eq!(queries, 1, "the child was read before its parent");
+            }
             if let Some(late) = late_query.take() {
                 if matches!(case, Case::RouteDelayed) {
                     write(writer, signer, &late, "ack", json!({}), true).await;
@@ -321,9 +354,6 @@ pub(super) async fn emit(
                 write(writer,signer,&request,"error",json!({"code":403,"category":"authorization","reason":"current-authority-refused"}),true).await;
                 continue;
             }
-            if matches!(case, Case::Delay) && confirmed > 0 && !released {
-                tokio::select! {biased;_=signal.notified()=>released=true,_=tokio::time::sleep(Duration::from_millis(1))=>()}
-            }
             let completed =
                 routing(case) || confirmed > 0 && (!matches!(case, Case::Delay) || released);
             reply(
@@ -337,6 +367,9 @@ pub(super) async fn emit(
             )
             .await;
             authorized = true;
+            if matches!(case, Case::ParentLater) && queries == 1 {
+                signal.notify_one();
+            }
             if matches!(case, Case::RouteDelayed) && queries == 1 {
                 late_query = Some(request.clone());
                 signal.notify_one();
@@ -556,10 +589,28 @@ async fn delayed_completion_preserves_local_bindings_and_control_while_another_m
         .unwrap();
     assert_eq!(error.kind, sdk::ErrorKind::Conflict);
     assert_eq!(error.certainty, sdk::Certainty::NotSubmitted);
+    // Nothing changes here. The host fails if the peer reads again meanwhile.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     signal.notify_one();
     let s = phase(&c, Phase::Recorded).await;
     assert!(s.bindings_adopted);
     s.operation(&client).wait(options()).await.unwrap();
+    assert_eq!(count(&c), 5);
+    close(client, host).await;
+}
+/// The first read finds the parent selector still open. No notice names the
+/// child afterwards: only the parent's own completion can ask for its next read.
+#[tokio::test]
+async fn the_parents_completion_reads_a_child_that_was_read_too_early() {
+    let (client, c, selector, host, signal) = submitting(Case::ParentLater).await;
+    tokio::time::timeout(Duration::from_secs(4), signal.notified())
+        .await
+        .unwrap();
+    assert_eq!(count(&c), 3);
+    selector.wait(options()).await.unwrap();
+    let s = phase(&c, Phase::Recorded).await;
+    assert!(s.bindings_adopted);
+    assert_eq!(s.subscription_record_id.unwrap().as_str(), "opr_selector");
     assert_eq!(count(&c), 5);
     close(client, host).await;
 }
@@ -856,7 +907,7 @@ async fn schema_invalid_resource_changing_hint_fences_the_peer_without_adopting_
     assert_eq!(cause.kind, sdk::ErrorKind::Protocol);
     assert_eq!(
         c.native_negotiation().unwrap_err().kind,
-        sdk::ErrorKind::Cancelled
+        sdk::ErrorKind::TransportUncertain
     );
     let error = selector.wait(options()).await.err().unwrap();
     // A late waiter retains the cause that fenced the signed reader.

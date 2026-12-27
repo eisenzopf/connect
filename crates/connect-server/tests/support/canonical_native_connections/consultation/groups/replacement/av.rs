@@ -36,20 +36,26 @@ pub(super) async fn setup() -> (codecs::Running, u16) {
     );
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(config.clone()).await.unwrap();
-    let cid = session_with_media(
+    let media = json!({"audio":["g.711-mu"],"video":["vp8"]});
+    let cid = session_with_peer(
         &f,
         &mut target,
+        Some(&mut source),
+        "native",
         "voice+video",
-        json!({"audio":["g.711-mu"],"video":["vp8"]}),
+        media.clone(),
+        media,
     )
     .await;
+    // Each camera publishes locally. Remote video is received only on the
+    // separate binding negotiated by its signed stream.subscribe.
     let t = negotiate_av(&mut target, &cid, "codec-target-offer", "codec-target", json!([
         {"id":"codec-monitor","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]},
-        {"id":"codec-camera-target","kind":"video","direction":"sendrecv","codec_preferences":["vp8"]}
+        {"id":"codec-camera-target","kind":"video","direction":"sendonly","codec_preferences":["vp8"]}
     ])).await;
     let s = negotiate_av(&mut source, &cid, "codec-source-offer", "codec-source", json!([
         {"id":"codec-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]},
-        {"id":"codec-camera-source","kind":"video","direction":"sendrecv","codec_preferences":["vp8"]}
+        {"id":"codec-camera-source","kind":"video","direction":"sendonly","codec_preferences":["vp8"]}
     ])).await;
     codecs::assert_pcmu_source(&s, stream_handle(&s, "codec-voice"));
     wait_native_operation(&f, &f.client.credential, &cid, "codec-target-offer").await;
@@ -74,6 +80,14 @@ pub(super) async fn setup() -> (codecs::Running, u16) {
         json!({"subscriptions":[{"strm_id":"codec-monitor"}]}),
     )
     .await;
+    // SessionStarted needs actual ingress on *both* negotiated cameras in
+    // addition to the duplex audio exercised by the shared pre-cut probes.
+    // No receiver has selected video yet. The transfer case starts at 10.
+    let camera = stream_handle(&s, "codec-camera-source");
+    tokio::join!(
+        camera_burst(&source, camera),
+        camera_burst(&target, stream_handle(&t, "codec-camera-target")),
+    );
     (
         codecs::Running {
             f,
@@ -82,7 +96,7 @@ pub(super) async fn setup() -> (codecs::Running, u16) {
             sh: stream_handle(&s, "codec-voice"),
             th: stream_handle(&t, "codec-monitor"),
         },
-        stream_handle(&s, "codec-camera-source"),
+        camera,
     )
 }
 
@@ -209,33 +223,36 @@ async fn control(
     }
 }
 
+async fn camera_burst(source: &CanonicalClient, source_handle: u16) {
+    use rvoip_uctp::substrate::{pack, MediaDatagram};
+    let frame = include_bytes!("../../../../../fixtures/gate6-vp8-black-640x360.vp8");
+    for sequence in 1u16..=5 {
+        let mut rtp = vec![0x80, 0x80 | 96];
+        rtp.extend(sequence.to_be_bytes());
+        rtp.extend((u32::from(sequence) * 9000).to_be_bytes());
+        rtp.extend(0x6476_7001u32.to_be_bytes());
+        rtp.push(0x10);
+        rtp.extend(frame);
+        source
+            .send_native_media_datagram(&pack(&MediaDatagram {
+                flags: 0,
+                stream_local_id: source_handle,
+                seq: u32::from(sequence),
+                payload: rtp.into(),
+            }))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
 async fn silent_video(
     source: &CanonicalClient,
     target: &mut CanonicalClient,
     source_handle: u16,
     target_handle: u16,
 ) {
-    use rvoip_uctp::substrate::{observe_rtp_datagram, pack, MediaDatagram};
-    let frame = include_bytes!("../../../../../fixtures/gate6-vp8-black-640x360.vp8");
-    let sending = async {
-        for sequence in 1u16..=5 {
-            let mut rtp = vec![0x80, 0x80 | 96];
-            rtp.extend(sequence.to_be_bytes());
-            rtp.extend((u32::from(sequence) * 9000).to_be_bytes());
-            rtp.extend(0x6476_7001u32.to_be_bytes());
-            rtp.push(0x10);
-            rtp.extend(frame);
-            source
-                .send_native_media_datagram(&pack(&MediaDatagram {
-                    flags: 0,
-                    stream_local_id: source_handle,
-                    seq: u32::from(sequence),
-                    payload: rtp.into(),
-                }))
-                .unwrap();
-            tokio::time::sleep(Duration::from_millis(40)).await;
-        }
-    };
+    use rvoip_uctp::substrate::observe_rtp_datagram;
+    let sending = camera_burst(source, source_handle);
     let receiving = tokio::time::timeout(Duration::from_millis(300), async {
         loop {
             let bytes = target.receive_native_media_datagram().await.unwrap();
@@ -250,23 +267,42 @@ async fn silent_video(
     assert!(silence.is_err());
 }
 
-pub(super) async fn after_commit(
+fn confirmed_streams<'a>(
     f: &Fixture,
-    peers: &mut [Peer],
     cid: &str,
     candidate: &str,
-    source_video_handle: u16,
-    target_video_handle: u16,
-) {
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let text: String = c
-        .query_row(
-            "SELECT readiness_json FROM connections WHERE id=?1",
-            [candidate],
-            |r| r.get(0),
+    receipt: &'a Value,
+) -> Vec<&'a str> {
+    // Match the journal-backed acceptance to the live successor before
+    // stream control can advance its receiver revision.
+    let store = &f.server.store;
+    let credential = store.authenticate(&f.client.credential).unwrap();
+    let current = store
+        .conversation_snapshot(
+            &credential.credential_id,
+            cid,
+            serde_json::from_value(json!({})).unwrap(),
         )
-        .unwrap();
-    let ready: Value = serde_json::from_str(&text).unwrap();
+        .unwrap()
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            connect_protocol::events::SnapshotItem::Connection(c)
+                if c.connection_id == candidate && c.session_id == "native-session" =>
+            {
+                Some(c)
+            }
+            _ => None,
+        })
+        .expect("published replacement connection");
+    assert_eq!(current.state, "ready");
+    assert_eq!(receipt["connection_id"], current.connection_id);
+    assert_eq!(receipt["generation"], current.generation);
+    let ready = &receipt["physical_readiness"];
+    assert_eq!(
+        current.stream_revision,
+        Some(ready["stream_revision"].as_u64().unwrap())
+    );
     let mut streams = ready["streams"]
         .as_array()
         .unwrap()
@@ -274,8 +310,28 @@ pub(super) async fn after_commit(
         .map(|v| v.as_str().unwrap())
         .collect::<Vec<_>>();
     streams.sort();
+    streams
+}
+
+pub(super) async fn after_commit(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    candidate: &str,
+    receipt: &Value,
+    source_video_handle: u16,
+    target_video_handle: u16,
+) {
+    let streams = confirmed_streams(f, cid, candidate, receipt);
     assert_eq!(streams, vec!["replacement-camera", "replacement-voice"]);
-    drop(c);
+    // The duplex camera is negotiated but quarantined until explicit controls.
+    // The original cut must cover only the inherited voice programme.
+    let audience = &receipt["native_activation"]["audience"];
+    assert_eq!(audience["scope"], "public");
+    let cuts = audience["streams"].as_array().unwrap();
+    assert_eq!(cuts.len(), 1);
+    assert_eq!(cuts[0]["stream_id"], "replacement-voice");
+    assert_eq!(cuts[0]["submission_observed"], false);
     let (_, callback) = control(
         &mut peers[0].client,
         cid,
@@ -320,6 +376,13 @@ pub(super) async fn after_commit(
     )
     .await;
     assert_eq!(replay, opened);
+    #[cfg(feature = "test-support")]
+    f.server.service.check_post_cut_camera_for_test(
+        candidate,
+        "codec-source",
+        target_video_handle,
+        receive_camera,
+    );
     let (retained, rest) = peers.split_at_mut(1);
     assert_vp8_routes_from(
         &rest[1].client,
@@ -340,6 +403,13 @@ pub(super) async fn after_commit(
     )
     .await;
     let receive_remote = stream_handle(&callback.unwrap(), "codec-camera-source");
+    #[cfg(feature = "test-support")]
+    f.server.service.check_post_cut_camera_for_test(
+        "codec-source",
+        candidate,
+        source_video_handle,
+        receive_remote,
+    );
     let (retained, rest) = peers.split_at_mut(1);
     assert_vp8_routes_from(
         &retained[0].client,
@@ -378,13 +448,16 @@ pub(super) async fn after_commit(
 }
 
 pub(super) async fn drain_exercised_video(peer: &mut Peer, video_handle: u16) {
+    drain_video(&mut peer.client, peer.handle, video_handle).await;
+}
+
+async fn drain_video(client: &mut CanonicalClient, audio_handle: u16, video_handle: u16) {
     use rvoip_uctp::substrate::observe_rtp_datagram;
     let until = tokio::time::Instant::now() + Duration::from_millis(300);
     let mut observed = 0;
     loop {
         let bytes =
-            match tokio::time::timeout_at(until, peer.client.receive_native_media_datagram()).await
-            {
+            match tokio::time::timeout_at(until, client.receive_native_media_datagram()).await {
                 Ok(bytes) => bytes.unwrap(),
                 Err(_) => break,
             };
@@ -392,7 +465,7 @@ pub(super) async fn drain_exercised_video(peer: &mut Peer, video_handle: u16) {
         assert!(observed <= 256, "bounded AV-to-audio fixture drain");
         let packet = observe_rtp_datagram(&bytes).unwrap();
         assert!(
-            packet.stream_local_id == peer.handle || packet.stream_local_id == video_handle,
+            packet.stream_local_id == audio_handle || packet.stream_local_id == video_handle,
             "an unexercised stream crossed the signed AV fixture"
         );
     }

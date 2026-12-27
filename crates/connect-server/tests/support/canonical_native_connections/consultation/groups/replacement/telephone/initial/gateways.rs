@@ -45,36 +45,17 @@ pub(super) async fn capture(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let raw: String = db
-        .query_row(
-            "SELECT source_json FROM initial_telephone_operations",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let source: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(source["request"], serde_json::to_value(request).unwrap());
-    let stored: Option<String> = db
-        .query_row(
-            "SELECT reference FROM session_invitation_gateway_targets",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .unwrap();
-    if reference_kind == "uri" {
-        assert_eq!(stored.as_deref(), Some(reference));
-    } else {
-        assert!(stored.is_none());
+    let source = journal::attempt(&db).unwrap().source;
+    let logical = &source["parent"]["request"];
+    assert_eq!(logical, &serde_json::to_value(request).unwrap());
+    // Only an address is resolved by a gateway, and that is on record.
+    let stored = (reference_kind == "uri").then_some(reference);
+    if let Some(reference) = stored {
+        assert_eq!(logical["action"]["participants"], json!([reference]));
     }
     assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM initial_telephone_operations",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
+        journal::gateway_invitations(&db),
+        u64::from(stored.is_some())
     );
     assert_eq!(peer.unique(), 1);
     let actual_sip_uri = peer
@@ -107,15 +88,7 @@ pub(super) async fn capture(
             .len(),
         2
     );
-    assert_eq!(
-        db.query_row(
-            "SELECT state FROM sessions WHERE id=?1",
-            [&request.session_id],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "active"
-    );
+    assert_eq!(session_now(f).state, "active");
     let connect_protocol::session_control::Action::Invite {
         participants,
         medium,
@@ -136,15 +109,10 @@ pub(super) async fn capture(
         serde_json::to_value(receipt).unwrap()
     );
     assert_eq!(peer.unique(), 1);
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM session_started_facts", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
-        1
-    );
+    assert_eq!(activation::starts(&db, &request.conversation_id).len(), 1);
     if let Ok(path) = std::env::var("CONNECT_G6_GATEWAY_SAMPLES") {
         use std::io::Write;
-        let row = json!({"algorithm":algorithm,"reference_kind":reference_kind,"http_first":http_first,"requested_reference":participants[0],"stored_reference":stored,"logical_request":source["request"],"actual_sip_uri":actual_sip_uri,"canonical_destination":expected_uri.to_string(),"destination":source["destination"],"sip_calls":peer.unique(),"reply":reply.original(),"started":started.original()});
+        let row = json!({"algorithm":algorithm,"reference_kind":reference_kind,"http_first":http_first,"requested_reference":participants[0],"stored_reference":stored,"logical_request":logical,"actual_sip_uri":actual_sip_uri,"canonical_destination":expected_uri.to_string(),"destination":source["destination"],"sip_calls":peer.unique(),"reply":reply.original(),"started":started.original()});
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -220,24 +188,8 @@ async fn production_gateway_unknown_and_revoked_uri_refuse_before_any_sip_effect
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )
             .unwrap();
-            assert_eq!(
-                db.query_row(
-                    "SELECT count(*) FROM initial_telephone_operations",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-                0
-            );
-            assert_eq!(
-                db.query_row(
-                    "SELECT count(*) FROM session_invitation_gateway_targets",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-                0
-            );
+            assert_eq!(journal::attempt(&db), None);
+            assert_eq!(journal::gateway_invitations(&db), 0);
             client.close();
             f.server.shutdown().await.unwrap();
         }

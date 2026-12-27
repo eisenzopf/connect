@@ -116,6 +116,17 @@ class TypedPythonSdk(PythonSdkFixture):
         with self.assertRaises(SdkError):await operation.cancel(mutation())
         with self.assertRaises(SdkError):await operation.reconcile('completed','bad!',mutation('other'))
 
+    async def test_lost_call_shows_custody_and_is_released_on_an_attestation(self):
+        client=self.client({'custody':'held','state':'unknown'});operation=client.operations.restore(saved(),client.operation_kinds.message_send)
+        self.assertEqual((await operation.status(OPTIONS)).custody,'held')
+        decision=await operation.release_lost_call(3,'The trunk console shows no call',mutation('release'),without_ring_limit=True)
+        self.assertEqual(decision.reference.command,'operation.reconcile')
+        self.assertEqual(self.calls()[-1]['request']['action']['action']['release'],{'expected_revision':3,'attestation':'The trunk console shows no call','without_ring_limit':True})
+        before=len(self.calls())
+        for revision,text in [(-1,'gone'),(True,'gone'),(3,''),(3,'é'*257),(3,'a\nb')]:
+            with self.assertRaises(SdkError):await operation.release_lost_call(revision,text,mutation('other'))
+        self.assertEqual(len(self.calls()),before)
+
     async def test_pending_interrupted_unknown_states_are_observations_without_replay(self):
         for state in ['accepted','preparing','ready','committing','completed','cancelled','failed','interrupted','unknown']:
             client=self.client({'state':state});operation=client.operations.restore(saved(),client.operation_kinds.message_send)
@@ -305,3 +316,51 @@ class TypedConversationCommands(PythonSdkFixture):
                 await client.operations.recover(op.reference).wait(OPTIONS)
             self.assertEqual(caught.exception.kind,'protocol')
             self.assertEqual(caught.exception.certainty,'read-only' if mode.startswith('changed-') else 'uncertain')
+
+
+class RecordedWaitErrors(PythonSdkFixture):
+    async def test_both_waits_preserve_the_frozen_recorded_end_and_leave_control_usable(self):
+        for kind,state in [('application','failed'),('cancelled','cancelled')]:
+            client=self.client({'mode':'wait-error','error':{'kind':kind},'snapshot':{'state':state}})
+            op=client.operations.restore(saved(),client.operation_kinds.message_send)
+            for observe in (op.wait,op.wait_until_ready):
+                with self.assertRaises(SdkError) as caught:
+                    await observe(OPTIONS)
+                error=caught.exception
+                self.assertEqual((error.kind,error.certainty,error.operation.operation_id),(kind,'recorded','original'))
+                self.assertIsNone(error.problem)
+                snap=error.observation
+                self.assertEqual((snap['state'],snap['recordId']),(state,'record-original'))
+                self.assertEqual(snap['key']['scope']['conversationId'],'room')
+                self.assertEqual(snap['problem']['code'],'expired')
+                with self.assertRaises(TypeError):snap['key']['scope']['conversationId']='other'
+                with self.assertRaises(TypeError):snap['problem']['code']='other'
+            self.assertEqual((await op.status(OPTIONS)).record_id,'record-original')
+            self.assertEqual([r['request']['action']['action']['type'] for r in self.calls()],
+                             ['wait','wait_until_ready','status'])
+
+    async def test_wait_errors_reject_foreign_malformed_and_contradictory_embedded_observations(self):
+        key=dict(operationId='foreign',command='message.send',scope=dict(conversationId='room',sessionId=None,connectionId=None))
+        cases=[dict(snapshot=dict(key=key)),dict(snapshot=dict(recordId='foreign')),dict(snapshot=dict(recordId=None)),
+               dict(snapshot=dict(revision=-1)),dict(snapshot=dict(state='cancelled')),dict(snapshot=dict(state=['failed'])),
+               dict(omit='expiresAt'),dict(error=dict(operation=None)),dict(error=dict(observation=None)),dict(error=dict(certainty='refused'))]
+        for i,config in enumerate(cases):
+            client=self.client(dict(mode='wait-error',**config))
+            op=client.operations.restore(saved(),client.operation_kinds.message_send)
+            self.assertEqual((await op.status(OPTIONS)).record_id,'record-original')
+            with self.assertRaises(SdkError) as caught:
+                await (op.wait if i%2 else op.wait_until_ready)(OPTIONS)
+            self.assertEqual((caught.exception.kind,caught.exception.certainty),('protocol','read-only'))
+            self.assertIsNone(caught.exception.observation)
+            with self.assertRaises(SdkError) as fenced:
+                await op.status(OPTIONS)
+            self.assertEqual(fenced.exception.kind,'configuration')
+
+    async def test_a_failed_completion_projection_retains_the_completed_snapshot(self):
+        client=self.client(dict(mode='wait-error',snapshot=dict(state='completed',problem=None),
+                                error=dict(kind='protocol',certainty='uncertain')))
+        op=client.operations.restore(saved(),client.operation_kinds.message_send)
+        with self.assertRaises(SdkError) as caught:
+            await op.wait(OPTIONS)
+        self.assertEqual((caught.exception.kind,caught.exception.certainty),('protocol','uncertain'))
+        self.assertEqual(caught.exception.observation['state'],'completed')

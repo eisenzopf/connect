@@ -53,11 +53,49 @@ impl Pair {
     }
 }
 
+impl Pair {
+    /// The two live origins as the installed Session owner presents them, and
+    /// the public command which names them.
+    fn controller(&self, endpoint: &str) -> (RuntimeController, TransitionCommand) {
+        let f = &self.room.f;
+        let metadata = f.store.credential_metadata(&f.keys[0]).unwrap();
+        let controller = RuntimeController {
+            source: self.origins[0].clone(),
+            retained: self.origins[1].clone(),
+            target: f
+                .store
+                .endpoint_directory()
+                .unwrap()
+                .verified(endpoint)
+                .unwrap(),
+            candidate: None,
+            tenant: metadata.tenant_id.clone(),
+            durable_keys: metadata.durable_keys.unwrap(),
+            initiator: metadata.actor.identity_id.clone(),
+            retained_owner: f.store.revalidate(&f.keys[1]).unwrap().identity_id,
+        };
+        let command = TransitionCommand {
+            operation_id: "move".into(),
+            conversation_id: f.cid.clone(),
+            session_id: self.room.invite.session_id.clone(),
+            connection_id: Some(controller.source.connection_id().into()),
+            expected_revision: 1,
+            intent: TransitionIntent::Replace {
+                endpoint_id: Some(endpoint.into()),
+                candidate_connid: None,
+                retained_connid: controller.retained.connection_id().into(),
+                video: None,
+            },
+            payload_extensions: Default::default(),
+        };
+        (controller, command)
+    }
+}
+
 impl Fixture {
-    // A live Rust roster and two observed offers precede mounting the
-    // replacement command owner. Do not bind the Session writer here, since
-    // binding it already fences every standalone replacement preparation.
-    pub(in crate::connection_control::tests) fn standalone_replacement_pair(
+    // The writer, live Rust roster and both observed offers precede the
+    // replacement command owner. This interval must not admit standalone work.
+    pub(in crate::connection_control::tests) fn pending_replacement_pair(
     ) -> (Arc<Self>, TransitionCommand, [Arc<NativeMediaOrigin>; 2]) {
         let pair = Pair::accepted();
         pair.publish("ready", 2, None);
@@ -132,34 +170,7 @@ fn only_active_engagement_admits_a_new_signed_or_http_move_and_replay_stays_sepa
     let metadata = store.credential_metadata(&f.keys[0]).unwrap();
     let actor = &metadata.actor;
     let endpoint = f.replacement_endpoint();
-    let controller = RuntimeController {
-        source: pair.origins[0].clone(),
-        retained: pair.origins[1].clone(),
-        target: store
-            .endpoint_directory()
-            .unwrap()
-            .verified(&endpoint)
-            .unwrap(),
-        candidate: None,
-        tenant: metadata.tenant_id.clone(),
-        durable_keys: metadata.durable_keys.unwrap(),
-        initiator: actor.identity_id.clone(),
-        retained_owner: store.revalidate(&f.keys[1]).unwrap().identity_id,
-    };
-    let command = TransitionCommand {
-        operation_id: "move".into(),
-        conversation_id: f.cid.clone(),
-        session_id: pair.room.invite.session_id.clone(),
-        connection_id: Some(controller.source.connection_id().into()),
-        expected_revision: 1,
-        intent: TransitionIntent::Replace {
-            endpoint_id: Some(endpoint),
-            candidate_connid: None,
-            retained_connid: controller.retained.connection_id().into(),
-            video: None,
-        },
-        payload_extensions: Default::default(),
-    };
+    let (controller, command) = pair.controller(&endpoint);
     let request = PeerAuthorityRequest {
         command: PeerCommand::Transition(command.clone()),
         ..pair.room.request.clone()
@@ -246,4 +257,135 @@ fn only_active_engagement_admits_a_new_signed_or_http_move_and_replay_stays_sepa
         .unwrap();
     assert_eq!(replay.replacement_record(), "historical");
     assert_eq!(counts(), before);
+}
+
+#[test]
+fn replacement_preparation_refuses_swapped_foreign_and_revoked_physical_origins_despite_valid_control(
+) {
+    for denied in ["swapped", "foreign", "source-revoked", "remote-revoked"] {
+        let pair = Pair::accepted();
+        pair.publish("ready", 2, None);
+        pair.publish("active", 3, None);
+        let f = &pair.room.f;
+        // The controller has its own credential, so losing one of the two
+        // physical peers never takes away its right to ask.
+        let owner = f.store.revalidate(&f.keys[0]).unwrap();
+        let controller_key = f
+            .store
+            .issue(&owner.identity_id, owner.scope.clone(), crate::now() + 600)
+            .unwrap()
+            .id;
+        let actor = f.store.revalidate(&controller_key).unwrap();
+        let (mut controller, command) = pair.controller(&f.replacement_endpoint());
+        let admitted = |c: &RuntimeController| {
+            f.store
+                .runtime_controller_membership(&actor, &command, c)
+                .map(drop)
+        };
+        admitted(&controller).unwrap();
+        let foreign = Pair::accepted();
+        match denied {
+            "swapped" => {
+                std::mem::swap(&mut controller.source, &mut controller.retained);
+                assert_eq!(admitted(&controller).unwrap_err().code, "forbidden");
+            }
+            "foreign" => {
+                controller.source = foreign.origins[0].clone();
+                assert_eq!(admitted(&controller).unwrap_err().code, "forbidden");
+            }
+            other => {
+                let i = usize::from(other == "remote-revoked");
+                f.revoke_key(&f.keys[i]);
+                assert!(f.store.revalidate(&controller_key).is_ok());
+                // Current controller metadata alone cannot replace either
+                // physical peer's separately current signed media permission.
+                assert!(admitted(&controller).is_ok());
+                assert!(f
+                    .store
+                    .try_native_media_read(&pair.origins[i], None)
+                    .is_err());
+                assert!(f
+                    .store
+                    .try_native_media_read(&pair.origins[1 - i], None)
+                    .is_ok());
+                assert!(f
+                    .store
+                    .try_native_media_read(&pair.origins[1 - i], Some(&pair.origins[i]))
+                    .is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn immutable_endpoint_intent_and_exact_replay_preserve_original_pcm_grant_until_real_revoke() {
+    let pair = Pair::accepted();
+    pair.publish("ready", 2, None);
+    pair.publish("active", 3, None);
+    let endpoint = pair.room.f.replacement_endpoint();
+    let (controller, command) = pair.controller(&endpoint);
+    let request = PeerAuthorityRequest {
+        command: PeerCommand::Transition(command.clone()),
+        ..pair.room.request.clone()
+    };
+    let origin = pair.origins[0].clone();
+    let Pair { room, origins } = pair;
+    let f = Arc::try_unwrap(room.f).ok().unwrap();
+    let (admin, credential) = (f.admin.clone(), f.keys[0].clone());
+    let actor = f.store.revalidate(&credential).unwrap().identity_id;
+    let store = Arc::new(f.store);
+    let (snapshot, mut watcher) = queued_capture::publication(&store, &origin);
+    let io = queued_capture::current(&snapshot);
+    assert!(io.target().offer["streams_offered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["kind"] == "audio"));
+    let stamp = io.snapshot_stamp().unwrap();
+    let epoch = io.packet_epoch().unwrap();
+    let admit = || {
+        store
+            .admit_runtime_controller_peer(
+                &request,
+                &AuthorityWait::new(Duration::from_millis(100)),
+                &controller,
+            )
+            .unwrap()
+    };
+    let first = admit();
+    assert_eq!(
+        first.controller_record(&credential, &command).unwrap(),
+        None
+    );
+    assert!(
+        epoch.current(),
+        "a replacement request revoked original queued PCM authority"
+    );
+    let old = snapshot.admit_original(stamp);
+    // The same request again needs no SQLite writer.
+    let external = rusqlite::Connection::open(store.path()).unwrap();
+    external.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let replay = admit();
+    external.execute_batch("ROLLBACK").unwrap();
+    assert!(replay.current() && first.current());
+    assert!(
+        epoch.current() && old.as_ref().is_ok_and(|read| read.current()),
+        "exact replay revoked original queued PCM authority"
+    );
+    drop((old, first, replay));
+    let scope = crate::AuthorityScope::identity(&actor, crate::AuthorityMode::Write).unwrap();
+    assert_eq!(
+        store.try_acquire_authority(&[scope]).err().unwrap().code,
+        "authority-busy"
+    );
+    assert!(!epoch.current());
+    drop(io);
+    // The real revocation takes the identity writer once the IO drained.
+    store
+        .revoke(&store.revalidate(&admin).unwrap(), &credential)
+        .unwrap();
+    assert!(snapshot.admit_original(stamp).is_err());
+    assert!(!epoch.current());
+    watcher.shutdown().unwrap();
+    drop(origins);
 }

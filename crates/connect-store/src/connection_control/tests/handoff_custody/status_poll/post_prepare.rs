@@ -98,7 +98,7 @@ fn prepared_and_submitting_get_crossing_lease_expiry_requires_original_recovery_
         let external = rusqlite::Connection::open(f.store.path()).unwrap();
         let unchanged: (String, u64) = external
             .query_row(
-                "SELECT state,revision FROM operations WHERE record_id=?1",
+                "SELECT state,revision FROM handoff_operations WHERE record_id=?1",
                 [origin.record_id()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

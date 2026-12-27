@@ -41,13 +41,20 @@ restricted = ["rusqlite", "libsqlite3-sys", "sqlite", "sqlite3-sys", "libsql", "
 [crate.connect-connector-api]
 
 [crate.connect-orchestration]
-# connect.yaml -> Rust at build time. Self dev-dependency enables test features.
+# connect.yaml -> Rust at build time. The generated step functions are pure, do
+# no I/O and link only serde, so a crate that decides a transition calls them
+# instead of keeping its own rules. Self dev-dependency enables test features.
 dev = ["connect-orchestration"]
+
+[crate.connect-call-settlement]
+# Who may end what a telephone call lost in a restart still holds. A pure
+# decision over the generated chart: no storage, no SIP types.
+normal = ["connect-orchestration"]
 
 # ---- L1 core -----------------------------------------------------------------
 
 [crate.connect-session-runtime]
-normal = ["connect-orchestration"]
+normal = ["connect-call-settlement", "connect-orchestration"]
 # In-memory owner of live Sessions. Deliberately no storage dependency.
 dev = ["connect-session-runtime"]
 
@@ -61,14 +68,15 @@ normal = ["connect-protocol", "connect-session-runtime"]
 # ---- L2/L3 durable storage and adapters ---------------------------------------
 
 [crate.connect-durable]
-normal = ["rusqlite"]
+normal = ["connect-orchestration", "rusqlite"]
 dev = ["connect-durable", "rusqlite"]
 [crate.connect-durable.why]
+"normal:connect-orchestration" = "Invitation facts are staged and replayed with the generated chart steps (session_invitations.rs, session_invitees.rs). It brings no live state: the closure rule still forbids the runtime and the Store."
 "normal:rusqlite" = "connect-durable is the durable storage subsystem: results only, one writer module per table."
 "dev:rusqlite" = "Its tests open the file directly (tests/boundaries.rs, tests/op_index.rs) to check schema rules and indexes."
 
 [crate.connect-store]
-normal = ["connect-connector-api", "connect-durable", "connect-orchestration", "connect-protocol", "rusqlite"]
+normal = ["connect-call-settlement", "connect-connector-api", "connect-durable", "connect-orchestration", "connect-protocol", "rusqlite"]
 dev = ["connect-session-runtime", "connect-store"]
 [crate.connect-store.why]
 "normal:rusqlite" = "Legacy persistence being retired by the migration (D6). Remove with the crate."
@@ -88,18 +96,24 @@ normal = ["connect-connector-api"]
 # ---- L4 composition --------------------------------------------------------
 
 [crate.connect-service]
-normal = ["connect-durable", "connect-media", "connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
-dev = ["connect-session-runtime"]
+normal = ["connect-call-settlement", "connect-durable", "connect-media", "connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
+dev = ["connect-durable", "connect-session-runtime", "connect-store", "rusqlite"]
 [crate.connect-service.why]
+"normal:connect-call-settlement" = "Joins the recorded facts of a lost telephone move to the one release rule."
 "normal:connect-orchestration" = "exception: orchestration_owner uses the chart at run time; goes when runtime transitions are generated from connect.yaml."
 "normal:connect-durable" = "connect-service wires the runtime to durable storage (D6): accept, effect-begin and finish records."
 "normal:connect-store" = "exception: legacy persistence; replaced by connect-durable as each command switches to the runtime."
 "normal:connect-session-runtime" = "The service hosts the runtime. Enables the store-projection feature (boundary-exceptions.md) until membership is wired."
+"dev:connect-durable" = "Tests enable its fault-injection feature; the same crate is already a normal dependency."
+"dev:connect-store" = "exception: tests enable its test-support and test-positions features; goes with the Store."
+"dev:rusqlite" = "Tests damage or inspect a journal file directly, which no product code may do."
 
 # ---- L5 edge ---------------------------------------------------------------
 
 [crate.connect-client]
-normal = ["connect-protocol"]
+normal = ["connect-orchestration", "connect-protocol"]
+[crate.connect-client.why]
+"normal:connect-orchestration" = "A native network change follows the generated connection chart (canonical.rs, rebind_network) instead of a second hand-written rule."
 
 [crate.connect-mcp]
 normal = ["connect-protocol", "connect-service"]

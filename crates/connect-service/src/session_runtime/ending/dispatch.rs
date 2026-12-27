@@ -206,7 +206,12 @@ impl Dispatch {
         let worker = runtime.clone();
         runtime.spawn_native_control(async move {
             let result = self.execute(&worker, grant).await.and_then(|row| {
-                Observation::stored(&self.key, worker.durable.ids().encode(row.op), &row)
+                Observation::stored(
+                    &self.key,
+                    worker.durable.ids().encode(row.op),
+                    &row,
+                    worker.durable.ids(),
+                )
             });
             let _ = tx.send(result);
         })?;

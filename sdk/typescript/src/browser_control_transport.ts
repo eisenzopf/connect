@@ -2,6 +2,8 @@
 import { ConnectError } from "./errors.js";
 const maximumEnvelope = 1_048_576;
 const maximumQueuedBytes = 4 * (maximumEnvelope + 4);
+/** This transport refused an envelope before sending any of it. */
+export class UnsentEnvelope extends ConnectError {}
 export interface BrowserControlTransport {
     readonly ready: Promise<void>;
     readonly closed: Promise<void>;
@@ -133,7 +135,7 @@ export class WebSocketControl implements BrowserControlTransport {
         this.writable = new WritableStream<Uint8Array>({
             write: (bytes) => {
                 if (this.finished || this.socket.readyState !== WebSocket.OPEN)
-                    throw new ConnectError(
+                    throw new UnsentEnvelope(
                         "closed",
                         "Canonical WebSocket is closed",
                     );
@@ -148,12 +150,12 @@ export class WebSocketControl implements BrowserControlTransport {
                     ).getUint32(0) !==
                         length - 4
                 )
-                    throw new ConnectError(
+                    throw new UnsentEnvelope(
                         "protocol",
                         "Canonical WebSocket requires one bounded envelope",
                     );
                 if (this.socket.bufferedAmount + length - 4 > maximumEnvelope)
-                    throw new ConnectError(
+                    throw new UnsentEnvelope(
                         "backpressure",
                         "Canonical WebSocket send budget exceeded",
                     );
@@ -165,7 +167,7 @@ export class WebSocketControl implements BrowserControlTransport {
                         bytes.subarray(4),
                     );
                 } catch {
-                    throw new ConnectError(
+                    throw new UnsentEnvelope(
                         "protocol",
                         "Canonical WebSocket requires valid UTF-8",
                     );

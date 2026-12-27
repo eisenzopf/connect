@@ -68,8 +68,7 @@ fn current_refusal<T>(c: &Connection, before: Version, result: Result<T>) -> Res
             tracing::debug!(target: "connect_store::canonical_snapshot", code = %error.code,
                 reason = %error.message, "Refused packet resolution crossed a snapshot boundary");
         }
-        return Err(Error::new(
-            "authority-busy",
+        return Err(changed(
             "Current packet state changed during refused resolution",
         ));
     }
@@ -162,10 +161,7 @@ impl Store {
                         stamp = seen;
                         let after = version(c, stamp.connection)?;
                         if !stamp.same_database(after) {
-                            return Err(Error::new(
-                                "authority-busy",
-                                "Current packet state changed before projection",
-                            ));
+                            return Err(changed("Current packet state changed before projection"));
                         }
                         if after != stamp {
                             refresh = Some(after);
@@ -187,15 +183,11 @@ impl Store {
                     // fresh clock derivation. Its guards lend no new admission.
                     drop(value);
                     if !stamp.same_database(after) {
-                        return Err(Error::new(
-                            "authority-busy",
-                            "Current packet state changed during projection",
-                        ));
+                        return Err(changed("Current packet state changed during projection"));
                     }
                     refresh = Some(after);
                 }
-                Err(Error::new(
-                    "authority-busy",
+                Err(changed(
                     "Current packet clock kept changing during projection",
                 ))
             },
@@ -279,7 +271,15 @@ fn acquire_with_facts_at<T>(
     // This local resource-free reservation ends before any current read,
     // authority interval or projected facts are returned. SQL still ends before
     // file admission, but another observation cannot steal this exact slot.
-    let reservation = store.packet_connections.reserve(observation)?;
+    // A recording caller must observe exhaustion of the reservation pool as
+    // well as contention for an individual observer. Recheck the claim only,
+    // before any SQL, file admission or projection work.
+    let reserve = || store.packet_connections.reserve(observation);
+    let reservation = crate::installation_ownership::native_work_recheck(
+        reserve(),
+        store.packet_connections.claim_released(),
+        reserve,
+    )?;
     let result = (|| {
         let (before, facts, scopes) = {
             let c = store.try_packet_connection_reserved(observation, &reservation)?;
@@ -360,18 +360,14 @@ fn seal<T>(
 ) -> Result<(T, Arc<AuthorityGuardSet>)> {
     let after = version(c, c.id())?;
     if !before.same_database(after) {
-        return Err(Error::new(
-            "authority-busy",
-            "Current packet state changed during admission",
-        ));
+        return Err(changed("Current packet state changed during admission"));
     }
     if after.second != before.second {
         // Revalidate a clock edge under this already-owned reader. No second
         // file admission behind a queued writer and no original expiry extension.
         (facts, scopes) = current_refusal(c, after, derive(c, after))?;
         if version(c, c.id())? != after {
-            return Err(Error::new(
-                "authority-busy",
+            return Err(changed(
                 "Current packet state changed during clock revalidation",
             ));
         }
@@ -385,3 +381,10 @@ fn seal<T>(
 
 #[cfg(test)]
 mod tests;
+
+/// The packet state changed under this read. A recording attempt retries at
+/// once: the change it would wait for has already happened.
+fn changed(message: &'static str) -> Error {
+    crate::installation_ownership::native_work_changed();
+    Error::new("authority-busy", message)
+}

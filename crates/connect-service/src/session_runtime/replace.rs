@@ -12,14 +12,18 @@
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
 mod admission;
 pub(crate) mod control_capacity;
+pub(crate) mod custody;
 pub(crate) mod decisions;
 mod dispatch;
 mod effects;
 pub(crate) mod observation;
 mod operations;
+pub(crate) use operations::ProjectionResult;
 mod retention;
 mod settlement;
 mod snapshot;
+#[cfg(feature = "test-support")]
+pub(crate) mod stop_probe;
 mod telephone;
 pub(crate) use telephone::{RecordedCut, RecordedDial};
 
@@ -214,7 +218,7 @@ struct Live {
     replayed: Option<DurableRecord>,
     finished: Option<DurableRecord>,
     decoder_receipt: Option<Weak<crate::canonical_media::ReadyReceipt>>,
-    result_json: Arc<OnceLock<String>>,
+    result_json: Arc<OnceLock<operations::SealedResult>>,
     closed: bool,
     /// Owner signal after the private cancellation decision commits.
     cancel_requested: bool,
@@ -345,7 +349,7 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     sink: Arc<S>,
     media: Arc<M>,
     fresh: Arc<dyn FreshAuthority>,
-    owner: OnceLock<Weak<SessionRuntime>>,
+    owner: OnceLock<crate::back_reference::BackRef<SessionRuntime>>,
     live: Mutex<index::Index>,
     decisions: Arc<Mutex<decisions::Index>>,
     /// Protected room for every admitted replace's terminal facts.
@@ -415,7 +419,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 
     fn owner(&self) -> Option<Arc<SessionRuntime>> {
-        self.owner.get().and_then(Weak::upgrade)
+        self.owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
     }
 }
 
@@ -433,9 +439,19 @@ pub(crate) struct Replacer<S: DurableSink, M: ReplaceMedia> {
     carriers: Arc<ReplaceCarriers<S, M>>,
 }
 
+#[cfg(feature = "test-support")]
+impl Replacer<super::durable_binding::DurableBinding, super::replace_wiring::ServiceMedia> {
+    pub(crate) fn lose_sip_finish_reply(
+        &self,
+        readers: Arc<crate::canonical_media::continuation_fixture::SipReaders>,
+    ) {
+        *self.carriers.sink.sip_readers.lock().unwrap() = Some(readers);
+    }
+}
+
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     pub(crate) fn new(owner: Arc<SessionRuntime>, carriers: Arc<ReplaceCarriers<S, M>>) -> Self {
-        let _ = carriers.owner.set(Arc::downgrade(&owner));
+        let _ = carriers.owner.set(Arc::downgrade(&owner).into());
         Self { owner, carriers }
     }
 

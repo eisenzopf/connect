@@ -7,13 +7,16 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Profiles {
     devices: [HashMap<String, Members>; 3],
-    entering: HashMap<String, BTreeSet<(usize, String)>>,
+    entering: HashMap<String, BTreeSet<(usize, String, Owner)>>,
 }
+
+/// The tenant and identity that a device belongs to.
+type Owner = (String, String);
 
 #[derive(Default)]
 struct Members {
     verified: Vec<Arc<VerifiedEndpoint>>,
-    pending: usize,
+    pending: Vec<Owner>,
 }
 
 fn transport(name: &str) -> Option<usize> {
@@ -46,27 +49,31 @@ impl Profiles {
 
     /// An endpoint may be edited more than once in a single SQL unit.
     /// Reserve each affected profile until the latest ticket settles.
-    pub(super) fn suspend(&mut self, id: &str, device: &str, profile: &str) {
+    pub(super) fn suspend(&mut self, id: &str, device: &str, profile: &str, owner: Owner) {
         let Some(index) = transport(profile) else {
             return;
         };
-        if self
-            .entering
-            .entry(id.to_owned())
-            .or_default()
-            .insert((index, device.to_owned()))
-        {
+        if self.entering.entry(id.to_owned()).or_default().insert((
+            index,
+            device.to_owned(),
+            owner.clone(),
+        )) {
             self.devices[index]
                 .entry(device.to_owned())
                 .or_default()
-                .pending += 1;
+                .pending
+                .push(owner);
         }
     }
 
     pub(super) fn release(&mut self, id: &str) {
         if let Some(affected) = self.entering.remove(id) {
-            for (index, device) in affected {
-                self.update(index, &device, |members| members.pending -= 1);
+            for (index, device, owner) in affected {
+                self.update(index, &device, |members| {
+                    if let Some(at) = members.pending.iter().position(|o| *o == owner) {
+                        members.pending.swap_remove(at);
+                    }
+                });
             }
         }
     }
@@ -74,7 +81,7 @@ impl Profiles {
     fn update(&mut self, index: usize, device: &str, change: impl FnOnce(&mut Members)) {
         if let Some(members) = self.devices[index].get_mut(device) {
             change(members);
-            if members.pending == 0 && members.verified.is_empty() {
+            if members.pending.is_empty() && members.verified.is_empty() {
                 self.devices[index].remove(device);
             }
         }
@@ -91,7 +98,9 @@ impl EndpointDirectory {
         device: &str,
         profile: &EndpointTransport,
     ) -> Result<Arc<VerifiedEndpoint>> {
-        let missing = || Error::new("not-ready", "This Device has no verified native endpoint");
+        // Nothing to wait for: only a new verification grants an endpoint.
+        let missing = || Error::new("forbidden", "This Device has no verified native endpoint");
+        let changing = || Error::new("authority-busy", "Device endpoint verification is pending");
         let index = transport(profile.as_str()).ok_or_else(Error::forbidden)?;
         let registry = self
             .0
@@ -108,16 +117,22 @@ impl EndpointDirectory {
         let members = entries.native.devices[index]
             .get(device)
             .ok_or_else(missing)?;
+        // Only the device's own person may learn that a check is running.
+        if members.verified.is_empty()
+            && members
+                .pending
+                .iter()
+                .any(|(t, i)| t == tenant && i == identity)
+        {
+            return Err(changing());
+        }
         let first = members
             .verified
             .first()
             .filter(|e| e.tenant == tenant && e.identity == identity)
             .ok_or_else(missing)?;
-        if members.pending != 0 {
-            return Err(Error::new(
-                "authority-busy",
-                "Device endpoint verification is pending",
-            ));
+        if !members.pending.is_empty() {
+            return Err(changing());
         }
         // Keep suspended siblings in the count. During a revoke neither
         // the pending commit nor its possible rollback may select a peer.
@@ -127,8 +142,12 @@ impl EndpointDirectory {
                 "This Device has ambiguous native endpoints",
             ));
         }
+        // The change of this endpoint may still fail and leave it in place.
         if first.withdrawn() || entries.suspended.contains_key(&first.id) {
-            return Err(missing());
+            return Err(Error::new(
+                "not-ready",
+                "This Device's native endpoint is being changed",
+            ));
         }
         Ok(first.clone())
     }

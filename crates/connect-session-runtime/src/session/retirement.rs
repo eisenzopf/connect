@@ -2,21 +2,131 @@
 use super::*;
 
 impl Session {
+    /// The signed public-video profile freezes one presentation ID and keeps
+    /// only the incumbent audio receiver. All duplex readiness slots still
+    /// have to be satisfied before the chart can issue the cut.
+    pub fn negotiate_video_overlap(
+        &mut self,
+        original: &OriginalId,
+        candidate: &ConnectionId,
+        generation: u64,
+        presentation: TrackId,
+        policy: crate::DrainPolicy,
+    ) -> Result<(), MoveError> {
+        let m = self
+            .moves
+            .get_mut(original)
+            .ok_or(MoveError::UnknownOriginal)?;
+        if m.flow.selection() != Selection::Preparing
+            || !matches!(&m.request.variant, MoveVariant::ReplaceAttachment {new,..} if new == candidate)
+            || m.readiness.generation() != generation
+            || policy.duration == 0
+            || m.request.drain.is_some()
+            || !["audio", "video"].iter().all(|id| {
+                m.request
+                    .required
+                    .iter()
+                    .any(|k| k.direction == Direction::Receive && k.track.as_str() == *id)
+            })
+        {
+            return Err(MoveError::InvalidRequest);
+        }
+        m.request.drain = Some(policy);
+        m.overlap = Some(Box::new(crate::moves::ReceiverOverlap {
+            presentation: TrackKey {
+                track: presentation,
+                direction: Direction::Receive,
+            },
+            publication: None,
+        }));
+        Ok(())
+    }
+
+    /// Mirror Core's already armed monotonic deadline once. A second signal
+    /// cannot start a fresh interval, even for the same original.
+    pub fn bind_video_drain(&mut self, attempt: &CutAttempt, until: u64) -> bool {
+        if self.issued_cut(&attempt.original) != Some(attempt) {
+            return false;
+        }
+        let now = self.now;
+        let Some(overlap) = self
+            .moves
+            .get_mut(&attempt.original)
+            .filter(|m| {
+                m.request
+                    .drain
+                    .as_ref()
+                    .is_some_and(|policy| until <= now.saturating_add(policy.duration))
+            })
+            .and_then(|m| m.overlap.as_mut())
+        else {
+            return false;
+        };
+        if let Some((cut, deadline)) = &overlap.publication {
+            return cut == attempt && *deadline == until;
+        }
+        overlap.publication = Some((attempt.clone(), until));
+        true
+    }
+
+    /// A verified physical outcome is scoped by the actual issued stamp.
+    /// Only YAML's retirement transition may release the old attachment.
+    pub fn finish_video_drain(
+        &mut self,
+        attempt: &CutAttempt,
+        reason: RetireReason,
+        presented: &[TrackKey],
+        now: u64,
+    ) -> Vec<Effect> {
+        if !self
+            .moves
+            .get(&attempt.original)
+            .filter(|m| m.flow.selection() == Selection::Draining)
+            .and_then(|m| m.overlap.as_deref())
+            .and_then(|o| o.publication.as_ref())
+            .is_some_and(|(cut, _)| cut == attempt)
+        {
+            return Vec::new();
+        }
+        self.at(now);
+        let original = &attempt.original;
+        match reason {
+            RetireReason::Takeover => self.presented_exact(original, presented),
+            RetireReason::AtCut => Vec::new(),
+            _ => self.retire(original, reason),
+        }
+    }
+
     /// The successor presented media. Retires the draining receiver only if
     /// `presented` names exactly the move's required receive tracks.
     pub fn presented(&mut self, original: &OriginalId, presented: &[TrackKey]) -> Vec<Effect> {
+        // A signed overlap also requires the exact publication stamp.
+        if self
+            .moves
+            .get(original)
+            .is_some_and(|m| m.overlap.is_some())
+        {
+            return Vec::new();
+        }
+        self.presented_exact(original, presented)
+    }
+
+    fn presented_exact(&mut self, original: &OriginalId, presented: &[TrackKey]) -> Vec<Effect> {
         let Some(m) = self.moves.get(original) else {
             return Vec::new();
         };
         if m.flow.selection() != Selection::Draining {
             return Vec::new();
         }
-        let required: BTreeSet<&TrackKey> = m
-            .request
-            .required
-            .iter()
-            .filter(|k| k.direction == Direction::Receive)
-            .collect();
+        let required: BTreeSet<&TrackKey> = match &m.overlap {
+            Some(overlap) => BTreeSet::from([&overlap.presentation]),
+            None => m
+                .request
+                .required
+                .iter()
+                .filter(|k| k.direction == Direction::Receive)
+                .collect(),
+        };
         let given: BTreeSet<&TrackKey> = presented.iter().collect();
         let exact = !required.is_empty() && given.len() == presented.len() && given == required;
         self.retire_with_tracks(original, RetireReason::Takeover, exact)
@@ -102,10 +212,14 @@ impl Session {
     /// an early, late or repeated wakeup is a no-op.
     pub fn expire(&mut self, original: &OriginalId, timer: TimerKind, now: u64) -> Vec<Effect> {
         self.at(now);
+        if timer == TimerKind::Consultation {
+            return self.consultation_expired(original);
+        }
         let Some(m) = self.moves.get(original) else {
             return Vec::new();
         };
         match timer {
+            TimerKind::Consultation => Vec::new(),
             TimerKind::Preparation if m.flow.awaiting_reservation() => {
                 self.abandon(original, Event::MoveReservationExpired)
             }

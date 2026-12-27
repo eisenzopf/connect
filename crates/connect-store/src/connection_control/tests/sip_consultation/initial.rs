@@ -1,8 +1,15 @@
 //! Controlled call-intent/dialog custody. These are not physical SIP proofs.
 use super::*;
+use crate::runtime_membership::topology::attempts::control as roots;
+use crate::transitions::private_execution::sip::{
+    fixture::{invalidate, permits, proof},
+    Action as ChildAction,
+};
 use crate::{InitialTelephoneOrigin, InitialTelephoneParent, InitialTelephoneSignaling};
+use connect_protocol::transitions::OperationState as State;
 use std::sync::Arc;
 mod answer;
+pub(super) mod faults;
 mod readiness;
 
 struct ControlledAbsent(bool);
@@ -34,7 +41,10 @@ fn prepared() -> (
         .unwrap();
     (f, parent, policy, reservation, initial)
 }
-fn signaling(f: &Fixture, initial: &InitialTelephoneOrigin) -> Arc<InitialTelephoneSignaling> {
+pub(super) fn signaling(
+    f: &Fixture,
+    initial: &InitialTelephoneOrigin,
+) -> Arc<InitialTelephoneSignaling> {
     let attempt = Arc::new(
         f.store
             .begin_initial_telephone_allocation(initial)
@@ -59,11 +69,7 @@ fn signaling(f: &Fixture, initial: &InitialTelephoneOrigin) -> Arc<InitialTeleph
 #[test]
 fn private_call_intent_uses_original_consultation_and_reserved_id_without_public_invitation() {
     let (mut f, parent, policy) = fixture();
-    f.store
-        .connection()
-        .unwrap()
-        .execute("UPDATE sessions SET state='active' WHERE id='session'", [])
-        .unwrap();
+    f.engage_session();
     f.store.limits.connections = 4;
     let reservation = f
         .store
@@ -87,50 +93,77 @@ fn private_call_intent_uses_original_consultation_and_reserved_id_without_public
             .collect::<std::collections::BTreeSet<_>>(),
         [f.pids[0].clone(), f.pids[2].clone()].into()
     );
-    assert_eq!(f.count("connections"), 4);
+    assert_eq!(
+        crate::connection_control::occupied_connections(&f.store.connection().unwrap()).unwrap(),
+        4
+    );
+    let receipt = proof(&f.store, parent.record_id());
+    assert_eq!(receipt.actions.len(), 1);
+    assert!(receipt.notices.is_empty());
+    assert_eq!(receipt.state, State::Accepted);
+    assert_eq!(receipt.start.record, initial.record_id());
+    assert_eq!(&receipt.start.source, initial.source());
+    assert_eq!(receipt.start.source.audience.len(), 2);
+    assert_eq!(receipt.start.credential, f.keys[0]);
+    let c = f.store.connection().unwrap();
+    let root = roots::row(&c, parent.record_id(), false).unwrap().unwrap();
+    assert_eq!(root.record.command_type, "session.consult");
+    assert_eq!(root.record.state, State::Accepted);
+    assert!(root.worker.is_none());
+    // No legacy table or public invitation is created by the signed intent.
+    for table in [
+        "operations",
+        "initial_telephone_operations",
+        "operation_control_receipts",
+    ] {
+        let id = if table == "operations" {
+            "record_id"
+        } else {
+            "operation_record_id"
+        };
+        assert_eq!(
+            c.query_row(
+                &format!("SELECT count(*) FROM main.{table} WHERE {id} IN (?1,?2)"),
+                params![initial.record_id(), parent.record_id()],
+                |r| r.get::<_, u64>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
+    drop(c);
     let after = counts(&f);
-    assert_eq!(after[0], before[0] + 1);
     assert_eq!(after[1], before[1]);
     assert_eq!(after[3], before[3]);
-    assert_eq!(after[4], before[4] + 1);
-    let c = f.store.connection().unwrap();
-    let parent_receipts: u64 = c
-        .query_row(
-            "SELECT count(*) FROM operation_control_receipts WHERE operation_record_id=?1",
-            [parent.record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(parent_receipts, 0);
-    let parent_state: (String, String) = c
-        .query_row(
-            "SELECT command_type,state FROM operations WHERE record_id=?1",
-            [parent.record_id()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(parent_state, ("session.consult".into(), "accepted".into()));
-    let members: u64 = c
-        .query_row(
-            "SELECT count(*) FROM operation_members WHERE operation_record_id=?1",
-            [initial.record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(members, 2);
-    let hidden: u64 = c
-        .query_row(
-            "SELECT count(*) FROM journal WHERE operation_record_id=?1 AND recipient!=?2",
-            params![initial.record_id(), initial.source().caller.identity_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(hidden, 0);
+    assert_eq!(after[2], before[2] + 1);
+}
+
+#[test]
+fn mounted_private_dialog_reads_and_replays_require_no_sql() {
+    let (f, _, _, _, initial) = prepared();
+    let signal = signaling(&f, &initial);
+    let (_, cost) =
+        crate::append_budget::measure_cost(&f.store, "private signal interval", (0, 0), || {
+            let read = f.store.initial_telephone_signaling_read(&signal).unwrap();
+            assert!(read.current());
+            assert_eq!(
+                read.runtime_connection_id(),
+                Some("controlled-private-core")
+            );
+            assert_eq!(read.sip_call_id(), Some("private-call@loopback"));
+            drop(read);
+            assert!(f
+                .store
+                .begin_initial_telephone_allocation(&initial)
+                .unwrap()
+                .is_none());
+        });
+    assert_eq!(cost.reads, 0, "{cost:?}");
 }
 
 #[test]
 fn private_call_replay_and_once_only_allocation_preserve_canonical_and_physical_ids() {
-    let (f, _, _, reservation, initial) = prepared();
+    let (f, parent, _, reservation, initial) = prepared();
     let before = (
         f.count("connections"),
         f.count("operations"),
@@ -198,10 +231,13 @@ fn private_call_replay_and_once_only_allocation_preserve_canonical_and_physical_
     assert_eq!(replay.record_id(), initial.record_id());
     assert_eq!(f.count("connections"), before.0);
     assert_eq!(f.count("operations"), before.1);
-    assert_eq!(
-        f.count("(SELECT id FROM operation_effects UNION ALL SELECT id FROM external_effects)"),
-        4
+    let child = proof(&f.store, parent.record_id());
+    assert!(
+        matches!(child.actions.as_slice(),[ChildAction::Prepare(_),ChildAction::Allocate(_),ChildAction::Allocated(core,call),ChildAction::Signal(effect)] if core=="controlled-private-core" && call=="private-call@loopback" && !effect.is_empty())
     );
+    assert_eq!(child.effect_state, Some(json!("submitting")));
+    assert_eq!(f.count("journal"), before.2 + 3);
+    assert!(child.closure.is_none());
 }
 
 #[test]
@@ -257,33 +293,14 @@ fn private_call_current_authority_is_rechecked_before_every_allocation_and_signa
         let read = f.store.initial_telephone_signaling_read(&signal).unwrap();
         assert!(read.current());
         drop(read);
-        let (sql, id) = match fault {
-            0 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                f.keys[0].as_str(),
-            ),
-            1 => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                policy.endpoint_credential_id.as_str(),
-            ),
-            2 => (
-                "UPDATE credentials SET operations='[]' WHERE id=?1",
-                policy.route_credential_id.as_str(),
-            ),
-            3 => (
-                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                policy.endpoint_id.as_str(),
-            ),
-            4 => (
-                "UPDATE participants SET active=0 WHERE participant_id=?1",
-                f.pids[1].as_str(),
-            ),
-            _ => (
-                "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
-                parent.record_id(),
-            ),
-        };
-        f.change_fixture().execute(sql, [id]).unwrap();
+        match fault {
+            0 => faults::revoke(&f, &f.keys[0]),
+            1 => faults::revoke(&f, &policy.endpoint_credential_id),
+            2 => faults::clear_operations(&f, &policy.route_credential_id),
+            3 => faults::endpoint(&f, &policy),
+            4 => faults::remove(&f, 1),
+            _ => faults::cancel(&f, &parent),
+        }
         assert!(
             f.store.initial_telephone_signaling_read(&signal).is_err(),
             "fault {fault}"
@@ -294,8 +311,10 @@ fn private_call_current_authority_is_rechecked_before_every_allocation_and_signa
                 .is_err(),
             "fault {fault}"
         );
-        assert_eq!(f.count("connections"), 4);
-        assert_eq!(f.count("initial_telephone_operations"), 1);
+        let child = proof(&f.store, parent.record_id());
+        assert_eq!(child.start.record, initial.record_id());
+        assert_eq!(child.actions.len(), 4);
+        assert!(child.closure.is_none());
     }
 }
 
@@ -306,25 +325,20 @@ fn private_call_intent_cannot_retire_through_unused_metadata_cleanup_or_redial_a
         .store
         .retire_unused_sip_consultation_reservation(&reservation)
         .is_err());
-    f.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .unwrap();
+    faults::revoke(&f, &f.keys[0]);
     for _ in 0..2 {
         f.store
             .abandon_initial_telephone_unstarted(&initial)
             .unwrap();
     }
-    let state: (String, u64) = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT state,generation FROM connections WHERE id=?1",
-            [initial.connection_id()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(state, ("retired".into(), 2));
+    let slot = crate::transitions::private_execution::sip::issued_by_owner(
+        &f.store.require_runtime_owner().unwrap(),
+        initial.connection_id(),
+        f.store.runtime_epoch(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((slot.state.as_str(), slot.generation), ("retired", 2));
     assert!(f
         .store
         .prepare_private_initial_telephone(&reservation)
@@ -333,8 +347,13 @@ fn private_call_intent_cannot_retire_through_unused_metadata_cleanup_or_redial_a
         .store
         .begin_initial_telephone_allocation(&initial)
         .is_err());
-    assert_eq!(f.count("connections"), 4);
-    assert_eq!(f.count("initial_telephone_operations"), 1);
+    let child = proof(&f.store, initial.source().parent.record_id());
+    assert_eq!(child.start.record, initial.record_id());
+    assert!(matches!(
+        child.actions.as_slice(),
+        [ChildAction::Prepare(_), ChildAction::Abandon]
+    ));
+    assert!(child.retired && child.effect_state.is_none());
 }
 
 #[test]
@@ -349,29 +368,51 @@ fn private_call_captured_answer_cannot_take_public_acceptance_or_publish_ready_m
         assert_eq!(result.problem.as_deref(), Some("private-context-required"));
     }
     assert_eq!(f.count("operation_control_receipts"), receipts);
-    let c = f.store.connection().unwrap();
-    let row:(bool,Option<String>,Option<String>)=c.query_row("SELECT accepted,acceptance_record_id,connected_json FROM initial_telephone_answers WHERE operation_record_id=?1",[initial.record_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert_eq!(row, (false, None, None));
-    let row: (String, Option<String>, Option<String>) = c
-        .query_row(
-            "SELECT state,observed_runtime_id,readiness_json FROM connections WHERE id=?1",
-            [initial.connection_id()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(row, ("unknown".into(), None, None));
-    assert!(!private::observation_source_current(&f.store, &c, initial.connection_id()).unwrap());
+    let child = proof(&f.store, initial.source().parent.record_id());
+    assert!(!child.accepted && child.connected.is_none() && child.notices.is_empty());
+    assert!(matches!(
+        child.actions.last(),
+        Some(ChildAction::Answer {
+            accepted: false,
+            ..
+        })
+    ));
+    assert_eq!(child.state, State::Unknown);
+    let slot = crate::transitions::private_execution::sip::issued_by_owner(
+        &f.store.require_runtime_owner().unwrap(),
+        initial.connection_id(),
+        f.store.runtime_epoch(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(slot.state, "unknown");
+    assert!(!slot.retained && slot.runtime.is_none());
 }
 
 #[test]
 fn private_call_child_parent_and_original_policy_are_immutable() {
-    let (f, parent, _, _, initial) = prepared();
-    let c = f.store.connection().unwrap();
-    for sql in ["UPDATE initial_telephone_operations SET parent_kind='invitation' WHERE operation_record_id=?1", "UPDATE initial_telephone_operations SET parent_record_id='another-root' WHERE operation_record_id=?1", "UPDATE initial_telephone_operations SET policy_json='{}' WHERE operation_record_id=?1"] {
-        assert!(c.execute(sql,[initial.record_id()]).is_err());
+    let (f, parent, policy, _, initial) = prepared();
+    let receipt = proof(&f.store, parent.record_id());
+    let start = (*receipt.start).clone();
+    let admissible = |v| {
+        permits(
+            &f.store,
+            parent.record_id(),
+            ChildAction::Prepare(Box::new(v)),
+        )
+    };
+    assert!(admissible(start.clone()));
+    let mut wrong = start.clone();
+    wrong.policy.sip_authority = "127.0.0.1:7001".into();
+    assert!(!admissible(wrong));
+    let mut wrong = start.clone();
+    if let InitialTelephoneParent::Consultation { record_id, .. } = &mut wrong.source.parent {
+        *record_id = "another-root".into();
     }
-    let kind:(String,String)=c.query_row("SELECT parent_kind,parent_record_id FROM initial_telephone_operations WHERE operation_record_id=?1",[initial.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    assert_eq!(kind, ("consultation".into(), parent.record_id().into()));
+    assert!(!admissible(wrong));
+    assert_eq!(start.policy, policy);
+    assert_eq!(start.source.parent.record_id(), parent.record_id());
+    assert_eq!(start.record, initial.record_id());
 }
 
 #[test]
@@ -382,22 +423,24 @@ fn private_call_prepare_refuses_claimed_root_and_receipt_capacity_without_partia
             .store
             .reserve_sip_consultation_leg(&parent, policy)
             .unwrap();
-        let before = counts(&f);
         if capacity {
-            f.store.limits.operation_receipts = f.count("operations");
+            f.store.limits.operation_receipts = 0;
         } else {
-            f.change_fixture()
-                .execute(
-                    "UPDATE operations SET lease_owner='another-worker' WHERE record_id=?1",
-                    [parent.record_id()],
-                )
-                .unwrap();
+            faults::claim(&f, &parent);
         }
+        let before = counts(&f);
         assert!(f
             .store
             .prepare_private_initial_telephone(&reservation)
             .is_err());
-        assert_eq!(f.count("connections"), 4);
+        let slot = crate::transitions::private_execution::sip::reservation::slot(
+            &f.store.connection().unwrap(),
+            parent.record_id(),
+        )
+        .unwrap();
+        assert!(
+            matches!(slot,crate::transitions::private_execution::sip::reservation::Slot::Issued(s) if !s.linked && !s.discarded)
+        );
         assert_eq!(counts(&f), before);
     }
 }
@@ -421,7 +464,7 @@ fn private_call_pending_allocation_prevents_false_parent_failure_until_owned_cle
     };
     assert!(!f
         .store
-        .fail_native_consultation_preflight(&f.keys[0], command)
+        .fail_native_consultation_preflight(parent.record_id(), &command, "forbidden")
         .unwrap());
     assert!(f
         .store
@@ -431,9 +474,7 @@ fn private_call_pending_allocation_prevents_false_parent_failure_until_owned_cle
         .store
         .fail_native_consultation_initialization(&parent, "private-call-refused")
         .unwrap());
-    f.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .unwrap();
+    faults::revoke(&f, &f.keys[0]);
     for _ in 0..2 {
         f.store
             .settle_initial_telephone_cleanup(&signal, &ControlledAbsent(true))
@@ -443,25 +484,27 @@ fn private_call_pending_allocation_prevents_false_parent_failure_until_owned_cle
         .store
         .fail_native_consultation_initialization(&parent, "private-call-refused")
         .unwrap());
-    let c = f.store.connection().unwrap();
-    let state: String = c
-        .query_row(
-            "SELECT state FROM operations WHERE record_id=?1",
-            [parent.record_id()],
-            |r| r.get(0),
-        )
+    let root = roots::row(&f.store.connection().unwrap(), parent.record_id(), false)
+        .unwrap()
         .unwrap();
-    assert_eq!(state, "failed");
-    let effects: u64 = c
-        .query_row(
-            "SELECT (SELECT count(*) FROM operation_effects WHERE operation_record_id=?1)+(SELECT count(*) FROM external_effects WHERE operation_record_id=?1)",
-            [initial.record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(effects, 2);
-    let submitted:String=c.query_row("SELECT e.state FROM external_effects e JOIN initial_telephone_operations i ON i.effect_id=e.id WHERE i.operation_record_id=?1",[initial.record_id()],|r|r.get(0)).unwrap();
-    assert_eq!(submitted, "unknown");
+    assert_eq!(root.record.state, State::Failed);
+    let child = proof(&f.store, parent.record_id());
+    assert_eq!(child.start.record, initial.record_id());
+    assert!(matches!(
+        child.actions.as_slice(),
+        [
+            ChildAction::Prepare(_),
+            ChildAction::Allocate(_),
+            ChildAction::Allocated(..),
+            ChildAction::Signal(_),
+            ChildAction::Retire(_)
+        ]
+    ));
+    assert_eq!(child.effect_state, Some(json!("unknown")));
+    assert_eq!(
+        child.closure.unwrap()["runtime_connection_id"],
+        "controlled-private-core"
+    );
 }
 
 #[test]
@@ -478,17 +521,13 @@ fn private_call_parent_cancel_preserves_unknown_child_custody_and_refuses_furthe
             },
         )
         .unwrap();
-    let state: (String, bool) = f
-        .store
-        .connection()
+    let root = roots::row(&f.store.connection().unwrap(), parent.record_id(), false)
         .unwrap()
-        .query_row(
-            "SELECT state,cancel_requested FROM operations WHERE record_id=?1",
-            [parent.record_id()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
         .unwrap();
-    assert_eq!(state, ("unknown".into(), true));
+    assert_eq!(root.record.state, State::Unknown);
+    assert!(root.record.cancel_requested);
+    let child = proof(&f.store, parent.record_id());
+    assert!(!child.retired && child.closure.is_none());
     assert!(f.store.initial_telephone_signaling_read(&signal).is_err());
     f.store
         .settle_initial_telephone_cleanup(&signal, &ControlledAbsent(true))
@@ -499,30 +538,34 @@ fn private_call_parent_cancel_preserves_unknown_child_custody_and_refuses_furthe
 fn private_call_parent_recovery_preserves_pending_custody_without_synthetic_completion() {
     let (f, parent, _, _, initial) = prepared();
     let signal = signaling(&f, &initial);
-    // Controlled stale worker metadata triggers the normal recovery scanner;
-    // it is not an assertion about an actual process or wire call.
-    f.change_fixture().execute("UPDATE operations SET lease_owner='controlled-stale-root',worker_runtime='fenced',lease_expires_at=0 WHERE record_id=?1",[parent.record_id()]).unwrap();
-    assert!(f.store.recover_transition_work(100).unwrap() > 0);
-    let state: String = f
-        .store
-        .connection()
+    let before = proof(&f.store, parent.record_id());
+    assert_eq!(before.effect_state, Some(json!("submitting")));
+    let next = f.restart();
+    let _ = next.store.recover_transition_work(100).unwrap();
+    let root = roots::row(&next.store.connection().unwrap(), parent.record_id(), false)
         .unwrap()
-        .query_row(
-            "SELECT state FROM operations WHERE record_id=?1",
-            [parent.record_id()],
-            |r| r.get(0),
-        )
         .unwrap();
-    assert_eq!(state, "unknown");
-    assert!(f.store.initial_telephone_signaling_read(&signal).is_err());
-    f.store
-        .settle_initial_telephone_cleanup(&signal, &ControlledAbsent(true))
-        .unwrap();
+    assert_eq!(root.record.state, State::Unknown);
+    assert!(next
+        .store
+        .initial_telephone_signaling_read(&signal)
+        .is_err());
+    let child = proof(&next.store, parent.record_id());
+    assert_eq!(child.start.record, initial.record_id());
+    assert_eq!(child.state, State::Unknown);
+    assert_eq!(child.effect_state, Some(json!("unknown")));
+    assert!(!child.retired && child.closure.is_none());
+    assert_eq!(child.actions.len(), before.actions.len() + 1);
+    assert!(matches!(child.actions.last(), Some(ChildAction::Fence)));
 }
 
 #[test]
 fn private_call_sql_parent_binding_refuses_forged_audience_epoch_and_endpoint() {
     let (f, _, _, _, initial) = prepared();
+    let id = initial.source().parent.record_id();
+    let receipt = proof(&f.store, id);
+    let valid = |start| permits(&f.store, id, ChildAction::Prepare(Box::new(start)));
+    assert!(valid((*receipt.start).clone()));
     let original = serde_json::to_value(initial.source()).unwrap();
     for fault in 0..7 {
         let mut wrong = original.clone();
@@ -535,57 +578,41 @@ fn private_call_sql_parent_binding_refuses_forged_audience_epoch_and_endpoint() 
             5 => wrong["session_id"] = json!("other-session"),
             _ => wrong["device_id"] = json!("foreign-device"),
         }
-        let mut c = f.change_fixture();
-        let tx = c.transaction().unwrap();
-        tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,intent_json,state,created_at,updated_at,expires_at,ledger_version) SELECT 'forged-private-child',tenant_id,owner_id,'forged-private-operation',digest,command_type,conversation_id,session_id,connection_id,intent_json,'accepted',created_at,updated_at,expires_at,ledger_version FROM operations WHERE record_id=?1",[initial.record_id()]).unwrap();
-        let error=tx.execute("INSERT INTO initial_telephone_operations(operation_record_id,parent_record_id,parent_kind,caller_credential_id,target_participant_id,endpoint_id,source_json,policy_json) SELECT 'forged-private-child',parent_record_id,parent_kind,caller_credential_id,target_participant_id,endpoint_id,?2,policy_json FROM initial_telephone_operations WHERE operation_record_id=?1",params![initial.record_id(),wrong.to_string()]).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("initial telephone source binding mismatch"),
-            "fault {fault}: {error}"
-        );
-        // Roll back the forged receipt as well as the refused binding.
+        let mut start = (*receipt.start).clone();
+        match serde_json::from_value(wrong) {
+            Ok(source) => {
+                start.source = source;
+                assert!(!valid(start), "fault {fault}");
+            }
+            Err(_) => assert_eq!(fault, 0, "only a malformed invitation can fail decoding"),
+        }
     }
+    assert_eq!(proof(&f.store, id).actions.len(), 1);
 }
 
 #[test]
 fn private_call_pending_child_is_excluded_from_terminal_parent_purge_selection() {
     let (f, parent, _, _, initial) = prepared();
     let signal = signaling(&f, &initial);
-    let old = crate::now() - 31 * 86400;
-    let c = f.change_fixture();
-    // Controlled inconsistent historical parent: the current initialization
-    // API refuses to create this terminal state while its call is pending.
-    c.execute(
-        "UPDATE operations SET state='interrupted' WHERE record_id=?1",
-        [parent.record_id()],
-    )
-    .unwrap();
-    c.execute(
-        "UPDATE operations SET state='failed',updated_at=?2 WHERE record_id=?1",
-        params![parent.record_id(), old],
-    )
-    .unwrap();
-    c.execute("UPDATE conversations SET closed=1 WHERE id=?1", [&f.cid])
-        .unwrap();
-    c.execute(
-        "UPDATE conversations SET closed_at=?2 WHERE id=?1",
-        params![f.cid, old],
-    )
-    .unwrap();
-    drop(c);
-    f.store.purge_transition_results(100).unwrap();
+    // A pending signed call forbids manufacturing a terminal parent.
+    // Exercise the terminal decision and then retention on the actual
+    // unresolved original, including its complete intent.
+    assert!(!f
+        .store
+        .fail_native_consultation_initialization(&parent, "private-call-refused")
+        .unwrap());
+    faults::cancel(&f, &parent);
+    let before = proof(&f.store, parent.record_id());
+    assert_eq!(f.store.purge_transition_results(100).unwrap(), 0);
     let c = f.store.connection().unwrap();
-    let retained: bool = c
-        .query_row(
-            "SELECT tombstoned=0 AND intent_json IS NOT NULL FROM operations WHERE record_id=?1",
-            [parent.record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(retained);
+    let root = roots::row(&c, parent.record_id(), false).unwrap().unwrap();
+    assert_eq!(root.record.state, State::Unknown);
+    assert!(!root.tombstoned);
+    assert!(roots::admission(&c, parent.record_id()).unwrap().is_some());
     drop(c);
+    let after = proof(&f.store, parent.record_id());
+    assert_eq!(before.last_sequence, after.last_sequence);
+    assert!(!after.retired && after.closure.is_none());
     f.store
         .settle_initial_telephone_cleanup(&signal, &ControlledAbsent(true))
         .unwrap();

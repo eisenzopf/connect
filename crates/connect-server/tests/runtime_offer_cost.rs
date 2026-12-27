@@ -286,6 +286,11 @@ async fn signed_offer_counts_durable_and_store_work_through_retirement() {
             phase.store_vm_progress, phase.durable_vm_progress, phase.elapsed_us,
         );
         assert_eq!(
+            phase.durable.reads, 0,
+            "live offer or retirement reread the ledger at {}",
+            phase.name
+        );
+        assert_eq!(
             phase.durable.statements,
             phase.durable.controls + phase.durable.top_level_reads + phase.durable.top_level_writes
         );
@@ -344,4 +349,9 @@ async fn signed_offer_counts_durable_and_store_work_through_retirement() {
         appends.writes
     );
     assert_eq!(other_writes, 0, "durable writes outside the journal");
+    assert_eq!(
+        report.sql.select, 0,
+        "warm offer, retirement or signed snapshot fell back to SQL {:?}",
+        report.all_shapes
+    );
 }

@@ -94,7 +94,7 @@ async fn release(
 }
 
 impl Runtime {
-    pub(super) fn native_release(
+    pub(crate) fn native_release(
         &self,
         id: &ConnectionId,
     ) -> Option<impl Future<Output = ()> + Send + 'static> {
