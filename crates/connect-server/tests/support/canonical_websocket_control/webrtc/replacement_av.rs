@@ -587,7 +587,8 @@ async fn full_replacement_case(
     negative: Option<&str>,
     contention: Option<&str>,
 ) {
-    let check_established = contention == Some(established::CASE);
+    let hold_signaling = contention == Some(established::HELD_SIGNALING_CASE);
+    let check_established = hold_signaling || contention == Some(established::CASE);
     let pair::Pair {
         f,
         host,
@@ -608,8 +609,13 @@ async fn full_replacement_case(
         established_markers,
     } = pair::connected(algorithm, delay_after_admit, check_established, false).await;
     if check_established {
+        let signaling = hold_signaling.then(|| {
+            let source = runtime_id(&f, "rtc-connection-0");
+            (host.adapter(), source)
+        });
         let result = established::verify(
             &f,
+            signaling,
             &cid,
             &peers,
             &mut a,
