@@ -1,5 +1,7 @@
 //! What a browser's commands left in the durable journal, read independently
-//! of the public answers that the page itself checks.
+//! of the public answers that the page itself checks. Two test programs share
+//! this, and each uses a part.
+#![allow(dead_code)]
 use serde_json::Value;
 use std::{collections::BTreeSet, path::Path};
 
@@ -146,6 +148,22 @@ impl Journal {
             .filter(|f| f.body["data"]["progress"]["operation"] == operation);
         mine.filter(|f| !f.body["data"]["step"]["applied"].is_null())
             .count()
+    }
+    /// The way that a provisioned device connects.
+    pub(crate) fn transport(&self, endpoint: &Value) -> Value {
+        let outcomes = self.0.iter().map(|f| &f.body["decision"]["outcome"]);
+        let mut found =
+            outcomes.filter(|o| o["kind"] == "endpoint" && o["endpoint_id"] == *endpoint);
+        found.next().expect("provisioned endpoint")["transport"].clone()
+    }
+    /// Whether the members were told that this offer's device is gone.
+    pub(crate) fn retired(&self, offer: &str) -> bool {
+        let mine = self.0.iter().filter(|f| f.original == offer);
+        let mut told =
+            mine.filter_map(|f| f.body["change"]["Device"]["Public"]["events"].as_array());
+        told.any(|events| {
+            !events.is_empty() && events.iter().all(|e| e[1]["kind"] == "connection_retired")
+        })
     }
     pub(crate) fn decisions(&self, verb: &str) -> Vec<&Value> {
         let finished = self.0.iter().map(|f| &f.body["finished"]["decision"]);

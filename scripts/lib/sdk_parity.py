@@ -79,7 +79,7 @@ def browser(transport):
 
 
 def page(function, source, seconds=180):
-    return Test(ENROLLMENT, (function,), (PAGES + source,), seconds=seconds)
+    return Test(ENROLLMENT, (function,), (PAGES + source,), {'CONNECT_GATE6_ENROLLMENT_ARTIFACTS': '{artifacts}'}, seconds)
 
 
 TESTS = {

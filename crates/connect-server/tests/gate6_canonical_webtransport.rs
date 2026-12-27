@@ -445,6 +445,9 @@ mod canonical_webtransport_media;
 mod canonical_webtransport_browser;
 #[path = "support/installed_sdks.rs"]
 mod installed_sdks;
+#[cfg(unix)]
+#[path = "support/journal_facts.rs"]
+mod journal_facts;
 
 #[path = "support/canonical_webtransport_discovery.rs"]
 mod canonical_webtransport_discovery;
