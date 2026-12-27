@@ -788,6 +788,8 @@ enum Meanwhile {
     Revoked,
     /// The other change takes longer than the consultation may wait.
     TooLong,
+    /// The agent cancels the consultation while the other change goes on.
+    Cancelled,
 }
 
 /// Another change to the caller's connection, such as a credential renewal, is
@@ -896,6 +898,22 @@ async fn a_consultation_waits_for_another_change(meanwhile: Meanwhile) {
                 silent(&at_consulted, &marks, "the consulted person");
                 drop(renewal);
             }
+            Meanwhile::Cancelled => {
+                let cancelled = Instant::now();
+                desk.cancel(&call, "consult").await;
+                // The call is given back although the other change goes on.
+                agent.store(AGAIN, Ordering::Release);
+                caller.store(LEAVING, Ordering::Release);
+                heard_at_least(&at_caller, AGAIN, 25, BACK, "the agent after it").await;
+                heard_at_least(&at_agent, LEAVING, 25, BACK, "the caller after it").await;
+                let took = cancelled.elapsed();
+                eprintln!("the call was back {took:?} after the cancel");
+                let ended = desk.ended(&call, "consult", "cancelled").await;
+                eprintln!("after the cancel: {}", ended["problem"]);
+                let marks = [PUBLIC, AGAIN, CALLER, LEAVING];
+                silent(&at_consulted, &marks, "the consulted person");
+                drop(renewal);
+            }
         }
     };
     tokio::select! {
@@ -917,6 +935,11 @@ async fn a_consultation_waits_for_another_change_to_the_callers_connection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revocation_is_not_held_up_by_a_waiting_consultation() {
     a_consultation_waits_for_another_change(Meanwhile::Revoked).await;
+}
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_consultation_that_is_cancelled_gives_the_call_back() {
+    a_consultation_waits_for_another_change(Meanwhile::Cancelled).await;
 }
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

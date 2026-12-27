@@ -929,7 +929,12 @@ impl Store {
             selection.scopes(self, &c, true)?
         };
         let held = self.try_scoped_writer(&scopes)?;
-        let mut c = self.connection_with_authority(&held)?;
+        // The database too is only tried. The caller is a task of the
+        // server, which must not stand still behind another statement while
+        // it holds the Writer: a refusal lets the Writer go and names the
+        // release to wait for.
+        let mut c = self.try_connection()?;
+        c.bind_available_mutation_authority(self, &held)?;
         let tx = c.transaction().map_err(|_| Error::storage())?;
         let row = bound(&tx, self, lease)?;
         if !self.authority_covers(&held, &selection.scopes(self, &tx, true)?) {

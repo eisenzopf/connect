@@ -1262,6 +1262,63 @@ fn a_right_withdrawn_from_a_waiting_consultation_refuses_its_next_read() {
     );
 }
 
+/// The fresh read only tries the database as well. A statement of somebody
+/// else answers busy at once, the Writer is let go, and the next ask works.
+#[test]
+fn a_busy_database_refuses_the_fresh_read_at_once_and_keeps_no_writer() {
+    let (f, sources, _, origin) = fixture();
+    let lease = prepare(&f, &sources, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    drop(read);
+    let other = f.store.connection().unwrap();
+    let asked = std::time::Instant::now();
+    assert_eq!(
+        f.store
+            .try_native_consultation_started_read(&attempt)
+            .err()
+            .map(|error| error.code)
+            .as_deref(),
+        Some("authority-busy")
+    );
+    assert!(asked.elapsed() < std::time::Duration::from_millis(500));
+    drop(other);
+    f.store
+        .try_acquire_authority(&[crate::AuthorityScope::conversation(
+            &f.cid,
+            crate::AuthorityMode::Read,
+        )
+        .unwrap()])
+        .map(drop)
+        .unwrap();
+    assert!(f
+        .store
+        .try_native_consultation_started_read(&attempt)
+        .unwrap()
+        .current());
+}
+
+/// A receiver whose connection moved on while the consultation waited is no
+/// longer the one of the plan: the next ask gets no read.
+#[test]
+fn a_receiver_that_changed_during_the_wait_refuses_the_next_read() {
+    let (f, sources, _, origin) = fixture();
+    let lease = prepare(&f, &sources, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    drop(read);
+    f.retire_offer(&sources[2]);
+    let refused = f.store.try_native_consultation_started_read(&attempt);
+    let code = refused.err().map(|error| error.code);
+    assert!(
+        matches!(
+            code.as_deref(),
+            Some("forbidden" | "conflict" | "not-found")
+        ),
+        "{code:?}"
+    );
+}
+
 #[test]
 fn consultation_begin_cannot_renew_expired_original_reader_or_start_an_effect() {
     let (f, sources, _, origin) = fixture();
