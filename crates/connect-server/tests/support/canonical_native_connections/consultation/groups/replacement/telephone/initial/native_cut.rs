@@ -468,7 +468,7 @@ pub(super) async fn beside_a_phone(
             .await
             .unwrap();
         first_sip_markers_from(phone, &mut selected, ssrc, 4, 20).await;
-        handoff::the_phone_does_not_hear(phone, old).await;
+        handoff::the_phone_does_not_hear(phone, 0, old).await;
     })
     .catch_unwind()
     .await;
@@ -483,7 +483,7 @@ pub(super) async fn beside_a_phone(
         selected.id
     );
     first_sip_markers_from(phone, &mut selected, ssrc, 10, 40).await;
-    handoff::the_phone_does_not_hear(phone, old).await;
+    handoff::the_phone_does_not_hear(phone, 0, old).await;
     let loses = matches!(then, Then::Loses(_));
     match then {
         Then::Ends => {}
@@ -493,7 +493,7 @@ pub(super) async fn beside_a_phone(
                 .await
                 .expect("the moved person renews their sign-in");
             first_sip_markers_from(phone, &mut selected, ssrc, 10, 40).await;
-            handoff::the_phone_does_not_hear(phone, old).await;
+            handoff::the_phone_does_not_hear(phone, 0, old).await;
         }
         Then::Loses(what) => {
             handoff::stopped::happens(f, phone, &[], what).await;
@@ -565,6 +565,7 @@ impl ChangeOfDevice {
         scope.operations.push("connection.replace".into());
         if target.is_none() {
             scope.operations.push("sip_dial".into());
+            scope.operations.push("operation.cancel".into());
         }
         let until = chrono::Utc::now().timestamp() + 600;
         let key = f.server.store.issue(&old.identity, scope, until).unwrap();

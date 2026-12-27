@@ -225,7 +225,7 @@ pub(super) async fn person_speaks(
 }
 
 /// A device that was left behind goes on talking, if its line still takes it.
-pub(super) async fn the_phone_does_not_hear(phone: &PeerSip, old: &mut Peer) {
+pub(super) async fn the_phone_does_not_hear(phone: &PeerSip, payload: u8, old: &mut Peer) {
     let mut bytes = [0; 4096];
     while phone.media.try_recv_from(&mut bytes).is_ok() {}
     let talk = async {
@@ -250,7 +250,7 @@ pub(super) async fn the_phone_does_not_hear(phone: &PeerSip, old: &mut Peer) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    let (_, heard) = tokio::join!(talk, sip_audio(phone, 0, Duration::from_millis(1000)));
+    let (_, heard) = tokio::join!(talk, sip_audio(phone, payload, Duration::from_millis(1000)));
     assert_eq!(heard, 0, "the phone still hears the device that was left");
 }
 

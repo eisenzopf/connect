@@ -64,17 +64,26 @@ pub(super) async fn provide(
     };
     let phone = PeerSip::with_audio_for_user(Some(payload), "+14155550125").await;
     *phone.ledger.lock().unwrap() = Some(configured.f.config.database.clone());
-    let shared = configured.f.config.telephone.as_ref().unwrap().initial[0]
-        .route_credential_id
-        .clone();
     // The same owner of both routes, with one credential for each.
     let store = &configured.f.server.store;
-    let owner: String = live_row(
-        &configured.f,
-        "SELECT identity_id FROM credentials WHERE id=?1",
-        [&shared],
-        |r| r.get(0),
-    );
+    let admin = store.authenticate(&configured.f.admin).unwrap();
+    let ProvisioningOutcome::Identity {
+        identity_id: owner, ..
+    } = store
+        .execute_provisioning(
+            &admin.credential_id,
+            // The very command that made this owner, so it answers with them.
+            ProvisioningCommand::Identity {
+                operation_id: "initial-route-owner".into(),
+                alias: "initial-route-owner".into(),
+                kind: IdentityKind::System,
+                display_name: None,
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
     let expires = chrono::Utc::now().timestamp() + 600;
     let account = store.issue(&owner, Scope::operator(), expires).unwrap().id;
     let telephone = configured.f.config.telephone.as_mut().unwrap();
@@ -206,7 +215,7 @@ async fn moves(
 ) {
     move_to(f, phone, own, old, cid).await;
     hear_each_other(phone, own, "after the move").await;
-    handoff::the_phone_does_not_hear(phone, old).await;
+    the_old_device_is_silent(phone, own, old).await;
     called_once(&[phone, &own.phone]);
     keys_stay_where_they_are(phone, own).await;
     let there = || carries((phone, 0), (&own.phone, own.payload));
@@ -242,6 +251,12 @@ async fn moves(
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(there().await, 0);
     assert_eq!(back().await, 0);
+}
+
+/// The device that was left is heard on neither phone.
+async fn the_old_device_is_silent(phone: &PeerSip, own: &OwnPhone, old: &mut Peer) {
+    handoff::the_phone_does_not_hear(phone, 0, old).await;
+    handoff::the_phone_does_not_hear(&own.phone, own.payload, old).await;
 }
 
 /// One of the two may from now on only listen.
@@ -422,7 +437,7 @@ pub(super) async fn move_to(
     use futures_util::FutureExt;
     let observed = std::panic::AssertUnwindSafe(async {
         hear_each_other(phone, own, "while saves are held").await;
-        handoff::the_phone_does_not_hear(phone, old).await;
+        the_old_device_is_silent(phone, own, old).await;
     })
     .catch_unwind()
     .await;
@@ -582,7 +597,9 @@ pub(super) async fn misses(
                 }
                 _ => OperationState::Failed,
             };
-            change.ends_as(f, state).await;
+            let record = change.ends_as(f, state).await;
+            let why = record.problem.as_ref().map(|problem| &problem["code"]);
+            eprintln!("{operation}: {:?} {why:?}", record.state);
             tokio::time::sleep(Duration::from_millis(500)).await;
         };
         let ((), longest) = with_sound(phone, own, old, story).await;
@@ -597,7 +614,7 @@ pub(super) async fn misses(
         // is still theirs and still in the call.
         if operation == "move-to-my-phone" {
             hear_each_other(phone, own, "after five missed calls").await;
-            handoff::the_phone_does_not_hear(phone, old).await;
+            the_old_device_is_silent(phone, own, old).await;
             return;
         }
         assert_eq!(

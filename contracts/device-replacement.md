@@ -210,6 +210,18 @@ a later sign-in needs no new move. If the phone hangs up while the new device
 gets ready, the move ends at once and does not wait for the preparation limit.
 Losing the phone afterwards leaves everybody else in the call as they were.
 
+**Known gap:** when somebody renews their sign-in after such a change between two
+devices, these two do not hear each other until the renewal is saved. With a free
+database that takes 20 to 80 milliseconds. While something else holds the
+database it takes as long as that lasts: measured 0.4 seconds for a hold of 0.25
+seconds, and 2.1 seconds for one of 2 seconds. A renewal that cannot be saved in
+its time ends that person's connection. The repair prepares the route for the
+new sign-in before the media core takes it.
+
+**Known gap:** after a move to one's own phone beside a called one, a person who
+becomes a listener is no longer heard, and still hears. Made a speaker again,
+that person stays unheard for the rest of the call.
+
 `try_native_replacement_preparation_read` additionally resolves the exact opaque
 source and retained `NativeMediaOrigin` values and independently current signed
 physical credentials under one merged current-authority interval. The original
