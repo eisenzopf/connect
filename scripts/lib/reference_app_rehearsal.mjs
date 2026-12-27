@@ -129,6 +129,8 @@ export async function rehearse(format, story) {
         report.server_logs = [];
         for (const name of names) { await cp(join(logs, name), join(output, name)); report.server_logs.push({ name, bytes: (await stat(join(output, name))).size }); }
         report.stopped = stopped; report.app_diagnostics = diagnostics;
+        // That run is neither a pass nor a fault of Connect.
+        if (diagnostics.includes('"code":"app-log-capacity"')) { report.log_limit = "log limit reached"; report.passed = false; process.stderr.write("log limit reached\n"); }
         if (stopped.some(result => result.code !== 0)) report.passed = false;
         if (!report.passed) process.exitCode = 1;
         report.state = work.slice(root.length); await writeFile(join(output, "report.json"), JSON.stringify(report, null, 2) + "\n");

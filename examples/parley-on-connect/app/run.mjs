@@ -213,7 +213,7 @@ async function main() {
         stage = "application-running";
         // A stopped component ends this owned run. Never silently respawn it.
         await Promise.race([server.finished, app.finished, new Promise(done => controller.signal.addEventListener("abort", done, { once: true }))]);
-        if (!controller.signal.aborted) fail("app-component-stopped");
+        if (!controller.signal.aborted) fail(server.failed ?? app.failed ?? "app-component-stopped");
     } finally {
         controller.abort();
         for (const record of [...children].reverse()) {
