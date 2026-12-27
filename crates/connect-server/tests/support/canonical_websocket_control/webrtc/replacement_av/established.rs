@@ -7,7 +7,7 @@ pub(super) const CASE: &str = "established-matching-writer";
 pub(super) const HELD_SIGNALING_CASE: &str = "established-signaling-records";
 
 /// The adapter and the source connection whose own records signaling holds.
-pub(super) type Signaling = (Arc<CanonicalWebRtcAdapter>, String);
+pub(super) type Signaling = (Arc<CanonicalWebRtcAdapter>, rvoip_core::ids::ConnectionId);
 
 #[cfg(feature = "test-support")]
 async fn while_signaling_holds_the_source<T>(
@@ -18,7 +18,6 @@ async fn while_signaling_holds_the_source<T>(
     let (entered, waiting) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let owner = tokio::task::spawn_blocking(move || {
-        let source = rvoip_core::ids::ConnectionId::from_string(source);
         adapter.with_signaling_records_held_for_test(&source, || {
             entered.send(()).unwrap();
             // The sender's end is dropped as well when the observation fails.
