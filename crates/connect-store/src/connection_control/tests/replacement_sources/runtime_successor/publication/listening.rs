@@ -76,3 +76,35 @@ async fn a_new_device_that_loses_the_listen_permission_during_its_move_never_hea
         }
     }
 }
+
+/// After the switch the old device may keep listening for a moment. The other
+/// person's own permission to speak still governs what it hears: the change of
+/// role ends the route at once, not the end of that moment.
+#[tokio::test]
+async fn an_old_device_that_still_listens_stops_with_the_other_persons_role() {
+    let (mut scene, offers) = call().await;
+    let _watch = scene.f.store.start_media_authorization_watcher().unwrap();
+    let (old, retained) = (scene.source.clone(), scene.retained.clone());
+    let draft = Move::accepted_after_handoff(&mut scene).await;
+    let _writer = draft.db.clone();
+    let candidate = draft.origin.clone();
+    let answer = draft.commit().await;
+    candidate.confirm_runtime_successor(answer).unwrap();
+    let still_listening = install(&scene.f.store, &old, &retained).unwrap();
+    let taken_over = install(&scene.f.store, &candidate, &retained).unwrap();
+    for route in [&still_listening, &taken_over] {
+        route.admit().unwrap();
+        assert!(route.packet_epoch().current());
+    }
+    scene.role("stop-speaking", retained.participant_id(), "observer");
+    for route in [&still_listening, &taken_over] {
+        assert!(!route.packet_epoch().current());
+        assert!(route.admit().is_err());
+    }
+    let store = &scene.f.store;
+    assert!(!hears(store, &old, &retained) && !hears(store, &candidate, &retained));
+    // Neither the old device nor anybody's place in the call ended.
+    assert!(offers
+        .iter()
+        .all(|offer| offer.origin().session_offer_live() == Some(true)));
+}

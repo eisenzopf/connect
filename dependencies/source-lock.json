@@ -4454,6 +4454,12 @@
       "path": "patches/rvoip/connect-picture-request-endpoint.patch",
       "sha256": "37877231b861bcf3a5051affd0cc5f44d772f7438732c76c40c8df5c703d514d",
       "source": "Send a receiver's picture request through an endpoint that each video source port installs once, so a route, installation or peer allocation held by signaling cannot lose it. Repeat a request once in the next turn when the full queue of its source refused it, and tell a full queue from a closed one. A test hook holds those three records of one connection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-retire-an-already-closed-device.patch",
+      "sha256": "78b259cb914b5141d2e531a4eb5a83ef11b7beb914611a0c0b9618e5c7191700",
+      "source": "A device may close its old connection while its receive-only drain still runs. The cleanup after a cut then asked for the adapter of an entry that was already gone and reported a failure, which stops the host. Keep the transport of each retiring connection from before the cut, and call the retirement complete when that adapter no longer holds the connection."
     }
   ]
 }
