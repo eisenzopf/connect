@@ -183,18 +183,23 @@ impl Restart {
             answer = self.negotiate_held(authority) => answer,
         }
     }
-    async fn negotiate_held(&mut self, authority: &StoreInvocationAuthority) -> Result<String> {
-        if self.submitted {
-            return Err(Error::forbidden());
-        }
+    /// Everything before the first physical effect: the rights of this
+    /// restart, its slot in the media core, the peer and the saved baseline.
+    async fn prepare(
+        &mut self,
+        authority: &StoreInvocationAuthority,
+    ) -> Result<(
+        crate::canonical_media::ice::Invocation,
+        OriginalWebRtcIceControl,
+        String,
+        Box<dyn rvoip_core::staged_streams::MediaAuthorityLease>,
+    )> {
         // Derive from the handler's SAME interval instead of reacquiring
         // readers behind a waiting authority writer during first negotiation.
-        let invocation = self.policy.held_ice_invocation(
-            authority,
-            self.lease()?,
-            self.peer.clone(),
-            self.deadline,
-        )?;
+        let invocation = self
+            .policy
+            .held_ice_invocation(authority, self.lease()?, self.peer.clone(), self.deadline)
+            .inspect_err(|e| busy_at("held-invocation", e))?;
         let controller = self
             .adapter
             .staged_controller(&self.id)
@@ -205,7 +210,8 @@ impl Restart {
                 controller
                     .reserve_transport_update_until(expected, self.deadline, &invocation)
                     .await
-                    .map_err(media_error)?,
+                    .map_err(media_error)
+                    .inspect_err(|e| busy_at("reserve", e))?,
             );
         }
         let rtc = bounded(
@@ -236,13 +242,39 @@ impl Restart {
         let lease = self.lease.as_mut().ok_or_else(Error::forbidden)?;
         self.policy
             .store
-            .capture_native_ice_baseline(lease, &local, &remote)?;
+            .capture_native_ice_baseline(lease, &local, &remote)
+            .inspect_err(|e| busy_at("baseline", e))?;
         let current = self
             .slot
             .as_ref()
             .ok_or_else(Error::forbidden)?
             .current_with_held(&invocation)
-            .map_err(media_error)?;
+            .map_err(media_error)
+            .inspect_err(|e| busy_at("current-slot", e))?;
+        Ok((invocation, rtc, proposed, current))
+    }
+    async fn negotiate_held(&mut self, authority: &StoreInvocationAuthority) -> Result<String> {
+        if self.submitted {
+            return Err(Error::forbidden());
+        }
+        // Nothing is submitted yet, so a Store lock that was in use for a
+        // moment says nothing about this restart. Wait for the release of
+        // exactly that lock, within the restart's own limit, and prepare
+        // again: every step below gives the same result a second time. A
+        // busy answer that names no release stays the answer.
+        let (invocation, rtc, proposed, current) = loop {
+            let scope = self.policy.store.release_scope();
+            let busy = match scope.scoped(self.prepare(authority)).await {
+                Err(error) if error.code == "authority-busy" && scope.refused() => error,
+                prepared => break prepared?,
+            };
+            tokio::select! { biased;
+                _ = self.stop.cancelled() => return Err(busy),
+                _ = self.physical.cancelled() => return Err(busy),
+                _ = tokio::time::sleep_until(self.deadline) => return Err(busy),
+                _ = scope.busy() => (),
+            }
+        };
         // Baseline persistence can outlive the original allocation. Never
         // dispatch a selected repair to a successor under the old lease.
         if !self
@@ -654,6 +686,14 @@ async fn bounded<T>(
         _ = physical.cancelled() => Err(Error::forbidden()),
         _ = tokio::time::sleep_until(deadline) => Err(Error::new("reconciliation-required", "Original ICE observation expired")),
         result = future => Ok(result),
+    }
+}
+
+/// Which step of a restart met a lock in use, before anything was submitted.
+fn busy_at(step: &'static str, error: &Error) {
+    if error.code == "authority-busy" {
+        tracing::debug!(target: "connect_service::canonical_webrtc", step,
+            detail = %error.message, "ICE restart met a lock in use");
     }
 }
 

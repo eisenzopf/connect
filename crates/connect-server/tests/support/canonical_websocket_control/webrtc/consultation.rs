@@ -54,7 +54,8 @@ async fn reached_completion(own: &mut CanonicalHttpClient, cid: &str, operation:
             ..Default::default()
         };
         let record = own.operation_get(operation, scope).await;
-        if matches!(&record, Ok(record) if record.state == rvoip_uctp::v2::OperationState::Completed) {
+        if matches!(&record, Ok(record) if record.state == rvoip_uctp::v2::OperationState::Completed)
+        {
             return;
         }
         assert!(Instant::now() < until, "{operation}: {record:?}");
@@ -236,6 +237,20 @@ fn nothing_private(rx: &mut Heard) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_private_consultation_survives_ice_restarts_and_so_does_the_call_after_it() {
+    consultation_with_restarts(false).await;
+}
+
+/// The caller's connection is in the middle of another change when the
+/// consultation wants to switch, so the consultation waits. A waiting
+/// consultation holds nothing: the agent's browser restarts its network path
+/// meanwhile, to the end. Then the other change is over, and the consultation
+/// goes on as if it had never waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ice_restart_is_not_held_up_by_a_consultation_that_waits_and_both_finish() {
+    consultation_with_restarts(true).await;
+}
+
+async fn consultation_with_restarts(waits: bool) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
@@ -458,15 +473,6 @@ async fn a_private_consultation_survives_ice_restarts_and_so_does_the_call_after
     reached_completion(&mut own, &cid, "offer-consulted").await;
     // What the caller says on hold is no part of this test.
     markers[1].store(QUIET, Ordering::Relaxed);
-    controller.transition(consult.clone()).await.unwrap();
-    let consulted = Consulted::start(candidate, handle);
-    reached_completion(&mut controller, &cid, "consult").await;
-    consulted.hears_the_agent().await;
-    audible(&mut at_agent, -1).await;
-    // Whatever was on its way when the call was private already.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    while at_caller.try_recv().is_ok() {}
-
     let state = || {
         let live = f
             .server
@@ -499,6 +505,43 @@ async fn a_private_consultation_survives_ice_restarts_and_so_does_the_call_after
             generation: 0,
         })
     };
+    let consulted;
+    if waits {
+        let other_change = f
+            .server
+            .service
+            .hold_media_transition_for_test(SESSION, "rtc-connection-1")
+            .unwrap();
+        let (room, again) = (cid.clone(), consult.clone());
+        let run = tokio::spawn(async move {
+            controller.transition(again).await.unwrap();
+            reached_completion(&mut controller, &room, "consult").await;
+        });
+        consulted = Consulted::start(candidate, handle);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(!run.is_finished(), "the consultation did not wait");
+        assert_ne!(state(), Some("private"));
+        let asked = Instant::now();
+        browsers[0].restart(&f, &cid).await;
+        eprintln!(
+            "the agent's ICE restart took {:?} beside the waiting consultation",
+            asked.elapsed()
+        );
+        assert!(!run.is_finished(), "the consultation switched too early");
+        assert_ne!(state(), Some("private"));
+        drop(other_change);
+        run.await.unwrap();
+    } else {
+        controller.transition(consult.clone()).await.unwrap();
+        consulted = Consulted::start(candidate, handle);
+        reached_completion(&mut controller, &cid, "consult").await;
+    }
+    consulted.hears_the_agent().await;
+    audible(&mut at_agent, -1).await;
+    // Whatever was on its way when the call was private already.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while at_caller.try_recv().is_ok() {}
+
     assert_eq!(state(), Some("private"));
     for browser in &mut browsers {
         browser.restart(&f, &cid).await;
