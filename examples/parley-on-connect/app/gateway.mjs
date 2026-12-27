@@ -4,6 +4,7 @@ import { AppMediaBridge } from "./media.mjs";
 import { checkedFile } from "./files.mjs";
 import { checkConsultation, consultationActions, consultationContinuation, describeConsultation, openSteps, prepareConsultation, submitConsultation } from "./consultation.mjs";
 import { describeDevice, deviceActions, deviceContinuation, openMoves, prepareDevice, submitDevice } from "./devices.mjs";
+import { steady } from "./steady.mjs";
 import { sessionAllowsMedia } from "./ui/media-session.mjs";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual, inspect } from "node:util";
@@ -136,7 +137,7 @@ export class AppGateway {
         const currentOwner = () => !this.#closed && !this.#reconnects.has(role) && this.#clients.get(role) === client;
         // Share only an identical read already in flight on this exact actor
         // and SDK owner. There is no retained snapshot or authorization cache.
-        slot.work = Promise.resolve().then(() => {
+        slot.work = steady(async () => {
             if (!currentOwner()) fail("app-resync-required");
             return read(client);
         }).then(value => {
@@ -600,7 +601,7 @@ export class AppGateway {
             let saved = this.#journal.lookup(clientKey);
             if (saved && (saved.intent.actor !== role || !isDeepStrictEqual(saved.intent.input.request, action))) fail("different-original-intent");
             if (!saved) {
-                const prepared = await this.#prepare(role, action);
+                const prepared = await steady(() => this.#prepare(role, action)); // only reads
                 saved = this.#journal.prepare(clientKey, { actor: role, command: commandFor(action.type),
                     scope: prepared.scope, input: { request: action, sdk: prepared.sdk } });
             }
@@ -614,7 +615,7 @@ export class AppGateway {
         if (saved && (saved.intent.actor !== role || !isDeepStrictEqual(saved.intent.input.request, action))) fail("different-original-intent");
         const client = this.#clientFor(role, action.type);
         if (!saved) {
-            const prepared = await this.#prepare(role, action);
+            const prepared = await steady(() => this.#prepare(role, action)); // only reads
             saved = this.#journal.prepare(clientKey, { actor: role, command: commandFor(action.type),
                 scope: prepared.scope, input: { request: action, sdk: prepared.sdk } });
         }

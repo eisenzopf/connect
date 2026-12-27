@@ -41,6 +41,7 @@ function fixture() {
         };
         const conversation = cid => ({
             refresh: async () => { permitted(); service.conversationRefreshReads = (service.conversationRefreshReads ?? 0) + 1;
+                if (service.answers?.length) throw Object.assign(Error("not now"), { kind: "application", problem: { code: service.answers.shift() } });
                 service.readEntered?.(); if (service.readBarrier) await service.readBarrier; return { id: cid, closed: false, participants: Object.entries(actors).map(([role, value]) =>
                 ({ id: "participant-" + role, identityId: value.identityId, active: true, membershipEpoch: service.membershipEpoch })) }; },
             history: async () => { permitted(); return { messages: structuredClone(service.readable ?? []) }; },
@@ -166,6 +167,26 @@ test("lost submitted reply recovers original server record after journal restart
     assert.equal(recovered.operation.operationId, originalId); assert.equal(recovered.operation.state, "completed");
     assert.equal(f.service.calls.length, 1); assert.equal(journal.discovery()[0].result.messageId, f.service.calls[0].sdk.messageId);
     await gateway.close(); journal.close();
+});
+
+test("a read that Connect cannot answer for a moment is asked again before an action is saved, any other refusal is not", async () => {
+    const f = await setup(), action = { type: "message.send", conversationId: "conversation-created", recipients: ["organizer"], text: "words" };
+    f.service.answers = [503, 503];
+    const sent = await f.gateway.command("owner", "busy-button", action);
+    assert.equal(sent.operation.state, "completed"); assert.equal(f.service.conversationRefreshReads, 3); assert.equal(f.service.calls.length, 1);
+    f.service.answers = [403];
+    await assert.rejects(f.gateway.command("owner", "refused-button", action));
+    assert.equal(f.service.conversationRefreshReads, 4); assert.equal(f.service.calls.length, 1);
+    f.service.answers = Array(9).fill(503);
+    await assert.rejects(f.gateway.command("owner", "never-free-button", action));
+    assert.equal(f.service.conversationRefreshReads, 12); assert.equal(f.service.calls.length, 1); await f.close();
+});
+
+test("a view that Connect cannot answer for a moment is read again, so the page keeps its call", async () => {
+    const f = await setup(); await f.gateway.command("owner", "room", { type: "conversation.create", recipients: ["organizer"] });
+    f.service.answers = [503]; const view = await f.gateway.view("owner", "conversation-created");
+    assert.equal(view.conversation.id, "conversation-created");
+    f.service.answers = [403]; await assert.rejects(f.gateway.view("owner", "conversation-created")); assert.equal(f.service.answers.length, 0); await f.close();
 });
 
 test("changed input under original UI key conflicts and another actor cannot recover its operation", async () => {
