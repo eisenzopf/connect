@@ -22,7 +22,7 @@ class Worker:
 
 
 class FinalSnapshots(unittest.TestCase):
-    def test_full_matrix_joins_mac_worker_before_starting_linux(self):
+    def test_full_matrix_starts_and_joins_only_the_linux_worker_after_the_host_check(self):
         events = []
         storage = Mock(environment={}, remote_environment={}, failures=[])
         storage.receipt.return_value = {}
@@ -47,17 +47,19 @@ class FinalSnapshots(unittest.TestCase):
 
             with patch.object(coordinator.platform, "system", return_value="Darwin"), \
                     patch.object(coordinator.platform, "machine", return_value="arm64"), \
-                    patch.object(coordinator.subprocess, "check_output", side_effect=["", "a" * 40]), \
+                    patch.object(coordinator.subprocess, "check_output", side_effect=["", "a" * 40, "a" * 40, ""]), \
                     patch.object(coordinator.subprocess, "Popen", side_effect=launch), \
                     patch.object(coordinator, "inventory", return_value={"cells": []}), \
                     patch.object(coordinator, "CoordinatorStorage", return_value=storage), \
                     patch.object(coordinator, "refresh_reports", return_value=True), \
                     patch.object(coordinator, "merge_hosts", return_value={"summary": {}, "matrix_qualified": False}), \
                     patch.object(coordinator, "render"), patch.object(coordinator, "write"):
-                self.assertEqual(coordinator.run(root, SimpleNamespace(output=output, browser_image=None, chrome=None, firefox=None)), 1)
+                self.assertEqual(coordinator.run(root, SimpleNamespace(output=output, browser_image=None),
+                                                 prepare=lambda path: events.append(("prepare", path))), 1)
 
-        self.assertEqual(events[:4], [("launch", "macos-arm64"), ("join", "macos-arm64"),
-                                      ("launch", "ubuntu24-arm64"), ("join", "ubuntu24-arm64")])
+        self.assertEqual(events[:3], [("prepare", output.resolve()), ("launch", "ubuntu24-arm64"),
+                                      ("join", "ubuntu24-arm64")])
+        self.assertEqual(list(worker), ["ubuntu24-arm64"])
 
     def test_worker_exiting_after_snapshot_is_read_gets_a_new_final_read(self):
         workers = {"macos-arm64": Worker(True), "ubuntu24-arm64": Worker()}
