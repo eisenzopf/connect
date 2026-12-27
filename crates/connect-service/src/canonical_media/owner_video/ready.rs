@@ -99,6 +99,19 @@ impl Runtime {
     }
 }
 
+/// The receiver signed the stream revision its challenge named, not the live
+/// one, which preparing the private media has already advanced.
+pub(super) fn receipt_digest(
+    track: &serde_json::Value,
+    binding: &serde_json::Value,
+) -> Result<String> {
+    crate::canonical_replacement::receipt_track_digest(
+        track,
+        binding,
+        connect_media::replace::target::ReadyGate::STREAM_REVISION,
+    )
+}
+
 impl Video {
     fn capture_ready(
         &self,
@@ -121,16 +134,8 @@ impl Video {
             return Err(Error::forbidden());
         }
         let binding = &payload["replacement_preparation"]["public_video_readiness"]["binding"];
-        let revision = root
-            .started
-            .get()
-            .ok_or_else(Error::forbidden)?
-            .controller
-            .revision();
         let digest = track
-            .map(|object| {
-                crate::canonical_replacement::receipt_track_digest(object, binding, revision)
-            })
+            .map(|object| receipt_digest(object, binding))
             .transpose()?;
         if let Some(saved) = self.public.ready.get() {
             return if saved.marker == marker && saved.digest == digest {

@@ -34,6 +34,7 @@ pub(crate) mod preparation_custody_fixture;
 pub(crate) mod public_continuation;
 #[cfg(feature = "test-support")]
 pub(crate) mod publication_fixture;
+pub(crate) mod receiver_drains;
 pub(crate) mod reconciliation;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod registry_probe;

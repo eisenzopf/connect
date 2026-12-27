@@ -538,6 +538,9 @@ export class BrowserClient {
                     const response = owner.accept(frame);
                     if (response)
                         void this.write(response, true, valid).catch(() => { });
+                    const presented = response && this.queuedWrites < 16 ? owner.presentEarlier() : undefined;
+                    if (presented)
+                        void this.write(presented, true, valid).catch(() => { });
                 }
                 continue;
             }

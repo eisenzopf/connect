@@ -236,6 +236,28 @@ fn native_controller_membership_never_substitutes_for_a_telephone_pair() {
 }
 
 #[test]
+fn a_published_native_move_outlives_a_new_session_revision_until_a_party_leaves() {
+    for leaving in [0, 1] {
+        let (f, _, endpoint, _, sources) = fixture_with_sources();
+        f.store.load_runtime_memberships().unwrap();
+        let scope = acquire(&f, &sources, &endpoint);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut admission = pin!(scope.invalidated());
+        let mut parties = pin!(scope.parties_retired());
+        assert!(admission.as_mut().poll(&mut cx).is_pending());
+        assert!(parties.as_mut().poll(&mut cx).is_pending());
+        // A finished move publishes its Session revision the same way. No new
+        // work may start under the old one, but both people are still there.
+        give(&f, &f.pids[2], "observer");
+        assert!(!scope.current() && admission.poll(&mut cx).is_ready());
+        assert!(parties.as_mut().poll(&mut cx).is_pending());
+        leave(&f, leaving, view(&f).topology_revision);
+        assert!(parties.poll(&mut cx).is_ready());
+        assert!(pin!(scope.parties_retired()).poll(&mut cx).is_ready());
+    }
+}
+
+#[test]
 fn private_retained_fence_requires_exact_peer_and_original_sender_role() {
     let (f, _, endpoint, _, sources) = fixture_with_sources();
     f.store.load_runtime_memberships().unwrap();

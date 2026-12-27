@@ -51,3 +51,21 @@ fn only_a_valid_rtc_pair_can_reserve_public_b() {
     assert!(native.reserved.is_none());
     assert_eq!(native.private(), native.mapping);
 }
+
+#[test]
+fn a_receipt_names_the_challenged_revision_while_preparation_advances_the_live_one() {
+    let challenged = connect_media::replace::target::ReadyGate::STREAM_REVISION;
+    let binding = serde_json::json!({
+        "stream_id":"public-B", "stream_generation":1, "codec":"vp8", "payload_type":120, "mid":"2"
+    });
+    let track = |revision: u64| {
+        serde_json::json!({
+            "stream_id":"public-B", "stream_generation":1, "stream_revision":revision,
+            "codec_binding_id":"vp8.120.2", "physical_receiver_incarnation":"receiver",
+            "medium":"video"
+        })
+    };
+    ready::receipt_digest(&track(challenged), &binding).expect("the signed challenge is echoed");
+    // The browser never sees the live revision, so it cannot be accepted.
+    assert!(ready::receipt_digest(&track(challenged + 1), &binding).is_err());
+}

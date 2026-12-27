@@ -263,6 +263,10 @@ pub(in crate::canonical_media) struct Overlap {
 }
 
 impl Overlap {
+    pub(in crate::canonical_media) fn control(&self) -> ReceiveDrainControl {
+        self.drain.clone()
+    }
+
     pub(in crate::canonical_media) fn ended(
         &self,
     ) -> Option<connect_session_runtime::RetireReason> {
@@ -286,7 +290,9 @@ impl Overlap {
             stop,
             &self.presented,
             root.controller.invalidated(),
-            root.membership.invalidated(),
+            // The move already published its own Session revision. Only the
+            // loss of one of its two people withdraws this drain.
+            root.membership.parties_retired(),
         )
         .await;
         if let Some(reason) = reason {
