@@ -286,9 +286,9 @@ function phoneStep(connection, move) {
         cancelled: "You stayed on this device. Your phone is no longer called.",
         // Connect does not claim to know how the attempt ended, so neither does the page.
         uncertain: "The call has not switched, and how the call to your phone ended is uncertain. You are still speaking here. Your phone is not called again unless you ask." }[from?.step];
-    // Connect moves a call to a phone only between two people, and would refuse after the phone was answered.
-    if (connection.peers.filter(peer => peer.role !== "assistant").length > 1) return [...(before ? [node("p", before)] : []),
-        node("p", "A call with more than two people cannot continue on your phone.")];
+    // Connect moves only a call between two to a phone, and would refuse after the phone was answered.
+    if (connection.peers.length > 1) return [...(before ? [node("p", before)] : []),
+        node("p", "Only a call between two can continue on your phone. The assistant counts as well.")];
     return [...(before ? [node("p", before)] : []), button("Continue on my phone", () => mutate({ type: "device.phone", ...ids, connectionId: connection.id }), true)];
 }
 /** Invited, joined and audible are separate facts and are never merged. */

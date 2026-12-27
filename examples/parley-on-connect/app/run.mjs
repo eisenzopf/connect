@@ -48,11 +48,11 @@ async function holdPort(port = 0, udp = false) {
 async function unusedPort(udp = false) { const held = await holdPort(0, udp); await held.release(); return held.port; }
 async function main() {
     process.umask(0o077);
-    let state = resolve(".local/parley"), selected = "connect", cpuProfile = false, assistant = false, simulatedContacts = false, nativeAudioTrace = false;
+    let state = resolve(".local/parley"), selected = "connect", cpuProfile = false, assistant = false, simulatedContacts = false, nativeAudioTrace = false, serverLog = false;
     const args = process.argv.slice(2), seen = new Set();
     for (let index = 0; index < args.length; index += 2) {
         const flag = args[index], value = args[index + 1];
-        if (!["--state", "--connect", "--assistant", "--contacts", "--cpu-profile", "--native-audio-trace"].includes(flag) || !value || seen.has(flag)) fail("invalid-app-arguments");
+        if (!["--state", "--connect", "--assistant", "--contacts", "--cpu-profile", "--native-audio-trace", "--server-log"].includes(flag) || !value || seen.has(flag)) fail("invalid-app-arguments");
         seen.add(flag);
         if (flag === "--state") state = resolve(value);
         else if (flag === "--connect") selected = value;
@@ -61,9 +61,10 @@ async function main() {
             if (flag === "--assistant") assistant = true; else simulatedContacts = true;
         } else {
             if (value !== "bounded") fail("invalid-app-arguments");
-            if (flag === "--cpu-profile") cpuProfile = true; else nativeAudioTrace = true;
+            if (flag === "--cpu-profile") cpuProfile = true; else if (flag === "--server-log") serverLog = true; else nativeAudioTrace = true;
         }
     }
+    const serverLogLimit = serverLog ? 32 * 1024 * 1024 : nativeAudioTrace ? 8 * 1024 * 1024 : undefined;
     // Resolve a regular installed package before creating any Connect state.
     stage = "installed-sdk";
     const entry = fileURLToPath(import.meta.resolve("@rudeless/connect"));
@@ -89,6 +90,7 @@ async function main() {
         const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT"].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
         if (cpuProfile && name === "app") env.PARLEY_APP_CPU_PROFILE = "1";
         if (nativeAudioTrace && name === "server") env.RUST_LOG = "warn,rvoip_core::audio_path=trace";
+        else if (serverLog && name === "server") env.RUST_LOG = "warn,connect_service=debug,connect_store=debug";
         Object.assign(env, settings);
         const processChild = spawn(file, argv, { env, stdio: ["ignore", "pipe", "pipe"] });
         const record = { process: processChild, failed: null, bytes: 0, writing: Promise.resolve() };
@@ -172,7 +174,7 @@ async function main() {
         // installation is preserved and refused, never replaced or repaired.
         await verifyBootstrap(state, !initialized);
         stage = "server-startup";
-        let server = await child(runtime, ["serve", "--config", join(installation, "server.toml")], "server", nativeAudioTrace ? 8 * 1024 * 1024 : undefined);
+        let server = await child(runtime, ["serve", "--config", join(installation, "server.toml")], "server", serverLogLimit);
         await ready(server, plan.ports.http);
         stage = "scoped-actor-setup";
         const createAdministrativeClient = config => new NodeAdministrativeClient({ config, executable: runtime });
@@ -198,7 +200,7 @@ async function main() {
             const settings = await writeContactServer({ directory: state, contacts, numbers, ports: own, verificationKey: desk.verificationKey,
                 authorities: { owner: desk.sipAuthority("owner"), organizer: desk.sipAuthority("organizer") }, confirmationDigit: String(scenario.business_policy.phone_confirmation.digit) });
             stage = "server-startup";
-            server = await child(runtime, ["serve", "--config", settings], "server", nativeAudioTrace ? 8 * 1024 * 1024 : undefined, desk.serverEnvironment);
+            server = await child(runtime, ["serve", "--config", settings], "server", serverLogLimit, desk.serverEnvironment);
             await ready(server, plan.ports.http);
         }
         stage = "application-startup";

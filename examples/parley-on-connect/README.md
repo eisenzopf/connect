@@ -90,8 +90,8 @@ as it was. "Stay on this device" stops the ringing. If Connect cannot say how th
 ended, the page shows that, and nothing is dialled again by itself. To come back, the
 owner hangs up on the phone itself and joins again from the browser in the same Session.
 That is a new device in the call, so the other person presses "Listen to Owner" and "Start
-microphone" once more to hear it. A call with more than two people stays in the browser:
-Connect moves only a call between two people to a phone. Connect lets only a device end
+microphone" once more to hear it. A call with anybody else in it, the assistant included,
+stays in the browser: Connect moves only a call between two to a phone. Connect lets only a device end
 its own connection, so the page cannot hang up the phone, and the Node SDK cannot be the
 target of a device change. A call that the owner took over from the assistant stays in the
 browser: a change must name the other person's device, and Connect shows none to somebody

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdir, readFile, writeFile, mkdtemp } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, writeFile, mkdtemp } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,7 +84,7 @@ export async function rehearse(format, story) {
     const check = (name, facts) => { stage = name; report.checks.push({ name, ...(facts ? { facts } : {}) }); process.stdout.write(JSON.stringify({ check: name, ...(facts ?? {}) }) + "\n"); };
     /** The app as one command starts it. The same state directory survives a restart. */
     async function start(...flags) {
-        const child = spawn(process.execPath, [join(work, "app/run.mjs"), "--state", join(work, ".local/parley"), "--connect", connect, ...flags],
+        const child = spawn(process.execPath, [join(work, "app/run.mjs"), "--state", join(work, ".local/parley"), "--connect", connect, "--server-log", "bounded", ...flags],
             { cwd: work, env: Object.fromEntries(["PATH", "HOME", "LANG"].filter(key => process.env[key]).map(key => [key, process.env[key]])), detached: true, stdio: ["ignore", "pipe", "pipe"] });
         const finished = new Promise(done => child.once("close", (code, signal) => done({ code, signal })));
         child.stderr.on("data", bytes => { diagnostics = (diagnostics + bytes).slice(-16384); });
@@ -123,6 +123,10 @@ export async function rehearse(format, story) {
         process.stderr.write(JSON.stringify(report.failure) + "\n");
     } finally {
         await browser?.close(); for (const app of [...apps]) await app.stop();
+        // Written by this run alone, below .local: what Connect did, for a failure that nobody can repeat at will.
+        const logs = join(work, ".local/parley/logs"), names = (await readdir(logs).catch(() => [])).filter(name => name.endsWith("-server.log"));
+        for (const name of names) await cp(join(logs, name), join(output, name));
+        report.server_logs = names.length;
         report.stopped = stopped; report.app_diagnostics = diagnostics;
         if (stopped.some(result => result.code !== 0)) report.passed = false;
         if (!report.passed) process.exitCode = 1;
