@@ -1,0 +1,70 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -246,6 +246,10 @@
+ impl StillUnpublishedManagedCut {
+     pub fn into_prepared(self) -> PreparedManagedCut { self.prepared }
+     pub fn reason(&self) -> &StreamControlError { &self.reason }
++    /// Whether the only thing in the way was that the new device's packet had
++    /// grown too old. Nothing will be released then. The next packet decides:
++    /// await `PreparedManagedCut::wait_for_current_warm_claim`.
++    pub fn packet_too_old(&self) -> bool { self.prepared.audience.packet_too_old() }
+ }
+ 
+ /// Captured true post-publication work only. No current authority or NEW final
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1201,6 +1201,10 @@
+         Ok(())
+     }
+ 
++    pub(crate) fn packet_too_old(&self) -> bool {
++        self.successor_ingress.as_ref().is_some_and(super::successor_ingress::Owner::packet_too_old)
++    }
++
+     fn require_current_bridge_adoption(&self) -> ControlResult<()> {
+         // A cold cut captured before bridge ownership cannot borrow a later
+         // conversion flag. It must itself own the original post-freeze adoption.
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+@@ -35,6 +35,8 @@
+     cancellation: CancellationToken,
+     phase: AtomicU8,
+     warm: Option<warm::WarmCut>,
++    /// The final turn came after the claimed packet had grown too old.
++    too_old: std::sync::atomic::AtomicBool,
+     phase_watch: Option<Arc<guarded_audio::phase_cut::Watch>>,
+     claimed: tokio::sync::Notify,
+     released: std::sync::OnceLock<Arc<Provenance>>,
+@@ -154,6 +156,7 @@
+             cancellation: cancellation.clone(),
+             phase: AtomicU8::new(ARMED),
+             warm,
++            too_old: std::sync::atomic::AtomicBool::new(false),
+             phase_watch,
+             claimed: tokio::sync::Notify::new(),
+             released: std::sync::OnceLock::new(),
+@@ -179,6 +182,12 @@
+         self.0.warm.is_some()
+     }
+ 
++    /// Whether the final turn refused this claim only because its packet had
++    /// grown too old. No lock is released then: a new packet has to arrive.
++    pub(super) fn packet_too_old(&self) -> bool {
++        self.0.too_old.load(Ordering::Acquire)
++    }
++
+     /// Reacquire fresh input for the same prepared cut after its earlier packet
+     /// expired while control work was pending. No final guards are held here.
+     pub(super) async fn wait_for_current_warm_claim(&mut self) -> ControlResult<()> {
+@@ -350,7 +359,7 @@
+             }
+             warm.ready.get().filter(|ready| ready.current()).cloned()
+                 .ok_or(StreamControlError::Backpressure)
+-        }).transpose()?;
++        }).transpose().inspect_err(|_| self.0.too_old.store(true, Ordering::Release))?;
+         let deadline = warm.as_ref().map_or(self.0.deadline, |ready| self.0.deadline.min(ready.deadline()));
+         let phase_watch = self.0.phase_watch.as_ref().filter(|watch| {
+             targets.len() == 1 && watch.recipient == targets[0].0.connection

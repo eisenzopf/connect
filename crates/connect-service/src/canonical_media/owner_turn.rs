@@ -258,6 +258,8 @@ impl Prepared {
                 _ = tokio::time::sleep_until(until) => return Err(Error::forbidden()),
                 result = token.wait_for_current_warm_claim() => result.map_err(|_| Error::forbidden())?,
             }
+            #[cfg(feature = "test-support")]
+            runtime.media.switch_faults.before_cut().await;
             root.check_cut(issued)?;
             // Held until this turn ends, so nobody can lose a right between
             // the proof and the switch.
@@ -272,6 +274,8 @@ impl Prepared {
                 ) => {
                     waiting("resources", &error, &refused);
                     drop(proofs);
+                    #[cfg(feature = "test-support")]
+                    runtime.media.switch_faults.found_busy().await;
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
@@ -319,6 +323,8 @@ impl Prepared {
                     }
                     token = entering.take().ok_or_else(Error::forbidden)?;
                     drop(pair);
+                    #[cfg(feature = "test-support")]
+                    runtime.media.switch_faults.found_busy().await;
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
@@ -332,8 +338,18 @@ impl Prepared {
                 }
                 Ok(ManagedCutAttempt::StillUnpublished(same)) => {
                     waiting("core", same.reason(), &refused);
+                    // Nothing was locked. The new device's next packet, for
+                    // which the next turn waits first, is the only way on.
+                    let too_old = same.packet_too_old();
                     token = same.into_prepared();
                     drop(pair);
+                    if too_old {
+                        #[cfg(feature = "test-support")]
+                        runtime.media.switch_faults.found_too_old().await;
+                        continue;
+                    }
+                    #[cfg(feature = "test-support")]
+                    runtime.media.switch_faults.found_busy().await;
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }

@@ -1367,3 +1367,49 @@ async fn a_held_database_only_delays_the_first_notice_of_a_webtransport_move() {
     check(calls, "next").await;
     room.close().await;
 }
+
+/// The switch is refused once for a lock that somebody else holds, and the
+/// watched camera begins anew before the switch is tried again. The new device
+/// is told of the picture that it goes on with, and the move completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_that_begins_anew_between_two_tries_of_a_webtransport_switch_is_announced() {
+    let mut room = Room::open(4, true).await;
+    let faults = room.f.server.service.switch_faults_for_test().unwrap();
+    let calls = &mut [&mut room];
+    let hold = faults.hold_next_busy_cut();
+    let mut coming = Coming::begin(calls, "next", None).await;
+    let decoded = coming.decode(calls).await;
+    coming.ready(calls, decoded).await;
+    let limit = Duration::from_secs(5);
+    tokio::time::timeout(limit, hold.at_cut())
+        .await
+        .expect("a first try to switch");
+    let other = calls[0].people[2].connection.clone();
+    let service = calls[0].f.server.service.clone();
+    let lock = service
+        .hold_media_transition_for_test(&calls[0].sid, &other)
+        .unwrap();
+    hold.try_the_cut();
+    tokio::time::timeout(limit, hold.found_busy())
+        .await
+        .expect("a switch refused for the held lock");
+    drop(lock);
+    let sight = coming.sight.clone().unwrap();
+    let stream = coming.moves[0].incoming.clone();
+    let latest = || {
+        let sight = sight.lock().unwrap();
+        let mut notices = sight.notices.iter().rev();
+        notices.find(|n| n.stream == stream).unwrap().clone()
+    };
+    let before = latest();
+    calls[0].people[3].take.fetch_add(1, Ordering::Relaxed);
+    // The camera sends its first new picture within 40 ms.
+    hear_out(&mut coming.peer, Duration::from_millis(100)).await;
+    hold.release();
+    coming.complete(calls).await;
+    let after = latest();
+    assert!(after.revision > before.revision && after.ssrc != before.ssrc);
+    check(calls, "next").await;
+    ask(calls, "next").await;
+    room.close().await;
+}
