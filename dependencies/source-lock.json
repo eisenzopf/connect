@@ -4460,6 +4460,12 @@
       "path": "patches/rvoip/connect-retire-an-already-closed-device.patch",
       "sha256": "78b259cb914b5141d2e531a4eb5a83ef11b7beb914611a0c0b9618e5c7191700",
       "source": "A device may close its old connection while its receive-only drain still runs. The cleanup after a cut then asked for the adapter of an entry that was already gone and reported a failure, which stops the host. Keep the transport of each retiring connection from before the cut, and call the retirement complete when that adapter no longer holds the connection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-conversation-before-session.patch",
+      "sha256": "8dda74fa0a4ed21ac8c8cf95e3b8710a3b9cce5b457a037575fbf4887c92c26f",
+      "source": "Take the Conversation before its Session wherever both are needed, as every participant change does. Attaching a peer to a Session, preparing its connection, enabling participant control and finding the tenant of a recording or an AI attachment held the Session while they waited for the Conversation: together with a participant change each waited for the other for ever."
     }
   ]
 }
