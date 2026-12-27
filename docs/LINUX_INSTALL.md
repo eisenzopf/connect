@@ -1,7 +1,7 @@
-# Connect on Ubuntu 24.04 x86_64
+# Connect on Ubuntu 24.04 ARM64
 
 The primary Linux installation is a versioned binary archive and a systemd
-service. Build on native Ubuntu 24.04 x86_64 with the repository's pinned Rust
+service. Build on native Ubuntu 24.04 ARM64 with the repository's pinned Rust
 1.97.1 toolchain. Publication and external deployment are separate actions.
 G6-054 is deferred; this installation does not establish browser/media or full
 Gate 6 qualification. Development checkouts are not the installed runtime.
@@ -19,7 +19,7 @@ python3 scripts/package-linux.py
 The script prepares the recorded upstream dependencies before building the
 normal `connect` release binary without `test-support`. It copies license texts,
 source-lock provenance, source hashes, linked-library diagnostics and the
-installer into `dist/connect-*-ubuntu-24.04-x86_64-<revision>.tar.gz`, with a SHA256
+installer into `dist/connect-*-ubuntu-24.04-arm64-<revision>.tar.gz`, with a SHA256
 sidecar. No provider credentials, model account, Node, Python SDK, Rust compiler,
 source checkout or writable source tree is required to run this native server.
 Python 3.12 is needed only for installation. Optional model workers and browser
@@ -42,11 +42,13 @@ Keep packages in a private operator directory. Install runtime dependencies:
 sudo apt-get update
 sudo apt-get install -y python3 libopus0 libssl3t64 ffmpeg
 sha256sum --check connect-*.tar.gz.sha256
-tar -xzf connect-<version>-ubuntu-24.04-x86_64-<revision>.tar.gz
-sudo python3 connect-<version>-ubuntu-24.04-x86_64-<revision>/deploy/install.py --initialize
+tar -xzf connect-<version>-ubuntu-24.04-arm64-<revision>.tar.gz
+sudo python3 connect-<version>-ubuntu-24.04-arm64-<revision>/deploy/install.py --initialize
 ```
 
-Use one exact filename for each command. The installer checks Ubuntu/architecture,
+Use one exact filename for each command. The installer refuses a package that was
+built for another processor. It also accepts an x86_64 package on an x86_64 host, but
+`package-linux.py` builds only ARM64, and x86_64 is deferred. It checks Ubuntu/architecture,
 all manifest paths/digests, required runtime libraries and the stopped service.
 It creates a dedicated `connect` system account and does **not** start listeners.
 It refuses existing release destinations and refuses initialization over state.

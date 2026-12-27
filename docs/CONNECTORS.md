@@ -1,5 +1,8 @@
 # Contributing a connector
 
+This is the detailed reference. For the steps from template to running server, start
+with [Build a connector](contributing/connectors.md).
+
 Start with the public `connect-connector-api` crate and the
 [versioned contract](../contracts/connectors/profile-v2.md). A connector is trusted
 code selected by the server owner at composition time. There is no runtime plugin

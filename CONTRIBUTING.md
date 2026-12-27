@@ -3,6 +3,8 @@
 Connect is an experimental server and SDK. Start with the
 [developer documentation](docs/index.html), [current protocol mapping](contracts/connect-uctp.md),
 [source API references](docs/reference/index.html) and [workspace guide](docs/DEVELOPING.md).
+To add a provider or media transport, follow [Build a connector](docs/contributing/connectors.md).
+To write a client without an SDK, follow [Write an independent UCTP client](docs/contributing/independent-client.md).
 The [operating profile](docs/decisions/015-gate-6-operating-profile.md) records
 current tool/platform targets separately from measured qualification. Current
 source results retain their local macOS arm64 scopes; Linux/remote qualification
