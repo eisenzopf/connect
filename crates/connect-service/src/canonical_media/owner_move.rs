@@ -245,6 +245,7 @@ impl NativeMove {
             audio: OnceLock::new(),
         });
         plan.admit_current_pair().await?;
+        plan.phone_moves_alone(runtime)?;
         if let Some(destination) = telephone {
             submit.scope.telephone = Some(destination.attach(plan)?);
         } else {

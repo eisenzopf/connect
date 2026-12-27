@@ -48,6 +48,7 @@ impl From<Error> for Unprepared {
 impl NativeMove {
     pub(super) fn check_cut(&self, issued: &CutPlan) -> Result<Arc<Runtime>> {
         let runtime = self.current()?;
+        self.phone_moves_alone(&runtime)?;
         let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
         let old = self.source.origin.runtime_connection_id();
         let remote = self.retained.origin.runtime_connection_id();
