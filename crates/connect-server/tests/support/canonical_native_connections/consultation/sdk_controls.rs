@@ -311,8 +311,8 @@ async fn production_public_rust_sdk_consultation_return_after_remote_eof_reports
 #[path = "node_controls.rs"]
 mod node_controls;
 pub(super) use node_controls::{
-    browser_contacts, contacts, custody, movement_contacts, MovementProbe as NodeMovementProbe,
-    Surface, ViewProbe,
+    browser_contacts, contacts, custody, movement_contacts, refused_start,
+    MovementProbe as NodeMovementProbe, Surface, ViewProbe,
 };
 
 #[derive(Clone)]

@@ -97,6 +97,21 @@ impl RustView {
                     .collect();
                 json!({"messages":messages})
             }
+            "versions" => {
+                let refused = detail["versions"].as_array().unwrap().iter().map(|v| {
+                    let refused = self.client.raw().validate(json!({"v":v,"id":"other-version",
+                        "ts":"2026-01-01T00:00:00Z","type":"conversation.get","cid":self.cid,
+                        "payload":{"limit":1}}));
+                    match refused {
+                        Err(error) => {
+                            let error = sdk::helper::error_json(&error);
+                            json!([v, error["kind"], error["certainty"]])
+                        }
+                        Ok(_) => json!([v]),
+                    }
+                });
+                json!({"refused":refused.collect::<Vec<_>>()})
+            }
             "cut-off" => {
                 self.replay().await.unwrap_err();
                 json!({"refused":true})
@@ -105,12 +120,12 @@ impl RustView {
         }
     }
 }
-enum View {
+pub(super) enum View {
     Rust(RustView),
     Installed(ViewProbe),
 }
 impl View {
-    async fn open(
+    pub(super) async fn open(
         f: &Fixture,
         surface: Option<Surface>,
         config: CanonicalClientConfig,
@@ -129,13 +144,13 @@ impl View {
             }
         }
     }
-    async fn ask(&self, action: &str, detail: Value) -> Value {
+    pub(super) async fn ask(&self, action: &str, detail: Value) -> Value {
         match self {
             Self::Rust(view) => view.ask(action, detail).await,
             Self::Installed(view) => view.ask(action, detail).await,
         }
     }
-    async fn close(self) {
+    pub(super) async fn close(self) {
         match self {
             Self::Rust(view) => view.client.close(options()).await.unwrap(),
             Self::Installed(view) => view.close().await,

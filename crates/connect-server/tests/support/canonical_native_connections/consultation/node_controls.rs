@@ -233,9 +233,21 @@ async fn start_configured(
     init::private_write(&wrapper, br#"#!/usr/bin/env python3
 import os,sys
 with open(os.environ['CONNECT_G6_NODE_PID_FILE'],'a') as stream: stream.write(str(os.getpid())+'\n')
+if os.path.exists(sys.argv[0]+'.other-version') and 'sdk-stdio' in sys.argv:
+    import subprocess
+    helper=subprocess.Popen([os.environ['CONNECT_G6_NODE_CONNECT'],*sys.argv[1:]],stdout=subprocess.PIPE)
+    for line in helper.stdout:
+        sys.stdout.buffer.write(line.replace(b'connect-sdk-helper/4',b'connect-sdk-helper/3'));sys.stdout.buffer.flush()
+    sys.exit(helper.wait())
 os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONNECT'],*sys.argv[1:]])
 "#).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if detail["helper"] == "other-version" {
+        // The helper of another release: it answers with another profile.
+        let mut name = wrapper.clone().into_os_string();
+        name.push(".other-version");
+        init::private_write(std::path::Path::new(&name), b"").unwrap();
+    }
     let input = f.temp.path().join(format!("node-consult-{label}.json"));
     init::private_write(
         &input,
@@ -426,6 +438,23 @@ pub(in crate::canonical_native_connections::consultation) async fn custody(
     value
 }
 
+/// Start a consumer that may not get as far as its first answer. Returns the
+/// failure that the installed SDK reported.
+pub(super) async fn refused_start(
+    f: &Fixture,
+    surface: Surface,
+    config: CanonicalClientConfig,
+    detail: Value,
+) -> Value {
+    let (mut process, value) = start_configured(f, config, "view", detail, surface, "failed").await;
+    drop(process.input);
+    let ended = tokio::time::timeout(Duration::from_secs(10), process.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!ended.success());
+    value
+}
 /// One participant's installed SDK, asked for its own view.
 pub(super) struct ViewProbe {
     probe: Probe,

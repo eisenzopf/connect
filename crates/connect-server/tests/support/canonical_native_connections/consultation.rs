@@ -10,6 +10,8 @@ mod evidence;
 mod record_erasure;
 #[path = "consultation/record_links.rs"]
 mod record_links;
+#[path = "consultation/refusals.rs"]
+mod refusals;
 #[path = "consultation/sdk_controls.rs"]
 mod sdk_controls;
 #[path = "consultation/views.rs"]

@@ -58,12 +58,24 @@ async def catch_up():
     return {'messages': [fact['data']['data']['data']['id'] for fact in facts if fact['data']['data']['kind'] == 'message']}
 
 
+def version(v):
+    # Only connect/2 envelopes leave this process.
+    try:
+        client.raw.validate({'v': v, 'id': 'other-version', 'ts': '2026-01-01T00:00:00Z', 'type': 'conversation.get',
+                             'cid': cid, 'payload': {'limit': 1}})
+    except SdkError as error:
+        return [v, error.kind, error.certainty]
+    return [v]
+
+
 async def step(action, detail):
     if action == 'say':
         assert (await exchange('message.send', detail['payload'], detail['operation_id']))[-1]['type'] == 'ack'
         return {}
     if action == 'catch-up':
         return await catch_up()
+    if action == 'versions':
+        return {'refused': [version(v) for v in detail['versions']]}
     assert action == 'cut-off'
     try:
         await replay()

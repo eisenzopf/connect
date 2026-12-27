@@ -226,6 +226,14 @@ const steps = {
     same(typed, facts.map(fact => fact.event_id), 'typed facts');
     return {messages: facts.filter(fact => fact.data.data.kind === 'message').map(fact => fact.data.data.data.id)};
   },
+  // Only connect/2 envelopes leave this page.
+  async versions({versions}) {
+    return {refused: versions.map(v => {
+      try {client.raw.validate({v, id: 'other-version', ts: '2026-01-01T00:00:00Z', type: 'conversation.get', cid: detail.cid, payload: {limit: 1}});}
+      catch (error) {check(error instanceof BrowserSdkError, 'version refusal');return [v, error.kind, error.certainty];}
+      return [v];
+    })};
+  },
   async 'cut-off'() {
     const error = await refused(() => exchange('conversation.subscribe', {after: detail.cursor, live: false, limit: 100}), 'revoked catch-up');
     check(['refused', 'read-only'].includes(error.certainty), 'revoked certainty');

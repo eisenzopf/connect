@@ -37,6 +37,14 @@ const steps = {
     assert.deepEqual(typed, facts.map(fact => fact.event_id));
     return {messages: facts.filter(fact => fact.data.data.kind === 'message').map(fact => fact.data.data.data.id)};
   },
+  // Only connect/2 envelopes leave this process.
+  async versions({versions}) {
+    return {refused: versions.map(v => {
+      try {client.raw.validate({v, id: 'other-version', ts: '2026-01-01T00:00:00Z', type: 'conversation.get', cid, payload: {limit: 1}});}
+      catch (error) {assert.ok(error instanceof NodeSdkError);return [v, error.kind, error.certainty];}
+      return [v];
+    })};
+  },
   async 'cut-off'() {
     await assert.rejects(exchange('conversation.subscribe', {after: cursor, live: false, limit: 100}), error => {
       assert.ok(error instanceof NodeSdkError);assert.ok(['refused', 'read-only'].includes(error.certainty));return true;
