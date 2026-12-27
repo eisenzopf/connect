@@ -4466,6 +4466,12 @@
       "path": "patches/rvoip/connect-conversation-before-session.patch",
       "sha256": "8dda74fa0a4ed21ac8c8cf95e3b8710a3b9cce5b457a037575fbf4887c92c26f",
       "source": "Take the Conversation before its Session wherever both are needed, as every participant change does. Attaching a peer to a Session, preparing its connection, enabling participant control and finding the tenant of a recording or an AI attachment held the Session while they waited for the Conversation: together with a participant change each waited for the other for ever."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-length-of-a-missing-audio-packet.patch",
+      "sha256": "f0efe5d1eff1d23a0b781741c27197ef2f65abf8429f643e22228fd08abc5982",
+      "source": "The receive buffer reads the length of a missing audio packet from the timestamps of the packets around it: the difference divided by the number of packets between them, counted only between adjacent packets, and only when it is between 1 and 5760 samples."
     }
   ]
 }

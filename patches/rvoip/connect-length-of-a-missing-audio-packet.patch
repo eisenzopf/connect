@@ -1,0 +1,212 @@
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+index 5909fb2..d26c8da 100644
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -64,6 +64,16 @@ enum NegotiatedTransportChange<'a> {
+ const RTP_REORDER_HOLD: Duration = Duration::from_millis(45);
+ const RTP_REORDER_MAX_PACKETS: usize = 64;
+ const RTP_MAX_CONCEALMENT_PACKETS: u16 = 8;
++/// The longest packet that is replaced by silence: 120 ms at 48 kHz.
++const RTP_MAX_CONCEALED_SAMPLES: u32 = 5_760;
++
++/// The length of one packet, read from two timestamps that are `packets` apart.
++fn packet_samples(previous: u32, next: u32, packets: u32) -> Option<u32> {
++    let samples = next.wrapping_sub(previous) / packets.max(1);
++    (1..=RTP_MAX_CONCEALED_SAMPLES)
++        .contains(&samples)
++        .then_some(samples)
++}
+ 
+ #[derive(Debug)]
+ struct PendingRtpPacket {
+@@ -94,6 +104,8 @@ struct RtpPlayoutBuffer {
+     gap_started_at: Option<Instant>,
+     last_timestamp: Option<u32>,
+     timestamp_step: Option<u32>,
++    /// The packet before the expected one has arrived.
++    follows_packet: bool,
+ }
+ 
+ impl RtpPlayoutBuffer {
+@@ -106,6 +118,7 @@ impl RtpPlayoutBuffer {
+             gap_started_at: None,
+             last_timestamp: None,
+             timestamp_step: None,
++            follows_packet: false,
+         }
+     }
+ 
+@@ -123,6 +136,7 @@ impl RtpPlayoutBuffer {
+             self.gap_started_at = None;
+             self.last_timestamp = None;
+             self.timestamp_step = None;
++            self.follows_packet = false;
+         }
+         self.active_ssrc = Some(ssrc);
+         let sequence = packet.header.sequence_number;
+@@ -211,27 +225,19 @@ impl RtpPlayoutBuffer {
+                 break;
+             }
+ 
+-            if distance > RTP_MAX_CONCEALMENT_PACKETS {
++            let step = self.timestamp_step.or_else(|| {
++                let next = nearest_packet.packet.header.timestamp;
++                // The one that arrived comes after `distance` missing ones.
++                packet_samples(self.last_timestamp?, next, u32::from(distance) + 1)
++            });
++            // Playout goes on with the next packet when too many are missing
++            // or when nothing tells how long a missing one was.
++            let Some(step) = step.filter(|_| distance <= RTP_MAX_CONCEALMENT_PACKETS) else {
+                 self.expected_sequence = Some(nearest_sequence);
+                 self.gap_started_at = None;
++                self.follows_packet = false;
+                 continue;
+-            }
+-
+-            let Some(step) = self.timestamp_step.or_else(|| {
+-                self.last_timestamp.map(|previous| {
+-                    nearest_packet
+-                        .packet
+-                        .header
+-                        .timestamp
+-                        .wrapping_sub(previous)
+-                        / u32::from(distance)
+-                })
+-            }) else {
+-                break;
+             };
+-            if step == 0 {
+-                break;
+-            }
+             let timestamp = self
+                 .last_timestamp
+                 .map_or(nearest_packet.packet.header.timestamp, |previous| {
+@@ -241,6 +247,7 @@ impl RtpPlayoutBuffer {
+             self.timestamp_step = Some(step);
+             self.expected_sequence = Some(expected.wrapping_add(1));
+             self.gap_started_at = None;
++            self.follows_packet = false;
+             ready.push(RtpPlayoutItem::Gap {
+                 sequence_number: expected,
+                 timestamp,
+@@ -251,12 +258,12 @@ impl RtpPlayoutBuffer {
+     }
+ 
+     fn observe_timestamp(&mut self, timestamp: u32) {
+-        if let Some(previous) = self.last_timestamp {
+-            let step = timestamp.wrapping_sub(previous);
+-            if step > 0 {
+-                self.timestamp_step = Some(step);
+-            }
+-        }
++        let observed = self
++            .last_timestamp
++            .filter(|_| self.follows_packet)
++            .and_then(|previous| packet_samples(previous, timestamp, 1));
++        self.timestamp_step = observed.or(self.timestamp_step);
++        self.follows_packet = true;
+         self.last_timestamp = Some(timestamp);
+     }
+ }
+@@ -431,6 +438,101 @@ mod rtp_playout_tests {
+         ));
+     }
+ 
++    fn packet_at(sequence: u16, timestamp: u32) -> RtpPacket {
++        let mut packet = packet(sequence);
++        packet.header.timestamp = timestamp;
++        packet
++    }
++
++    fn concealed(items: &[RtpPlayoutItem]) -> Vec<usize> {
++        items
++            .iter()
++            .filter_map(|item| match item {
++                RtpPlayoutItem::Gap {
++                    samples_per_channel,
++                    ..
++                } => Some(*samples_per_channel),
++                RtpPlayoutItem::Packet(_) => None,
++            })
++            .collect()
++    }
++
++    #[test]
++    fn a_missing_packet_is_as_long_as_the_packets_before_it() {
++        let start = Instant::now();
++        let mut buffer = RtpPlayoutBuffer::new();
++        buffer.push(packet_at(100, 16_000), start);
++        buffer.push(packet_at(101, 16_160), start + Duration::from_millis(20));
++        buffer.push(packet_at(103, 16_317), start + Duration::from_millis(40));
++        let first = buffer.tick(start + Duration::from_millis(86));
++        assert_eq!(first.iter().map(sequence).collect::<Vec<_>>(), [102, 103]);
++        assert_eq!(concealed(&first), [160]);
++        buffer.push(packet_at(105, 16_480), start + Duration::from_millis(90));
++        let second = buffer.tick(start + Duration::from_millis(136));
++        assert_eq!(second.iter().map(sequence).collect::<Vec<_>>(), [104, 105]);
++        assert_eq!(concealed(&second), [160]);
++    }
++
++    #[test]
++    fn the_length_is_read_from_two_packets_that_follow_each_other() {
++        let start = Instant::now();
++        let mut buffer = RtpPlayoutBuffer::new();
++        buffer.push(packet_at(100, 16_000), start);
++        buffer.push(packet_at(101, 16_160), start + Duration::from_millis(20));
++        buffer.push(packet_at(103, 16_323), start + Duration::from_millis(40));
++        assert_eq!(
++            concealed(&buffer.tick(start + Duration::from_millis(86))),
++            [160]
++        );
++        buffer.push(packet_at(120, 19_043), start + Duration::from_millis(90));
++        assert!(concealed(&buffer.tick(start + Duration::from_millis(136))).is_empty());
++        buffer.push(packet_at(122, 19_363), start + Duration::from_millis(140));
++        assert_eq!(
++            concealed(&buffer.tick(start + Duration::from_millis(186))),
++            [160]
++        );
++    }
++
++    #[test]
++    fn the_length_of_a_missing_packet_is_bounded() {
++        let start = Instant::now();
++        let mut buffer = RtpPlayoutBuffer::new();
++        buffer.push(packet_at(100, 16_000), start);
++        buffer.push(packet_at(101, 16_160), start + Duration::from_millis(20));
++        let resumed = start + Duration::from_secs(30);
++        buffer.push(packet_at(102, 256_160), resumed);
++        buffer.push(packet_at(104, 256_480), resumed + Duration::from_millis(40));
++        let ready = buffer.tick(resumed + Duration::from_millis(86));
++        assert_eq!(ready.iter().map(sequence).collect::<Vec<_>>(), [103, 104]);
++        assert_eq!(concealed(&ready), [160]);
++    }
++
++    #[test]
++    fn the_first_missing_packet_is_as_long_as_the_others() {
++        let start = Instant::now();
++        let mut buffer = RtpPlayoutBuffer::new();
++        buffer.push(packet_at(100, 16_000), start);
++        buffer.push(packet_at(102, 16_320), start + Duration::from_millis(40));
++        let ready = buffer.tick(start + Duration::from_millis(86));
++        assert_eq!(ready.iter().map(sequence).collect::<Vec<_>>(), [101, 102]);
++        assert_eq!(concealed(&ready), [160]);
++    }
++
++    #[test]
++    fn playout_goes_on_without_a_known_packet_length() {
++        for timestamp in [15_990, 16_000] {
++            let start = Instant::now();
++            let mut buffer = RtpPlayoutBuffer::new();
++            buffer.push(packet_at(100, 16_000), start);
++            buffer.push(packet_at(102, timestamp), start + Duration::from_millis(40));
++            let ready = buffer.tick(start + Duration::from_millis(86));
++            assert_eq!(ready.iter().map(sequence).collect::<Vec<_>>(), [102]);
++            let next = packet_at(103, timestamp + 160);
++            let next = buffer.push(next, start + Duration::from_millis(90));
++            assert_eq!(next.iter().map(sequence).collect::<Vec<_>>(), [103]);
++        }
++    }
++
+     #[test]
+     fn duplicate_and_late_packets_do_not_reenter_playout() {
+         let start = Instant::now();
