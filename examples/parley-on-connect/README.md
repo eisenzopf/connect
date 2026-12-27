@@ -93,9 +93,14 @@ That is a new device in the call, so the other person presses "Listen to Owner" 
 microphone" once more to hear it. A call with anybody else in it, the assistant included,
 stays in the browser: Connect moves only a call between two to a phone. Connect lets only a device end
 its own connection, so the page cannot hang up the phone, and the Node SDK cannot be the
-target of a device change. A call that the owner took over from the assistant stays in the
-browser: a change must name the other person's device, and Connect shows none to somebody
-who joined the running call.
+target of a device change.
+
+A change must name the other person's device. After the owner took a call over from the
+assistant, Connect shows the owner the phone of a caller whom it called, and no device of
+somebody who was in the call with a browser before the owner joined. The second kind of
+call stays in the browser. For the first kind the page offers "Continue on my phone", but
+Connect still refuses a change beside a phone that it called, and the call goes on in the
+browser.
 
 The app's rehearsals drive these stages in Chromium against a real server. Their comments
 show the arguments:

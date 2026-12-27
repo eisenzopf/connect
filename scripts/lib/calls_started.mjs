@@ -51,14 +51,11 @@ export async function watchCallStarts(people, {timeoutMs = 5000} = {}) {
             for (const id of states.keys()) {
                 const session = person.conversation.sessions.byId(id);
                 try {
-                    // The state is read at least once, also after the deadline,
-                    // because the message names it.
-                    do {
-                        states.set(id, (await settledRead(person.role + " reads " + id,
-                            limit => session.refresh({timeoutMs: limit}), {timeoutMs, refused, now, pause})).state);
-                        if (states.get(id) === "active" || left() <= 0) break;
-                        await pause(Math.min(100, left()));
-                    } while (true);
+                    // One read for each call, once the events have told of the
+                    // starts or the time is over. The gate must not load the
+                    // server with reads of its own while it waits.
+                    states.set(id, (await settledRead(person.role + " reads " + id,
+                        limit => session.refresh({timeoutMs: limit}), {timeoutMs, refused, now, pause})).state);
                 } catch (error) { failure ??= error; }
             }
             return person.sessions.map(id => ({role: person.role, session_id: id, state: states.get(id),
