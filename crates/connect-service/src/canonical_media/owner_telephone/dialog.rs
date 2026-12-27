@@ -11,7 +11,7 @@ use rvoip_core::{
     adapter::{ConnectionAdapter, EndReason},
     orchestrator::participant_control::ReplacementPhase,
 };
-use rvoip_sip::{SipDeviceReplacementContext, SipDeviceReplacementSignal};
+use rvoip_sip::{SipDeviceReplacementContext, SipDeviceReplacementSignal, SipReplacementRouteEnd};
 use std::{collections::BTreeSet, sync::Arc};
 use tokio::sync::mpsc::Receiver;
 
@@ -196,18 +196,46 @@ impl Dialog {
             && !leg.adapter.is_connection_live(&leg.pair.candidate)
     }
 
-    /// Wait for the adapter's exact cleanup result, not merely absence of
-    /// a public route. Cancellation can hide the route before cleanup ends.
+    /// Wait for the exact cleanup result of this call's own route, not merely
+    /// absence of a public route. Cancellation can hide the route before
+    /// cleanup ends, and Core ends the same route when it withdraws the
+    /// transfer. Whoever began the cleanup, its one result decides here: an
+    /// `end` that finds no route has learnt nothing about the phone.
     pub(crate) async fn teardown(&self) -> bool {
         let leg = &self.held.permit.leg;
         let id = &leg.pair.candidate;
         if leg.pair.prepared.get().is_none_or(|p| p.is_committed()) {
             return false;
         }
+        #[cfg(feature = "test-support")]
+        self.let_core_end_first_for_test().await;
         self.held.permit.stop.cancel();
-        let ended = leg.adapter.end(id.clone(), EndReason::Normal).await;
+        let _ = leg.adapter.end(id.clone(), EndReason::Normal).await;
         leg.pair.discard();
-        ended.is_ok() && !leg.adapter.is_connection_live(id)
+        // A route that was never reserved, one that nobody ends, a failed
+        // cleanup and a lost result all leave the phone uncertain.
+        self.context.route_ended().await == SipReplacementRouteEnd::Released
+            && !leg.adapter.is_connection_live(id)
+    }
+
+    /// A test asked for the other order: Core's own cleanup of this route
+    /// has ended before this side asks the adapter.
+    #[cfg(feature = "test-support")]
+    async fn let_core_end_first_for_test(&self) {
+        let leg = &self.held.permit.leg;
+        // The refused transfer is no longer current: ask the runtime itself.
+        let Some(runtime) = leg.pair.runtime.upgrade() else {
+            return;
+        };
+        if !runtime
+            .media
+            .core_ends_phone_first_for_test(&leg.pair.operation)
+        {
+            return;
+        }
+        // Core withdraws the refused transfer by itself. Its cleanup result is
+        // awaited here, also before that cleanup has begun.
+        let _ = self.context.route_end_published_for_test().await;
     }
 }
 
