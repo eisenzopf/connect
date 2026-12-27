@@ -1,6 +1,6 @@
 # Native contact pairing in Connect control/1
 
-The additive native operations are carried by the existing authenticated `connect.request` envelope. They require the existing `resolve` authority and permitted recipients. They are ordinary communication operations; optional tasks/grants are not a prerequisite. Task-scoped invocation does not admit these operations because they are independent of a conversation.
+These are operations of the authenticated HTTP application API. The CLI sends them with a person's `.application.toml` file. They require the existing `resolve` authority and permitted recipients. They are ordinary communication operations; optional tasks/grants are not a prerequisite. Task-scoped invocation does not admit these operations because they are independent of a conversation.
 
 | Operation | Inputs | Result |
 | --- | --- | --- |
@@ -17,4 +17,4 @@ An unsuccessful permitted attempt returns a pending or attempts-exceeded result 
 
 `verified_native` establishes possession of a current Connect identity credential. It does not establish phone/address ownership, telephone caller identity, conversation membership, route readiness, consent, or SMS enrollment. Pairing creates no conversation and never combines histories. SMS policy evidence continues to come from the configured authenticated enrollment authority and signed provider controls.
 
-Source qualification: `connect-store/tests/contact_pairing.rs` and the provider-free `connect setup demo` native request path. Installed, browser-reference, independent-user and actual-model claims require their own Gate 5 proofs.
+Source qualification: `connect-store/tests/contact_pairing.rs` and the provider-free `connect setup demo`, which pairs over the application API. Installed, browser-reference, independent-user and actual-model claims require their own Gate 5 proofs.
