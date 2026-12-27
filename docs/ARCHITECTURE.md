@@ -150,6 +150,8 @@ and admitted media runs independently of control/Store work.
 
 The server runs on this design since December 26, 2026. A Rust owner holds each
 live Session in memory. SQLite keeps durable results for replay and recovery. The
-remaining SQL reads are in the [boundary exceptions](developer/runtime-boundary-exceptions.md).
+[boundary exceptions](developer/runtime-boundary-exceptions.md) record the approved
+exceptions to this separation as of December 13, 2026, during the migration. They
+are not a current inventory of SQL reads.
 The [Gate 6 transport matrix](developer/gate-6-matrix-execution.md) has not yet
 exercised this runtime.
