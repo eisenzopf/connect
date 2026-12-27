@@ -58,6 +58,20 @@ impl Watch {
     }
 }
 
+/// An event hands a signal that was never read to its next listener when the
+/// signalled one goes. That listener is often the one that has just replaced
+/// it, and the worker would then turn for ever on one change. Read every
+/// signal once before its subscription goes. All these events signal all of
+/// their listeners, so nobody else loses anything by it.
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let mut cx = Context::from_waker(Waker::noop());
+        for signal in &mut self.subscriptions {
+            let _ = signal.as_mut().poll(&mut cx);
+        }
+    }
+}
+
 impl<T: SnapshotFacts> Slot<T> {
     // Only the owner worker arms subscriptions. A live packet never enters
     // this mutex or polls a watcher. Re-arm after a phase transition even
@@ -84,6 +98,8 @@ impl<T: SnapshotFacts> Slot<T> {
             watch.dirty.wake_by_ref();
         }
         let deadline = watch.deadline;
+        // The new subscriptions stand before the old ones are read and
+        // dropped, so a change in between reaches them.
         *events = Some(watch);
         deadline
     }

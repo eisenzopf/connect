@@ -100,10 +100,11 @@ impl Pins {
             return;
         }
         poll_fn(|cx| {
-            if listeners
-                .iter_mut()
-                .any(|event| Pin::new(event).poll(cx).is_ready())
-            {
+            // One change can retire several keys. Read every signal: one that
+            // is dropped unread is handed on to somebody else's listener.
+            if listeners.iter_mut().fold(false, |retired, event| {
+                Pin::new(event).poll(cx).is_ready() || retired
+            }) {
                 Poll::Ready(())
             } else {
                 Poll::Pending
