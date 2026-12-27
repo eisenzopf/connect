@@ -261,7 +261,16 @@ impl Restart {
         // moment says nothing about this restart. Wait for the release of
         // exactly that lock, within the restart's own limit, and prepare
         // again: every step below gives the same result a second time. A
-        // busy answer that names no release stays the answer.
+        // busy answer that names no release stays the answer. The command's
+        // own Store interval is kept meanwhile, as through the whole
+        // negotiation, so the wait also ends when that interval does.
+        let Some(interval) = authority.peer_guard().map(|guard| guard.expires_at()) else {
+            return Err(Error::forbidden());
+        };
+        let left = (interval - chrono::Utc::now().timestamp()).max(0) as u64;
+        let until = self
+            .deadline
+            .min(Instant::now() + Duration::from_secs(left));
         let (invocation, rtc, proposed, current) = loop {
             let scope = self.policy.store.release_scope();
             let busy = match scope.scoped(self.prepare(authority)).await {
@@ -271,7 +280,7 @@ impl Restart {
             tokio::select! { biased;
                 _ = self.stop.cancelled() => return Err(busy),
                 _ = self.physical.cancelled() => return Err(busy),
-                _ = tokio::time::sleep_until(self.deadline) => return Err(busy),
+                _ = tokio::time::sleep_until(until) => return Err(busy),
                 _ = scope.busy() => (),
             }
         };
