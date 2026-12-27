@@ -225,9 +225,16 @@ impl Direction {
                 // Its predecessor's presence reader retires at this cut.
                 return true;
             }
+            // A device that the Session owns says by itself whether it is
+            // still live: its sign-in, its right and its presence end there
+            // at once. Asking the registry's presence reader instead would
+            // silence both directions for as long as an unrelated save
+            // holds the conversation, because the save withdraws that
+            // reader. Only an origin that no Session owns is read there.
             remote
                 .origin
-                .runtime_successor_current()
+                .session_offer_live()
+                .or_else(|| remote.origin.runtime_successor_current())
                 .unwrap_or_else(|| {
                     remote.lifetime.snapshot().is_ok_and(|lifetime| {
                         lifetime

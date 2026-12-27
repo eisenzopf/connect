@@ -36,6 +36,7 @@ pub(in super::super) enum Case {
     OrdinaryAlias,
     Writer,
     Lock,
+    LockRevoke,
     Revoke,
     Retire,
     Expire,
@@ -144,6 +145,13 @@ async fn production_replacement_audio_with_video_runs_while_the_conversation_is_
         true,
     )
     .await;
+}
+/// The moved device's sign-in is revoked while somebody still holds the
+/// conversation. Its sound stops at once, both ways: the revocation does
+/// not wait for the holder, and neither does the end of its connection.
+#[tokio::test]
+async fn production_replacement_audio_stops_at_a_revocation_while_the_conversation_is_locked() {
+    exercise(Case::LockRevoke).await;
 }
 #[tokio::test]
 async fn production_paused_replacement_projection_target_revocation_refuses_without_old_revival() {
@@ -472,6 +480,41 @@ pub(in super::super) async fn paused(
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
+        if matches!(case, Case::LockRevoke) {
+            let held = lock_conversation(f, cid).await;
+            let to_moved = heard(peers, 0, 2, "locked-retained-to-moved").await;
+            let from_moved = heard(peers, 2, 0, "locked-moved-to-retained").await;
+            assert!(
+                to_moved.len() > 50 && from_moved.len() > 50,
+                "audio waited for the conversation's lock: {} and {}",
+                to_moved.len(),
+                from_moved.len()
+            );
+            let store = f.server.store.clone();
+            let admin = store.authenticate(&f.admin).unwrap();
+            let key = store.authenticate(target_credential).unwrap().credential_id;
+            let revoked = tokio::task::spawn_blocking(move || store.revoke(&admin, &key));
+            tokio::time::timeout(Duration::from_secs(3), revoked)
+                .await
+                .expect("the revocation waited for the conversation's lock")
+                .unwrap()
+                .unwrap();
+            // The server ends the revoked device's connection itself, and
+            // does so under the lock: nothing more arrives there and nothing
+            // more can be sent from there.
+            let moved = &mut peers[2].client;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while moved.receive_native_media_datagram().await.is_ok() {}
+            })
+            .await
+            .expect("the revoked device stayed connected while the lock was held");
+            assert!(
+                moved.send_native_media_datagram(&[0; 12]).is_err(),
+                "the revoked device could still send while the lock was held"
+            );
+            drop(held);
+            return (true, owners);
+        }
         if matches!(case, Case::Lock) {
             // Count first and judge last, so a failure names each silent
             // direction and still shows that audio returns with the lock.
