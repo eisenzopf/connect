@@ -184,6 +184,22 @@ impl Publications {
         }
     }
 
+    /// One device goes on with a new sign-in. Its row now follows the origin of
+    /// that sign-in, so a list still shows a moved device as present.
+    fn signed_in_anew(&self, old: &Arc<NativeMediaOrigin>, next: &Arc<NativeMediaOrigin>) {
+        let mut published = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(series) = published.sessions.get_mut(old.session_id()) else {
+            return;
+        };
+        for cut in &mut series.cuts {
+            if let Origin::Native(origin, _) = &mut cut.origin {
+                if std::ptr::eq(origin.as_ptr(), Arc::as_ptr(old)) {
+                    *origin = Arc::downgrade(next);
+                }
+            }
+        }
+    }
+
     /// The Ready attempt was rolled back under the installed port pin.
     /// Only the pending, identical physical generation may become history.
     pub(super) fn stopped_after_seal(
@@ -373,6 +389,14 @@ impl Publications {
 impl SessionRuntime {
     pub(crate) fn published_telephones(&self, sid: &str) -> Result<Vec<PublishedTelephone>> {
         self.publications.telephones(self, sid)
+    }
+
+    pub(crate) fn signed_in_anew(
+        &self,
+        old: &Arc<NativeMediaOrigin>,
+        next: &Arc<NativeMediaOrigin>,
+    ) {
+        self.publications.signed_in_anew(old, next);
     }
 
     /// Record a historical admission and retirement without publishing a

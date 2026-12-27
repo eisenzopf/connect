@@ -327,6 +327,13 @@ impl Pair {
                 saved: saved.clone()?,
             })
         };
+        let signed = entry
+            .filter(|_| private.is_none() && root.sip.is_none())
+            .map(|target| Signed {
+                replaced: ConnectionId::from_string(root.source.origin.runtime_connection_id()),
+                renewed: [target.renewed.clone(), root.retained.renewed.clone()],
+                saved: root.edges.others().saved(),
+            });
         let target = &root.candidate;
         let remote = ConnectionId::from_string(root.retained.origin.runtime_connection_id());
         // Only the signed native role can select a one-way programme.
@@ -417,6 +424,7 @@ impl Pair {
                     outgoing,
                     epoch: receiver.epoch.clone(),
                     send: OnceLock::new(),
+                    signed: signed.clone(),
                 });
                 routes.prepare(program.clone())?;
                 pair.programs.push((routes.clone(), program));
@@ -529,6 +537,7 @@ impl Pair {
                 outgoing,
                 epoch,
                 send: OnceLock::new(),
+                signed: signed.clone(),
             });
             routes.prepare(program.clone())?;
             pair.programs.push((routes.clone(), program));

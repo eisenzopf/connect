@@ -370,6 +370,7 @@ impl RtpCredentialOwner {
                     video: None,
                 },
                 send: OnceLock::new(),
+                signed: None,
             }))
         };
         let next_phone = prepare(&phone, true)?;
