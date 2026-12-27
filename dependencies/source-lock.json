@@ -4448,6 +4448,12 @@
       "path": "patches/rvoip/connect-handoff-busy-locks.patch",
       "sha256": "2d74c7f224b32fbd6e12735f6f1cd2181f4eba22b5fc28ae692751a874fbe5f6",
       "source": "A handoff that finds a lock of the scene in use answers MetadataBusy and not Conflict: the incoming connection's state while the handoff is planned, and the mixer's members where the cut takes them. An async mutex that refuses records its turn (refused_turn), and a recorded call can carry its recording to a worker thread that does part of its work (current, Recording::enter), so that the waiting caller is told of the release."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-picture-request-endpoint.patch",
+      "sha256": "02e999900e4dbd5a0b2919d3ec73a39946caa5325b03ea95756f620bbad36c01",
+      "source": "Send a receiver's picture request through an endpoint that each video source port installs once, so a route, installation or peer allocation held by signaling cannot lose it. Count a request that the source's queue refused as not sent and ask again in the next turn. A test hook holds those three records of one connection."
     }
   ]
 }

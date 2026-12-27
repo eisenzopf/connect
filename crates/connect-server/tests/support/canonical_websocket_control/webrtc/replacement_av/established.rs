@@ -1,8 +1,40 @@
 //! Ordinary WSS/WebRTC RTP playback under matching conversation control.
 use super::*;
+use rvoip_webrtc::canonical::CanonicalWebRtcAdapter;
 use tokio::time::Instant;
 
 pub(super) const CASE: &str = "established-matching-writer";
+pub(super) const HELD_SIGNALING_CASE: &str = "established-signaling-records";
+
+/// The adapter and the source connection whose own records signaling holds.
+pub(super) type Signaling = (Arc<CanonicalWebRtcAdapter>, String);
+
+#[cfg(feature = "test-support")]
+async fn while_signaling_holds_the_source<T>(
+    (adapter, source): Signaling,
+    until: Instant,
+    observe: impl std::future::Future<Output = T>,
+) -> T {
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let owner = tokio::task::spawn_blocking(move || {
+        let source = rvoip_core::ids::ConnectionId::from_string(source);
+        adapter.with_signaling_records_held_for_test(&source, || {
+            entered.send(()).unwrap();
+            // The sender's end is dropped as well when the observation fails.
+            let _ = released.recv_timeout(until.saturating_duration_since(Instant::now()));
+        })
+    });
+    tokio::time::timeout_at(until, waiting)
+        .await
+        .expect("signaling records are held before the media deadline")
+        .unwrap();
+    let observed = observe.await;
+    assert!(!owner.is_finished(), "signaling let go before the picture");
+    drop(release);
+    owner.await.unwrap().unwrap();
+    observed
+}
 
 #[cfg(feature = "test-support")]
 async fn with_held_primary_sql(
@@ -66,6 +98,7 @@ async fn with_held_primary_sql(
 
 pub(super) async fn verify(
     f: &Fixture,
+    signaling: Option<Signaling>,
     conversation: &str,
     peers: &[Arc<RvoipPeerConnection>],
     a: &mut Received,
@@ -128,7 +161,7 @@ pub(super) async fn verify(
         )
         .await;
         #[cfg(feature = "test-support")]
-        {
+        let repair = async {
             // This sends a negotiated SRTCP PLI over the actual receiver and
             // drains bounded startup hints before waiting for the exact source.
             let feedback = private_marker::until_phase(
@@ -151,12 +184,17 @@ pub(super) async fn verify(
                 until,
             )
             .await;
+        };
+        #[cfg(feature = "test-support")]
+        match signaling {
+            Some(signaling) => while_signaling_holds_the_source(signaling, until, repair).await,
+            None => repair.await,
         }
     };
 
     #[cfg(not(feature = "test-support"))]
     {
-        let _ = (source, receiver);
+        let _ = (source, receiver, signaling);
         with_matching_media_writer(f, conversation, until, decoded).await
     }
     #[cfg(feature = "test-support")]
@@ -198,4 +236,11 @@ pub(super) async fn verify(
 #[ignore = "explicit synthetic VP8 fixtures and independent decoder; CONNECT_GATE6_AV_FIXTURE_DIR and CONNECT_GATE6_FFMPEG"]
 async fn signed_webrtc_established_av_decodes_new_duplex_markers_while_matching_writer_is_held() {
     full_replacement_case("ES256", false, None, Some(CASE)).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit synthetic VP8 fixtures and independent decoder; CONNECT_GATE6_AV_FIXTURE_DIR and CONNECT_GATE6_FFMPEG"]
+async fn signed_webrtc_picture_is_repaired_while_signaling_holds_the_source_records() {
+    full_replacement_case("ES256", false, None, Some(HELD_SIGNALING_CASE)).await;
 }
