@@ -1243,6 +1243,20 @@ impl Registry {
         }
         self.changed.notify(usize::MAX);
     }
+    /// A refused route is asked for again after the next writer. A committed
+    /// device move changes who may be heard without one, so it says so here.
+    /// Routes that are published stay as they are.
+    pub(crate) fn reconsider_refusals(&self) {
+        if let Ok(mut state) = self.control.lock() {
+            state.sequence = state.sequence.saturating_add(1);
+            for slot in state.slots.iter().filter_map(Weak::upgrade) {
+                slot.revoke_refusal();
+            }
+        } else {
+            self.availability.disable();
+        }
+        self.changed.notify(usize::MAX);
+    }
     pub(crate) fn invalidate_all(&self) {
         self.availability.disable();
         let mut assistant_wake = crate::runtime_membership::Withdrawals::default();
