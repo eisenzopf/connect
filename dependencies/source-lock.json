@@ -4482,7 +4482,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-replacement-route-end-result.patch",
-      "sha256": "bf1b813253de477b4f1722ed56064f4108fe7b15e79a2d0bce605f097bc661cf",
+      "sha256": "3f48e72bc769b26ff32c90ddb53cd604d4872cbd96991fd30beeb3b6f93d5313",
       "source": "When a transfer to a phone is withdrawn, Core ends the phone's route by itself, and the route leaves the adapter before its cleanup has finished and reported. An end that came second found no route and learnt nothing about the phone. The replacement's own context now keeps a reader of that route's one cleanup result and offers it, whoever began the cleanup, also after the route has gone. It holds nothing of the route alive and waits only for a cleanup that has begun."
     }
   ]
