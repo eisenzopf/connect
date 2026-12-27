@@ -293,9 +293,11 @@ impl Ending {
 }
 
 impl Program {
-    /// Only the other device's own end counts here. A lost right, an expiry
-    /// or a changed role is a refusal, and a private pair waits for its
-    /// return. The ordinary route decides anew for whoever joins next.
+    /// Only the other device's own end counts here, for whatever reason it left
+    /// (`PhysicalRetirement::ended`). While it is still there, a lost right, an
+    /// expiry or a changed role is a refusal. A private pair waits for its
+    /// return. The ordinary route decides anew for whoever joins next, and
+    /// `from_the_past` keeps the ended and the replaced device out.
     fn ended(&self) -> bool {
         let private = self.epoch.audio.private.is_some();
         self.ending
