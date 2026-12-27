@@ -204,6 +204,102 @@ fn an_open_private_consultation_ends_and_refuses_the_callers_public_media_pairs(
     );
 }
 
+/// Everybody in the call is on a signed device. The call then stays as it is
+/// while the consultation is prepared, begun and waiting: the media engine
+/// has changed nothing. The step before the engine is given the switch closes
+/// it to everybody but the consulted person, and only the engine's own word
+/// that it published nothing opens it again. The record of the result ends
+/// every route of the caller with anyone else, also one installed meanwhile.
+#[test]
+fn the_call_goes_on_until_the_engine_is_given_the_switch() {
+    let call = Call::new();
+    let _watcher = call.f.store.start_media_authorization_watcher().unwrap();
+    let private = [
+        (CALLER, AGENT),
+        (AGENT, CALLER),
+        (THIRD, AGENT),
+        (AGENT, THIRD),
+    ];
+    let public = [(CALLER, THIRD), (THIRD, CALLER)];
+    let running = private.map(|(to, from)| call.install(to, from).unwrap());
+    let outside = public.map(|(to, from)| call.install(to, from).unwrap());
+    let open = |when: &str| {
+        for (to, from) in private.into_iter().chain(public) {
+            assert!(call.read(to, from).is_ok(), "read {to}<-{from} {when}");
+        }
+        assert!(
+            running.iter().chain(&outside).all(|r| r.admit().is_ok()),
+            "{when}"
+        );
+        call.signal(CALLER, AGENT).unwrap();
+    };
+    let closed = |when: &str| {
+        for (to, from) in private {
+            assert!(refused(call.read(to, from)), "read {to}<-{from} {when}");
+            assert!(refused(call.install(to, from)), "route {to}<-{from} {when}");
+        }
+        for ((to, from), route) in public.into_iter().zip(&outside) {
+            assert!(call.read(to, from).is_ok(), "read {to}<-{from} {when}");
+            assert!(route.admit().is_ok(), "route {to}<-{from} {when}");
+        }
+    };
+    let consulted = call.consulted("connection-consulted");
+    let record = consulted.reserve("consult");
+    let third = call.origin(THIRD).connection_id().to_owned();
+    let held = call.f.controlled_conversation_writer(AGENT);
+    consulted.open_among(&record, &held, &[&third]).unwrap();
+    // The opening commit ended nothing.
+    assert!(running.iter().all(|route| route.admit().is_ok()));
+    drop(held);
+    open("when prepared");
+    // The three people are claimed from the prepare on, as before.
+    let caller = call.origin(CALLER).connection_id().to_owned();
+    assert!(call.ask("second", AGENT, &caller).is_err());
+
+    let held = call.f.controlled_conversation_writer(AGENT);
+    consulted.begin(&record, &held);
+    drop(held);
+    open("when begun");
+    // A route that is installed while the consultation waits.
+    let meanwhile = call.install(CALLER, AGENT).unwrap();
+    assert!(meanwhile.admit().is_ok());
+
+    // The engine was given the switch and published nothing.
+    consulted.engine_closes(&record, false);
+    open("after an engine that published nothing");
+
+    consulted.engine_closes(&record, true);
+    closed("once the engine has the switch");
+
+    // Nobody can say how the switch ended.
+    let held = call.f.controlled_conversation_writer(AGENT);
+    consulted.doubt(&record, &held);
+    for route in running.iter().chain([&meanwhile]) {
+        assert!(route.admit().is_err(), "a route outlived the record");
+    }
+    drop(held);
+    closed("after a doubted switch");
+    assert!(meanwhile.admit().is_err());
+}
+
+/// A caller beside somebody whom this Session does not own as a signed
+/// device keeps the old order: the opening commit closes the call.
+#[test]
+fn a_selection_that_names_an_unknown_device_closes_the_call_when_prepared() {
+    let call = Call::new();
+    let _watcher = call.f.store.start_media_authorization_watcher().unwrap();
+    let route = call.install(CALLER, AGENT).unwrap();
+    let consulted = call.consulted("connection-consulted");
+    let record = consulted.reserve("consult");
+    let held = call.f.controlled_conversation_writer(AGENT);
+    consulted
+        .open_among(&record, &held, &["connection-of-nobody"])
+        .unwrap();
+    assert!(route.admit().is_err());
+    drop(held);
+    assert!(refused(call.read(CALLER, AGENT)));
+}
+
 /// An ordinary reader is published from a refresh, not from a sealed route.
 #[test]
 fn a_published_media_snapshot_ends_at_the_commit_that_opens_a_consultation() {

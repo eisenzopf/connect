@@ -211,6 +211,14 @@ impl Registry {
     ) -> Result<Option<Arc<NativeMediaOrigin>>> {
         self.lookup(sid, id)
     }
+    /// A signed device of this Session has this name now.
+    pub(crate) fn registered(&self, sid: &str, id: &str) -> Result<bool> {
+        let lane = self.lane(sid).lock().map_err(|_| Error::storage())?;
+        Ok(lane
+            .get(sid)
+            .and_then(|s| s.members.get(id))
+            .is_some_and(|member| member.origin.strong_count() > 0))
+    }
     pub(in crate::peer_authority) fn lookup(
         &self,
         sid: &str,

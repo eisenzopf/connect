@@ -16,7 +16,7 @@ mod retired_source;
 pub use established::{
     EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,
     NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest,
-    NativePrivateConsultationSeal,
+    NativePrivateConsultationSeal, PublicAudienceClosed,
 };
 mod webrtc;
 pub use credential_refresh::{

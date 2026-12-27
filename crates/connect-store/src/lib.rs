@@ -11,9 +11,9 @@ mod artifacts;
 mod availability;
 mod connector_observations;
 mod connector_registry;
-mod copied_calls;
 mod contacts;
 mod context;
+mod copied_calls;
 mod discovery;
 mod endpoint_runtime;
 mod participant_routes;
@@ -183,8 +183,8 @@ pub use peer_authority::{
     PeerAuthorityGuard, PeerAuthorityRequest, PeerCommand, PeerConnectionProjection,
     PeerConversationCommand, PeerDataCommand, PeerDeviceClaim, PeerOperationClaim,
     PeerReadReceiptCommand, PeerSessionProjection, PeerSubscriptionCommand, PeerSubscriptionRead,
-    PeerSubscriptionSource, PendingOfferActivation, PreparedOffer, SessionRoleMediaRead,
-    SipAudienceOrigin, SipAudienceRead,
+    PeerSubscriptionSource, PendingOfferActivation, PreparedOffer, PublicAudienceClosed,
+    SessionRoleMediaRead, SipAudienceOrigin, SipAudienceRead,
 };
 mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};

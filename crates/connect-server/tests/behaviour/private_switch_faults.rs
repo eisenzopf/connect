@@ -578,6 +578,11 @@ async fn a_return_before_the_completion_of_a_recorded_switch_is_asked_again() {
         s.public(PUBLIC, "before").await;
         s.faults.hold_after_next();
         let leg = s.ask(&call, "consult").await;
+        // The caller hears the agent until the engine switches, and the
+        // consulted person from then on. What the agent says after the
+        // switch reaches the caller no more, also while its record waits.
+        s.agent.store(AGAIN, Ordering::Release);
+        heard_at_least(&s.at_consulted, AGAIN, 1, SOON, "the switch").await;
         s.private(&leg, PRIVATE, "after the first save").await;
         assert_eq!(s.state(&call, "consult").await, "preparing");
         let early = replace_support::topology_revision(&call).await;
@@ -586,7 +591,11 @@ async fn a_return_before_the_completion_of_a_recorded_switch_is_asked_again() {
         let refused = refused.expect_err("a return before the completion");
         assert!(refused.contains("not-ready"), "{refused}");
         // It is told at once. Waiting could not help the revision it carries.
-        assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            asked.elapsed()
+        );
 
         s.faults.hold_outcomes(false);
         s.desk.settled(&call, "consult").await;
@@ -693,4 +702,105 @@ async fn until_live(call: &Call, leg: &Leg, state: &str) {
         assert!(Instant::now() < until, "{:?}", live(call, &leg.record));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Both people of the call have a camera. A private consultation needs a
+/// Session that carries sound alone, so this one is refused before anything
+/// is switched, and both pictures and both voices go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_with_pictures_takes_no_private_consultation_and_goes_on() {
+    use replace_support::PICTURE;
+    let (mut call, cameras) = replace_support::call_with_cameras().await;
+    let (desk, candidate) = Desk::invited(&mut call, IdentityKind::Human, "voice+video").await;
+    let mut scene = Scene {
+        faults: call.f.server.service.switch_faults_for_test().unwrap(),
+        at_caller: listen(&call.retained),
+        at_agent: listen(&call.old),
+        at_consulted: listen(&candidate),
+        agent: Arc::new(AtomicU8::new(PUBLIC)),
+        epoch: Instant::now() + Duration::from_millis(20),
+        desk,
+        candidate,
+    };
+    let voices = scene.voices();
+    let shown = [(&call.old, cameras.old), (&call.retained, cameras.retained)];
+    let story = on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        heard_at_least(&s.at_caller, PICTURE, 10, SOON, "the agent's picture").await;
+        heard_at_least(&s.at_agent, PICTURE, 10, SOON, "the caller's picture").await;
+
+        s.faults.hold_outcomes(true);
+        let leg = s.ask(&call, "consult").await;
+        let ended = s.desk.ended(&call, "consult", "failed").await;
+        assert_eq!(
+            ended["problem"]["code"], "unsupported-media-profile",
+            "{ended}"
+        );
+        assert_eq!(live(&call, &leg.record), None);
+
+        let from = Instant::now();
+        s.public(AGAIN, "after the refusal").await;
+        for (heard, whose) in [(&s.at_caller, "caller"), (&s.at_agent, "agent")] {
+            let late = of(heard, PICTURE)
+                .into_iter()
+                .filter(|at| *at > from)
+                .count();
+            assert!(
+                late >= 10,
+                "{late} pictures reached the {whose} after the refusal"
+            );
+        }
+        silent(
+            &s.at_consulted,
+            &[PUBLIC, AGAIN, CALLER, PICTURE],
+            "the consulted person",
+        );
+    });
+    tokio::select! {
+        () = story => {}
+        () = replace_support::show(&shown) => unreachable!(),
+    }
+    scene.close(call).await;
+}
+
+/// During a private talk whose record waits, somebody inside it offers a
+/// camera and then a data channel. The Session carries sound alone, so both
+/// are refused, and the private talk and its silence towards the caller stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_other_medium_can_be_added_during_a_private_talk_whose_record_waits() {
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        s.faults.hold_outcomes(true);
+        let leg = s.ask(&call, "consult").await;
+        until_live(&call, &leg, "private").await;
+        assert_eq!(s.state(&call, "consult").await, "preparing");
+        let base = json!({"max_streams_per_connection":8,"identity_assurance_offered":"identified"});
+        let mut seeing = base.clone();
+        seeing["video_codecs"] = json!([{"name":"vp8","params":{"sample_rate":90000,"channels":0}}]);
+        let mut telling = base;
+        telling["data_protocols"] = json!(["text"]);
+        for (name, capabilities, stream) in [
+            ("late-camera", seeing, json!({"id":"late-picture","kind":"video","direction":"sendonly","codec_preferences":["vp8"]})),
+            ("late-data", telling, json!({"id":"late-text","kind":"data","direction":"sendrecv","codec_preferences":["text"]})),
+        ] {
+            let mut scope = replace_support::scope(&call.cid, Some(name), Some(name));
+            scope.expected_revision = Some(0);
+            let offer = json!({"substrate":"quic","capabilities":capabilities,"streams_offered":[stream]});
+            s.candidate.send_value("connection.offer", offer, scope).await.unwrap();
+            let reply = replace_support::control(&mut s.candidate).await.unwrap();
+            assert_eq!(reply.kind(), "error", "{name}: {:?}", reply.original());
+            let reason = &reply.original()["payload"]["reason"];
+            assert_eq!(reason, "unsupported_feature", "{name}");
+        }
+        s.private(&leg, PRIVATE, "after the refused offers").await;
+        s.faults.hold_outcomes(false);
+        let on_leg = (&s.candidate, leg.handle, CONSULTED);
+        speaking(on_leg, s.epoch, s.desk.settled(&call, "consult")).await;
+    })
+    .await;
+    scene.close(call).await;
 }

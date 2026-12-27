@@ -36,6 +36,13 @@ pub(crate) fn pcmu_capabilities() -> Value {
     json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
 }
 
+/// The same, for a device with a camera.
+fn camera_capabilities() -> Value {
+    let mut all = pcmu_capabilities();
+    all["video_codecs"] = json!([{"name":"vp8","params":{"sample_rate":90000,"channels":0}}]);
+    all
+}
+
 /// Skip asynchronous hints and lifecycle notices; return the next reply.
 pub(crate) async fn control(client: &mut CanonicalClient) -> connect_client::Result<Envelope> {
     control_or_wake(client, None).await
@@ -128,9 +135,33 @@ pub(crate) async fn offer_audio(
     connection: &str,
     stream: &str,
 ) -> u16 {
+    offer_streams(client, cid, operation, connection, stream, None)
+        .await
+        .0
+}
+
+/// Offers the voice and, when named, a camera. Answers with both handles.
+async fn offer_streams(
+    client: &mut CanonicalClient,
+    cid: &str,
+    operation: &str,
+    connection: &str,
+    stream: &str,
+    camera: Option<&str>,
+) -> (u16, Option<u16>) {
     let mut s = scope(cid, Some(connection), Some(operation));
     s.expected_revision = Some(0);
-    let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    let mut streams = vec![
+        json!({"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}),
+    ];
+    let capabilities = match camera {
+        Some(camera) => {
+            streams.push(json!({"id":camera,"kind":"video","direction":"sendonly","codec_preferences":["vp8"]}));
+            camera_capabilities()
+        }
+        None => pcmu_capabilities(),
+    };
+    let offer = json!({"substrate":"quic","capabilities":capabilities,"streams_offered":streams});
     let request = client
         .send_value("connection.offer", offer, s.clone())
         .await
@@ -148,12 +179,13 @@ pub(crate) async fn offer_audio(
     client
         .answer_connection_offer(
             &callback,
-            serde_json::from_value(answer_for(&callback, &pcmu_capabilities())).unwrap(),
+            serde_json::from_value(answer_for(&callback, &capabilities)).unwrap(),
             &s,
         )
         .await
         .unwrap();
-    handle_of(&answer, stream)
+    let seen = camera.map(|camera| handle_of(&answer, camera));
+    (handle_of(&answer, stream), seen)
 }
 
 // The HTTP endpoint has no push stream. Retain one installation wake for
@@ -275,6 +307,26 @@ pub(crate) async fn select_remote(
     revision: u64,
     subscribe: bool,
 ) {
+    let capabilities = pcmu_capabilities();
+    select_with(
+        client,
+        cid,
+        (connection, operation, remote),
+        revision,
+        subscribe,
+        &capabilities,
+    )
+    .await;
+}
+
+async fn select_with(
+    client: &mut CanonicalClient,
+    cid: &str,
+    (connection, operation, remote): (&str, &str, &str),
+    revision: u64,
+    subscribe: bool,
+    capabilities: &Value,
+) {
     let mut s = scope(cid, Some(connection), Some(operation));
     s.expected_revision = Some(revision);
     let (method, body) = if subscribe {
@@ -313,7 +365,7 @@ pub(crate) async fn select_remote(
                 client
                     .answer_connection_offer(
                         &frame,
-                        serde_json::from_value(answer_for(&frame, &pcmu_capabilities())).unwrap(),
+                        serde_json::from_value(answer_for(&frame, capabilities)).unwrap(),
                         &s,
                     )
                     .await
@@ -388,9 +440,66 @@ pub(crate) async fn call() -> Call {
 
 /// The same call, in which both people have these permissions as well.
 pub(crate) async fn call_with(extra: &[&str]) -> Call {
+    call_of(extra, false).await.0
+}
+
+/// The picture handles of the two people of a call with cameras.
+#[allow(dead_code)]
+pub(crate) struct Cameras {
+    pub(crate) old: u16,
+    pub(crate) retained: u16,
+}
+
+/// The same call, in which both people also show and see a picture.
+#[allow(dead_code)]
+pub(crate) async fn call_with_cameras() -> (Call, Cameras) {
+    let (call, cameras) = call_of(&[], true).await;
+    (call, cameras.unwrap())
+}
+
+/// One VP8 picture packet on `handle`. Its payload starts with [`PICTURE`].
+#[allow(dead_code)]
+pub(crate) fn picture(handle: u16, sequence: u16) -> Vec<u8> {
+    const FRAME: &[u8] = include_bytes!("../fixtures/gate6-vp8-black-640x360.vp8");
+    let mut rtp = vec![0x80, 0x80 | 96];
+    rtp.extend_from_slice(&sequence.to_be_bytes());
+    rtp.extend_from_slice(&(u32::from(sequence) * 9000).to_be_bytes());
+    rtp.extend_from_slice(&0x6476_7001u32.to_be_bytes());
+    rtp.push(PICTURE);
+    rtp.extend_from_slice(FRAME);
+    rvoip_uctp::substrate::pack(&rvoip_uctp::substrate::MediaDatagram {
+        flags: 0,
+        stream_local_id: handle,
+        seq: u32::from(sequence),
+        payload: rtp.into(),
+    })
+    .to_vec()
+}
+/// The first payload byte of every picture packet.
+#[allow(dead_code)]
+pub(crate) const PICTURE: u8 = 0x10;
+
+/// Sends a picture from each `(client, handle)` every 40 ms, for ever. A
+/// refused send is no failure: whether a picture arrives is what tests ask.
+#[allow(dead_code)]
+pub(crate) async fn show(cameras: &[(&CanonicalClient, u16)]) {
+    let mut sequence = 0u16;
+    loop {
+        for (client, handle) in cameras {
+            let _ = client.send_native_media_datagram(&picture(*handle, sequence));
+        }
+        sequence = sequence.wrapping_add(1);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+async fn call_of(extra: &[&str], cameras: bool) -> (Call, Option<Cameras>) {
+    let media = || -> Vec<String> {
+        let video = cameras.then(|| "video".to_owned());
+        std::iter::once("audio".to_owned()).chain(video).collect()
+    };
     let f = Fixture::with_extra_scopes("EdDSA", 16, true, true, true, extra).await;
-    super::canonical_native_connections::ready_endpoint_with_capabilities(&f, vec!["audio".into()])
-        .await;
+    super::canonical_native_connections::ready_endpoint_with_capabilities(&f, media()).await;
     let mut scope_all = Scope::collaboration(vec!["*".into()]);
     scope_all
         .operations
@@ -402,28 +511,30 @@ pub(crate) async fn call_with(extra: &[&str]) -> Call {
         &f,
         &f.peer.identity_id,
         99,
-        vec!["audio".into()],
+        media(),
         scope_all,
     );
     let mut old = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut retained = CanonicalClient::open(retained_config.clone())
         .await
         .unwrap();
-    let (cid, owner_id, peer_id) = session(&f, &mut old, &mut retained).await;
-    let old_handle = offer_audio(
+    let (cid, owner_id, peer_id) = session(&f, &mut old, &mut retained, cameras).await;
+    let (old_handle, old_camera) = offer_streams(
         &mut old,
         &cid,
         "codec-target-offer",
         "codec-target",
         "codec-monitor",
+        cameras.then_some("codec-monitor-picture"),
     )
     .await;
-    let retained_handle = offer_audio(
+    let (retained_handle, retained_camera) = offer_streams(
         &mut retained,
         &cid,
         "codec-source-offer",
         "codec-source",
         "codec-voice",
+        cameras.then_some("codec-voice-picture"),
     )
     .await;
     let mut http = http_as(&f, &f.client.credential).await;
@@ -464,6 +575,14 @@ pub(crate) async fn call_with(extra: &[&str]) -> Call {
         "codec-monitor",
     )
     .await;
+    if cameras {
+        let all = camera_capabilities();
+        let see = ("codec-target", "codec-see-picture", "codec-voice-picture");
+        select_with(&mut old, &cid, see, 2, true, &all).await;
+        let see = ("codec-source", "codec-see-return", "codec-monitor-picture");
+        select_with(&mut retained, &cid, see, 2, true, &all).await;
+    }
+    let shown = [old_camera, retained_camera];
     // ORCH-REPLACE/begin requires a started Session. Negotiation and
     // subscription receipts alone do not establish public media flow.
     let audio_epoch = Instant::now();
@@ -476,10 +595,24 @@ pub(crate) async fn call_with(extra: &[&str]) -> Call {
                 (&retained, retained_handle, RETAINED_SSRC),
             ],
             async {
-                tokio::join!(
-                    marked_audio(&old, RETAINED_SSRC),
-                    marked_audio(&retained, OLD_SSRC),
-                );
+                let heard = async {
+                    tokio::join!(
+                        marked_audio(&old, RETAINED_SSRC),
+                        marked_audio(&retained, OLD_SSRC),
+                    );
+                };
+                // With cameras, both pictures flow for a while as well.
+                let [Some(one), Some(other)] = shown else {
+                    return heard.await;
+                };
+                let seen = async {
+                    tokio::join!(heard, tokio::time::sleep(Duration::from_millis(600)));
+                };
+                let cameras = [(&old, one), (&retained, other)];
+                tokio::select! {
+                    () = seen => {}
+                    () = show(&cameras) => {}
+                }
             },
         )
         .await;
@@ -529,7 +662,7 @@ pub(crate) async fn call_with(extra: &[&str]) -> Call {
         vec!["audio".into()],
         Scope::collaboration(vec!["*".into()]),
     );
-    Call {
+    let call = Call {
         audio_epoch,
         f,
         cid,
@@ -541,16 +674,26 @@ pub(crate) async fn call_with(extra: &[&str]) -> Call {
         observer,
         owner_participant: owner_id.clone(),
         peer_participant: peer_id.clone(),
-    }
+    };
+    let cameras = old_camera.zip(retained_camera);
+    (
+        call,
+        cameras.map(|(old, retained)| Cameras { old, retained }),
+    )
 }
 
 async fn session(
     f: &Fixture,
     client: &mut CanonicalClient,
     retained: &mut CanonicalClient,
+    cameras: bool,
 ) -> (String, String, String) {
     const INVITE: &str = "replace-behaviour-invite";
-    let caps = json!({"audio":["g.711-mu"]});
+    let (caps, medium) = if cameras {
+        (json!({"audio":["g.711-mu"],"video":["vp8"]}), "voice+video")
+    } else {
+        (json!({"audio":["g.711-mu"]}), "voice")
+    };
     let mut input =
         connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
     input.tenant_id = Some("tnt_default".into());
@@ -587,7 +730,7 @@ async fn session(
     let sent = client
         .request_value(
             "session.invite",
-            json!({"to":[peer],"medium":"voice","intent":"conference","capabilities_offer":caps}),
+            json!({"to":[peer],"medium":medium,"intent":"conference","capabilities_offer":caps}),
             scope(&room.id, None, Some(INVITE)),
         )
         .await

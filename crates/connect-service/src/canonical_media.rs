@@ -1527,6 +1527,10 @@ impl MediaPolicy for Policy {
         // the actual policy invocation while the joint fixture is armed.
         #[cfg(feature = "test-support")]
         let _probe = self.store.observe_packet_policy_for_test();
+        // Before every other answer: a published private consultation.
+        if let Some(refusal) = self.outside_private_group(scope) {
+            return Some(Err(refusal));
+        }
         // This unchanged SIP receiver remains on its original adapter. Consult
         // the newly selected publisher's exact programme at the same Core cut.
         if let (Transport::Sip, MediaPurpose::Receive { source }) = (transport, &scope.purpose) {
@@ -1569,9 +1573,10 @@ impl MediaPolicy for Policy {
                 Ok(Some(staged)) => staged
                     .routes()
                     .admit_other(scope, source, transport, binding),
-                Ok(None) => self.entry(&source.connection).ok().and_then(|entry| {
-                    entry.routes.admit_other(scope, source, transport, binding)
-                }),
+                Ok(None) => self
+                    .entry(&source.connection)
+                    .ok()
+                    .and_then(|entry| entry.routes.admit_other(scope, source, transport, binding)),
                 Err(error) => return Some(Err(error)),
             };
             if carried.is_some() {
@@ -1627,6 +1632,7 @@ impl MediaPolicy for Policy {
         warm: &rvoip_core::staged_streams::direct_subscriptions::PostCutPublicVideoScope,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        self.inside_or_outside(scope)?;
         if let Some(staged) = self.staged_targets.get(scope.connection)? {
             return staged.bind_warm(scope, warm, held);
         }
@@ -1651,6 +1657,7 @@ impl MediaPolicy for Policy {
         bridge: &rvoip_core::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        self.inside_or_outside(scope)?;
         if let Some(staged) = self.staged_targets.get(scope.connection)? {
             return staged.bind_bridge(scope, bridge, held);
         }
@@ -1746,9 +1753,11 @@ impl MediaPolicy for Policy {
         data: &rvoip_core::staged_streams::reliable_data::StagedData,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        self.inside_or_outside(scope)?;
         self.data_authority(scope, data, held)
     }
     fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        self.inside_or_outside(scope)?;
         self.packet_current(scope, None, false)
     }
     fn current_original_ingress(
@@ -1770,6 +1779,7 @@ impl MediaPolicy for Policy {
         ) {
             return Err(StreamControlError::Authority);
         }
+        self.inside_or_outside(scope)?;
         self.packet_current(scope, None, true)
     }
     fn current_packet(
@@ -1788,6 +1798,7 @@ impl MediaPolicy for Policy {
             .and_then(std::sync::Weak::upgrade)
             .and_then(|read| read.downcast::<NativeMediaRead>().ok())
             .ok_or(StreamControlError::Authority)?;
+        self.inside_or_outside(scope)?;
         self.packet_current(scope, Some(read), true)
     }
     fn current_participant_receive(
@@ -1795,6 +1806,9 @@ impl MediaPolicy for Policy {
         scope: &MediaScope<'_>,
         source: &rvoip_core::staged_streams::MediaParticipantSource,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if self.apart(scope.connection, &source.connection) {
+            return Err(StreamControlError::Authority);
+        }
         if let Some(target) = self.initial_target(scope.connection)? {
             return target.current_participant_receive(scope, source);
         }

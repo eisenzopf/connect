@@ -796,8 +796,10 @@ enum Meanwhile {
 /// under way when a private consultation should switch. The consultation was
 /// refused for good then ("forbidden"). It waits for that change and for
 /// nothing else, and holds no lock meanwhile: a revocation is done at once.
-/// The caller is on hold from the begin on, as in the consultation itself,
-/// and gets the call back when the wait ends without a switch.
+/// While it waits the media engine has changed nothing, so the caller and the
+/// agent go on hearing each other without a gap, and the consulted person
+/// hears nothing and is heard by nobody. The call closes when the engine
+/// switches. A wait that ends without a switch never took the call away.
 #[cfg(feature = "test-support")]
 async fn a_consultation_waits_for_another_change(meanwhile: Meanwhile) {
     let mut call = started().await;
@@ -824,20 +826,43 @@ async fn a_consultation_waits_for_another_change(meanwhile: Meanwhile) {
             .unwrap();
         let leg = desk.join(&call, &mut candidate, offered).await;
         let asked = Instant::now();
-        // The consultation waits. It has begun, so the caller is on hold
-        // already, as in the consultation itself: the Store took the public
-        // pair apart when it recorded the begin. Nobody is switched yet, and
-        // nobody hears anything that is not theirs.
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        let settled = asked + Duration::from_millis(300);
+        // The consultation waits. It is prepared and begun, and the engine
+        // has switched nobody: the call goes on as it was, from the moment
+        // the consultation was asked for, and nobody else hears any of it.
+        // The consulted person speaks all the while, and nobody hears them.
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(1500)) => {}
+            () = speaker(&candidate, leg.handle, &consulted, epoch) => unreachable!(),
+        }
         let (to_caller, to_agent) = (
-            since(&at_caller, PUBLIC, settled),
-            since(&at_agent, CALLER, settled),
+            since(&at_caller, PUBLIC, asked),
+            since(&at_agent, CALLER, asked),
         );
-        eprintln!("while it waited: {to_caller} packets to the caller, {to_agent} to the agent");
-        assert_eq!(to_caller, 0, "the caller on hold");
-        assert_eq!(to_agent, 0, "the agent");
+        let pause = |heard: &Arrivals, mark: u8| {
+            let mut all = of(heard, mark);
+            all.retain(|at| *at >= asked - Duration::from_millis(100));
+            all.push(Instant::now());
+            all.windows(2).map(|pair| pair[1] - pair[0]).max().unwrap()
+        };
+        let (caller_pause, agent_pause) = (pause(&at_caller, PUBLIC), pause(&at_agent, CALLER));
+        eprintln!(
+            "while it waited: {to_caller} packets to the caller (longest pause \
+             {caller_pause:?}), {to_agent} to the agent (longest pause {agent_pause:?})"
+        );
+        assert!(to_caller >= 50, "the caller heard {to_caller} packets");
+        assert!(to_agent >= 50, "the agent heard {to_agent} packets");
+        let limit = Duration::from_millis(250);
+        assert!(
+            caller_pause < limit,
+            "the caller heard nothing for {caller_pause:?}"
+        );
+        assert!(
+            agent_pause < limit,
+            "the agent heard nothing for {agent_pause:?}"
+        );
         silent(&at_consulted, &[PUBLIC, CALLER], "the consulted person");
+        silent(&at_caller, &[CONSULTED], "the consulted person's audio");
+        silent(&at_agent, &[CONSULTED], "the consulted person's audio");
         match meanwhile {
             Meanwhile::Done => {
                 tokio::select! {
@@ -858,6 +883,12 @@ async fn a_consultation_waits_for_another_change(meanwhile: Meanwhile) {
                         agent.store(PRIVATE, Ordering::Release);
                         let what = "the agent in private";
                         heard_at_least(&at_consulted, PRIVATE, 50, SOON, what).await;
+                        // The call is closed now: the agent hears the caller
+                        // no more.
+                        let closed = Instant::now() + Duration::from_millis(300);
+                        tokio::time::sleep(Duration::from_millis(1000)).await;
+                        let late = since(&at_agent, CALLER, closed);
+                        assert_eq!(late, 0, "the agent still hears the caller");
                     } => {}
                     () = speaker(&candidate, leg.handle, &consulted, epoch) => unreachable!(),
                 }
