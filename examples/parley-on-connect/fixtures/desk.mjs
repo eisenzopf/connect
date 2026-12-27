@@ -75,10 +75,18 @@ export class ContactDesk {
                 call: call ? { state: call.acknowledged ? "answered" : "ringing" } : null };
         }) };
     }
-    /** What a phone in a call has heard since `from`. */
+    /** What a phone in a call has heard since `from`, and for each voice when it
+     * came first and last and the longest time without it, the wait before the
+     * first packet and after the last one included. */
     heard(name, from) {
+        const until = Date.now(), names = {}, voices = {};
         const rows = [...this.#phones.get(name).sip.dialogs.values()].flatMap(entry => entry.heard ?? []).filter(row => row.at >= from);
-        return { packets: rows.length, names: Object.fromEntries([...new Set(rows.flatMap(row => row.names))].sort().map(key => [key, rows.filter(row => row.names.includes(key)).length])) };
+        for (const key of [...new Set(rows.flatMap(row => row.names))].sort()) {
+            const times = rows.filter(row => row.names.includes(key)).map(row => row.at);
+            names[key] = times.length;
+            voices[key] = { first: times[0], last: times.at(-1), longestGapMs: [...times, until].reduce((gap, at, index) => Math.max(gap, at - (index ? times[index - 1] : from)), 0) };
+        }
+        return { packets: rows.length, names, voices };
     }
     async #callback({ body, headers }) {
         this.#last = { body, headers };

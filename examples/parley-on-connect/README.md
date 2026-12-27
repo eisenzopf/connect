@@ -105,9 +105,8 @@ target of a device change.
 A change must name the other person's device. After the owner took a call over from the
 assistant, Connect shows the owner the phone of a caller whom it called, and no device of
 somebody who was in the call with a browser before the owner joined. The second kind of
-call stays in the browser. For the first kind the page offers "Continue on my phone", but
-Connect still refuses a change beside a phone that it called, and the call goes on in the
-browser.
+call stays in the browser. The first kind continues on the owner's phone: the caller's
+phone is not dialled again and keeps its connection and its call.
 
 The app's rehearsals drive these stages in Chromium against a real server. Their comments
 show the arguments:
@@ -117,6 +116,7 @@ show the arguments:
 | `scripts/check-reference-app-stages.mjs` | messages, the assistant's calls, private talk and takeover |
 | `scripts/check-reference-app-contacts.mjs` | text messages and the organizer's telephone |
 | `scripts/check-reference-app-devices.mjs` | the owner's change to a phone and back |
+| `scripts/check-reference-app-journey-move.mjs` | takeover of a caller on a telephone, then the owner's change to their own phone |
 | `scripts/check-reference-app-continuity.mjs` | follow-up, lost answers and restarts |
 
 For an explicit developer CPU diagnostic, append `--cpu-profile bounded`. Only
