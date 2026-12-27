@@ -107,6 +107,57 @@ impl crate::Service {
     /// answers refuses another port of the same device too, so nothing it
     /// refuses reaches the ordinary route.
     pub fn switch_decides_voice_for_test(&self, from: &str, to: &str) -> [bool; 2] {
+        let media = &self.canonical_runtime.get().unwrap().media;
+        self.selected_voice_for_test(from, to, |member, scope, port| {
+            let answer = switch_answers(member, scope, port, &port.binding);
+            assert_ne!(answer, Some(false), "the selected voice passes");
+            let mut other = port.binding.clone();
+            other.stream_local_id ^= 1;
+            let refused = switch_answers(member, scope, port, &other);
+            assert_ne!(refused, Some(true));
+            assert_eq!(answer.is_some(), refused.is_some());
+            // The whole check agrees, whoever answered. Core asks for a fresh
+            // decision where no installed route gives one.
+            let whole = media
+                .current_established_rtp_packet(scope, port.transport, &port.binding)
+                .map_or_else(|| media.current(scope).map(drop), |lease| lease.map(drop));
+            whole.expect("the selected voice stays allowed");
+            answer.is_some()
+        })
+    }
+
+    /// What the switch alone says about the selected voice of `from`, for its
+    /// own sending and for `to` hearing it: allowed, refused, or no answer.
+    pub fn switch_answers_voice_for_test(&self, from: &str, to: &str) -> [Option<bool>; 2] {
+        self.selected_voice_for_test(from, to, |member, scope, port| {
+            switch_answers(member, scope, port, &port.binding)
+        })
+    }
+
+    /// End the voice of a person's devices in the live Session, as a changed
+    /// role does there. Nothing is saved, and Core's selection stays.
+    pub fn end_voice_in_session_for_test(&self, connection: &str) {
+        let runtime = self.canonical_runtime.get().unwrap();
+        let owner = runtime.session_owner.get().unwrap();
+        let attached = owner.attached(connection).unwrap();
+        owner
+            .turn(attached.slot, |session| {
+                let person = session
+                    .attachment(&attached.runtime)
+                    .unwrap()
+                    .participant
+                    .clone();
+                ((), session.restrict_observer(&person).unwrap())
+            })
+            .unwrap();
+    }
+
+    fn selected_voice_for_test<T>(
+        &self,
+        from: &str,
+        to: &str,
+        ask: impl Fn(&Connection, &MediaScope<'_>, &SelectedRtpPort) -> T,
+    ) -> [T; 2] {
         let runtime = self.canonical_runtime.get().unwrap();
         let entries = runtime.media.entries.snapshot().unwrap();
         let member = |id: &str| {
@@ -141,7 +192,7 @@ impl crate::Service {
             transport_id: edge.source.binding.transport_id.clone(),
             stream_generation: edge.source.binding.generation,
         };
-        let decides = |member: &Connection, port: &SelectedRtpPort, purpose: MediaPurpose<'_>| {
+        let ask = |member: &Connection, port: &SelectedRtpPort, purpose: MediaPurpose<'_>| {
             let scope = MediaScope {
                 conversation: &conversation,
                 session: &session,
@@ -149,39 +200,33 @@ impl crate::Service {
                 principal: &member.principal,
                 purpose,
             };
-            let ask = |binding: &ReadyMediaBinding| {
-                member
-                    .routes
-                    .admit_installed(&scope, port.transport, binding, || {
-                        panic!("a voice is not a camera")
-                    })
-            };
-            let answer = ask(&port.binding).map(|answer| {
-                let lease = answer.expect("the switch lets the selected voice through");
-                assert!(lease.packet_epoch().unwrap().current());
-            });
-            let mut other = port.binding.clone();
-            other.stream_local_id ^= 1;
-            let refused = ask(&other).map(|answer| assert!(answer.is_err()));
-            assert_eq!(answer, refused);
-            // The whole check agrees, whoever answered. Core asks for a fresh
-            // decision where no installed route gives one.
-            let media = &runtime.media;
-            let whole = media
-                .current_established_rtp_packet(&scope, port.transport, &port.binding)
-                .map_or_else(|| media.current(&scope).map(drop), |lease| lease.map(drop));
-            whole.expect("the selected voice stays allowed");
-            answer.is_some()
+            ask(member, &scope, port)
         };
         [
-            decides(&source, &edge.source, MediaPurpose::Publish),
-            decides(
+            ask(&source, &edge.source, MediaPurpose::Publish),
+            ask(
                 &target,
                 &edge.target,
                 MediaPurpose::Receive { source: &incoming },
             ),
         ]
     }
+}
+
+fn switch_answers(
+    member: &Connection,
+    scope: &MediaScope<'_>,
+    port: &SelectedRtpPort,
+    binding: &ReadyMediaBinding,
+) -> Option<bool> {
+    member
+        .routes
+        .admit_installed(scope, port.transport, binding, || {
+            panic!("a voice is not a camera")
+        })
+        .map(|answer| {
+            answer.is_ok_and(|lease| lease.packet_epoch().is_some_and(|epoch| epoch.current()))
+        })
 }
 
 impl Policy {
