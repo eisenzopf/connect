@@ -289,7 +289,18 @@ impl Host {
         operations: &[&str],
         seconds: i64,
     ) -> connect_store::IssuedCredential {
-        let mut scope = Scope::collaboration(vec!["*".into()]);
+        self.issue_reaching(identity, operations, seconds, vec!["*".into()])
+    }
+
+    /// The same credential, for these recipients alone.
+    fn issue_reaching(
+        &self,
+        identity: &str,
+        operations: &[&str],
+        seconds: i64,
+        recipients: Vec<String>,
+    ) -> connect_store::IssuedCredential {
+        let mut scope = Scope::collaboration(recipients);
         scope
             .operations
             .extend(operations.iter().map(|op| (*op).to_owned()));
@@ -356,8 +367,22 @@ impl Host {
         seconds: i64,
         media: &[&str],
     ) -> (CanonicalClientConfig, String) {
+        let anybody = vec!["*".into()];
+        self.device_that_reaches(identity, name, operations, seconds, media, anybody)
+    }
+
+    /// The same device, whose credential reaches these people alone.
+    pub fn device_that_reaches(
+        &self,
+        identity: &str,
+        name: &str,
+        operations: &[&str],
+        seconds: i64,
+        media: &[&str],
+        recipients: Vec<String>,
+    ) -> (CanonicalClientConfig, String) {
         let actor = self.server().store.authenticate(&self.admin).unwrap();
-        let credential = self.issue_for(identity, operations, seconds);
+        let credential = self.issue_reaching(identity, operations, seconds, recipients);
         let mut config = self.owner.clone();
         config.identity_id = identity.into();
         config.credential = credential.token;
@@ -433,15 +458,6 @@ impl Host {
         name: &str,
         operations: &[&str],
     ) -> (CanonicalClientConfig, String) {
-        self.enrolled_device_that_can(name, operations, &["audio"])
-    }
-
-    pub fn enrolled_device_that_can(
-        &self,
-        name: &str,
-        operations: &[&str],
-        capabilities: &[&str],
-    ) -> (CanonicalClientConfig, String) {
         use connect_protocol::enrollment::{
             EnrollmentClaim, EnrollmentRequest, EnrollmentTransport,
         };
@@ -480,7 +496,7 @@ impl Host {
                         "quic://localhost:{}/{name}",
                         self.server().address.port()
                     ),
-                    capabilities: capabilities.iter().map(|&c| c.into()).collect(),
+                    capabilities: vec!["audio".into()],
                     browser_origin: None,
                     operations: scope.into_iter().collect(),
                     // Only the people in the call. The operator who provisioned

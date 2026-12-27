@@ -239,8 +239,7 @@ impl Room {
             "CONTRACT-OBSERVATION {change:?} {moment:?}: {end} {:?}",
             done.problem
         );
-        let watched = self.sight.contains(&(retained, MOVER)).then_some(retained);
-        let mut new = next.person(watched);
+        let mut new = next.person(&self.sight);
         if end == "completed" {
             let old = &mut self.people[MOVER];
             new.participant = old.participant.clone();
@@ -413,7 +412,7 @@ async fn a_move_that_is_called_off_interrupts_nobody() {
     }
     room.sound.retain(|(from, _)| *from != 2);
     room.sight.retain(|(from, _)| *from != 2);
-    room.retired.push(next.person(Some(1)));
+    room.retired.push(next.person(&room.sight));
     room.check("called off").await;
     room.close().await;
 }
@@ -431,23 +430,48 @@ async fn a_new_device_that_may_not_receive_never_takes_a_video_call() {
 }
 
 /// The new device may reach the person who stays, and not the third person.
-/// Such a move is refused at once and nobody notices.
+/// It cannot take the call over and nobody notices. The same device moves the
+/// call once it may reach everybody.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_new_device_that_may_not_reach_everybody_never_takes_a_video_call() {
-    let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
-    let may = ["stream.subscribe"];
-    let device = room
-        .host
-        .enrolled_device_that_can("video-next", &may, &["audio", "video"]);
-    let (next, command) = room.begin_with("video-next", 1, device).await;
-    let error = room.controller.http.transition(command).await.unwrap_err();
-    assert!(
-        matches!(&error, connect_client::ClientError::Application(e) if e.code == "forbidden"),
-        "{error:?}"
-    );
-    let _ = next.client.shutdown().await;
-    room.check("the new device may not reach everybody").await;
-    room.close().await;
+    for everybody in [false, true] {
+        let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
+        let owner = room.host.owner.identity_id.clone();
+        let mut reaches = vec![owner.clone(), room.host.peer.identity_id.clone()];
+        if everybody {
+            reaches.push(room.people[2].identity.clone());
+        }
+        let device = room.host.device_that_reaches(
+            &owner,
+            "video-next",
+            &["stream.subscribe"],
+            600,
+            &["audio", "video"],
+            reaches,
+        );
+        let (mut next, command) = room.begin_with("video-next", 1, device, &[1]).await;
+        let controller = &mut room.controller;
+        controller.http.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(controller, &command).await;
+        let work = async {
+            next.prepare(&command, &prepared).await;
+            tokio::select! {
+                done = wait_terminal(controller, &command) => done,
+                () = next.keep_talking(Duration::from_secs(20)) => panic!("it never ended"),
+            }
+        };
+        let (done, _) = while_talking(room.people.iter_mut(), work).await;
+        let ended = if everybody { "completed" } else { "failed" };
+        assert_eq!(state_of(&done), ended, "{done:?}");
+        let mut new = next.person(&room.sight);
+        if everybody {
+            new.participant = room.people[MOVER].participant.clone();
+            std::mem::swap(&mut room.people[MOVER], &mut new);
+        }
+        room.retired.push(new);
+        room.check(&format!("reaches everybody: {everybody}")).await;
+        room.close().await;
+    }
 }
 
 /// The two people of a move had chosen each other. If the one who
@@ -496,6 +520,34 @@ async fn after_the_move_everybody_is_under_the_ordinary_rules_again() {
         room.check(&format!("chosen again, moved: {moved}")).await;
         room.close().await;
     }
+}
+
+/// The mover's only listener and viewer, who is not the person named by the
+/// move, gives up both after the move and chooses both again. Between the two
+/// nobody receives the mover at all. The mover is then heard and seen again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_only_listener_of_a_moved_device_can_leave_it_and_come_back() {
+    let mut room = Room::open(4, &RING, &RING).await;
+    // The viewer's own stream keeps the name under which it was chosen.
+    let chosen = room.people[MOVER].camera.clone();
+    room.move_to("video-next", 3, Asks::Http).await;
+    room.check("moved").await;
+    let mover = &room.people[MOVER];
+    let (voice, camera) = (mover.voice.clone(), mover.camera.clone());
+    let gone = json!({"strm_ids":[voice, chosen]});
+    room.selects(1, ("stream.unsubscribe", gone)).await;
+    room.sound.remove(&(MOVER, 1));
+    room.sight.remove(&(MOVER, 1));
+    room.check("given up").await;
+    let wanted = json!({"subscriptions":[{"strm_id":voice},{"strm_id":camera}]});
+    if let Some(offer) = room.selects(1, ("stream.subscribe", wanted)).await {
+        let port = handle(&offer, &camera);
+        room.people[1].watches.insert(MOVER, port);
+    }
+    room.sound.insert((MOVER, 1));
+    room.sight.insert((MOVER, 1));
+    room.check("chosen again").await;
+    room.close().await;
 }
 
 /// Whoever loses the right to receive after a move receives nothing, exactly

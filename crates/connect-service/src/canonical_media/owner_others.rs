@@ -184,6 +184,14 @@ pub(super) struct Pictures {
     viewers: BTreeSet<Attachment>,
     /// The replaced device watches them on a receiver that the command maps.
     watched: BTreeSet<Attachment>,
+    /// It watches them on a receiver that the command leaves out.
+    unmapped: BTreeSet<Attachment>,
+}
+
+/// A camera that the old device watches has no receiver in the command.
+fn unmapped_picture() -> Error {
+    tracing::warn!(stage = "unmapped-video", "Replacement cut refused");
+    Error::forbidden()
 }
 
 fn attachment(id: &ConnectionId) -> Result<Attachment> {
@@ -366,12 +374,13 @@ impl NativeMove {
                 ..edge.clone()
             };
             answered.insert(before.clone());
-            if !speaks && !pictures.watched.contains(other) {
-                // The command maps no receiver of the new device to this
-                // camera. It stays off there, as an omitted mapping does.
+            let unmapped = !speaks && pictures.unmapped.contains(other);
+            if !speaks && !unmapped && !pictures.watched.contains(other) {
+                // The old device gave this camera up, and the Session has not
+                // been told yet. There is nothing to bring along.
                 tracing::debug!(
-                    stage = "unmapped-video",
-                    "Left an unmapped picture out of a move"
+                    stage = "withdrawn-video",
+                    "Left a withdrawn picture out of a move"
                 );
                 continue;
             }
@@ -382,6 +391,10 @@ impl NativeMove {
                     tracing::warn!(stage = "carried-video-standing", "Replacement cut refused")
                 })?;
             match standing {
+                // The old device watches them and the command names no stream
+                // for it. The move may not end that without being asked to.
+                Standing::Carried(_) if unmapped => return Err(unmapped_picture()),
+                Standing::Lost if unmapped => {}
                 Standing::Carried(edge) => {
                     next.edges.push(edge);
                     live.insert(now);
@@ -406,6 +419,7 @@ impl NativeMove {
         // has not reached the Session yet, or that person lost their part.
         for (other, speaks) in (pictures.viewers.iter().map(|id| (id, true)))
             .chain(pictures.watched.iter().map(|id| (id, false)))
+            .chain(pictures.unmapped.iter().map(|id| (id, false)))
         {
             let edge = |mover: &Attachment| {
                 let (source, receiver) = if speaks {
@@ -742,20 +756,26 @@ impl NativeMove {
                         }
                     })
                     .await?;
-                let mapped = |port: &StreamId| {
-                    from == &old || video.mapping.receivers.iter().any(|m| &m.previous == port)
-                };
-                if edges.iter().any(|edge| {
-                    let port = &edge.target.binding.negotiated.requested;
-                    port.medium == Medium::Video && mapped(&port.logical_id)
-                }) {
-                    let id = attachment(&person)?;
-                    if from == &old {
-                        pictures.viewers.insert(id);
-                    } else {
-                        pictures.watched.insert(id);
-                    }
+                let mut ports = edges
+                    .iter()
+                    .map(|edge| &edge.target.binding.negotiated.requested)
+                    .filter(|port| port.medium == Medium::Video)
+                    .peekable();
+                if ports.peek().is_none() {
+                    continue;
                 }
+                let mapped = |port: &StreamId| {
+                    let mut receivers = video.mapping.receivers.iter();
+                    receivers.any(|m| &m.previous == port)
+                };
+                let kind = if from == &old {
+                    &mut pictures.viewers
+                } else if ports.all(|port| mapped(&port.logical_id)) {
+                    &mut pictures.watched
+                } else {
+                    &mut pictures.unmapped
+                };
+                kind.insert(attachment(&person)?);
             }
         }
         Ok(pictures)

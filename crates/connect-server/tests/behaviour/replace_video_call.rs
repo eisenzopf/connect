@@ -78,6 +78,7 @@ struct Person {
     watches: BTreeMap<usize, u16>,
     credential: String,
     participant: String,
+    identity: String,
 }
 
 impl Person {
@@ -229,6 +230,7 @@ impl Room {
                 watches: BTreeMap::new(),
                 credential: config.credential,
                 participant: participants[index].clone(),
+                identity: identity.clone(),
             });
         }
         let (reader, _) = host.device(&host.owner.identity_id, "video-reader", &[]);
@@ -461,14 +463,23 @@ impl Room {
         let device = self
             .host
             .device_that_can(owner, step, &may, 600, &["audio", "video"]);
-        self.begin_with(step, retained, device).await
+        let watched = self.watched_by_the_mover();
+        self.begin_with(step, retained, device, &watched).await
     }
 
+    fn watched_by_the_mover(&self) -> Vec<usize> {
+        let watched = self.sight.iter().filter(|(_, to)| *to == MOVER);
+        watched.map(|(from, _)| *from).collect()
+    }
+
+    /// The command names a stream of the new device for each camera in
+    /// `mapped`.
     async fn begin_with(
         &mut self,
         step: &str,
         retained: usize,
         (config, endpoint): (CanonicalClientConfig, String),
+        mapped: &[usize],
     ) -> (Next, TransitionCommand) {
         let revision = topology_revision(&self.reader, &self.cid).await;
         let mut command = replace_command(step, &self.cid, revision, &endpoint);
@@ -478,13 +489,16 @@ impl Room {
             credential: config.credential,
             voice: format!("{step}-voice"),
             camera: format!("{step}-camera"),
-            incoming: format!("{step}-incoming"),
-            handles: [0; 3],
+            incoming: mapped
+                .iter()
+                .map(|who| (*who, format!("{step}-incoming-{who}"), 0))
+                .collect(),
+            retained,
+            handles: [0; 2],
             scope: None,
             sequence: 0,
             clock: Instant::now(),
         };
-        let watched = self.sight.contains(&(retained, MOVER));
         command.intent = TransitionIntent::Replace {
             endpoint_id: Some(endpoint),
             candidate_connid: None,
@@ -494,12 +508,13 @@ impl Room {
                     previous: self.people[MOVER].camera.clone(),
                     replacement: next.camera.clone(),
                 }],
-                receivers: watched
-                    .then(|| ReplacementVideoStream {
-                        previous: self.receiver(retained),
-                        replacement: next.incoming.clone(),
+                receivers: next
+                    .incoming
+                    .iter()
+                    .map(|(who, stream, _)| ReplacementVideoStream {
+                        previous: self.receiver(*who),
+                        replacement: stream.clone(),
                     })
-                    .into_iter()
                     .collect(),
             }),
         };
@@ -513,7 +528,8 @@ impl Room {
             return self.people[source].camera.clone();
         }
         // A device that took the call over named this stream itself.
-        mover.voice.replace("-voice", "-incoming")
+        let step = mover.voice.strip_suffix("-voice").unwrap();
+        format!("{step}-incoming-{source}")
     }
 
     async fn move_to(&mut self, step: &str, retained: usize, asks: Asks) -> Vec<Got> {
@@ -539,10 +555,7 @@ impl Room {
         let (done, mut got) = while_talking(people, work).await;
         assert_eq!(state_of(&done), "completed", "{step}: {done:?}");
         got.truncate(self.people.len());
-        let old = std::mem::replace(
-            &mut self.people[MOVER],
-            next.person(self.sight.contains(&(retained, MOVER)).then_some(retained)),
-        );
+        let old = std::mem::replace(&mut self.people[MOVER], next.person(&self.sight));
         self.people[MOVER].participant = old.participant.clone();
         self.retired.push(old);
         got
@@ -578,22 +591,24 @@ struct Next {
     credential: String,
     voice: String,
     camera: String,
-    incoming: String,
-    /// Of the voice, the camera and the incoming picture.
-    handles: [u16; 3],
+    /// Whose camera arrives on which stream, and its handle.
+    incoming: Vec<(usize, String, u16)>,
+    retained: usize,
+    /// Of the voice and the camera.
+    handles: [u16; 2],
     scope: Option<CommandScope>,
     sequence: u16,
     clock: Instant,
 }
 
 impl Next {
-    fn offer(&self, watches: bool) -> Value {
+    fn offer(&self) -> Value {
         let mut streams = vec![
             json!({"id":self.voice,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}),
             json!({"id":self.camera,"kind":"video","direction":"sendonly","codec_preferences":["vp8"]}),
         ];
-        if watches {
-            streams.push(json!({"id":self.incoming,"kind":"video","direction":"recvonly","codec_preferences":["vp8"]}));
+        for (_, incoming, _) in &self.incoming {
+            streams.push(json!({"id":incoming,"kind":"video","direction":"recvonly","codec_preferences":["vp8"]}));
         }
         json!({"substrate":"quic","capabilities":can(),"streams_offered":streams})
     }
@@ -614,19 +629,14 @@ impl Next {
         command: &TransitionCommand,
         prepared: &OperationUpdated,
     ) -> NativeReplacementReady {
-        let TransitionIntent::Replace {
-            video: Some(video), ..
-        } = &command.intent
-        else {
-            panic!("a move with video")
-        };
-        let watches = !video.receivers.is_empty();
-        let offer = || serde_json::from_value(self.offer(watches)).unwrap();
+        // Before the switch only the person who stays is shown.
+        let watches = self.incoming.iter().any(|(who, ..)| *who == self.retained);
+        let offer = || serde_json::from_value(self.offer()).unwrap();
         let (allocation, media) = (offer(), offer());
         self.client
             .allocate_native_replacement_target(command, prepared, allocation)
             .await
-            .unwrap_or_else(|error| panic!("target allocation refused: {error:?}"));
+            .unwrap();
         let (_, scope) = self
             .client
             .begin_native_replacement_media(command, prepared, media)
@@ -648,8 +658,8 @@ impl Next {
         );
         self.handles[0] = handle(&answer, &self.voice);
         self.handles[1] = handle(&answer, &self.camera);
-        if watches {
-            self.handles[2] = handle(&callback, &self.incoming);
+        for (_, incoming, port) in &mut self.incoming {
+            *port = handle(&callback, incoming);
         }
         let reply = self.client.native_replacement_answer(&callback).unwrap();
         self.client
@@ -681,7 +691,9 @@ impl Next {
                 }
             }
         }
-        let pictures = got.pictures.get(&self.handles[2]).copied().unwrap_or(0) as u64;
+        let shown = self.incoming.iter().find(|(who, ..)| *who == self.retained);
+        let pictures = shown.and_then(|(_, _, port)| got.pictures.get(port));
+        let pictures = pictures.copied().unwrap_or(0) as u64;
         let decoded = watches.then_some(NativeDecodedVideoReadiness {
             decoded_frames: pictures,
             decoded_keyframes: pictures,
@@ -707,7 +719,7 @@ impl Next {
         }
     }
 
-    fn person(self, watched: Option<usize>) -> Person {
+    fn person(self, sight: &Edges) -> Person {
         let connection = self.scope.unwrap().connection_id.unwrap();
         let mut party = Party::new(self.client, &connection, self.handles[0], NEXT_SSRC);
         party.sequence = u32::from(self.sequence);
@@ -718,9 +730,13 @@ impl Next {
             camera: self.camera,
             camera_handle: self.handles[1],
             picture: self.sequence,
-            watches: watched.map(|p| (p, self.handles[2])).into_iter().collect(),
+            watches: (self.incoming.into_iter())
+                .filter(|(who, ..)| sight.contains(&(*who, MOVER)))
+                .map(|(who, _, port)| (who, port))
+                .collect(),
             credential: self.credential,
             participant: String::new(),
+            identity: String::new(),
         }
     }
 }
@@ -729,7 +745,7 @@ const NEXT_SSRC: u32 = 0x6e65_7801;
 
 struct Sender<'a> {
     client: &'a CanonicalClient,
-    handles: [u16; 3],
+    handles: [u16; 2],
 }
 
 impl Sender<'_> {
@@ -800,6 +816,35 @@ async fn a_video_call_of_three_where_everybody_hears_everybody_moves() {
     let mut room = Room::open(3, &sound, &sight).await;
     room.move_to("video-next", 1, Asks::Http).await;
     room.check("after the move").await;
+    room.close().await;
+}
+
+/// The mover watches two people and the command names a stream for one of the
+/// cameras. The move is refused instead of dropping the other picture, and the
+/// old device keeps everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_that_names_no_stream_for_a_watched_camera_is_refused() {
+    let all = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
+    let mut room = Room::open(3, &all, &all).await;
+    let owner = room.host.owner.identity_id.clone();
+    let media = ["audio", "video"];
+    let may = ["stream.subscribe"];
+    let device = (room.host).device_that_can(&owner, "video-next", &may, 600, &media);
+    let (mut next, command) = room.begin_with("video-next", 1, device, &[1]).await;
+    let work = async {
+        let controller = &mut room.controller;
+        controller.http.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(controller, &command).await;
+        next.prepare(&command, &prepared).await;
+        tokio::select! {
+            done = wait_terminal(controller, &command) => done,
+            () = next.keep_talking(Duration::from_secs(20)) => panic!("it never ended"),
+        }
+    };
+    let (done, _) = while_talking(room.people.iter_mut(), work).await;
+    assert_eq!(state_of(&done), "failed", "{done:?}");
+    room.retired.push(next.person(&BTreeSet::new()));
+    room.check("refused").await;
     room.close().await;
 }
 
