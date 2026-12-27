@@ -43,15 +43,19 @@ struct Observation {
     target: ConnectionState,
     runtime: ConnectionId,
     generation: u64,
+    /// The device's stay in the call when it was published.
+    stay: u64,
     identity: Arc<str>,
     origin: Origin,
     claimed_candidate: bool,
 }
 
 impl Observation {
+    /// The same physical device of the same member still serves. A changed
+    /// right to speak advances its generation, never its stay.
     fn attached(&self, s: &Session) -> bool {
         s.attachment(&self.runtime).is_some_and(|a| {
-            a.generation == self.generation
+            a.stay == self.stay
                 && a.membership_epoch == self.target.membership_epoch
                 && a.participant.as_str() == self.target.participant_id
                 && matches!(a.state, connect_session_runtime::AttachmentState::Active)
@@ -438,6 +442,7 @@ impl SessionRuntime {
                 },
                 runtime: runtime.clone(),
                 generation: a.generation,
+                stay: a.stay,
                 identity: v.actor.identity_id.as_str().into(),
                 origin: Origin::Retired,
                 claimed_candidate: origin.runtime_claimed_candidate(),
@@ -527,6 +532,7 @@ impl SessionRuntime {
                 target,
                 runtime: bound.runtime,
                 generation: a.generation,
+                stay: a.stay,
                 identity: bound.identity,
                 origin: Origin::Native(Arc::downgrade(&origin), retained),
                 claimed_candidate: origin.runtime_claimed_candidate(),

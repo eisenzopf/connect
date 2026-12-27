@@ -136,6 +136,7 @@ impl Session {
                 membership_epoch: permit.epoch,
                 participant,
                 generation,
+                stay: generation,
                 sends: permit.may_send,
                 state: AttachmentState::Active,
             },
@@ -306,6 +307,7 @@ impl Session {
             let g = self.generation();
             if let Some(a) = self.attachments.get_mut(connection) {
                 a.generation = g;
+                a.stay = g;
                 if a.sends {
                     a.sends = false;
                     effects.push(Effect::FenceSenders {
