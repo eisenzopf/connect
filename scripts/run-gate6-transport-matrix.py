@@ -56,6 +56,29 @@ def command_version(command):
         return None
 
 
+def check_example_lockfiles(root, log):
+    """Refuse a candidate whose standalone examples cannot build with --locked.
+
+    The examples are outside the workspace, so changing a workspace crate's
+    dependencies leaves their lock files stale without any other build failing.
+    """
+    lockfiles = sorted((root / "examples").glob("*/Cargo.lock"))
+    if not lockfiles:
+        raise ValueError("No example lock files found")
+    refused = []
+    for lockfile in lockfiles:
+        name = lockfile.parent.relative_to(root).as_posix()
+        log.write(f"\nLock file check: {name}\n")
+        log.flush()
+        result = subprocess.run(["cargo", "metadata", "--locked", "--format-version", "1",
+                                 "--manifest-path", str(lockfile.with_name("Cargo.toml"))],
+                                cwd=root, stdout=subprocess.DEVNULL, stderr=log, timeout=600)
+        if result.returncode != 0:
+            refused.append(name)
+    if refused:
+        raise ValueError("Example dependencies did not resolve with --locked (see prepare.log): " + ", ".join(refused))
+
+
 def browser_runtime_arguments(cell, args):
     # Worker overrides were probed on the worker's host. A Mac server's remote
     # browser runs in the ARM Linux guest and uses its pinned Linux defaults;
@@ -243,11 +266,14 @@ def execute_selected(matrix, ids, output, execute, *, storage_admit=None, drain_
                     continue
                 evaluate_cell(cell, report, report_sha256, environment=matrix["execution_environment"], revision=matrix["source_revision"])
                 from lib.matrix_archive import archive_joined, archive_native_scratch
+                from lib.matrix_archive_drain import build_abort_joined
                 directory = output / "cells" / cell["server"] / cell["network"] / cell["transport"] / cell["signing"]
                 scratch = report.get("mac_local_scratch") if is_mac_local_native(cell) else None
                 if directory.is_dir() or scratch is not None:
                     try:
-                        if drain_guest is not None and cell["server"] == "macos-arm64" and cell["network"] == "remote-profile-fixture":
+                        # A host build failure precedes the guest, so there is no guest payload to retire.
+                        if (drain_guest is not None and cell["server"] == "macos-arm64"
+                                and cell["network"] == "remote-profile-fixture" and not build_abort_joined(report)):
                             save(output / "matrix.json",matrix)
                             cell["execution"]["guest_payload_custody"] = drain_guest(cell,directory)
                         if scratch is None:
@@ -421,6 +447,7 @@ def main():
                                check=True, timeout=600)
                 subprocess.run(["npm", "run", "build", "--prefix", "sdk/typescript"], stdout=log,
                                stderr=subprocess.STDOUT, check=True, timeout=180)
+                check_example_lockfiles(ROOT, log)
         state.update(stage="running", source_guard_active=True)
         save(output / "state.json", state)
 

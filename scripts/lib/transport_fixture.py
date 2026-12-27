@@ -24,6 +24,10 @@ MAX_CONFIG = 1024 * 1024
 MAX_SEED_BYTES = 512 * 1024 * 1024  # Synthetic fixture bound, not a product quota.
 RELIABLE_PAYLOAD_BYTES = 64 * 1024  # The declared native workload's decoded payload.
 ASSET = re.compile(r"(?:server\.toml|operator\.toml|state\.sqlite3|asset-\d{4}\.bin|peer-\d{4}\.toml)")
+# The journal's private installation ID and ID secret. A backup without it
+# cannot interpret its own operation IDs, so the public CLI also refuses it.
+INSTALLATION = "state.sqlite3.durable-installation"
+INSTALLATION_BYTES = 48
 PROVIDER_FIELDS = ("telephone", "public_vapi", "provider_voice", "provider_messages", "mcp")
 
 
@@ -143,17 +147,19 @@ def inspect_seed(root, seed, parameters, *, arm64_component=False, private_root=
     files, blobs = manifest.get("files"), manifest.get("blobs")
     if not isinstance(files, dict) or not isinstance(blobs, dict) or len(files) + len(blobs) > 4096:
         raise FixtureError("fixture-seed-inventory")
-    if not {"server.toml", "operator.toml", "state.sqlite3"} <= files.keys():
+    if not {"server.toml", "operator.toml", "state.sqlite3", INSTALLATION} <= files.keys():
         raise FixtureError("fixture-seed-inventory")
     bound = {"manifest.json": parameters["seed_manifest_sha256"]}
     total = 0
     for name, expected in files.items():
-        if not ASSET.fullmatch(name) or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        if not (ASSET.fullmatch(name) or name == INSTALLATION) or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
             raise FixtureError("fixture-seed-asset")
         path = seed / name
         value = path.lstat()
         if not stat.S_ISREG(value.st_mode) or value.st_mode & 0o077:
             raise FixtureError("fixture-private-file")
+        if name == INSTALLATION and value.st_size != INSTALLATION_BYTES:
+            raise FixtureError("fixture-seed-installation")
         total += value.st_size
         bound[name] = expected
     if blobs:

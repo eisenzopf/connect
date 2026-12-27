@@ -479,6 +479,7 @@ def main():
         build_log = private / "compile.log"
         code = bounded(["cargo", "build", "--release", "--locked", "--message-format=json",
                         "-p", "connect-server", "--bin", "connect"], build_log, env, 3600)
+        report["compile_exit_code"] = code
         assert code == 0
         artifacts = []
         for line in build_log.read_text().splitlines():

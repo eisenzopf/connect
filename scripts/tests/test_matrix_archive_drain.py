@@ -23,6 +23,97 @@ def joined_report(joined=True,forced=False):
                 packet_capture=dict(owner_created=False), conversation_control=dict(all_observed_helpers_joined=True))
 
 
+def build_abort_report(phase='compile-independent-physical-media-peer'):
+    report = dict(passed=False, servers=[], source_revision='a'*40, source_inputs_unchanged=True,
+                  compile_exit_code=0, failure=dict(phase=phase, name='AssertionError'))
+    if phase == 'production-build':
+        report.update(format='connect/browser-matrix-component/1', browser_owner_started=False, compile_exit_code=101)
+    else:
+        report.update(format='connect/transport-fixture-rehearsal/1', native_programme_started=False)
+        report['compile_exit_code' if phase == 'compile' else 'peer_compile_exit_code'] = 101
+    return report
+
+
+class BuildAbortCustody(unittest.TestCase):
+    def test_each_exited_build_is_joined_before_any_owner(self):
+        for phase in ('compile', 'compile-independent-physical-media-peer', 'production-build'):
+            with self.subTest(phase=phase):
+                self.assertTrue(drain.original_owners_joined(build_abort_report(phase)))
+        report = build_abort_report('production-build')
+        report.update(client_network_removed=True,
+                      cleanup_failures=[dict(stage='idle-resource-evidence', name='TypeError')])
+        self.assertTrue(drain.original_owners_joined(report))
+
+    def test_unproven_or_later_failures_still_stop_the_queue(self):
+        native, browser = 'compile-independent-physical-media-peer', 'production-build'
+        for phase, change in [
+                (native, dict(peer_compile_exit_code='timeout')),
+                (native, dict(peer_compile_exit_code=None)),
+                (native, dict(peer_compile_exit_code=True)),
+                (native, dict(failure=dict(phase='seed-server'))),
+                (native, dict(failure=None)),
+                (native, dict(format='unknown')),
+                (native, dict(passed=True)),
+                (native, dict(servers=[dict(original_joined=False)])),
+                (native, dict(native_programme_started=True)),
+                (native, dict(source_inputs_unchanged=False)),
+                (native, dict(native_process_profile={})),
+                (native, dict(packet_capture=dict(owner_created=False))),
+                (native, dict(network_namespace={})),
+                (native, dict(remote_client_owner={})),
+                (native, dict(failure_cleanup={})),
+                (native, dict(physical_peer_startup={})),
+                (browser, dict(compile_exit_code='timeout')),
+                (browser, dict(browser_owner_started=True)),
+                (browser, dict(remote_client_owner={})),
+                (browser, dict(host_packet_capture={})),
+                (browser, dict(client_network_removed=False)),
+                (browser, dict(cleanup_failures=[dict(stage='server', name='OSError')]))]:
+            with self.subTest(phase=phase, change=change):
+                report = build_abort_report(phase)
+                report.update(change)
+                self.assertFalse(drain.original_owners_joined(report))
+
+
+def pre_programme_report():
+    """The shape of the first post-migration run that stopped at materialize."""
+    return dict(format='connect/transport-fixture-rehearsal/1', passed=False, source_inputs_unchanged=True,
+                servers=[dict(name='seed-server', original_joined=True, original_pid=42, original_exit_code=0,
+                              original_process_group_joined=True, original_forced=False)],
+                native_programme_started=False, current_authority_started=False,
+                public_control_owner_cleanup=dict(confirmed=True, owners_started=6, owners_joined=6),
+                physical_peer_startup=dict(passed=True, exit_code=0, original_joined=True),
+                failure=dict(phase='materialize', name='FixtureError', code='fixture-seed-asset'))
+
+
+class PreProgrammeCustody(unittest.TestCase):
+    def test_failure_before_the_programme_is_joined_by_its_servers_and_commands(self):
+        self.assertTrue(drain.original_owners_joined(pre_programme_report()))
+        for capture in (dict(owner_created=False), dict(owner_created=True, original_joined=True)):
+            self.assertTrue(drain.original_owners_joined(dict(pre_programme_report(), packet_capture=capture)))
+
+    def test_any_started_or_unrecorded_owner_still_stops_the_queue(self):
+        unjoined = dict(name='seed-server', original_joined=False, original_pid=42, original_exit_code=None,
+                        original_process_group_joined=False)
+        for change in [
+                dict(passed=True), dict(native_programme_started=True), dict(native_programme_started=None),
+                dict(current_authority_started=True), dict(current_authority_started=None),
+                dict(source_inputs_unchanged=False), dict(servers=[unjoined]), dict(servers=[]),
+                dict(public_control_owner_cleanup=None),
+                dict(public_control_owner_cleanup=dict(confirmed=False, owners_started=2, owners_joined=1)),
+                dict(public_control_owner_cleanup=dict(confirmed=True, owners_started=2, owners_joined=1)),
+                dict(failure_cleanup=dict(original_group_retired=False)),
+                dict(failure_cleanup=dict(original_group_retired=True, forced=True)),
+                dict(packet_capture=dict(owner_created=True, original_joined=False)),
+                dict(native_process_profile={}), dict(conversation_control={}),
+                dict(current_authority={}), dict(remote_client_owner={}), dict(network_namespace={})]:
+            with self.subTest(change=change):
+                self.assertFalse(drain.original_owners_joined(dict(pre_programme_report(), **change)))
+        missing = pre_programme_report()
+        del missing['current_authority_started']
+        self.assertFalse(drain.original_owners_joined(missing))
+
+
 class DurableArchiveCustody(unittest.TestCase):
     def fixture(self,root,*,owners=True,stream_status=0,corrupt=False,forced=False,report=None):
         body=json.dumps(joined_report(owners,forced) if report is None else report).encode();report_sha=hashlib.sha256(body).hexdigest()
@@ -433,6 +524,29 @@ class OriginalArchiveCreation(unittest.TestCase):
                     if state == 'joined':
                         receipt = matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
                         self.assertTrue(receipt['verified_before_removal'])
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'original owner joins required'):
+                            matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
+                        self.assertTrue(path.exists())
+
+    def test_native_scratch_archives_an_exited_build_but_keeps_a_timed_out_one(self):
+        from lib import matrix_archive
+        for exit_code in (101, 'timeout'):
+            with self.subTest(exit_code=exit_code), tempfile.TemporaryDirectory() as temp:
+                directory, destination, original = self.scratch(temp)
+                scratch = json.loads(original)
+                report = build_abort_report()
+                report.update({key: scratch[key] for key in ('host', 'network_profile', 'mac_local_scratch')},
+                              peer_compile_exit_code=exit_code)
+                path = directory / 'evidence/media/rehearsal.json'
+                path.write_text(json.dumps(report))
+                spool = dict(device=directory.stat().st_dev + 1, free_bytes=50 * 1024**3,
+                             available_inodes=10000)
+                with patch.object(matrix_archive, 'volume', return_value=spool):
+                    if exit_code == 101:
+                        receipt = matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
+                        self.assertTrue(receipt['verified_before_removal'])
+                        self.assertFalse(directory.exists())
                     else:
                         with self.assertRaisesRegex(ValueError, 'original owner joins required'):
                             matrix_archive.archive_native_scratch(directory, destination, 'a'*40)

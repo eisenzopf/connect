@@ -53,13 +53,60 @@ def forced_browser_custody(report):
             and guest.get('capture_original_joined') is True)
 
 
+def build_abort_joined(report):
+    """Accept a build that exited before any server or media owner started.
+
+    Cargo's original exit status is the physical custody. A timed-out build,
+    a guest, a capture or any other started owner still needs its own joins.
+    """
+    builds = {
+        'connect/transport-fixture-rehearsal/1': {
+            'compile': 'compile_exit_code',
+            'compile-independent-physical-media-peer': 'peer_compile_exit_code'},
+        'connect/browser-matrix-component/1': {'production-build': 'compile_exit_code'},
+    }.get(report.get('format'), {})
+    exit_field = builds.get((report.get('failure') or {}).get('phase'))
+    return (exit_field is not None
+            and type(report.get(exit_field)) is int
+            and report.get('passed') is False
+            and report.get('servers') == []
+            and (report.get('browser_owner_started') is False
+                 if report['format'] == 'connect/browser-matrix-component/1'
+                 else report.get('native_programme_started') is False)
+            and report.get('source_inputs_unchanged') is True
+            # Resource evidence is legitimately missing when no browser ran.
+            and all(row.get('stage') == 'idle-resource-evidence' for row in report.get('cleanup_failures', []))
+            and report.get('client_network_removed', True) is True
+            and all(key not in report for key in (
+                'native_process_profile', 'conversation_control', 'packet_capture', 'host_packet_capture',
+                'current_authority', 'remote_client_owner', 'network_namespace', 'failure_cleanup',
+                'physical_peer_startup', 'public_control_owner_cleanup', 'owned_audio', 'browser_forced_cleanup'))
+            and cleanup_evidence(report)['confirmed'] is True)
+
+
+def pre_programme_abort_joined(report):
+    """Accept a native failure after its servers joined, before any media owner.
+
+    cleanup_evidence has already checked the servers, capture and namespace.
+    The producer records entry to the authority controls before starting them;
+    a report without that explicit record cannot claim they never ran.
+    """
+    return (report.get('passed') is False
+            and report.get('native_programme_started') is False
+            and report.get('current_authority_started') is False
+            and report.get('source_inputs_unchanged') is True
+            and (report.get('public_control_owner_cleanup') or {}).get('confirmed') is True
+            and all(key not in report for key in (
+                'native_process_profile', 'conversation_control', 'current_authority', 'remote_client_owner')))
+
+
 def original_owners_joined(report):
     forced_custody = forced_browser_custody(report)
     physical_report = dict(report, browser_owner_joined=True) if forced_custody else report
     if cleanup_evidence(physical_report)['confirmed'] is not True:
         return False
     if not report.get('servers'):
-        return False
+        return build_abort_joined(report)
     if report.get('format') != 'connect/browser-matrix-component/1':
         if report.get('conversation_control', {}).get('all_observed_helpers_joined') is not True:
             # Logical cleanup deadlines and natural qualification stay failed.
@@ -78,7 +125,7 @@ def original_owners_joined(report):
             # capture and released VM lease. Its failed logical helper verdict
             # must not require flags emitted only by the local process owner.
             remote_anchor = profile.get('format') == 'connect/mac-linux-native-process-resources/1'
-            if not (local_anchor or remote_anchor):
+            if not (local_anchor or remote_anchor or pre_programme_abort_joined(report)):
                 return False
     if report.get('browser_forced_cleanup', False) is not False:
         return False

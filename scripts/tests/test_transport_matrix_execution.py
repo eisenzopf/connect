@@ -76,6 +76,70 @@ class MatrixExecution(unittest.TestCase):
             self.assertEqual([c["status"] for c in cells], ["failed", "incomplete"])
             self.assertTrue(all(r["status"] == "not-run" for c in cells for r in c["check_results"].values()))
 
+    def test_exited_build_is_archived_and_the_next_cell_runs(self):
+        for network, exit_code, continues in (("local", 101, True), ("local", "timeout", False),
+                                              ("remote-profile-fixture", 101, True)):
+            with self.subTest(network=network, exit_code=exit_code), tempfile.TemporaryDirectory() as temp:
+                output, visited = Path(temp), []
+                cells = [dict(id=signing, server="macos-arm64", network=network, transport="native-quic",
+                              signing=signing, status="not-run", required_checks=["media"],
+                              execution=dict(runnable=True, attempted=False)) for signing in ("EdDSA", "ES256")]
+                matrix = dict(source_revision="a" * 40, requested_stage="full", execution_phase="mac-local-test",
+                              execution_environment=dict(server="macos-arm64"), cells=cells)
+
+                def execute(cell):
+                    visited.append(cell["id"])
+                    directory = output / "cells/macos-arm64" / network / "native-quic" / cell["signing"]
+                    directory.mkdir(parents=True)
+                    (directory / "peer-compile.log").write_text("cannot update the lock file")
+                    return dict(format="connect/transport-fixture-rehearsal/1", passed=False, servers=[],
+                                native_programme_started=False, source_inputs_unchanged=True,
+                                compile_exit_code=0, peer_compile_exit_code=exit_code,
+                                failure=dict(phase="compile-independent-physical-media-peer",
+                                             name="AssertionError")), "b" * 64, 1
+
+                def evaluated(cell, *_args, **_kwargs):
+                    cell.update(status="failed", check_results={"media": {"status": "failed"}})
+
+                with patch.object(driver.platform, "system", return_value="Darwin"), \
+                     patch.object(driver, "summarize"), patch.object(driver, "evaluate_cell", side_effect=evaluated), \
+                     patch("lib.matrix_archive.preflight"):
+                    driver.execute_selected(matrix, ["EdDSA", "ES256"], output, execute,
+                                            drain_guest=lambda *_: self.fail("no guest was started"))
+                archives = list(output.rglob("*.tar.gz"))
+                if continues:
+                    self.assertEqual(visited, ["EdDSA", "ES256"])
+                    self.assertEqual([c["status"] for c in cells], ["failed", "failed"])
+                    self.assertEqual(len(archives), 2)
+                else:
+                    self.assertEqual(visited, ["EdDSA"])
+                    self.assertEqual([c["status"] for c in cells], ["failed", "blocked"])
+                    self.assertEqual(archives, [])
+
+    def test_stale_example_lock_file_is_named_before_any_configuration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with (root / "prepare.log").open("x") as log:
+                with self.assertRaisesRegex(ValueError, "No example lock files"):
+                    driver.check_example_lockfiles(root, log)
+                for name in ("current", "stale"):
+                    (root / "examples" / name).mkdir(parents=True)
+                    (root / "examples" / name / "Cargo.lock").touch()
+                (root / "examples/without-lock").mkdir()
+                checked = []
+
+                def cargo(command, **_):
+                    self.assertIn("--locked", command)
+                    checked.append(Path(command[-1]).parent.name)
+                    return driver.subprocess.CompletedProcess(command, 101 if checked[-1] == "stale" else 0)
+
+                with patch.object(driver.subprocess, "run", side_effect=cargo):
+                    with self.assertRaisesRegex(ValueError, "examples/stale$"):
+                        driver.check_example_lockfiles(root, log)
+                    self.assertEqual(checked, ["current", "stale"])
+                    (root / "examples/stale/Cargo.lock").unlink()
+                    driver.check_example_lockfiles(root, log)
+
     def test_native_evidence_cannot_cross_candidate_signing_platform_or_network(self):
         for field, value in (("source_revision", "c" * 40), ("signing_algorithm", "ES256"),
                              ("host", {"platform": "macos-arm64"}), ("network_profile", "remote")):

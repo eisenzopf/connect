@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from lib.transport_fixture import FixtureError, inspect_seed, publish, toml_bytes
+from lib.transport_fixture import FixtureError, INSTALLATION, inspect_seed, publish, toml_bytes
 
 
 class FixtureBoundary(unittest.TestCase):
@@ -53,6 +53,7 @@ class FixtureBoundary(unittest.TestCase):
             server_public_key="asset-0004.bin")
         for name in ["state.sqlite3", *(f"asset-{n:04}.bin" for n in range(5))]:
             publish(self.seed / name, ("synthetic-unit-data-not-a-valid-backup:" + name).encode())
+        publish(self.seed / INSTALLATION, bytes(range(48)))
         self.parameters = dict(cell_id="G6-058/ubuntu24-arm64/local/native-quic/EdDSA",
             candidate_source_revision="a" * 40, candidate_binary_sha256="b" * 64, seed_manifest_sha256="c" * 64,
             topology=dict(kind="local-loopback", server_platform="ubuntu24-arm64", client_platform="ubuntu24-arm64",
@@ -227,6 +228,39 @@ class FixtureBoundary(unittest.TestCase):
         path.symlink_to(elsewhere)
         with self.assertRaises(FixtureError):
             inspect_seed(self.root, self.seed, self.parameters)
+
+    def test_journal_installation_is_required_bound_private_and_exact(self):
+        path = self.seed / INSTALLATION
+        original = path.read_bytes()
+        plan = inspect_seed(self.root, self.seed, self.parameters)
+        self.assertEqual(plan["seed_files"][INSTALLATION], hashlib.sha256(original).hexdigest())
+        path.write_bytes(bytes(48))
+        with self.assertRaisesRegex(FixtureError, "seed-integrity"):
+            inspect_seed(self.root, self.seed, self.parameters)
+        for content in (b"", original[:-1], original + b"x"):
+            path.write_bytes(content)
+            self.save()
+            with self.assertRaisesRegex(FixtureError, "seed-installation"):
+                inspect_seed(self.root, self.seed, self.parameters)
+        path.write_bytes(original)
+        path.chmod(0o640)
+        self.save()
+        with self.assertRaisesRegex(FixtureError, "private-file"):
+            inspect_seed(self.root, self.seed, self.parameters)
+        path.unlink()
+        self.save()
+        with self.assertRaisesRegex(FixtureError, "seed-inventory"):
+            inspect_seed(self.root, self.seed, self.parameters)
+
+    def test_only_the_exact_journal_installation_name_joins_the_closed_inventory(self):
+        for name in (INSTALLATION + ".old", "other.durable-installation", "state.sqlite3-wal"):
+            with self.subTest(name=name):
+                path = self.seed / name
+                publish(path, bytes(48))
+                self.save()
+                with self.assertRaisesRegex(FixtureError, "seed-asset"):
+                    inspect_seed(self.root, self.seed, self.parameters)
+                path.unlink()
 
     def test_toml_string_injection_stays_data_and_exclusive_publish_preserves_original(self):
         content = 'private\n[provider_voice]\nendpoint="https://never-contact.invalid"'
