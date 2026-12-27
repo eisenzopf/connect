@@ -565,4 +565,5 @@ class BoundedArchiveBackpressure(unittest.TestCase):
         self.assertEqual(visited,['original-EdDSA']);self.assertEqual(cells[0]['status'],'passed')
         self.assertEqual(cells[0]['check_results']['media']['status'],'passed')
         self.assertEqual(cells[0]['execution']['archive_failure'],'OSError')
+        self.assertIn('full',cells[0]['execution']['archive_failure_detail'])
         self.assertEqual(cells[1]['status'],'blocked');self.assertFalse(cells[1]['execution']['attempted'])

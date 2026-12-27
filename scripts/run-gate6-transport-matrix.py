@@ -56,15 +56,28 @@ def command_version(command):
         return None
 
 
-def check_example_lockfiles(root, log):
+# The only standalone example that a configuration compiles.
+CELL_EXAMPLES = ("rust-sdk-journey",)
+
+
+def check_example_lockfiles(root, log, only=None):
     """Refuse a candidate whose standalone examples cannot build with --locked.
 
     The examples are outside the workspace, so changing a workspace crate's
     dependencies leaves their lock files stale without any other build failing.
+    A worker without network access can only resolve what its configurations
+    build, so it names those examples. The Mac worker checks every example.
     """
-    lockfiles = sorted((root / "examples").glob("*/Cargo.lock"))
+    if only is None:
+        lockfiles = sorted((root / "examples").glob("*/Cargo.lock"))
+    else:
+        lockfiles = [root / "examples" / name / "Cargo.lock" for name in only]
+        log.write("\nLock file check limited to the examples built here: " + ", ".join(only) + "\n")
     if not lockfiles:
         raise ValueError("No example lock files found")
+    absent = [path.parent.name for path in lockfiles if not path.is_file()]
+    if absent:
+        raise ValueError("Example lock files are missing: " + ", ".join(absent))
     refused = []
     for lockfile in lockfiles:
         name = lockfile.parent.relative_to(root).as_posix()
@@ -293,7 +306,8 @@ def execute_selected(matrix, ids, output, execute, *, storage_admit=None, drain_
                     except Exception as error:
                         # Preserve the expanded original on any archival doubt;
                         # storage housekeeping cannot rewrite a behavior verdict.
-                        cell["execution"]["archive_failure"] = type(error).__name__
+                        cell["execution"].update(archive_failure=type(error).__name__,
+                                                  archive_failure_detail=str(error)[:500])
                         storage_backpressure = dict(cell_id=cell["id"],reason="original-archive-drain-" + type(error).__name__)
             else:
                 record = record_browser_result if cell["execution"].get("producer") in {"browser-admission", "browser-programme", "browser-quality"} else record_native_result
@@ -447,7 +461,7 @@ def main():
                                check=True, timeout=600)
                 subprocess.run(["npm", "run", "build", "--prefix", "sdk/typescript"], stdout=log,
                                stderr=subprocess.STDOUT, check=True, timeout=180)
-                check_example_lockfiles(ROOT, log)
+                check_example_lockfiles(ROOT, log, None if platform.system() == "Darwin" else CELL_EXAMPLES)
         state.update(stage="running", source_guard_active=True)
         save(output / "state.json", state)
 

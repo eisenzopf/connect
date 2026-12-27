@@ -140,6 +140,41 @@ class MatrixExecution(unittest.TestCase):
                     (root / "examples/stale/Cargo.lock").unlink()
                     driver.check_example_lockfiles(root, log)
 
+    def test_offline_worker_checks_only_the_example_its_configurations_build(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("connector-template", "rust-sdk-journey"):
+                (root / "examples" / name).mkdir(parents=True)
+                (root / "examples" / name / "Cargo.lock").touch()
+            for code in (0, 101):
+                checked = []
+
+                def cargo(command, **_):
+                    checked.append(Path(command[-1]).parent.name)
+                    return driver.subprocess.CompletedProcess(command, code)
+
+                with (root / f"prepare-{code}.log").open("x") as log, \
+                     patch.object(driver.subprocess, "run", side_effect=cargo):
+                    if code:
+                        with self.assertRaisesRegex(ValueError, "examples/rust-sdk-journey$"):
+                            driver.check_example_lockfiles(root, log, driver.CELL_EXAMPLES)
+                    else:
+                        driver.check_example_lockfiles(root, log, driver.CELL_EXAMPLES)
+                self.assertEqual(checked, ["rust-sdk-journey"])
+                self.assertIn("limited to the examples built here", (root / f"prepare-{code}.log").read_text())
+            (root / "examples/rust-sdk-journey/Cargo.lock").unlink()
+            with (root / "missing.log").open("x") as log, \
+                 self.assertRaisesRegex(ValueError, "missing: rust-sdk-journey"):
+                driver.check_example_lockfiles(root, log, driver.CELL_EXAMPLES)
+
+    def test_limited_lock_file_check_covers_every_example_the_producers_build(self):
+        import re
+        built = set()
+        for path in ("scripts/check-transport-fixtures.py", "scripts/rehearse-gate6-browser-matrix.py",
+                     "scripts/lib/mac_linux_fixture.py"):
+            built.update(re.findall(r"examples/([a-z0-9-]+)/Cargo\.toml", (ROOT / path).read_text()))
+        self.assertEqual(built, set(driver.CELL_EXAMPLES))
+
     def test_native_evidence_cannot_cross_candidate_signing_platform_or_network(self):
         for field, value in (("source_revision", "c" * 40), ("signing_algorithm", "ES256"),
                              ("host", {"platform": "macos-arm64"}), ("network_profile", "remote")):
