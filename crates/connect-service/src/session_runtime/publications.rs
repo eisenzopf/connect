@@ -49,10 +49,12 @@ struct Observation {
 }
 
 impl Observation {
+    /// The same physical device of the same member still serves. Its Session
+    /// generation also advances with each change of the person's role, and
+    /// that retires no device.
     fn attached(&self, s: &Session) -> bool {
         s.attachment(&self.runtime).is_some_and(|a| {
-            a.generation == self.generation
-                && a.membership_epoch == self.target.membership_epoch
+            a.membership_epoch == self.target.membership_epoch
                 && a.participant.as_str() == self.target.participant_id
                 && matches!(a.state, connect_session_runtime::AttachmentState::Active)
         })

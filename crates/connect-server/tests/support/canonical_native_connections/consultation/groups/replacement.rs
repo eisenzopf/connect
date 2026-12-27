@@ -134,6 +134,31 @@ async fn refused_selection(client: &mut CanonicalClient, cid: &str, revision: u6
     }
 }
 
+/// Gives the moved person another role in the call that goes on.
+async fn change_role(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    cid: &str,
+    person: &str,
+    (role, operation): (&str, &str),
+) {
+    let revision = session_beside(f).await.topology_revision;
+    client
+        .session_command(Request {
+            operation_id: operation.into(),
+            conversation_id: cid.into(),
+            session_id: "native-session".into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: person.into(),
+                role: role.into(),
+            },
+        })
+        .await
+        .unwrap();
+}
+
 fn movement_steps(f: &Fixture, op: &str) -> Vec<Checkpoint> {
     ledger(f, op, 12)
 }
@@ -919,7 +944,7 @@ async fn replacement_with_av_transfer_body(
             make(
                 other,
                 f.peer.identity_id.clone(),
-                remote,
+                remote.clone(),
                 "codec-source",
                 sh,
             ),
@@ -2083,6 +2108,37 @@ async fn replacement_with_av_transfer_body(
                 "replace-moved-target-preserves-original-role",
             )
             .await;
+            if observer || !av {
+                // The device was moved, not the right to speak: each change of
+                // the role counts on it at once, as on one that never moved.
+                let roles = if observer {
+                    ["agent", "observer", "agent", "observer"]
+                } else {
+                    [
+                        "observer",
+                        source_role.as_str(),
+                        "observer",
+                        source_role.as_str(),
+                    ]
+                };
+                for (step, role) in roles.into_iter().enumerate() {
+                    let operation = format!("moved-role-{step}");
+                    change_role(&f, &mut peers[2].client, &cid, &owner, (role, &operation)).await;
+                    let heard: &[usize] = if role == "observer" { &[] } else { &[0] };
+                    probe(&mut peers, 2, heard, &format!("replace-{operation}-{role}")).await;
+                    probe(&mut peers, 0, &[2], &format!("replace-{operation}-hears")).await;
+                }
+                // The same two changes for the person who stayed on one device.
+                let (kept_role, _) = current_connections(&f, &key.id, &cid, &remote);
+                let heard: &[usize] = if observer { &[] } else { &[0] };
+                for (role, reached) in [("observer", &[][..]), (kept_role.as_str(), &[2][..])] {
+                    let operation = format!("kept-role-{role}");
+                    let change = (role, operation.as_str());
+                    change_role(&f, &mut peers[2].client, &cid, &remote, change).await;
+                    probe(&mut peers, 0, reached, &format!("replace-{operation}")).await;
+                    probe(&mut peers, 2, heard, &format!("replace-{operation}-hears")).await;
+                }
+            }
             if transfer_video {
                 av::transfer::after_commit(
                     &f,
@@ -2229,8 +2285,10 @@ async fn replacement_with_av_transfer_body(
             drop(active);
             let active = if !av && !observer && !revoke_endpoint && !revoke_target_key {
                 // Retiring a provisional offer consumes one generation.
-                // Publication stamps both attachments before the next admit.
-                let next_attachment = attachment_generation + u64::from(candidate_target) + 2 + 1;
+                // Publication stamps both attachments before the next admit,
+                // and each of the six role changes since took one more.
+                let next_attachment =
+                    attachment_generation + u64::from(candidate_target) + 2 + 6 + 1;
                 subsequent_move(
                     &f,
                     &mut controller,

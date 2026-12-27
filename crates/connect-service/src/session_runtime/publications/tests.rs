@@ -161,3 +161,45 @@ async fn telephone_commit_needs_the_exact_record_and_cannot_revive_a_retired_rou
     owner.close(slot).unwrap();
     assert!(snapshot().unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_changed_role_retires_no_moved_device() {
+    let (owner, slot, cut) = setup();
+    let party = ParticipantId::new("party").unwrap();
+    let role = |may_send| {
+        owner
+            .turn(slot, |s| {
+                let effects = s.permit_for_test(
+                    &party,
+                    Some(connect_session_runtime::Permit {
+                        epoch: 7,
+                        may_send,
+                        may_receive: true,
+                    }),
+                );
+                ((), effects)
+            })
+            .unwrap();
+        owner
+            .read(slot, |s| {
+                (
+                    s.attachment(&cut.runtime).unwrap().generation,
+                    cut.attached(s),
+                )
+            })
+            .unwrap()
+    };
+    let (speaker, _) = role(true);
+    let (listener, attached) = role(false);
+    assert!(listener > speaker && attached);
+    let (again, attached) = role(true);
+    assert!(again > listener && attached);
+    // Another member's device and a detached one are not this one.
+    let mut other = cut.clone();
+    other.target.participant_id = "someone".into();
+    assert!(!owner.read(slot, |s| other.attached(s)).unwrap());
+    owner
+        .turn(slot, |s| ((), s.detach_device(&cut.runtime)))
+        .unwrap();
+    assert!(!owner.read(slot, |s| cut.attached(s)).unwrap());
+}
