@@ -227,6 +227,7 @@ pub(super) async fn setup(connector: &str, account_reference: &str) -> Setup {
             account_credential_id: operator.credential_id.clone(),
             secret_reference: account_reference.into(),
         }],
+        routes: vec![],
         telnyx_callbacks: None,
     });
     let route = MessageRoute {

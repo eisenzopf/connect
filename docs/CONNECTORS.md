@@ -430,8 +430,10 @@ SMS profile and retains its account-owned source and enrollment policy.
 The owner passes an explicit `CanonicalMessagesConfig` account and verified
 `ProviderMessageEndpoint` binding, including its `transport`, and then supplies
 the driver and `MessageRoute` through `CanonicalConnectors.messages` and
-`CanonicalConnectors.message_routes`. These are protected process-local startup
-inputs. The route contains public Conversation/member/credential IDs and a
+`CanonicalConnectors.message_routes`. A stock server takes routes from
+`[[provider_messages.routes]]` in its protected TOML instead; see
+[canonical provider messages](developer/canonical-provider-messages.md#set-up-a-route).
+These are protected process-local startup inputs. The route contains public Conversation/member/credential IDs and a
 caller-owned immutable policy ID. Its target is the decoded backend target, not
 the entire locator. `incoming_to` is an explicit public Participant audience.
 
