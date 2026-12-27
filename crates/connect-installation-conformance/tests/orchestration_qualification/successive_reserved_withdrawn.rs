@@ -97,7 +97,16 @@ async fn verify(lost: Lost) {
             None
         }
         Lost::CandidateGrant => {
-            audio.withdraw_successor();
+            // Asked of the server itself: does it still hold this device's
+            // route? It does now, so the question names the right connection.
+            let service = f.server.service.clone();
+            let device = audio.connection_ids()[2]
+                .expect("the new device is attached")
+                .to_owned();
+            let route = planner::route_of(&h.next.offer, &device);
+            let live = move || service.canonical_native_connection_live(&route);
+            assert_eq!(live(), Some(true));
+            audio.withdraw_successor(live);
             revoke(&h.candidate.credential);
             None
         }
@@ -155,9 +164,13 @@ async fn verify(lost: Lost) {
             .successor_ended()
             .expect("the server ended the device");
         let restored = audio.restored(since).expect("the call was not restored");
-        assert!(
-            ended < restored,
-            "the call was restored before the device left"
+        // Ask the server at the first restored sound, not the device: when
+        // the device sees its own close is not promised.
+        assert!(ended.duration_since(since) < Duration::from_millis(1500));
+        assert_eq!(
+            audio.live_at_restore(),
+            Some(Some(false)),
+            "the call was restored while the server still held the revoked device"
         );
         Some((ended - since, restored - since))
     } else {

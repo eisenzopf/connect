@@ -64,6 +64,20 @@ impl Counts {
 }
 
 pub(super) struct Planners(Mutex<BTreeMap<String, Counts>>);
+/// The server's own name for the route of one device: the one it recorded
+/// when it took that device's offer. Exactly one record, or the test stops.
+pub(super) fn route_of(offer_record: &str, connection: &str) -> String {
+    let observed = observe().counts(offer_record);
+    let [(id, route)] = observed.offer_custody.as_slice() else {
+        panic!(
+            "expected exactly one taken offer for {offer_record}, found {:?}",
+            observed.offer_custody
+        )
+    };
+    assert_eq!(id, connection, "the offer belongs to another device");
+    route.clone()
+}
+
 pub(super) fn observe() -> &'static Planners {
     static COUNTERS: OnceLock<Planners> = OnceLock::new();
     let counts = COUNTERS.get_or_init(|| Planners(Mutex::default()));
