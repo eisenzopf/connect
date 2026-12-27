@@ -145,7 +145,7 @@ diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/r
 diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
 --- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
-@@ -1446,6 +1446,135 @@ mod receive_drain_controls {
+@@ -1446,6 +1446,138 @@ mod receive_drain_controls {
          if let Err(error)=work {resume_unwind(error)}assert!(clean);
      }
  
@@ -161,16 +161,19 @@ diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbo
 +            let post=publish(&room,&ready).await;
 +            let completion=room.orch.start_managed_cut_publication(post).unwrap();
 +            assert_receive_only(&mut room,&ready,6100).await;
-+            room.world.allowed.store(false,Ordering::Release);
-+            room.nodes.get_mut(&ready.old).unwrap().drain();
-+            let _=room.nodes.get_mut(&ready.retained).unwrap().publish(6200);
++            // Only the old device loses its permission. The packet is accepted
++            // and reaches the new device, so the silence is the old one's own.
++            room.world.deafened.lock().unwrap().insert(ready.old.clone());
++            let candidate=ready.grant.intent.replacement.clone();
++            for id in [&ready.old,&candidate] {room.nodes.get_mut(id).unwrap().drain();}
++            room.nodes.get_mut(&ready.retained).unwrap().publish(6200).unwrap();
++            room.nodes.get_mut(&candidate).unwrap().hear(6200).await;
 +            tokio::time::sleep(Duration::from_millis(120)).await;
 +            assert!(room.nodes.get_mut(&ready.old).unwrap().out.try_recv().is_err(),"a draining receiver heard media without permission");
 +            assert!(!drain.is_finished(),"the silence does not come from the end of the drain");
 +            assert_eq!(drain.stop(ReceiveDrainEnd::Takeover),Ok(()));
 +            completion.wait().await.unwrap();
 +        }).await;
-+        room.world.allowed.store(true,Ordering::Release);
 +        let clean=room.close_originals().await.into_iter().all(|value|value);
 +        if let Err(error)=work {resume_unwind(error)}assert!(clean);
 +    }
@@ -281,6 +284,18 @@ diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbo
      #[tokio::test]
      async fn co_r043_without_negotiated_drain_the_incumbent_stops_at_the_cut() {
          let mut room=ManagedRoom::new().await;
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs
+@@ -71,7 +71,7 @@ async fn original_native_freeze_restore_snapshot_refuses_stale_domain_io_without
+ async fn pooled_native_two_session_managed_freezes_keep_exact_session_history_current_and_survive_foreign_retirement() {
+     let mut a=ManagedRoom::with_video(true).await;
+     let session=a.orch.start_session(a.conversation.clone(),crate::session::SessionMedium::Voice,vec![]).await.unwrap();
+-    let world=Arc::new(World {media_leases:Default::default(),warm_lease_probe:Default::default(),resources:Mutex::new(HashMap::new()),allowed:AtomicBool::new(true),warm_allowed:AtomicBool::new(false),video_mode:true,listeners:Default::default(),refused:Default::default()});
++    let world=Arc::new(World {media_leases:Default::default(),warm_lease_probe:Default::default(),resources:Mutex::new(HashMap::new()),allowed:AtomicBool::new(true),warm_allowed:AtomicBool::new(false),video_mode:true,listeners:Default::default(),refused:Default::default(),deafened:Default::default()});
+     let policy=Arc::new(PolicyView(world.clone()));let mut limits=ParticipantLimits::default();limits.mix_rate_hz=8000;
+     a.orch.enable_staged_participant_control(&session,world.clone(),policy.clone(),limits).unwrap();
+     let mut b=ManagedRoom {video_mode:true,orch:a.orch.clone(),route:a.route.clone(),world,policy,session,conversation:a.conversation.clone(),nodes:BTreeMap::new(),original_owners:Arc::new(Mutex::new(Vec::new()))};
 diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
 --- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
@@ -310,3 +325,31 @@ diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbo
          if self.live.lock().unwrap().remove(&id) {
              if let Some(signal) = self.losses.lock().unwrap().remove(&id) {
                  signal.cancel();
+@@ -266,6 +271,8 @@ struct World {
+     listeners:Mutex<HashMap<ConnectionId,u64>>,
+     /// Sources the policy refuses without saying why.
+     refused:Mutex<std::collections::HashSet<ConnectionId>>,
++    /// Devices the policy no longer lets receive anybody's media.
++    deafened:Mutex<std::collections::HashSet<ConnectionId>>,
+ }
+ #[derive(Clone)]
+ struct ReplacementGrant {
+@@ -431,6 +438,9 @@ impl World {
+             return Err(StreamControlError::Authority);
+         }
+         if let MediaPurpose::Receive { source } = s.purpose {
++            if self.deafened.lock().unwrap().contains(s.connection) {
++                return Err(StreamControlError::Authority);
++            }
+             self.source(source)?;
+             o.may_route_source = true;
+         }
+@@ -911,7 +921,7 @@ impl ManagedRoom {
+             resources: Mutex::new(HashMap::new()),
+             allowed: AtomicBool::new(true),
+             warm_allowed:AtomicBool::new(false),
+-            video_mode,listeners:Default::default(),refused:Default::default(),
++            video_mode,listeners:Default::default(),refused:Default::default(),deafened:Default::default(),
+         });
+         let policy = Arc::new(PolicyView(world.clone()));
+         let mut limits = ParticipantLimits::default();

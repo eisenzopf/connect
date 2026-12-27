@@ -4452,7 +4452,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-retire-an-already-closed-device.patch",
-      "sha256": "4541e0c4a7641fde6d0c0460429a9f0fe8981f4e2d1d1fbabeab6a129c1d647f",
+      "sha256": "78b259cb914b5141d2e531a4eb5a83ef11b7beb914611a0c0b9618e5c7191700",
       "source": "A device may close its old connection while its receive-only drain still runs. The cleanup after a cut then asked for the adapter of an entry that was already gone and reported a failure, which stops the host. Keep the transport of each retiring connection from before the cut, and call the retirement complete when that adapter no longer holds the connection."
     }
   ]
