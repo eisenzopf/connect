@@ -785,6 +785,22 @@ impl Service {
             )
     }
 
+    /// Let Core finish its own hang-up of a transfer's phone before the
+    /// transfer asks for the same hang-up. Nothing is paused: the transfer
+    /// waits for the result of Core's cleanup and then goes on.
+    #[cfg(feature = "test-support")]
+    pub fn let_core_end_canonical_telephone_first_for_test(&self, operation_id: &str) -> Result<()> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("telephone-core-ends-first:{operation_id}"),
+                false,
+            )
+            .map(|_| ())
+    }
+
     /// Pause one installed public video release before its original WSS send.
     /// The Core cut is already visible and its transient readers are gone.
     #[cfg(feature = "test-support")]

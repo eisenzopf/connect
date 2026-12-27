@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { busyRead } from "./busy_reads.mjs";
 
 export async function connectionSnapshots(client, conversationId, originals, options) {
     assert.ok(originals.length > 0 && originals.length <= 6);
@@ -11,7 +12,7 @@ export async function connectionSnapshots(client, conversationId, originals, opt
     assert.ok(Number.isFinite(options.timeoutMs) && options.timeoutMs > 0);
     const until = performance.now() + options.timeoutMs;
     const connections = new Map(), cursors = new Set();
-    let page, revision, cursor, bytes = 0, pages = 0, resyncs = 0;
+    let page, revision, cursor, bytes = 0, pages = 0, resyncs = 0, refusedReads = 0;
     for (let round = 0; round < 256; round++) {
         const remaining = Math.floor(until - performance.now());
         assert.ok(remaining > 0, "snapshot-observation-deadline");
@@ -23,9 +24,9 @@ export async function connectionSnapshots(client, conversationId, originals, opt
             // validation and current signed read. No synchronous validator child.
             frames = (await client.raw.read(request, { ...options, timeoutMs: remaining })).map(v => v.value);
         } catch (failure) {
-            const refusedRead = failure.certainty === "refused" && !failure.operation && !failure.observation;
-            if (refusedRead && failure.kind === "application" && failure.problem?.code === 503
-                && failure.problem?.category === "authorization" && failure.problem?.reason === "authority_unavailable") {
+            const refusedRead = failure.certainty === "read-only" && !failure.operation && !failure.observation;
+            if (busyRead(failure)) {
+                refusedReads++;
                 await sleep(Math.min(125, Math.max(0, until - performance.now())), undefined, { signal: options.signal });
                 continue;
             }
@@ -60,7 +61,7 @@ export async function connectionSnapshots(client, conversationId, originals, opt
             assert.equal(connections.has(value.connection_id), false, "duplicate-snapshot-connection");
             connections.set(value.connection_id, value);
         }
-        if (!snapshot.has_more) return { revision, pages, connections: originals.map(original => {
+        if (!snapshot.has_more) return { revision, pages, refusedReads, connections: originals.map(original => {
             const current = connections.get(original.id);
             assert.ok(current, "original-connection-missing");
             assert.equal(current.session_id, original.sessionId, "original-connection-session-changed");

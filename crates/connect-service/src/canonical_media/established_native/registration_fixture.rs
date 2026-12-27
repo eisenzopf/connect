@@ -164,12 +164,13 @@ impl crate::Service {
             other.stream_local_id ^= 1;
             let refused = ask(&other).map(|answer| assert!(answer.is_err()));
             assert_eq!(answer, refused);
-            // The whole check agrees, whoever answered.
-            let whole =
-                runtime
-                    .media
-                    .current_established_rtp_packet(&scope, port.transport, &port.binding);
-            assert!(whole.expect("somebody decides").is_ok());
+            // The whole check agrees, whoever answered. Core asks for a fresh
+            // decision where no installed route gives one.
+            let media = &runtime.media;
+            let whole = media
+                .current_established_rtp_packet(&scope, port.transport, &port.binding)
+                .map_or_else(|| media.current(&scope).map(drop), |lease| lease.map(drop));
+            whole.expect("the selected voice stays allowed");
             answer.is_some()
         };
         [
