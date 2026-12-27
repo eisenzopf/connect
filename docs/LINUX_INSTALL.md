@@ -46,7 +46,9 @@ tar -xzf connect-<version>-ubuntu-24.04-arm64-<revision>.tar.gz
 sudo python3 connect-<version>-ubuntu-24.04-arm64-<revision>/deploy/install.py --initialize
 ```
 
-Use one exact filename for each command. The installer checks Ubuntu/architecture,
+Use one exact filename for each command. The installer refuses a package that was
+built for another processor. It also accepts an x86_64 package on an x86_64 host, but
+`package-linux.py` builds only ARM64, and x86_64 is deferred. It checks Ubuntu/architecture,
 all manifest paths/digests, required runtime libraries and the stopped service.
 It creates a dedicated `connect` system account and does **not** start listeners.
 It refuses existing release destinations and refuses initialization over state.

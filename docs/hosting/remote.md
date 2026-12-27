@@ -168,8 +168,10 @@ username_ref = "RTC_TURN_USER"
 credential_ref = "RTC_TURN_PASSWORD"
 ```
 
-- The server supports `turn:` over UDP and TCP. It refuses `turns:` and `stuns:`.
-  Browsers can use both, through the `iceServers` option of the browser SDK.
+- List only `stun:` and `turn:` addresses here, `turn:` over UDP or TCP. The server
+  starts with a `turns:` or `stuns:` address, but its media driver refuses that
+  address, so no browser gets audio or video. A browser can use both kinds for
+  itself, through the `iceServers` option of the browser SDK.
 - `ice_policy = "relay"` sends all browser media through TURN and needs a TURN service.
 - The server reads the TURN name and password when it starts. After you change
   them, restart it. Use credentials that live longer than the time between restarts.
