@@ -175,7 +175,9 @@ fn mounted_missing_connections_and_private_original_refuse_without_sql() {
             consultation_record_id: "missing-private-original".into(),
             retained_connid: "conn-bob".into(),
         };
-        check(&request, "reconciliation-required");
+        // Whether a talk with that record exists is its state. The actor is no
+        // party of one, so it learns nothing and is refused like any outsider.
+        check(&request, "forbidden");
     });
 }
 
