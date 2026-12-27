@@ -778,6 +778,152 @@ async fn the_call_comes_back_by_itself_after_another_change_to_the_callers_conne
     the_call_waits_for_another_change(false).await;
 }
 
+/// What happens while a private consultation waits for another change.
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy, PartialEq)]
+enum Meanwhile {
+    /// The other change is done.
+    Done,
+    /// The consulted person's credential is revoked, then the change is done.
+    Revoked,
+    /// The other change takes longer than the consultation may wait.
+    TooLong,
+}
+
+/// Another change to the caller's connection, such as a credential renewal, is
+/// under way when a private consultation should switch. The consultation was
+/// refused for good then ("forbidden"). It waits for that change and for
+/// nothing else, and holds no lock meanwhile: a revocation is done at once.
+/// The caller is on hold from the begin on, as in the consultation itself,
+/// and gets the call back when the wait ends without a switch.
+#[cfg(feature = "test-support")]
+async fn a_consultation_waits_for_another_change(meanwhile: Meanwhile) {
+    let mut call = started().await;
+    let (mut desk, mut candidate) = Desk::new(&mut call).await;
+    let service = call.f.server.service.clone();
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let at_caller = listen(&call.retained);
+    let at_agent = listen(&call.old);
+    let at_consulted = listen(&candidate);
+    let caller = AtomicU8::new(CALLER);
+    let agent = AtomicU8::new(PUBLIC);
+    let consulted = AtomicU8::new(CONSULTED);
+    let since = |heard: &Arrivals, mark: u8, from: Instant| {
+        let all = of(heard, mark);
+        all.iter().filter(|at| **at >= from).count()
+    };
+    let story = async {
+        heard_at_least(&at_agent, CALLER, 25, SOON, "the caller before it").await;
+        let offered = desk
+            .offer(&call, &mut candidate, "consult", "consulted")
+            .await;
+        let renewal = service
+            .hold_media_transition_for_test(replace_support::SESSION, REMOTE)
+            .unwrap();
+        let leg = desk.join(&call, &mut candidate, offered).await;
+        let asked = Instant::now();
+        // The consultation waits. It has begun, so the caller is on hold
+        // already, as in the consultation itself: the Store took the public
+        // pair apart when it recorded the begin. Nobody is switched yet, and
+        // nobody hears anything that is not theirs.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let settled = asked + Duration::from_millis(300);
+        let (to_caller, to_agent) = (
+            since(&at_caller, PUBLIC, settled),
+            since(&at_agent, CALLER, settled),
+        );
+        eprintln!("while it waited: {to_caller} packets to the caller, {to_agent} to the agent");
+        assert_eq!(to_caller, 0, "the caller on hold");
+        assert_eq!(to_agent, 0, "the agent");
+        silent(&at_consulted, &[PUBLIC, CALLER], "the consulted person");
+        match meanwhile {
+            Meanwhile::Done => {
+                tokio::select! {
+                    ended = desk.ended(&call, "consult", "completed") => {
+                        panic!("the other change was not waited for: {ended}")
+                    }
+                    () = tokio::time::sleep(Duration::from_millis(300)) => {}
+                }
+                let released = Instant::now();
+                drop(renewal);
+                tokio::select! {
+                    () = async {
+                        let ended = desk.ended(&call, "consult", "completed").await;
+                        let took = released.elapsed();
+                        eprintln!("the consultation switched {took:?} after the other change");
+                        assert!(took < Duration::from_secs(1), "{took:?}");
+                        assert!(ended["problem"].is_null(), "{ended}");
+                        agent.store(PRIVATE, Ordering::Release);
+                        let what = "the agent in private";
+                        heard_at_least(&at_consulted, PRIVATE, 50, SOON, what).await;
+                    } => {}
+                    () = speaker(&candidate, leg.handle, &consulted, epoch) => unreachable!(),
+                }
+                silent(&at_caller, &[PRIVATE, CONSULTED], "private audio");
+            }
+            Meanwhile::Revoked => {
+                // Nothing of the waiting consultation stands in its way.
+                let revoking = Instant::now();
+                leave(&call, &desk, &leg, &mut candidate, How::Revoked).await;
+                let took = revoking.elapsed();
+                eprintln!("the revocation took {took:?} while the consultation waited");
+                assert!(took < Duration::from_millis(500), "{took:?}");
+                drop(renewal);
+                let ended = desk.ended(&call, "consult", "failed").await;
+                eprintln!("after the revocation: {}", ended["problem"]);
+                agent.store(AGAIN, Ordering::Release);
+                caller.store(LEAVING, Ordering::Release);
+                heard_at_least(&at_caller, AGAIN, 25, SOON, "the agent after it").await;
+                heard_at_least(&at_agent, LEAVING, 25, SOON, "the caller after it").await;
+                let marks = [PUBLIC, AGAIN, CALLER, LEAVING];
+                silent(&at_consulted, &marks, "the revoked person");
+            }
+            Meanwhile::TooLong => {
+                let ended = desk.ended(&call, "consult", "failed").await;
+                let took = asked.elapsed();
+                eprintln!("gave up after {took:?}: {}", ended["problem"]);
+                assert!(took > Duration::from_secs(3), "{took:?}");
+                // The record says what happened: the switch was not made.
+                // It does not say that somebody was refused.
+                let told = &ended["problem"]["code"];
+                assert_eq!(told, "native-consultation-not-applied", "{ended}");
+                // The call is given back although the other change goes on.
+                agent.store(AGAIN, Ordering::Release);
+                caller.store(LEAVING, Ordering::Release);
+                heard_at_least(&at_caller, AGAIN, 25, SOON, "the agent after it").await;
+                heard_at_least(&at_agent, LEAVING, 25, SOON, "the caller after it").await;
+                let marks = [PUBLIC, AGAIN, CALLER, LEAVING];
+                silent(&at_consulted, &marks, "the consulted person");
+                drop(renewal);
+            }
+        }
+    };
+    tokio::select! {
+        () = story => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
+    }
+    let _ = candidate.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_consultation_waits_for_another_change_to_the_callers_connection() {
+    a_consultation_waits_for_another_change(Meanwhile::Done).await;
+}
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revocation_is_not_held_up_by_a_waiting_consultation() {
+    a_consultation_waits_for_another_change(Meanwhile::Revoked).await;
+}
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_consultation_that_waited_too_long_ends_as_not_in_time() {
+    a_consultation_waits_for_another_change(Meanwhile::TooLong).await;
+}
+
 /// The consulted person asks to go on from another device. A private device
 /// can't be moved: not during the talk, and not when the talk is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
