@@ -37,17 +37,35 @@ fn personal(transport: &EndpointTransport) -> bool {
     )
 }
 
+/// The account whose own authority a route over `transport` needs, if any.
+pub(crate) fn route_account<'a>(
+    transport: &EndpointTransport,
+    route_owner: &'a str,
+) -> Option<&'a str> {
+    (!personal(transport)).then_some(route_owner)
+}
+
 impl VerifiedEndpoint {
     /// The account that carries this route and needs its own authority, such
     /// as the SIP account of a telephone. A person's own device has none.
     pub fn route_account(&self) -> Option<&str> {
-        (!personal(&self.transport)).then_some(self.route_owner.as_str())
+        route_account(&self.transport, &self.route_owner)
     }
 
     /// Whether `actor` may use the account behind this route, if it has one.
     pub fn permits_route(&self, actor: &crate::Actor) -> bool {
         self.route_account()
             .is_none_or(|account| actor.permits_recipient(account))
+    }
+
+    /// Whether `actor` may move a call to this endpoint. Moving it to a
+    /// telephone places a call, so the mover needs that permission as well.
+    pub fn permits_move(&self, actor: &crate::Actor) -> bool {
+        let dials = matches!(
+            self.transport,
+            EndpointTransport::Telephone | EndpointTransport::Sip
+        );
+        self.permits_route(actor) && (!dials || actor.permits("sip_dial"))
     }
 
     /// A negative fence for a previously admitted physical stream. Never

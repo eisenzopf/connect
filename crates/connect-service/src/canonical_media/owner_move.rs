@@ -87,7 +87,7 @@ impl NativeMove {
             || !actor.permits("connection.replace")
             || !actor.permits_recipient(&authority.initiator_identity)
             || !actor.permits_recipient(&authority.retained_identity)
-            || !endpoint.permits_route(actor)
+            || !endpoint.permits_move(actor)
         {
             return Err(Error::forbidden());
         }
