@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import sys
 import tarfile
@@ -13,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from lib import matrix_archive_drain as drain
+from lib import matrix_archive, matrix_archive_drain as drain
 
 
 def joined_report(joined=True,forced=False):
@@ -32,6 +33,83 @@ def build_abort_report(phase='compile-independent-physical-media-peer'):
         report.update(format='connect/transport-fixture-rehearsal/1', native_programme_started=False)
         report['compile_exit_code' if phase == 'compile' else 'peer_compile_exit_code'] = 101
     return report
+
+
+class WakePipeCustody(unittest.TestCase):
+    AUTHORITY = '.connect-authority-' + 'a1' * 32
+
+    def cell(self, temp, name='media-intent-v1', parent=AUTHORITY, mode=0o600):
+        root = Path(temp) / 'EdDSA'
+        directory = root / 'state' / parent
+        directory.mkdir(parents=True, mode=0o700)
+        (root / 'report.json').write_text('{}')
+        pipe = directory / name
+        os.mkfifo(pipe)
+        pipe.chmod(mode)
+        return root, pipe
+
+    def test_stopped_server_wake_pipe_is_recorded_as_skipped_and_the_rest_archived(self):
+        with tempfile.TemporaryDirectory() as temp, patch('lib.matrix_archive.preflight'):
+            root, pipe = self.cell(temp)
+            name = pipe.relative_to(root).as_posix()
+            result = matrix_archive.archive_joined(root, joined_report())
+            receipt = json.loads((Path(temp) / 'EdDSA.archive.json').read_text())
+            self.assertEqual(receipt['entries'][name], dict(kind='skipped-media-wake-pipe', mode=0o600))
+            with tarfile.open(result['path']) as packed:
+                names = packed.getnames()
+            self.assertNotIn(name, names)
+            self.assertEqual(set(names), set(receipt['entries']) - {name})
+            self.assertFalse(root.exists())
+
+    def test_every_other_special_file_still_refuses_and_keeps_the_original(self):
+        for change in (dict(name='media-intent-v2'), dict(parent='state'), dict(parent='.connect-authority-short'),
+                       dict(parent=self.AUTHORITY + '/nested'), dict(mode=0o640)):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temp, \
+                 patch('lib.matrix_archive.preflight'):
+                root, pipe = self.cell(temp, **change)
+                with self.assertRaisesRegex(ValueError, 'live or special resource: .*' + pipe.name):
+                    matrix_archive.archive_joined(root, joined_report())
+                self.assertTrue(pipe.exists())
+        with tempfile.TemporaryDirectory() as temp, patch('lib.matrix_archive.preflight'):
+            root, pipe = self.cell(temp)
+            os.link(pipe, Path(temp) / 'second-name')
+            with self.assertRaisesRegex(ValueError, 'live or special resource'):
+                matrix_archive.archive_joined(root, joined_report())
+        with tempfile.TemporaryDirectory(dir='/tmp') as temp:
+            root, pipe = self.cell(temp)
+            pipe.unlink()
+            with socket.socket(socket.AF_UNIX) as server:
+                # A Unix socket path is limited to 104 bytes on macOS.
+                original = os.getcwd()
+                os.chdir(pipe.parent)
+                try:
+                    server.bind(pipe.name)
+                    os.chmod(pipe.name, 0o600)
+                finally:
+                    os.chdir(original)
+                with self.assertRaisesRegex(ValueError, 'live or special resource'):
+                    matrix_archive.inventory(root)
+
+    def test_wake_pipe_with_a_live_reader_or_writer_refuses(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, pipe = self.cell(temp)
+            reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+            writer = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
+            os.close(reader)
+            with self.assertRaisesRegex(ValueError, 'live or special resource'):
+                matrix_archive.inventory(root)
+            reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+            os.close(writer)
+            with self.assertRaisesRegex(ValueError, 'live or special resource'):
+                matrix_archive.inventory(root)
+            os.close(reader)
+            self.assertEqual(len(matrix_archive.inventory(root)), 4)
+
+    def test_wake_pipe_never_replaces_the_owner_join(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, pipe = self.cell(temp)
+            self.assertIsNone(matrix_archive.archive_joined(root, joined_report(joined=False)))
+            self.assertTrue(pipe.exists())
 
 
 class BuildAbortCustody(unittest.TestCase):
