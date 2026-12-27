@@ -1,8 +1,10 @@
 """Losslessly archive a joined cell before the next cell consumes scratch."""
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tarfile
@@ -10,6 +12,35 @@ import tempfile
 
 from .matrix_storage import (SPOOL_RESERVE_BYTES, archive_budget, atomic_json, local_spool_admission, preflight,
                              sync_file, sync_directory, sync_ancestors, volume)
+
+
+WAKE_PIPE = "skipped-media-wake-pipe"
+
+
+def ownerless_wake_pipe(path, info):
+    """Recognise the wake pipe that a stopped server leaves by design.
+
+    media_wake.rs keeps this one name in the installation's authority directory
+    across restarts. It holds no evidence once every process has closed it.
+    """
+    if (not stat.S_ISFIFO(info.st_mode) or path.name != "media-intent-v1"
+            or not re.fullmatch(r"\.connect-authority-[0-9a-f]{64}", path.parent.name)
+            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+        return False
+    flags = os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        os.close(os.open(path, os.O_WRONLY | flags))
+        return False  # A process still reads it.
+    except OSError as error:
+        if error.errno != errno.ENXIO:
+            raise
+    descriptor = os.open(path, os.O_RDONLY | flags)
+    try:
+        return os.read(descriptor, 1) == b""
+    except BlockingIOError:
+        return False  # A process can still write to it.
+    finally:
+        os.close(descriptor)
 
 
 def inventory(directory):
@@ -25,12 +56,15 @@ def inventory(directory):
             with path.open("rb") as source:
                 sha = hashlib.file_digest(source, "sha256").hexdigest()
             result[name] = dict(kind="file", mode=stat.S_IMODE(info.st_mode), bytes=info.st_size, sha256=sha)
+        elif ownerless_wake_pipe(path, info):
+            result[name] = dict(kind=WAKE_PIPE, mode=stat.S_IMODE(info.st_mode))
         else:
-            raise ValueError("Cell still contains a live or special resource")
+            raise ValueError("Cell still contains a live or special resource: " + name)
     return result
 
 
 def verify(archive, expected):
+    expected = {name: row for name, row in expected.items() if row["kind"] != WAKE_PIPE}
     seen = set()
     with tarfile.open(archive, "r:gz") as packed:
         for member in packed:
@@ -116,7 +150,9 @@ def archive_closed_tree(directory, archive, sidecar, sync_root, *, local_spool_o
 
 def pack(directory, archive, original):
     with tarfile.open(archive, "x:gz", compresslevel=1, dereference=False) as packed:
-        for name in original:
+        for name, row in original.items():
+            if row["kind"] == WAKE_PIPE:
+                continue
             # Retain each file's bytes; do not replace sealed executable copies
             # with tar hard-link records that lack an independent content hash.
             packed.inodes.clear()

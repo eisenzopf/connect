@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import sys
 import tarfile
@@ -13,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from lib import matrix_archive_drain as drain
+from lib import matrix_archive, matrix_archive_drain as drain
 
 
 def joined_report(joined=True,forced=False):
@@ -21,6 +22,197 @@ def joined_report(joined=True,forced=False):
                 servers=[dict(original_joined=True)],native_programme_started=True,
                 native_process_profile=dict(original_supervisor_joined=joined,original_workers_joined=joined,forced=forced),
                 packet_capture=dict(owner_created=False), conversation_control=dict(all_observed_helpers_joined=True))
+
+
+def build_abort_report(phase='compile-independent-physical-media-peer'):
+    report = dict(passed=False, servers=[], source_revision='a'*40, source_inputs_unchanged=True,
+                  compile_exit_code=0, failure=dict(phase=phase, name='AssertionError'))
+    if phase == 'production-build':
+        report.update(format='connect/browser-matrix-component/1', browser_owner_started=False, compile_exit_code=101)
+    else:
+        report.update(format='connect/transport-fixture-rehearsal/1', native_programme_started=False)
+        report['compile_exit_code' if phase == 'compile' else 'peer_compile_exit_code'] = 101
+    return report
+
+
+class WakePipeCustody(unittest.TestCase):
+    AUTHORITY = '.connect-authority-' + 'a1' * 32
+
+    def cell(self, temp, name='media-intent-v1', parent=AUTHORITY, mode=0o600):
+        root = Path(temp) / 'EdDSA'
+        directory = root / 'state' / parent
+        directory.mkdir(parents=True, mode=0o700)
+        (root / 'report.json').write_text('{}')
+        pipe = directory / name
+        os.mkfifo(pipe)
+        pipe.chmod(mode)
+        return root, pipe
+
+    def test_stopped_server_wake_pipe_is_recorded_as_skipped_and_the_rest_archived(self):
+        with tempfile.TemporaryDirectory() as temp, patch('lib.matrix_archive.preflight'):
+            root, pipe = self.cell(temp)
+            name = pipe.relative_to(root).as_posix()
+            result = matrix_archive.archive_joined(root, joined_report())
+            receipt = json.loads((Path(temp) / 'EdDSA.archive.json').read_text())
+            self.assertEqual(receipt['entries'][name], dict(kind='skipped-media-wake-pipe', mode=0o600))
+            with tarfile.open(result['path']) as packed:
+                names = packed.getnames()
+            self.assertNotIn(name, names)
+            self.assertEqual(set(names), set(receipt['entries']) - {name})
+            self.assertFalse(root.exists())
+
+    def test_every_other_special_file_still_refuses_and_keeps_the_original(self):
+        for change in (dict(name='media-intent-v2'), dict(parent='state'), dict(parent='.connect-authority-short'),
+                       dict(parent=self.AUTHORITY + '/nested'), dict(mode=0o640)):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temp, \
+                 patch('lib.matrix_archive.preflight'):
+                root, pipe = self.cell(temp, **change)
+                with self.assertRaisesRegex(ValueError, 'live or special resource: .*' + pipe.name):
+                    matrix_archive.archive_joined(root, joined_report())
+                self.assertTrue(pipe.exists())
+        with tempfile.TemporaryDirectory() as temp, patch('lib.matrix_archive.preflight'):
+            root, pipe = self.cell(temp)
+            os.link(pipe, Path(temp) / 'second-name')
+            with self.assertRaisesRegex(ValueError, 'live or special resource'):
+                matrix_archive.archive_joined(root, joined_report())
+        with tempfile.TemporaryDirectory(dir='/tmp') as temp:
+            root, pipe = self.cell(temp)
+            pipe.unlink()
+            with socket.socket(socket.AF_UNIX) as server:
+                # A Unix socket path is limited to 104 bytes on macOS.
+                original = os.getcwd()
+                os.chdir(pipe.parent)
+                try:
+                    server.bind(pipe.name)
+                    os.chmod(pipe.name, 0o600)
+                finally:
+                    os.chdir(original)
+                with self.assertRaisesRegex(ValueError, 'live or special resource'):
+                    matrix_archive.inventory(root)
+
+    def test_wake_pipe_with_a_live_reader_or_writer_refuses(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, pipe = self.cell(temp)
+            reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+            writer = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
+            os.close(reader)
+            with self.assertRaisesRegex(ValueError, 'live or special resource'):
+                matrix_archive.inventory(root)
+            reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+            os.close(writer)
+            with self.assertRaisesRegex(ValueError, 'live or special resource'):
+                matrix_archive.inventory(root)
+            os.close(reader)
+            self.assertEqual(len(matrix_archive.inventory(root)), 4)
+
+    def test_wake_pipe_of_another_user_refuses(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, pipe = self.cell(temp)
+            with patch.object(matrix_archive.os, 'getuid', return_value=os.getuid() + 1), \
+                 self.assertRaisesRegex(ValueError, 'live or special resource'):
+                matrix_archive.inventory(root)
+            self.assertEqual(len(matrix_archive.inventory(root)), 4)
+
+    def test_wake_pipe_never_replaces_the_owner_join(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, pipe = self.cell(temp)
+            self.assertIsNone(matrix_archive.archive_joined(root, joined_report(joined=False)))
+            self.assertTrue(pipe.exists())
+
+
+class BuildAbortCustody(unittest.TestCase):
+    def test_each_exited_build_is_joined_before_any_owner(self):
+        for phase in ('compile', 'compile-independent-physical-media-peer', 'production-build'):
+            with self.subTest(phase=phase):
+                self.assertTrue(drain.original_owners_joined(build_abort_report(phase)))
+        report = build_abort_report('production-build')
+        report.update(client_network_removed=True,
+                      cleanup_failures=[dict(stage='idle-resource-evidence', name='TypeError')])
+        self.assertTrue(drain.original_owners_joined(report))
+
+    def test_unproven_or_later_failures_still_stop_the_queue(self):
+        native, browser = 'compile-independent-physical-media-peer', 'production-build'
+        for phase, change in [
+                (native, dict(peer_compile_exit_code='timeout')),
+                (native, dict(peer_compile_exit_code=-9)),
+                (native, dict(peer_compile_exit_code=None)),
+                (native, dict(peer_compile_exit_code=True)),
+                (native, dict(failure=dict(phase='seed-server'))),
+                (native, dict(failure=None)),
+                (native, dict(format='unknown')),
+                (native, dict(passed=True)),
+                (native, dict(servers=[dict(original_joined=False)])),
+                (native, dict(native_programme_started=True)),
+                (native, dict(source_inputs_unchanged=False)),
+                (native, dict(native_process_profile={})),
+                (native, dict(packet_capture=dict(owner_created=False))),
+                (native, dict(network_namespace={})),
+                (native, dict(remote_client_owner={})),
+                (native, dict(failure_cleanup={})),
+                (native, dict(physical_peer_startup={})),
+                (browser, dict(compile_exit_code='timeout')),
+                (browser, dict(compile_exit_code=-9)),
+                (browser, dict(browser_owner_started=True)),
+                (browser, dict(remote_client_owner={})),
+                (browser, dict(host_packet_capture={})),
+                (browser, dict(client_network_removed=False)),
+                (browser, dict(cleanup_failures=[dict(stage='server', name='OSError')]))]:
+            with self.subTest(phase=phase, change=change):
+                report = build_abort_report(phase)
+                report.update(change)
+                self.assertFalse(drain.original_owners_joined(report))
+
+
+def pre_programme_report():
+    """The shape of the first post-migration run that stopped at materialize."""
+    return dict(format='connect/transport-fixture-rehearsal/1', passed=False, source_inputs_unchanged=True,
+                servers=[dict(name='seed-server', original_joined=True, original_pid=42, original_exit_code=0,
+                              original_process_group_joined=True, original_forced=False)],
+                native_programme_started=False, current_authority_started=False,
+                public_control_owner_cleanup=dict(confirmed=True, owners_started=6, owners_joined=6),
+                physical_peer_startup=dict(passed=True, exit_code=0, original_joined=True),
+                failure=dict(phase='materialize', name='FixtureError', code='fixture-seed-asset'))
+
+
+class PreProgrammeCustody(unittest.TestCase):
+    def test_failure_before_the_programme_is_joined_by_its_servers_and_commands(self):
+        self.assertTrue(drain.original_owners_joined(pre_programme_report()))
+        for capture in (dict(owner_created=False), dict(owner_created=True, original_joined=True)):
+            self.assertTrue(drain.original_owners_joined(dict(pre_programme_report(), packet_capture=capture)))
+
+    def test_any_started_or_unrecorded_owner_still_stops_the_queue(self):
+        unjoined = dict(name='seed-server', original_joined=False, original_pid=42, original_exit_code=None,
+                        original_process_group_joined=False)
+        for change in [
+                dict(passed=True), dict(native_programme_started=True), dict(native_programme_started=None),
+                dict(current_authority_started=True), dict(current_authority_started=None),
+                dict(source_inputs_unchanged=False), dict(servers=[unjoined]), dict(servers=[]),
+                dict(public_control_owner_cleanup=None),
+                dict(public_control_owner_cleanup=dict(confirmed=False, owners_started=2, owners_joined=1)),
+                dict(public_control_owner_cleanup=dict(confirmed=True, owners_started=2, owners_joined=1)),
+                dict(failure_cleanup=dict(original_group_retired=False)),
+                dict(failure_cleanup=dict(original_group_retired=True, forced=True)),
+                dict(packet_capture=dict(owner_created=True, original_joined=False)),
+                dict(native_process_profile={}), dict(conversation_control={}),
+                dict(current_authority={}), dict(remote_client_owner={}), dict(network_namespace={})]:
+            with self.subTest(change=change):
+                self.assertFalse(drain.original_owners_joined(dict(pre_programme_report(), **change)))
+        for field in ('current_authority_started', 'public_control_owner_cleanup'):
+            missing = pre_programme_report()
+            del missing[field]
+            self.assertFalse(drain.original_owners_joined(missing), field)
+
+    def test_joined_server_error_is_custody_but_never_a_build_abort(self):
+        report = pre_programme_report()
+        report['servers'][0].update(original_exit_code=1, original_joined=False)
+        self.assertTrue(drain.original_owners_joined(report))
+        self.assertFalse(report['passed'])
+        # The runner asks this directly before it skips the guest payload.
+        for phase in ('compile', 'production-build'):
+            report = build_abort_report(phase)
+            self.assertTrue(drain.build_abort_joined(report))
+            report['servers'] = pre_programme_report()['servers']
+            self.assertFalse(drain.build_abort_joined(report))
 
 
 class DurableArchiveCustody(unittest.TestCase):
@@ -433,6 +625,29 @@ class OriginalArchiveCreation(unittest.TestCase):
                     if state == 'joined':
                         receipt = matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
                         self.assertTrue(receipt['verified_before_removal'])
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'original owner joins required'):
+                            matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
+                        self.assertTrue(path.exists())
+
+    def test_native_scratch_archives_an_exited_build_but_keeps_a_timed_out_one(self):
+        from lib import matrix_archive
+        for exit_code in (101, 'timeout'):
+            with self.subTest(exit_code=exit_code), tempfile.TemporaryDirectory() as temp:
+                directory, destination, original = self.scratch(temp)
+                scratch = json.loads(original)
+                report = build_abort_report()
+                report.update({key: scratch[key] for key in ('host', 'network_profile', 'mac_local_scratch')},
+                              peer_compile_exit_code=exit_code)
+                path = directory / 'evidence/media/rehearsal.json'
+                path.write_text(json.dumps(report))
+                spool = dict(device=directory.stat().st_dev + 1, free_bytes=50 * 1024**3,
+                             available_inodes=10000)
+                with patch.object(matrix_archive, 'volume', return_value=spool):
+                    if exit_code == 101:
+                        receipt = matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
+                        self.assertTrue(receipt['verified_before_removal'])
+                        self.assertFalse(directory.exists())
                     else:
                         with self.assertRaisesRegex(ValueError, 'original owner joins required'):
                             matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
