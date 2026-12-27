@@ -9,6 +9,7 @@ use rvoip_core::staged_streams::{
 
 pub(in crate::canonical_media) struct Retained {
     pub(in crate::canonical_media) phone: CutOwner,
+    leg: std::sync::Weak<crate::initial_telephone::policy::Leg>,
     controller: std::sync::Weak<StreamController>,
     into: Route,
     out: Route,
@@ -73,6 +74,7 @@ impl Policy {
                 return Err(StreamControlError::Authority);
             }
             selected = Some(Retained {
+                leg: Arc::downgrade(&leg),
                 controller: leg
                     .controller
                     .get()
@@ -106,6 +108,30 @@ impl Retained {
             .filter(|_| self.phone.epoch.current())
     }
 
+    /// Somebody else in the call keeps exactly the direction with this phone
+    /// that is installed for them now. The move neither gives nor takes one.
+    pub(in crate::canonical_media) fn joined_to(
+        &self,
+        other: &Arc<Connection>,
+        heard: bool,
+    ) -> bool {
+        let Some(leg) = self.leg.upgrade().filter(|_| self.phone.epoch.current()) else {
+            return false;
+        };
+        let direction = if heard {
+            Direction::OutOfSip
+        } else {
+            Direction::IntoSip
+        };
+        let id = ConnectionId::from_string(other.origin.runtime_connection_id());
+        leg.installed_routes().paths.snapshot().is_ok_and(|paths| {
+            paths.routes(direction, Some(&id)).iter().any(|route| {
+                route.native.as_ref().is_some_and(|native| native.is(other))
+                    && route.lease.epoch.current()
+            })
+        })
+    }
+
     /// A SIP leg never has a native counteroffer. Core's opaque commit
     /// validates this exact controller, credential, revision and active ports.
     /// After a cut the old native selections no longer certify live media.
@@ -120,6 +146,27 @@ impl Retained {
             && controller.revision() == after
             && self.phone.epoch.current())
         .then_some((before, after))
+    }
+
+    /// The Store follows what Core did to this phone, so that a private talk or
+    /// a handoff can begin from there. A failure never undoes the switch.
+    pub(in crate::canonical_media) fn follow(
+        &self,
+        store: &connect_store::Store,
+        (before, after): (u64, u64),
+    ) {
+        let followed = self
+            .leg
+            .upgrade()
+            .and_then(|leg| leg.origin().ok())
+            .ok_or_else(connect_protocol::Error::forbidden)
+            .and_then(|phone| store.observe_phone_beside_move(&phone, before, after));
+        if let Err(error) = followed {
+            tracing::error!(
+                code = error.code,
+                "A completed move left the phone's stream revision behind"
+            );
+        }
     }
 
     pub(in crate::canonical_media) fn current(&self) -> bool {
@@ -425,12 +472,12 @@ impl RetainedProgramme {
         serde_json::json!({"from_phone":inspect(&self.out),"to_phone":inspect(&self.into)})
     }
 
-    pub(in crate::canonical_media) fn admit(
+    /// The direction between these two lines, whatever its state.
+    fn direction(
         &self,
         scope: &MediaScope<'_>,
         transport: Transport,
-        binding: &ReadyMediaBinding,
-    ) -> Option<Admit> {
+    ) -> Option<&Arc<RetainedLease>> {
         let MediaPurpose::Receive { source } = &scope.purpose else {
             return None;
         };
@@ -440,11 +487,29 @@ impl RetainedProgramme {
             &self.out
         };
         let edge = &lease.epoch.edge;
-        if &edge.target.connection != scope.connection
-            || edge.source.connection != source.connection
-        {
+        (&edge.target.connection == scope.connection && edge.source.connection == source.connection)
+            .then_some(lease)
+    }
+
+    pub(in crate::canonical_media) fn concerns(
+        &self,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+    ) -> bool {
+        self.direction(scope, transport).is_some()
+    }
+
+    pub(in crate::canonical_media) fn admit(
+        &self,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> Option<Admit> {
+        let MediaPurpose::Receive { source } = &scope.purpose else {
             return None;
-        }
+        };
+        let lease = self.direction(scope, transport)?;
+        let edge = &lease.epoch.edge;
         #[cfg(feature = "test-support")]
         lease.counters[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if scope.conversation != lease.owner.member.conversation()

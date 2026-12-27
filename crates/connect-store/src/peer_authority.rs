@@ -52,8 +52,9 @@ pub(crate) mod native_data;
 mod native_endpoint;
 mod runtime_replacement;
 pub use runtime_replacement::{
-    RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership, RuntimeEndRecord,
-    RuntimeOffer, RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RetainedOrigin, RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership,
+    RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard, RuntimeReplacement,
+    RuntimeSessionWitness, RuntimeTarget,
 };
 mod native_streams;
 #[cfg(feature = "test-support")]

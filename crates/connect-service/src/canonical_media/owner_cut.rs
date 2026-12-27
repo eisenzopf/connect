@@ -78,7 +78,14 @@ impl NativeMove {
             .started
             .get()
             .is_some_and(|active| active.start.target.presence_role == "observer");
-        let switches = if observer {
+        // A called phone has no Session route. Its two directions are proved by
+        // `hears_kept` and `mover_heard`, and the Session names the others only.
+        let phone = self.retained.is_phone();
+        let switches = if phone {
+            !self.publishes_video()
+                && self.mover_heard()
+                && issued.switch_sources.iter().all(further)
+        } else if observer {
             !self.publishes_video() && issued.switch_sources.iter().all(further)
         } else {
             // Somebody else hears this device and the retained person never
@@ -95,7 +102,14 @@ impl NativeMove {
                     issued.switch_sources.iter().all(further)
                 }
         };
-        let removed = if self.video_overlap().is_some() {
+        let heard_now = if phone {
+            !self.receives_video() && issued.add_receivers.iter().all(further)
+        } else {
+            exact(&issued.add_receivers, remote, new, self.receives_video())
+        };
+        let removed = if phone {
+            issued.remove.iter().all(further)
+        } else if self.video_overlap().is_some() {
             // This profile drains old audio only. Video stops at the cut.
             let own: Vec<_> = issued.remove.iter().filter(|edge| !further(edge)).collect();
             self.receives_video()
@@ -127,10 +141,10 @@ impl NativeMove {
                 .all(|edge| edge.source.as_str() == old || edge.receiver.as_str() == old)
             || !matches!(issued.fence_senders.as_slice(), [id] if id.as_str() == old)
             || !switches
-            || !exact(&issued.add_receivers, remote, new, self.receives_video())
+            || !heard_now
             || !removed
             || !self.video_selected()
-            || !self.edges.remote_current()
+            || !self.hears_kept()
             || owner.read(self.slot, |s| s.owns_cut(issued)).ok() != Some(true)
         {
             return Err(Error::forbidden());
@@ -180,11 +194,15 @@ impl NativeMove {
                             | connect_protocol::provisioning::EndpointTransport::Webtransport
                     ) =>
             {
-                established_native::private_rtp::PrivateMove::public_handoff(
-                    &runtime,
-                    &self.source,
-                    &self.retained,
-                )?;
+                // For a called phone `current` has just checked that both
+                // directions name this pair and that nobody talks privately.
+                if let Ok(kept) = self.retained.device() {
+                    established_native::private_rtp::PrivateMove::public_handoff(
+                        &runtime,
+                        &self.source,
+                        kept,
+                    )?;
+                }
                 let original =
                     runtime.committed_handoff_handle(self.source.origin.session_id(), parent)?;
                 plan.with_public_handoff(&original)

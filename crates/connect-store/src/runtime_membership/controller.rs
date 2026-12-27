@@ -67,13 +67,11 @@ impl Index {
             {
                 return Err(Error::forbidden());
             }
-            let present = |origin: &crate::NativeMediaOrigin, identity: &str| {
+            let present = |participant: &str, epoch: u64, identity: &str| {
                 let member = session
                     .original
-                    .get(origin.participant_id())
-                    .filter(|m| {
-                        m.active && m.identity == identity && m.epoch == origin.membership_epoch()
-                    })
+                    .get(participant)
+                    .filter(|m| m.active && m.identity == identity && m.epoch == epoch)
                     .ok_or_else(Error::forbidden)?;
                 let role = member
                     .present_role
@@ -81,8 +79,16 @@ impl Index {
                     .ok_or_else(Error::forbidden)?;
                 Ok::<_, Error>((member, role))
             };
-            let (source, local_role) = present(&pair.source, &actor.identity_id)?;
-            let (retained, remote_role) = present(&pair.retained, &pair.retained_owner)?;
+            let (source, local_role) = present(
+                pair.source.participant_id(),
+                pair.source.membership_epoch(),
+                &actor.identity_id,
+            )?;
+            let (retained, remote_role) = present(
+                pair.retained.participant_id(),
+                pair.retained.membership_epoch(),
+                &pair.retained_owner,
+            )?;
             let telephone = (pair.target.transport == EndpointTransport::Telephone).then(|| {
                 [
                     source.line_endpoint(session, local_role),
@@ -100,9 +106,11 @@ impl Index {
                     pair.target.transport,
                     EndpointTransport::Quic | EndpointTransport::Webtransport
                 )
-                .then(|| {
+                .then_some(())
+                .and(pair.retained.device())
+                .map(|origin| {
                     (
-                        Arc::downgrade(&pair.retained),
+                        Arc::downgrade(origin),
                         retained.line_endpoint(session, remote_role),
                     )
                 }),

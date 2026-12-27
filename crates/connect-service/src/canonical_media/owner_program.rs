@@ -23,9 +23,15 @@ pub(super) struct Routes(Published<Slots>);
 struct Slots {
     active: Option<Arc<Program>>,
     prepared: Option<Arc<Program>>,
+    /// Only on a device that joined a called phone.
+    beside_phone: Option<Arc<beside_phone::BesidePhone>>,
 }
 
 impl Slots {
+    fn beside_phone(&self) -> Option<&Arc<beside_phone::BesidePhone>> {
+        self.beside_phone.as_ref().filter(|p| p.published())
+    }
+
     fn visible(&self) -> Option<&Arc<Program>> {
         self.prepared
             .as_ref()
@@ -311,6 +317,19 @@ impl Ending {
     }
 }
 
+fn carried(
+    others: &[Arc<Carried>],
+    scope: &MediaScope<'_>,
+    source: &MediaSource,
+    transport: Transport,
+    binding: &ReadyMediaBinding,
+) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+    let other = others
+        .iter()
+        .find(|other| other.admits(scope, source, transport, binding))?;
+    Some(Ok(Arc::new(CarriedLease(other.clone()))))
+}
+
 impl Program {
     /// Only the other device's own end counts here, for whatever reason it left
     /// (`PhysicalRetirement::ended`). While it is still there, a lost right, an
@@ -330,20 +349,6 @@ impl Program {
         matches!((&self.ending, &scope.purpose), (Some(ending), MediaPurpose::Receive { source })
             if source.connection == ending.before
                 || source.connection == *self.peer.connection.connection())
-    }
-
-    fn carried(
-        &self,
-        scope: &MediaScope<'_>,
-        source: &MediaSource,
-        transport: Transport,
-        binding: &ReadyMediaBinding,
-    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        let other = self
-            .others
-            .iter()
-            .find(|other| other.admits(scope, source, transport, binding))?;
-        Some(Ok(Arc::new(CarriedLease(other.clone()))))
     }
 
     /// The new device's own sound or picture, when the retained person never
@@ -627,15 +632,16 @@ impl Routes {
         scope: &MediaScope<'_>,
         transport: Transport,
         binding: &ReadyMediaBinding,
+        ordinary: Ordinary<'_>,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        self.0
-            .snapshot()
-            .ok()?
-            .visible()
-            .filter(|program| !program.ended())?
-            .sip
-            .as_ref()?
-            .admit(scope, transport, binding)
+        let slots = self.0.snapshot().ok()?;
+        slots
+            .beside_phone()
+            .and_then(|p| p.with_phone(scope, transport, binding, ordinary))
+            .or_else(|| {
+                let program = slots.visible().filter(|program| !program.ended())?;
+                program.sip.as_ref()?.admit(scope, transport, binding)
+            })
     }
 
     pub(super) fn admit(
@@ -644,7 +650,8 @@ impl Routes {
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        self.admit_installed(scope, transport, binding, || {
+        let none = &|| None;
+        self.admit_installed(scope, transport, binding, none, || {
             Err(StreamControlError::Authority)
         })
     }
@@ -654,11 +661,20 @@ impl Routes {
         scope: &MediaScope<'_>,
         transport: Transport,
         binding: &ReadyMediaBinding,
+        ordinary: Ordinary<'_>,
         camera: impl FnOnce() -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>>,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         match self.0.snapshot() {
             Ok(slots) => {
-                let program = slots.visible()?;
+                if let Some(result) = slots
+                    .beside_phone()
+                    .and_then(|p| p.with_phone(scope, transport, binding, ordinary))
+                {
+                    return Some(result);
+                }
+                let Some(program) = slots.visible() else {
+                    return slots.beside_phone()?.admit(scope, transport, binding);
+                };
                 if program.ended() {
                     return program
                         .from_the_past(scope)
@@ -707,7 +723,7 @@ impl Routes {
                     if source.connection != *program.peer.connection.connection() {
                         // The switch joined these two, or it had nothing to do
                         // with them and their ordinary route decides.
-                        return program.carried(scope, source, transport, binding);
+                        return carried(&program.others, scope, source, transport, binding);
                     }
                 }
                 if let Some(decided) = program.to_others(scope, transport, binding) {
@@ -743,12 +759,13 @@ impl Routes {
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        self.0
-            .snapshot()
-            .ok()?
-            .visible()
-            .filter(|program| !program.ended())?
-            .carried(scope, source, transport, binding)
+        let slots = self.0.snapshot().ok()?;
+        let others = match slots.visible() {
+            Some(program) if program.ended() => return None,
+            Some(program) => program.others.as_slice(),
+            None => slots.beside_phone()?.others(),
+        };
+        carried(others, scope, source, transport, binding)
     }
 
     fn prepare(&self, program: Arc<Program>) -> ControlResult<()> {
@@ -779,6 +796,8 @@ impl Routes {
 }
 
 /// A staged pair is invisible to both peers until the one Core release.
+mod beside_phone;
+use beside_phone::Ordinary;
 mod pair;
 pub(super) mod renewal;
 pub(super) use pair::Pair;

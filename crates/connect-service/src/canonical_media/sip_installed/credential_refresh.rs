@@ -92,7 +92,7 @@ impl Policy {
         target: &ConnectionId,
         source: &ConnectionId,
     ) -> connect_protocol::Result<Option<Vec<StagedSipRoute>>> {
-        if !rotation.previous.has_ordinary_established_rtp() {
+        if !rotation.previous.may_pair_with_installed_sip() {
             return Ok(None);
         }
         let leg = match self.initial_target(peer_id).map_err(packet_prepare_error)? {

@@ -3,8 +3,10 @@
 use super::*;
 pub(in crate::canonical_media) struct Pair {
     pub(in crate::canonical_media) publication: PeerCutPublication,
-    private: Option<established_native::private_rtp::Reselection>,
-    programs: Vec<(Arc<Routes>, Arc<Program>)>,
+    pub(super) private: Option<established_native::private_rtp::Reselection>,
+    pub(super) programs: Vec<(Arc<Routes>, Arc<Program>)>,
+    /// Instead of the two programmes, when the retained person is on a phone.
+    pub(super) beside_phone: Option<(Arc<Routes>, Arc<beside_phone::BesidePhone>)>,
 }
 
 impl Drop for Pair {
@@ -12,6 +14,9 @@ impl Drop for Pair {
         if !self.publication.is_published() {
             for (routes, program) in &self.programs {
                 routes.withdraw(program);
+            }
+            if let Some((routes, programme)) = &self.beside_phone {
+                routes.withdraw_beside_phone(programme);
             }
         }
     }
@@ -55,6 +60,9 @@ impl Pair {
     /// Both endpoints were staged from this one attempt and Session view.
     /// The Session can withdraw it between resource capture and Core's cut.
     pub(in crate::canonical_media) fn pending(&self) -> bool {
+        if let Some((_, programme)) = &self.beside_phone {
+            return programme.pending();
+        }
         let [(_, target), (_, _)] = self.programs.as_slice() else {
             return false;
         };
@@ -97,6 +105,20 @@ impl Pair {
         } else {
             (edges.to_vec(), Vec::new())
         };
+        if root.retained.is_phone() {
+            return Self::stage_beside_phone(
+                root,
+                attempt,
+                &successor,
+                target,
+                &start.principal,
+                &start.routes,
+                (&own, &other),
+                ports,
+                |id| held.owner(id),
+                |id| held.entry(id),
+            );
+        }
         Self::stage_pair(
             root,
             attempt,
@@ -115,7 +137,7 @@ impl Pair {
     /// One direction for each person who comes along, under the same release
     /// as the pair. The Session's own route decides whether it is selected.
     #[allow(clippy::too_many_arguments)]
-    fn carry(
+    pub(super) fn carry(
         root: &owner_move::NativeMove,
         attempt: &CutAttempt,
         successor: &Successor,
@@ -134,7 +156,7 @@ impl Pair {
                 Err(denied())
             };
         };
-        let view = root.retained.owner_view.get().ok_or_else(denied)?;
+        let view = root.source.owner_view.get().ok_or_else(denied)?;
         let saved = root.edges.others().saved();
         edges
             .iter()
@@ -257,15 +279,17 @@ impl Pair {
         entry_of: impl Fn(&ConnectionId) -> ControlResult<Arc<Connection>>,
     ) -> ControlResult<Self> {
         let denied = || StreamControlError::Authority;
-        let view = root.retained.owner_view.get().ok_or_else(denied)?;
+        let retained = root.retained.device()?;
+        let view = retained.owner_view.get().ok_or_else(denied)?;
         let mut expires = principal
             .expires_at
             .ok_or_else(denied)?
-            .min(root.retained.principal.expires_at.ok_or_else(denied)?);
+            .min(retained.principal.expires_at.ok_or_else(denied)?);
         let mut pair = Self {
             publication: PeerCutPublication::default(),
             programs: Vec::new(),
             private: None,
+            beside_phone: None,
         };
         let private = if let Some(scene) = &root.private {
             if edges.len() != 2
@@ -279,7 +303,7 @@ impl Pair {
             let (transition, group) = scene.stage(
                 &runtime.media,
                 entry.ok_or_else(denied)?,
-                &root.retained,
+                retained,
                 pair.publication.clone(),
             )?;
             pair.private = Some(transition);
@@ -315,7 +339,7 @@ impl Pair {
                 // that came along still needs the programme of the new device.
                 (Successor::Telephone(_), _) if of_target => return None,
                 _ if of_target && root.sip.is_some() => return None,
-                _ if of_target => Peer::Native(root.retained.physical_retirement.clone()),
+                _ if of_target => Peer::Native(retained.physical_retirement.clone()),
                 (Successor::Telephone(line), _) => Peer::Telephone(line.upgrade()?.ended()),
                 (Successor::Native { .. }, entry) => {
                     Peer::Native(entry?.physical_retirement.clone())
@@ -331,7 +355,7 @@ impl Pair {
             .filter(|_| private.is_none() && root.sip.is_none())
             .map(|target| Signed {
                 replaced: ConnectionId::from_string(root.source.origin.runtime_connection_id()),
-                renewed: [target.renewed.clone(), root.retained.renewed.clone()],
+                renewed: [target.renewed.clone(), retained.renewed.clone()],
                 saved: root.edges.others().saved(),
             });
         let target = &root.candidate;
@@ -366,12 +390,7 @@ impl Pair {
         }
         for (this, peer, principal, routes) in [
             (target, &remote, principal, routes),
-            (
-                &remote,
-                target,
-                &root.retained.principal,
-                &root.retained.routes,
-            ),
+            (&remote, target, &retained.principal, &retained.routes),
         ] {
             let mut owner = owner_of(this)?;
             let other = owner_of(peer)?;
@@ -438,7 +457,7 @@ impl Pair {
                     Successor::Telephone(_) => None,
                 }
             } else {
-                Some(&root.retained.origin)
+                Some(&retained.origin)
             };
             let source_role = publisher
                 .map(|origin| origin.capture_publication_direction())
@@ -458,7 +477,7 @@ impl Pair {
                     granted: OnceLock::new(),
                     source_role: source_role.clone(),
                     telephone_role: None,
-                    retained: Arc::downgrade(&root.retained).into(),
+                    retained: Arc::downgrade(retained).into(),
                     successor: successor.clone(),
                     expires,
                 });
@@ -562,7 +581,12 @@ impl Pair {
     pub(in crate::canonical_media) fn seal(&self, session: &Session) -> bool {
         // Somebody who came along may have left since the switch. That ends
         // their own direction and never undoes the move.
-        for other in self.programs.iter().flat_map(|(_, p)| &p.others) {
+        for other in self
+            .programs
+            .iter()
+            .flat_map(|(_, p)| p.others.as_slice())
+            .chain(self.beside_phone.iter().flat_map(|(_, p)| p.others()))
+        {
             let Direction {
                 from, to, track, ..
             } = &*other.epoch;

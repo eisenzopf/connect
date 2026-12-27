@@ -220,6 +220,9 @@ impl NativeMediaOrigin {
         if let Some(media) = runtime.activated.media.upgrade() {
             media.reconsider_refusals();
         }
+        // A called phone beside this device asks for its routes again on the
+        // next commit. The one that saved this move came just before.
+        owner.store_changed(&[], true, &[]);
         Ok(())
     }
 }

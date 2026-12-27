@@ -2,6 +2,8 @@
 //! Every claim is about audio at the phone or at a person's device.
 use super::*;
 use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
+#[path = "handoff/device.rs"]
+mod device;
 #[path = "handoff/keys.rs"]
 mod keys;
 #[path = "handoff/later.rs"]
@@ -9,7 +11,7 @@ mod later;
 #[path = "handoff/queued.rs"]
 mod queued;
 #[path = "handoff/stopped.rs"]
-mod stopped;
+pub(super) mod stopped;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum From {
@@ -33,6 +35,8 @@ pub(super) enum Way {
     WhileSoundIsQueued,
     /// Direct, and then the new agent does something more with the call.
     Later(later::Later),
+    /// The agent before or after the handoff changes device.
+    Device(device::Case),
     /// The caller hangs up, or a permission is taken away.
     Stopped(stopped::Stop),
 }
@@ -40,13 +44,28 @@ impl Way {
     fn after_private_talk(self) -> bool {
         match self {
             Self::Stopped(stop) => stop.after_private_talk,
+            Self::Device(case) => case.after_private_talk(),
             way => way == Self::AfterPrivateTalk,
         }
     }
     fn giver_leaves(self) -> bool {
+        match self {
+            Self::Device(case) => case.giver_leaves(),
+            way => matches!(
+                way,
+                Self::AndTheAgentLeaves | Self::WhileAKeyIsHeld | Self::WhileSoundIsQueued
+            ),
+        }
+    }
+    pub(super) fn beside_others(self) -> bool {
         matches!(
             self,
-            Self::AndTheAgentLeaves | Self::WhileAKeyIsHeld | Self::WhileSoundIsQueued
+            Self::BesideOthers
+                | Self::Device(
+                    device::Case::BesideOthers
+                        | device::Case::RouteAccountAfterwards
+                        | device::Case::ByALatecomer
+                )
         )
     }
 }
@@ -67,9 +86,10 @@ pub(super) fn case(signal: Option<&str>) -> Option<(From, Way)> {
         "handoff-ai-consulted" => (From::Ai, Way::AfterPrivateTalk),
         other => (
             From::Agent,
-            match later::case(other) {
-                Some(later) => Way::Later(later),
-                None => Way::Stopped(stopped::case(other)?),
+            match (later::case(other), device::case(other)) {
+                (Some(later), _) => Way::Later(later),
+                (_, Some(device)) => Way::Device(device),
+                _ => Way::Stopped(stopped::case(other)?),
             },
         ),
     })
@@ -150,7 +170,7 @@ const GIVES: usize = 0;
 const TAKES: usize = 1;
 
 /// Marked packets from the phone that arrive at each connected person.
-async fn phone_speaks(peer: &PeerSip, peers: &mut [Peer]) -> Vec<usize> {
+pub(super) async fn phone_speaks(peer: &PeerSip, peers: &mut [Peer]) -> Vec<usize> {
     let mut heard = vec![0; peers.len()];
     let listen = async {
         let until = tokio::time::Instant::now() + Duration::from_millis(900);
@@ -183,7 +203,7 @@ async fn phone_speaks(peer: &PeerSip, peers: &mut [Peer]) -> Vec<usize> {
 }
 
 /// One person speaks. Return what the phone heard of it.
-async fn person_speaks(
+pub(super) async fn person_speaks(
     peer: &PeerSip,
     peers: &mut [Peer],
     who: usize,
@@ -195,6 +215,36 @@ async fn person_speaks(
         sip_audio(peer, 0, Duration::from_millis(2600))
     );
     marked
+}
+
+/// A device that was left behind goes on talking, if its line still takes it.
+pub(super) async fn the_phone_does_not_hear(phone: &PeerSip, old: &mut Peer) {
+    let mut bytes = [0; 4096];
+    while phone.media.try_recv_from(&mut bytes).is_ok() {}
+    let talk = async {
+        for _ in 0..40 {
+            old.sequence += 1;
+            let packet =
+                rvoip_uctp::substrate::pack_rtp_datagram(&rvoip_uctp::substrate::RtpDatagram {
+                    flags: 0,
+                    stream_local_id: old.handle,
+                    seq: old.sequence,
+                    rtp: rvoip_uctp::substrate::RtpMediaPayload {
+                        payload: [[0x80; 8], [0x00; 8]].concat().repeat(10).into(),
+                        payload_type: 0,
+                        sequence_number: old.sequence as u16,
+                        timestamp: (old.clock.elapsed().as_micros() * 8 / 1000) as u32,
+                        ssrc: audio_probe_ssrc(0),
+                    },
+                })
+                .unwrap();
+            // Its line may be closed already. That is as good.
+            let _ = old.client.send_native_media_datagram(&packet);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let (_, heard) = tokio::join!(talk, sip_audio(phone, 0, Duration::from_millis(1000)));
+    assert_eq!(heard, 0, "the phone still hears the device that was left");
 }
 
 async fn accept(f: &Fixture, peer: &mut Peer, cid: &str) {
@@ -393,7 +443,7 @@ pub(super) async fn exercise(
     cid: &str,
     (from, way): (From, Way),
 ) {
-    let late = if way == Way::BesideOthers {
+    let late = if way.beside_others() {
         Some(someone_comes_late(&f, &mut agent, cid, phone_participant).await)
     } else {
         None
@@ -445,6 +495,11 @@ pub(super) async fn exercise(
     let mut peers = vec![gives, takes];
     peers.extend(beside);
 
+    if let Way::Device(case) = way {
+        if case.before_any_preparation() {
+            return device::exercise(f, peer, peers, &phone, cid, case).await;
+        }
+    }
     // Before the switch. The phone never hears the person who is prepared.
     let consultation = if !way.after_private_talk() {
         prepare(&f, &mut peers[TAKES], cid).await;
@@ -502,6 +557,11 @@ pub(super) async fn exercise(
         Some(record)
     };
 
+    if let Way::Device(case) = way {
+        if !case.after_the_handoff() {
+            return device::exercise(f, peer, peers, &phone, cid, case).await;
+        }
+    }
     let staying = if way.giver_leaves() {
         OutgoingDisposition::Leave
     } else {
@@ -610,6 +670,9 @@ pub(super) async fn exercise(
     );
     let heard = person_speaks(&peer, &mut peers, TAKES, hears_the_new_agent, "asked-again").await;
     assert!(heard > 10, "the phone lost its new agent: {heard}");
+    if let Way::Device(case) = way {
+        return device::exercise(f, peer, peers, &phone, cid, case).await;
+    }
     if let Way::Later(later) = way {
         later::exercise(
             &f,

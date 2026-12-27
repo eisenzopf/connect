@@ -53,15 +53,16 @@ pub(crate) fn controller(
             .ok_or_else(Error::forbidden)
     };
     let scope = submit.authority.as_ref().ok_or_else(Error::forbidden)?;
+    let kept = submit
+        .scope
+        .retained
+        .as_ref()
+        .ok_or_else(Error::forbidden)?;
     let pair = RuntimeController {
         source: origin(&submit.old)?,
-        retained: origin(
-            submit
-                .scope
-                .retained
-                .as_ref()
-                .ok_or_else(Error::forbidden)?,
-        )?,
+        retained: runtime
+            .media
+            .retained_origin(&ConnectionId::from_string(kept.as_str()))?,
         target,
         candidate,
         tenant: submit.key.tenant.clone(),
@@ -222,7 +223,7 @@ pub(super) async fn capture(
     match (pair, admission.submit.scope.source_pair()) {
         (Some(pair), Some(plan))
             if Arc::ptr_eq(&pair.source, &plan.source.origin)
-                && Arc::ptr_eq(&pair.retained, &plan.retained.origin)
+                && pair.retained.same(&plan.retained.origin)
                 && Arc::ptr_eq(&pair.target, &plan.endpoint)
                 && match (&pair.candidate, &plan.provisional) {
                     (None, None) => true,

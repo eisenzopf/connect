@@ -793,6 +793,14 @@ impl Session {
         Some(own.parties().map(|p| &p.participant))
     }
 
+    /// Whether this person is in a consultation now, talking or on hold.
+    pub fn consults(&self, person: &ParticipantId) -> bool {
+        self.consultations
+            .live
+            .values()
+            .any(|own| own.involves(person))
+    }
+
     /// Whether Core may still be asked for the switch that was decided: the
     /// confirmed record may have come too late, or for people who changed.
     pub fn consultation_may_switch(&self, original: &OriginalId) -> bool {

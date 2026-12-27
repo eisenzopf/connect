@@ -7,7 +7,7 @@ use connect_protocol::transitions::{TransitionCommand, TransitionIntent};
 #[derive(Clone)]
 pub struct RuntimeController {
     pub source: Arc<NativeMediaOrigin>,
-    pub retained: Arc<NativeMediaOrigin>,
+    pub retained: RetainedOrigin,
     pub target: Arc<VerifiedEndpoint>,
     pub candidate: Option<Arc<RuntimeCandidate>>,
     pub tenant: String,
@@ -44,11 +44,13 @@ impl RuntimeController {
             (None, Some(public), Some(offer)) if offer.matches(store, self, public) => {}
             _ => return Err(Error::forbidden()),
         }
-        for origin in [source, retained] {
-            origin.require_runtime(store)?;
-            if origin.session_id() != command.session_id
-                || origin.conversation_id() != command.conversation_id
-            {
+        source.require_runtime(store)?;
+        retained.require_runtime(store)?;
+        for (session, conversation) in [
+            (source.session_id(), source.conversation_id()),
+            (retained.session_id(), retained.conversation_id()),
+        ] {
+            if session != command.session_id || conversation != command.conversation_id {
                 return Err(Error::forbidden());
             }
         }
