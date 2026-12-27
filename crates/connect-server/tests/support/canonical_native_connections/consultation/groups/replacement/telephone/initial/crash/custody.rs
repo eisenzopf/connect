@@ -132,21 +132,22 @@ async fn lost_call(surface: Option<Surface>) -> Value {
     if matches!(surface, Some(Surface::Browser(_))) {
         f = browser_contacts(f).await;
     }
+    // Somebody who takes part in calls and may also settle a lost one.
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.extend(
+        [
+            "connect:control",
+            "operation.observe",
+            "operation.reconcile",
+        ]
+        .map(str::to_owned),
+    );
     let credential = f
         .server
         .store
         .issue(
             &f.client.identity_id,
-            Scope {
-                operations: [
-                    "connect:control",
-                    "operation.observe",
-                    "operation.reconcile",
-                ]
-                .map(str::to_owned)
-                .to_vec(),
-                recipients: vec!["*".into()],
-            },
+            scope,
             chrono::Utc::now().timestamp() + 600,
         )
         .unwrap();

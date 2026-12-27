@@ -69,7 +69,6 @@ async fn exercise(recording_failure: bool) {
             .await
             .unwrap()
             .value;
-        let receiver_credential = receiver_config.credential.clone();
         let subscriber = Client::connect(receiver_config.clone(), "tnt_default".parse().unwrap())
             .await
             .unwrap();
@@ -344,20 +343,16 @@ async fn exercise(recording_failure: bool) {
             .is_none());
         fresh.close(options()).await.unwrap();
         assert_eq!(journal::mutations(&f, "selection-start"), 1);
-        let actor = f.server.store.authenticate(&receiver_credential).unwrap();
-        let get = connect_protocol::transitions::OperationAction::Get {
-            operation_id: "selection-start".into(),
-        };
-        let kept = f
-            .server
-            .store
-            .execute_operation_action(&actor.credential_id, get)
-            .unwrap();
-        let [effect] = kept.effects.as_slice() else {
-            panic!("one attempt: {:?}", kept.effects)
-        };
-        assert_eq!((effect.provider.as_str(), effect.attempt), ("native-stream", 1));
-        assert_eq!(effect.state, connect_protocol::transitions::EffectState::Confirmed);
+        let kept = journal::changes(&f, "selection-start");
+        let attempts = kept.iter().filter(|c| !c["Issue"].is_null()).count();
+        let answers: Vec<_> = kept
+            .iter()
+            .map(|c| &c["Device"]["Result"])
+            .filter(|r| !r.is_null())
+            .collect();
+        assert_eq!(attempts, 1, "{kept:?}");
+        assert_eq!(answers.len(), 1, "{kept:?}");
+        assert_eq!(answers[0]["state"], "Succeeded");
         println!("SDK selection media {algorithm}: both SDK peers, decoded audio loud={loud},video pixels={pixels},unsubscribe absence,route restoration,noop,replay one effect,recording_failure={recording_failure}");
         source
             .end(

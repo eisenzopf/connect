@@ -233,7 +233,7 @@ async fn start_configured(
     init::private_write(&wrapper, br#"#!/usr/bin/env python3
 import os,sys
 with open(os.environ['CONNECT_G6_NODE_PID_FILE'],'a') as stream: stream.write(str(os.getpid())+'\n')
-if os.path.exists(sys.argv[0]+'.other-version') and 'sdk-stdio' in sys.argv:
+if os.path.exists(os.path.realpath(sys.argv[0])+'.other-version') and 'sdk-stdio' in sys.argv:
     import subprocess
     helper=subprocess.Popen([os.environ['CONNECT_G6_NODE_CONNECT'],*sys.argv[1:]],stdout=subprocess.PIPE)
     for line in helper.stdout:

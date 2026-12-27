@@ -922,8 +922,14 @@ async fn public_sdk_session_controls_use_topology_revision_and_current_scoped_re
         // Both revision families still agree here, because nobody was heard;
         // the handoff scene shows that the state revision is refused as well.
         for (name, wrong) in [
-            ("sessions-stale-revision", current.topology_revision.get() - 1),
-            ("sessions-unreached-revision", current.topology_revision.get() + 1),
+            (
+                "sessions-stale-revision",
+                current.topology_revision.get() - 1,
+            ),
+            (
+                "sessions-unreached-revision",
+                current.topology_revision.get() + 1,
+            ),
         ] {
             let wrong = sdk::TopologyRevision::try_from(wrong).unwrap();
             assert!(

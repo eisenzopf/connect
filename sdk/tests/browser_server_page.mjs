@@ -242,8 +242,8 @@ const steps = {
   async 'data-offer'() {
     const connections = client.conversations.byId(detail.cid).sessions.byId('no-such-session').connections;
     return refusal(await refused(() => connections.offer({connectionId: 'data-connection', streams: {
-      first: {id: 'data-audio', kind: 'audio', direction: 'sendrecv', codecs: ['opus']},
-      rest: [{id: 'data-text', kind: 'data', direction: 'sendrecv', codecs: ['text']}],
+      first: {id: 'data-audio', kind: 'audio', direction: 'sendrecv', codecs: {first: 'opus', rest: []}},
+      rest: [{id: 'data-text', kind: 'data', direction: 'sendrecv', codecs: {first: 'text', rest: []}}],
     }}, mutation('offer-data')), 'data over WebRTC'));
   },
   async 'cut-off'() {
