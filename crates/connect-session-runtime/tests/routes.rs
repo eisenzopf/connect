@@ -495,3 +495,59 @@ fn a_cut_is_narrowed_only_to_what_the_session_issued() {
         })
         .unwrap();
 }
+
+#[test]
+fn a_changed_right_to_speak_keeps_a_devices_stay_and_leaving_ends_it() {
+    let (runtime, slot, _) = session();
+    let seen = |id: &str| {
+        runtime
+            .read(slot, |s| {
+                let a = s.attachment(&c(id)).unwrap();
+                (a.generation, a.stay, a.state.clone())
+            })
+            .unwrap()
+    };
+    let speaks = |may_send| {
+        runtime
+            .turn(slot, 0, |s| {
+                let permit = Permit {
+                    epoch: 1,
+                    may_send,
+                    may_receive: true,
+                };
+                s.permit_for_test(&p("alice"), Some(permit));
+            })
+            .unwrap();
+        seen("laptop")
+    };
+    let first = seen("laptop");
+    let mut last = first.0;
+    for may_send in [false, true, false, true] {
+        let (generation, stay, state) = speaks(may_send);
+        assert!(generation > last && stay == first.1);
+        assert_eq!(state, AttachmentState::Active);
+        last = generation;
+    }
+
+    // The device leaves while its next move is being switched. It stays
+    // Active until the switch is answered, but its stay is over at once.
+    let plan = cut_in_flight(&runtime, slot, None);
+    runtime.turn(slot, 0, |s| s.detach(&c("laptop"))).unwrap();
+    let (_, stay, state) = seen("laptop");
+    assert_eq!(state, AttachmentState::Active);
+    assert!(stay > first.1);
+    runtime
+        .turn(slot, 0, |s| {
+            s.complete_cut(&plan.attempt, CutOutcome::Unpublished, 20)
+        })
+        .unwrap()
+        .unwrap();
+
+    // Somebody who may no longer listen has left, too.
+    let bob = seen("bob");
+    runtime
+        .turn(slot, 0, |s| s.withdraw(&p("bob"), Withdrawal::All, 2))
+        .unwrap();
+    let (_, stay, state) = seen("bob");
+    assert!(state == AttachmentState::Active && stay > bob.1);
+}

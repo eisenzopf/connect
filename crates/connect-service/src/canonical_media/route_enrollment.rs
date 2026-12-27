@@ -182,14 +182,27 @@ impl Policy {
             (Native(target, phase), None) => target
                 .register_snapshot_route_for(&self.store, None, phase.as_ref(), None)
                 .map_err(packet_authority_error),
-            (Native(target, phase), Some(Native(source, source_phase))) => target
-                .register_snapshot_route_for(
-                    &self.store,
-                    Some(&source),
-                    phase.as_ref(),
-                    source_phase.as_ref(),
-                )
-                .map_err(packet_authority_error),
+            (Native(target, phase), Some(Native(source, source_phase))) => {
+                target
+                    .register_snapshot_route_for(
+                        &self.store,
+                        Some(&source),
+                        phase.as_ref(),
+                        source_phase.as_ref(),
+                    )
+                    .map_err(packet_authority_error)?;
+                // Audio of a moved device never has an installed port here,
+                // so Core's own selection says who hears whom.
+                if let Some(project) = projection.filter(|_| owner::after_move(&source, &target)) {
+                    let source_id =
+                        ConnectionId::from_string(source.origin.runtime_connection_id());
+                    let edges = core
+                        .try_selected_rtp_pair(session, target_id, &source_id)
+                        .map_err(super::established_native::core_rtp_metadata_error)?;
+                    project.moved(&source, &target, &edges);
+                }
+                Ok(())
+            }
             (Initial(leg), None) => leg.enroll_snapshot_route(&self.store, None),
             (Telephone(leg), None) => leg.enroll_snapshot_route(&self.store, None),
             (Initial(leg), Some(Native(native, None)))
@@ -324,7 +337,7 @@ impl Runtime {
         if let Some(project) = projection {
             project.finish(
                 || clock.generation() == observed,
-                || self.media.in_private_audio(id),
+                |id| self.media.in_private_audio(&ConnectionId::from_string(id)),
             )?;
         }
         if clock.generation() != observed {
