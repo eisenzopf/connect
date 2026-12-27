@@ -104,8 +104,14 @@ fn submitting_move(db: &rusqlite::Connection, call: &str) -> bool {
     matches!(steps.as_slice(), [root, dial]
         if root["Admit"]["authority"]["source_connection_id"] == "codec-target"
             && root["Admit"]["authority"]["retained_connection_id"] == "codec-source"
-            && dial["Dial"]["call_id"] == call
-            && dial["Dial"]["effect"].as_i64().is_some_and(|n| n > 0))
+            && dialled(dial, call))
+        // Somebody moves to their own phone beside a phone the server called.
+        || matches!(movement(db, "move-to-my-phone").as_slice(), [root, dial]
+            if root.get("Admit").is_some() && dialled(dial, call))
+}
+
+fn dialled(step: &Value, call: &str) -> bool {
+    step["Dial"]["call_id"] == call && step["Dial"]["effect"].as_i64().is_some_and(|n| n > 0)
 }
 
 #[derive(Clone)]

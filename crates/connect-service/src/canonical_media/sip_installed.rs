@@ -15,7 +15,7 @@ mod handoff;
 mod retained;
 pub(super) use handoff::HandoffPath;
 pub(crate) use handoff::PhoneCall;
-pub(super) use retained::{Retained, RetainedProgramme};
+pub(super) use retained::{Retained, RetainedProgramme, Successor};
 
 type Admit = ControlResult<Arc<dyn MediaAuthorityLease + Sync>>;
 type Route = Arc<Installed>;

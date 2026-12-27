@@ -41,6 +41,9 @@ fn resources(
                 generation: bound.audio.pending.generation(),
             });
         }
+        if let Some(phone) = bound.root.phone(id) {
+            return Ok(FinalResourceOwner::RetainedSip(phone.phone.clone()));
+        }
         let entry = bound.entry(id)?;
         Ok(FinalResourceOwner::Canonical {
             activation: entry.activation()?.ok_or(StreamControlError::NotReady)?,
@@ -90,6 +93,15 @@ impl Ready {
                 runtime.core.plan_staged_device_replacement(handle, None)
             })
             .await?;
+        let plan = match plan.media().private_predecessor() {
+            None => plan,
+            // The current pair rights name both people and rule out a private
+            // talk. Whoever took a phone caller over may go on from there.
+            Some(handoff) if root.retained.is_phone() => {
+                root.after_handoff(&runtime, plan.clone(), handoff)?
+            }
+            Some(_) => return Err(Error::forbidden()),
+        };
         let facts = root
             .when_available(&cancel, || {
                 let bound = Owners::capture(audio, issued, &plan)
@@ -254,6 +266,8 @@ impl Ready {
                     .expect("Session owner")
                     .lose_sip_finish_reply(readers.clone());
                 runtime.media.await_sip_cut_for_test(root, readers).await;
+            } else if root.retained.is_phone() && matches!(outcome, Outcome::Moved(_)) {
+                runtime.media.await_cut_beside_phone_for_test(root).await;
             }
             return Ok(outcome);
         }

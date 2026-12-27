@@ -28,7 +28,10 @@ impl Pair {
         &self,
         root: &owner_move::NativeMove,
         record: &str,
-    ) -> Arc<continuation_fixture::SipReaders> {
+    ) -> Option<Arc<continuation_fixture::SipReaders>> {
+        if self.beside_phone.is_some() {
+            return None;
+        }
         let [(_, target), (_, remote)] = self.programs.as_slice() else {
             panic!("expected the exact selected SIP pair");
         };
@@ -45,7 +48,7 @@ impl Pair {
             to_phone.from.as_str(),
             root.source.origin.runtime_connection_id()
         );
-        Arc::new(continuation_fixture::SipReaders {
+        Some(Arc::new(continuation_fixture::SipReaders {
             retained: root.retained.origin.connection_id().to_owned(),
             record: record.to_owned(),
             dormant: self.pending() && !to_phone.current() && !to_native.current(),
@@ -54,7 +57,7 @@ impl Pair {
             to_native,
             lost: Default::default(),
             recovered: Default::default(),
-        })
+        }))
     }
 
     /// Both endpoints were staged from this one attempt and Session view.
@@ -110,7 +113,7 @@ impl Pair {
                 root,
                 attempt,
                 &successor,
-                target,
+                sip_installed::Successor::Device(target),
                 &start.principal,
                 &start.routes,
                 (&own, &other),
@@ -248,6 +251,22 @@ impl Pair {
             })
         {
             return Err(StreamControlError::Authority);
+        }
+        if bound.root.retained.is_phone() {
+            let line = &bound.audio.line;
+            let route = bound.principal(&bound.root.candidate)?;
+            return Self::stage_beside_phone(
+                &bound.root,
+                attempt,
+                &Successor::Telephone(Arc::downgrade(line).into()),
+                sip_installed::Successor::Phone(line, route),
+                route,
+                &line.routes,
+                (edges, &[]),
+                ports,
+                |id| bound.owner(id),
+                |_| Err(StreamControlError::Authority),
+            );
         }
         Self::stage_pair(
             &bound.root,
@@ -525,7 +544,7 @@ impl Pair {
             let sip = match (&root.sip, entry) {
                 (Some(phone), Some(candidate)) if this == target => Some(phone.stage(
                     &root.source,
-                    candidate,
+                    sip_installed::Successor::Device(candidate),
                     &owner,
                     edges,
                     pair.publication.clone(),

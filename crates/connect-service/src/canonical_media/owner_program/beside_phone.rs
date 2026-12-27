@@ -45,10 +45,8 @@ impl BesidePhone {
         binding: &ReadyMediaBinding,
         ordinary: Ordinary<'_>,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        let released = &self.released[usize::from(transport == Transport::Sip)];
-        if !self.sip.concerns(scope, transport) {
-            return None;
-        }
+        let speaks = self.sip.concerns(scope)?;
+        let released = &self.released[usize::from(speaks)];
         if released.load(Ordering::Acquire) {
             return ordinary();
         }
@@ -91,7 +89,7 @@ impl Pair {
         root: &owner_move::NativeMove,
         attempt: &CutAttempt,
         successor: &Successor,
-        target: &Arc<Connection>,
+        line: sip_installed::Successor<'_>,
         principal: &AuthenticatedPrincipal,
         routes: &Arc<Routes>,
         (edges, others): (&[SelectedRtpEdge], &[SelectedRtpEdge]),
@@ -131,7 +129,7 @@ impl Pair {
                 &owner_of,
                 &entry_of,
             )?,
-            sip: phone.stage(&root.source, target, &owner, edges, publication.clone())?,
+            sip: phone.stage(&root.source, line, &owner, edges, publication.clone())?,
             publication: publication.clone(),
             view,
             attempt: attempt.clone(),

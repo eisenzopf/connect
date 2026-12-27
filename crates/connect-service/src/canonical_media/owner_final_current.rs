@@ -326,6 +326,18 @@ impl ReplacementFinalCurrent for Current<'_> {
                                     )
                                 })
                         }
+                        Adapter::Telephone { invocation, .. }
+                            if invocation.bound.root.phone(&source.connection).is_some() =>
+                        {
+                            self.principals
+                                .get(&source.connection)
+                                .is_some_and(|route| {
+                                    rvoip_core::staged_streams::reliable_data::same_credential(
+                                        route,
+                                        &source.principal,
+                                    )
+                                })
+                        }
                         _ => owner
                             .member
                             .revalidate_principal(&source.principal, chrono::Utc::now())
