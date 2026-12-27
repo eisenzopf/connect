@@ -265,6 +265,10 @@ pub(super) struct Directory {
     decisions: HashMap<String, (String, native_control::Decision, i64, String)>,
 }
 impl Directory {
+    /// This consultation called a phone.
+    pub(super) fn calls(&self, parent: &str) -> bool {
+        self.children.contains_key(parent)
+    }
     /// The Core port of the private call of this consultation.
     pub(super) fn port(&self, parent: &str) -> Option<String> {
         self.children.get(parent)?.core.clone()

@@ -13,7 +13,7 @@ pub(crate) fn endpoint_caps(
     config: &CanonicalClientConfig,
     index: usize,
     capabilities: Vec<String>,
-) {
+) -> String {
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .server
@@ -49,12 +49,13 @@ pub(crate) fn endpoint_caps(
             &admin,
             ProvisioningCommand::VerifyEndpoint {
                 operation_id: format!("wt-verify-{index}"),
-                endpoint_id,
+                endpoint_id: endpoint_id.clone(),
                 expected_revision: 0,
                 evidence_ref: "designated-local-actual-http3-fixture".into(),
             },
         )
         .unwrap();
+    endpoint_id
 }
 pub(crate) fn other(f: &Fixture) -> CanonicalClientConfig {
     other_caps(f, vec!["audio".into()])

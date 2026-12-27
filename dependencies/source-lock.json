@@ -4472,6 +4472,12 @@
       "path": "patches/rvoip/connect-length-of-a-missing-audio-packet.patch",
       "sha256": "f0efe5d1eff1d23a0b781741c27197ef2f65abf8429f643e22228fd08abc5982",
       "source": "The receive buffer reads the length of a missing audio packet from the timestamps of the packets around it: the difference divided by the number of packets between them, counted only between adjacent packets, and only when it is between 1 and 5760 samples."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-audio-decides-native-readiness.patch",
+      "sha256": "950d3a29f9527350eee0cf5ca7203b8e534aa9b3f219f07262b4f447808334aa",
+      "source": "A native connection was ready only when every selected stream had carried media in each negotiated direction. What a person receives of somebody else's data or picture comes on that person's stream, so an offered data stream never carried anything back and the call never started. Audio decides, as it does for a browser; without audio every stream does."
     }
   ]
 }

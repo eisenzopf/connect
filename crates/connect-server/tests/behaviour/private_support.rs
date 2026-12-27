@@ -190,7 +190,21 @@ impl Desk {
     }
     /// The same with a consultant of another kind.
     pub(crate) async fn with(call: &mut Call, kind: IdentityKind) -> (Self, CanonicalClient) {
+        Self::invited(call, kind, "voice").await
+    }
+    /// The same in a Session of another medium, such as one with pictures.
+    pub(crate) async fn invited(
+        call: &mut Call,
+        kind: IdentityKind,
+        medium: &str,
+    ) -> (Self, CanonicalClient) {
         let member_kind = kind.as_str();
+        let (media, capabilities) = if medium == "voice" {
+            (vec!["audio".to_owned()], json!({"audio":["g.711-mu"]}))
+        } else {
+            let both = json!({"audio":["g.711-mu"],"video":["vp8"]});
+            (vec!["audio".to_owned(), "video".to_owned()], both)
+        };
         let cid = call.cid.clone();
         let store = call.f.server.store.clone();
         let admin = store.authenticate(&call.f.admin).unwrap().credential_id;
@@ -255,12 +269,11 @@ impl Desk {
             &call.f,
             &identity_id,
             221,
-            vec!["audio".into()],
+            media,
             scope,
             chrono::Utc::now().timestamp() + 600,
         );
         let mut candidate = CanonicalClient::open(config.clone()).await.unwrap();
-        let capabilities = json!({"audio":["g.711-mu"]});
         let revision = replace_support::topology_revision(call).await;
         call.old
             .session_command(request(
@@ -269,7 +282,7 @@ impl Desk {
                 revision,
                 Action::Invite {
                     participants: vec![target.clone()],
-                    medium: "voice".into(),
+                    medium: medium.into(),
                     intent: "conference".into(),
                     capabilities: capabilities.clone(),
                 },
