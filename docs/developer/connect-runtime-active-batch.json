@@ -18,7 +18,7 @@
       "crates/connect-service/src/session_runtime/replace/tests/telephone_handoff.rs"
     ],
     "implementation": "checkhandoffs, yaml_scope_check20, revoked48, coordinator",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-472",
       "RTEST-473",
@@ -56,7 +56,17 @@
       "RTEST-1275",
       "RTEST-1276"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-008": {
     "title": "Session end",
@@ -129,7 +139,7 @@
       "patches/rvoip/connect-replacement-terminal-slot.patch"
     ],
     "implementation": "coordinator, yaml_scope_check20, idle_review40, terminal_wakes41, occupancy43, revoked48, busy49, lifecycle58",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-469",
       "RTEST-470",
@@ -195,7 +205,17 @@
       "RTEST-1275",
       "RTEST-1276"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-011": {
     "title": "Native finish",
@@ -498,7 +518,7 @@
       "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs"
     ],
     "implementation": "checkwrites, append_boundary, coordinator, mounted_misses, webrtc_wakes41, idle_review40, replacement42, occupancy43, terminal_wakes41, public_loss47, revoked48, public_case48, busy49, private50, activation52, opening52, crash51, rollback53, peer54, operation54, projection56, lifecycle58, return_receipts, return_memory, held_return62, webrtc66, offer_wait63, independent_sdk118, pair_chart120",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-474",
       "RTEST-475",
@@ -756,10 +776,20 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": "Verification",
+    "next": null,
     "former": [
       "RTEST-624"
-    ]
+    ],
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-012": {
     "title": "Movement",
@@ -1062,7 +1092,7 @@
       "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs"
     ],
     "implementation": "checkhandoffs, coordinator, mounted_misses, originals_lookup, idle_review40, replacement42, occupancy43, public_loss47, revoked48, public_case48, busy49, private50, activation52, crash51, peer54, operation54, projection56, lifecycle58, return_receipts, return_memory, held_return62, webrtc66, offer_wait63, independent_sdk118, pair_chart120",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-517",
       "RTEST-518",
@@ -1309,10 +1339,20 @@
       "RTEST-1411",
       "RTEST-1412"
     ],
-    "next": "Verification",
+    "next": null,
     "former": [
       "RTEST-758"
-    ]
+    ],
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-051": {
     "title": "Protected custody",
@@ -1423,7 +1463,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "crosscheck, checkhandoffs, coordinator, yaml_scope_check20, public_loss47, revoked48, public_case48, busy49, private50, activation52, peer54, operation54, projection56, crash51, lifecycle58",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-478",
       "RTEST-523",
@@ -1476,7 +1516,17 @@
       "RTEST-1305",
       "RTEST-1306"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-013": {
     "title": "Revision 6 routes",
@@ -1509,7 +1559,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "checkhandoffs, yaml_scope_check20, coordinator, selection52, crash51",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-508",
       "RTEST-509",
@@ -1544,7 +1594,17 @@
       "RTEST-1302",
       "RTEST-1303"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-015": {
     "title": "ICE and passive repair",
@@ -1589,7 +1649,7 @@
       "crates/connect-service/src/session_runtime/offer_journal/live.rs"
     ],
     "implementation": "crosscheck, repair_chart, webrtc_wakes41, coordinator, busy49",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-478",
       "RTEST-958",
@@ -1637,7 +1697,17 @@
       "RTEST-1237",
       "RTEST-1413"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-018": {
     "title": "Solo admission",
@@ -1658,7 +1728,7 @@
       "crates/connect-service/src/session_runtime/membership_journal/races.rs"
     ],
     "implementation": "checkhandoffs, yaml_scope_check20, coordinator, decision49",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-510",
       "RTEST-720",
@@ -1671,7 +1741,17 @@
       "RTEST-995",
       "RTEST-1277"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-019": {
     "title": "Handoff",
@@ -2021,7 +2101,7 @@
       "crates/connect-durable/src/movement_ledger/history.rs"
     ],
     "implementation": "checkhandoffs, browser_events, coordinator, sdk_events_fix, mounted_misses, originals_lookup, webrtc_wakes41, idle_review40, replacement42, occupancy43, public_loss47, revoked48, public_case48, busy49, crash49, private50, crash51, activation52, selection52, rollback53, peer54, operation54, projection56, lifecycle58, return_receipts, return_memory, held_return62, webrtc66, offer_wait63, independent_sdk118, pair_chart120",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-475",
       "RTEST-477",
@@ -2340,10 +2420,20 @@
       "RTEST-1426",
       "RTEST-1427"
     ],
-    "next": "Verification",
+    "next": null,
     "former": [
       "RTEST-758"
-    ]
+    ],
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-020": {
     "title": "Live authority",
@@ -2686,7 +2776,7 @@
       "crates/connect-store/src/transitions/private_execution/sip/tests.rs"
     ],
     "implementation": "coordinator, checkwrites, authority20, yaml_scope_check20, originals_lookup, tracker_audit37, idle_review40, occupancy43, terminal_wakes41, replacement42, revoked48, public_case48, busy49, crash51, private50, selection52, opening52, rollback53, operation54, projection56, lifecycle58, webrtc66",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-503",
       "RTEST-504",
@@ -2883,7 +2973,17 @@
       "RTEST-1304",
       "RTEST-1305"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-021": {
     "title": "Membership grants",
@@ -2942,7 +3042,7 @@
       "crates/connect-server/tests/gate6_events.rs"
     ],
     "implementation": "checkhandoffs, originals_lookup, coordinator, yaml_scope_check20, idle_review40, terminal_wakes41",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-484",
       "RTEST-525",
@@ -2983,7 +3083,17 @@
       "RTEST-420",
       "RTEST-406"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-022": {
     "title": "Message fanout",
@@ -3052,7 +3162,7 @@
       "crates/connect-store/src/events/movement_inbox_tests.rs"
     ],
     "implementation": "coordinator, checkhandoffs, installed_authority, originals_lookup, idle_review40, terminal_wakes41, occupancy43",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-489",
       "RTEST-526",
@@ -3090,7 +3200,17 @@
       "RTEST-309",
       "RTEST-1263"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-023": {
     "title": "Receipt privacy",
@@ -3133,7 +3253,7 @@
       "crates/connect-server/tests/gate6_events.rs"
     ],
     "implementation": "coordinator, checkhandoffs, originals_lookup, idle_review40, terminal_wakes41",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-485",
       "RTEST-486",
@@ -3167,7 +3287,17 @@
       "RTEST-1177",
       "RTEST-1178"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-024": {
     "title": "Artifact publication",
@@ -3183,7 +3313,7 @@
       "crates/connect-store/src/transitions/rows.rs"
     ],
     "implementation": "crosscheck, originals_lookup",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-490",
       "RTEST-491",
@@ -3204,7 +3334,17 @@
       "RTEST-956",
       "RTEST-1308"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-025": {
     "title": "Upload offsets",
@@ -3220,7 +3360,7 @@
       "crates/connect-store/src/transitions/rows.rs"
     ],
     "implementation": "crosscheck, originals_lookup",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-490",
       "RTEST-491",
@@ -3241,7 +3381,17 @@
       "RTEST-818",
       "RTEST-956"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-026": {
     "title": "Task and record control",
@@ -3308,7 +3458,7 @@
       "crates/connect-store/src/tasks/tests/fixture.rs"
     ],
     "implementation": "coordinator, crosscheck, checkhandoffs, mounted_misses, yaml_scope_check20, terminal_wakes41, occupancy43",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-492",
       "RTEST-493",
@@ -3386,7 +3536,17 @@
       "RTEST-1246",
       "RTEST-1248"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-027": {
     "title": "Provisioning",
@@ -3523,7 +3683,7 @@
       "crates/connect-store/src/peer_authority/credential_witness.rs"
     ],
     "implementation": "coordinator, checkwrites, checkhandoffs, identity27, mounted_misses, idle_review40",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-503",
       "RTEST-504",
@@ -3605,7 +3765,17 @@
       "RTEST-1165",
       "RTEST-1213"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-028": {
     "title": "Assistant and telephone release",
@@ -3731,7 +3901,7 @@
       "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs"
     ],
     "implementation": "checkhandoffs, crosscheck, installed_authority, coordinator, originals_lookup, tracker_audit37, terminal_wakes41, busy49, crash51, lifecycle58, webrtc66, offer_wait63",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-479",
       "RTEST-480",
@@ -3867,7 +4037,17 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-029": {
     "title": "Recovery",
@@ -4186,7 +4366,7 @@
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs"
     ],
     "implementation": "crosscheck, coordinator, sms29, originals_lookup, idle_review40, terminal_wakes41, webrtc_wakes41, occupancy43, public_loss47, revoked48, public_case48, crash49, busy49, crash51, private50, selection52, opening52, rollback53, operation54, lifecycle58, webrtc66, offer_wait63",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-544",
       "RTEST-513",
@@ -4423,7 +4603,17 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-030": {
     "title": "Decision races",
@@ -4465,7 +4655,7 @@
       "crates/connect-server/src/canonical.rs"
     ],
     "implementation": "checkhandoffs, yaml_scope_check20, coordinator, idle_review40, decision49, invitation52, crash51",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-509",
       "RTEST-720",
@@ -4499,7 +4689,17 @@
       "RTEST-1081",
       "RTEST-1289"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-034": {
     "title": "SDK qualification",
@@ -4787,7 +4987,7 @@
       "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs"
     ],
     "implementation": "coordinator, checkhandoffs, checkwrites, yaml_scope_check20, tracker_audit37, idle_review40, terminal_wakes41, replacement42, occupancy43, public_loss47, revoked48, public_case48, decision49, busy49, private50, crash51, activation52, selection52, invitation52, peer54, operation54, projection56, lifecycle58, return_memory, return_receipts, webrtc66, offer_wait63",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-508",
       "RTEST-509",
@@ -5064,7 +5264,17 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-035": {
     "title": "Envelope bindings",
@@ -5090,7 +5300,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "checkhandoffs, coordinator, idle_review40, invitation52",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-789",
       "RTEST-790",
@@ -5115,7 +5325,17 @@
       "RTEST-1158",
       "RTEST-1159"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-036": {
     "title": "Library membership",
@@ -5214,7 +5434,7 @@
       "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs"
     ],
     "implementation": "coordinator, checkwrites, yaml_scope_check20, idle_review40, decision49, opening52, crash51, operation54, lifecycle58, webrtc66, offer_wait63",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-481",
       "RTEST-482",
@@ -5325,7 +5545,17 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-037": {
     "title": "Field coverage",
@@ -5409,7 +5639,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "checkhandoffs, coordinator, occupancy43, selection52, crash51",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-082",
       "RTEST-083",
@@ -5482,7 +5712,17 @@
       "RTEST-1302",
       "RTEST-1303"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-041": {
     "title": "Typed preparation",
@@ -5621,7 +5861,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "checkwrites, coordinator, browser_events, yaml_scope_check20, sdk_events_fix, originals_lookup, webrtc_wakes41, browser_reply47, public_loss47, revoked48, public_case48, private50, activation52, peer54, operation54, projection56, crash51, lifecycle58",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-476",
       "RTEST-512",
@@ -5726,11 +5966,21 @@
       "RTEST-1411",
       "RTEST-1412"
     ],
-    "next": "Verification",
+    "next": null,
     "former": [
       "RTEST-624",
       "RTEST-758"
-    ]
+    ],
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-049": {
     "title": "Restored decisions",
@@ -5802,7 +6052,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "checkhandoffs, coordinator, originals_lookup, crash49, busy49, crash51, selection52, operation54",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-508",
       "RTEST-945",
@@ -5838,7 +6088,17 @@
       "RTEST-1304",
       "RTEST-1305"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-050": {
     "title": "Capacity",
@@ -5869,7 +6129,7 @@
       "crates/connect-store/src/runtime_membership/bindings.rs"
     ],
     "implementation": "checkwrites, coordinator, yaml_scope_check20",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-505",
       "RTEST-506",
@@ -5899,7 +6159,17 @@
       "RTEST-1232",
       "RTEST-1248"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   },
   "ALIGN-052": {
     "title": "Mixed history",
@@ -6052,7 +6322,7 @@
       "crates/connect-server/src/canonical.rs"
     ],
     "implementation": "coordinator, checkwrites, crosscheck, checkhandoffs, originals_lookup, terminal_wakes41, occupancy43, opening52, crash51, private50, rollback53",
-    "coding": "In review",
+    "coding": "Verified",
     "checks": [
       "RTEST-513",
       "RTEST-544",
@@ -6099,6 +6369,16 @@
       "RTEST-1292",
       "RTEST-1293"
     ],
-    "next": "Verification"
+    "next": null,
+    "verification": {
+      "reviewers": [
+        "independent_validator_dec27",
+        "adversarial_validator_dec27"
+      ],
+      "evidence": [
+        "docs/developer/connect-runtime-batch-reviews.html",
+        "docs/developer/connect-runtime-signoff-28.md"
+      ]
+    }
   }
 }
