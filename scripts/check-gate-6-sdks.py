@@ -120,14 +120,17 @@ def table(results):
     whole = {key for key, test in parity.TESTS.items() if passed[key] == len(test.functions)}
     rows = {}
     for name, surface, cell in parity.cells():
+        lanes = cell.lanes.split() if isinstance(cell, parity.Unsupported) else cell
         if isinstance(cell, parity.Excluded):
             state = {'state': 'excluded', 'reason': cell.reason}
         elif isinstance(cell, parity.Gap):
             state = {'state': 'unresolved', 'reason': cell.reason}
-        elif missing := sorted(set(cell) - whole):
+        elif missing := sorted(set(lanes) - whole):
             state = {'state': 'unresolved', 'reason': 'not passed: ' + ', '.join(missing)}
         else:
-            state = {'state': 'shown', 'lanes': list(cell)}
+            state = {'state': 'shown', 'lanes': list(lanes)}
+            if isinstance(cell, parity.Unsupported):
+                state |= {'state': 'refused as unsupported', 'reason': cell.reason}
         rows.setdefault(name, {})[surface] = state
     return rows
 

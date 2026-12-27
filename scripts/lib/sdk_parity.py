@@ -40,6 +40,14 @@ class Excluded:
     reason: str
 
 
+@dataclass(frozen=True)
+class Unsupported:
+    """The package does not do this. The lanes show that it says so clearly
+    before anything is sent, so a caller never takes it for working."""
+    lanes: str
+    reason: str
+
+
 def both(name):
     return tuple(name.replace('ALG', algorithm) for algorithm in ('eddsa', 'es256'))
 
@@ -166,7 +174,7 @@ def row(rust, node, python, browser_page, wss=None):
     """One line of the table. The two browser columns share a test that covers
     both transports, unless they are given separately."""
     cells = (rust, node, python, browser_page, browser_page if wss is None else wss)
-    return dict(zip(SURFACES, (cell if isinstance(cell, (Gap, Excluded)) else tuple(cell.split()) for cell in cells)))
+    return dict(zip(SURFACES, (cell if isinstance(cell, (Gap, Excluded, Unsupported)) else tuple(cell.split()) for cell in cells)))
 
 
 TYPED = ('node-typed', 'python-typed', 'browser-typed')
@@ -208,7 +216,7 @@ BEHAVIOUR = {
     'audio and video, decoded at both ends': row('rust-selections', 'node-typed', 'python-typed', 'browser-media-webtransport',
         'browser-media-wss'),
     'reliable data': row('rust-data', 'node-typed', 'python-typed', 'browser-media-webtransport',
-        Gap('The browser package never opens a WebRTC data channel, and no test shows a caller a clear refusal')),
+        Unsupported('refusals', 'The browser package opens no WebRTC data channel')),
     'audio after answered invitations': row('answered', 'answered', 'answered',
         'browser-handoff-audio'),
     'a revoked credential ends reads, replays and events': row('rust-raw rust-events', 'node-typed', 'python-typed', 'browser-decisions'),
@@ -295,6 +303,10 @@ def problems(root):
             if not cell.reason:
                 found.append(f'{name}/{surface}: no reason')
             continue
+        if isinstance(cell, Unsupported):
+            if name in METHODS:
+                found.append(f'{name}/{surface}: a promised method cannot be unsupported')
+            cell = tuple(cell.lanes.split())
         if not cell or not set(cell) <= set(TESTS):
             found.append(f'{name}/{surface}: unknown or no evidence {cell}')
             continue

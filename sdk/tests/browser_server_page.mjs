@@ -234,6 +234,15 @@ const steps = {
       return [v];
     })};
   },
+  // This package has no data channel over WebRTC. It has to say so before
+  // anything reaches the server.
+  async 'data-offer'() {
+    const connections = client.conversations.byId(detail.cid).sessions.byId('no-such-session').connections;
+    return refusal(await refused(() => connections.offer({connectionId: 'data-connection', streams: {
+      first: {id: 'data-audio', kind: 'audio', direction: 'sendrecv', codecs: ['opus']},
+      rest: [{id: 'data-text', kind: 'data', direction: 'sendrecv', codecs: ['text']}],
+    }}, mutation('offer-data')), 'data over WebRTC'));
+  },
   async 'cut-off'() {
     const error = await refused(() => exchange('conversation.subscribe', {after: detail.cursor, live: false, limit: 100}), 'revoked catch-up');
     check(['refused', 'read-only'].includes(error.certainty), 'revoked certainty');

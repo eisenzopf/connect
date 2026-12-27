@@ -34,10 +34,15 @@ class Table(unittest.TestCase):
 
 
 class Verdict(unittest.TestCase):
-    def test_only_a_gap_keeps_a_full_run_unresolved(self):
+    def test_a_full_run_leaves_only_declared_gaps_unresolved(self):
         open_cells = {(name, surface) for name, line in runner.table(results()).items()
                       for surface, state in line.items() if state['state'] == 'unresolved'}
         self.assertEqual(open_cells, {(name, surface) for name, surface, _ in parity.gaps()})
+
+    def test_an_unsupported_cell_needs_the_test_of_its_refusal(self):
+        cell = lambda observed: runner.table(observed)['reliable data']['browser-wss']['state']
+        self.assertEqual(cell(results()), 'refused as unsupported')
+        self.assertEqual(cell(results(set(parity.TESTS['refusals'].functions))), 'unresolved')
 
     def test_one_failed_or_absent_test_leaves_its_cells_unresolved(self):
         function = parity.TESTS['node-consult'].functions[1]

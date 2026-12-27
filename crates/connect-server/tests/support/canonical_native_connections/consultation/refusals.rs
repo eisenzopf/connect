@@ -96,6 +96,11 @@ async fn every_sdk_refuses_an_unpinned_server_another_protocol_version_and_anoth
             ]),
             "{name}"
         );
+        if surface == Some(Surface::Browser("wss-webrtc")) {
+            let refused = view.ask("data-offer", json!({})).await;
+            assert_eq!(refused["kind"], "unsupported");
+            assert_eq!(refused["certainty"], "not-submitted");
+        }
         view.close().await;
 
         // Only Node and Python run a helper process.
