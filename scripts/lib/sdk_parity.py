@@ -309,8 +309,10 @@ def problems(root):
     if used != set(TESTS):
         found.append(f'tests that show nothing: {sorted(set(TESTS) - used)}')
     tests = root / 'crates/connect-server/tests'
-    sources = '\n'.join(path.read_text() for path in sorted(tests.rglob('*.rs')))
+    # A test is written as a function, or named in the macro that makes it.
+    declared = {name for path in tests.rglob('*.rs')
+                for name in re.findall(r'(?:\bfn |[(\s])([a-z][a-z0-9_]{15,})\b', path.read_text())}
     for _, function in functions():
-        if not re.search(rf'(fn |[(\s]){function}\b', sources):
+        if function not in declared:
             found.append(f'no such test: {function}')
     return found
