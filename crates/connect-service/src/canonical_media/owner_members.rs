@@ -220,7 +220,19 @@ impl NativeMove {
                             phase = ?s.phase(&self.original),
                             "Private replacement direction refused");
                     }
-                    selected && permitted
+                    // Someone who only listens has no stream to hear. The
+                    // retained person's saved choice of them goes along with
+                    // the move and admits nothing until their role speaks.
+                    let silent = || {
+                        self.private.is_none()
+                            && medium == Medium::Audio
+                            && from == new
+                            && s.attachment(&from).is_some_and(|a| {
+                                s.listens_only(&from, &a.participant, a.membership_epoch)
+                                    .is_some()
+                            })
+                    };
+                    (selected && permitted) || silent()
                 } else if from == new || to == new {
                     // The new device takes over what the replaced one had with
                     // this person. A choice without a stream admits nothing.
