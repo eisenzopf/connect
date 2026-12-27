@@ -27,14 +27,21 @@ pub(super) fn readiness(
     cid: &str,
     connection: &str,
 ) -> (ConnectionState, Vec<StreamState>) {
+    try_readiness(f, cid, connection).unwrap()
+}
+
+/// The same, with the Store's refusal of the read left to the caller.
+pub(super) fn try_readiness(
+    f: &Fixture,
+    cid: &str,
+    connection: &str,
+) -> connect_protocol::Result<(ConnectionState, Vec<StreamState>)> {
     let store = &f.server.store;
     let credential = store
         .authenticate(&f.client.credential)
         .unwrap()
         .credential_id;
-    let page = store
-        .conversation_snapshot(&credential, cid, Default::default())
-        .unwrap();
+    let page = store.conversation_snapshot(&credential, cid, Default::default())?;
     assert!(!page.has_more);
     let mut current = None;
     let mut streams = Vec::new();
@@ -57,7 +64,7 @@ pub(super) fn readiness(
     streams.sort_by(|a, b| a.stream_id.cmp(&b.stream_id));
     let current = current.expect("installed connection");
     assert!(current.stream_revision.is_some());
-    (current, streams)
+    Ok((current, streams))
 }
 
 // The signed SDK receipt binds the exact participant, descriptor and trigger.

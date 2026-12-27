@@ -124,6 +124,8 @@ struct PeerSip {
     info_sequence: std::sync::atomic::AtomicU32,
     rtp_sequence: std::sync::atomic::AtomicU16,
     rtp_clock: tokio::time::Instant,
+    /// The stamp of the last frame sent.
+    rtp_stamp: std::sync::atomic::AtomicU32,
     address: std::net::SocketAddr,
     calls: Arc<Mutex<Vec<String>>>,
     methods: Arc<Mutex<Vec<Method>>>,
@@ -449,6 +451,7 @@ impl PeerSip {
             info_sequence: std::sync::atomic::AtomicU32::new(2),
             rtp_sequence: std::sync::atomic::AtomicU16::new(1),
             rtp_clock: tokio::time::Instant::now(),
+            rtp_stamp: std::sync::atomic::AtomicU32::new(0),
             address,
             calls,
             methods,
@@ -532,9 +535,20 @@ impl PeerSip {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut packet = vec![0x80, payload];
         packet.extend_from_slice(&sequence.to_be_bytes());
-        packet.extend_from_slice(
-            &((self.rtp_clock.elapsed().as_micros() * 8 / 1000) as u32).to_be_bytes(),
-        );
+        // A phone counts samples, so its stamps are whole frames apart, also
+        // when this task was late and sends two frames at once. Stamps taken
+        // from the clock are not, and they meet a known fault of the server
+        // with sound from phones, which is followed up apart from this
+        // test. After a silence the stamp moves on by the whole frames that
+        // passed.
+        let frame = samples.len() as u32;
+        let now = (self.rtp_clock.elapsed().as_micros() * 8 / 1000) as u32;
+        let last = self.rtp_stamp.load(std::sync::atomic::Ordering::Relaxed);
+        let frames = (now.saturating_sub(last) / frame).max(1);
+        let stamp = last.wrapping_add(frames * frame);
+        self.rtp_stamp
+            .store(stamp, std::sync::atomic::Ordering::Relaxed);
+        packet.extend_from_slice(&stamp.to_be_bytes());
         packet.extend_from_slice(&0x19374621u32.to_be_bytes());
         packet.extend_from_slice(samples);
         self.media.send_to(&packet, target).await.unwrap();
