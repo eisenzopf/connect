@@ -140,7 +140,7 @@ impl Host {
                         )?) as Arc<dyn Connector>,
                         "telnyx" => Arc::new(connect_connectors::Telnyx::with_reference(
                             key.expose(),
-                            "https://api.telnyx.com/v2",
+                            connect_connectors::telnyx_api_base()?.as_str(),
                             &a.secret_reference,
                         )?) as Arc<dyn Connector>,
                         _ => anyhow::bail!(

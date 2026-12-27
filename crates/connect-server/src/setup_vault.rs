@@ -173,7 +173,7 @@ pub(crate) fn vapi_client() -> Result<connect_connectors::Vapi> {
 pub fn telnyx_client() -> Result<connect_connectors::Telnyx> {
     connect_connectors::Telnyx::new(
         crate::secrets::resolve("TELNYX_API_KEY")?.expose(),
-        "https://api.telnyx.com/v2",
+        connect_connectors::telnyx_api_base()?.as_str(),
     )
 }
 /// Choose which optional account catalog to read. Only selected credentials resolve.
@@ -224,7 +224,10 @@ pub async fn check(state: &Path) -> Result<serde_json::Value> {
 /// supplied to Vapi's Telnyx integration rather than an ambient second lookup.
 pub async fn voice_native_apply(voice_state: &Path, state: &Path) -> Result<serde_json::Value> {
     let key = crate::secrets::resolve("TELNYX_API_KEY")?;
-    let telnyx = connect_connectors::Telnyx::new(key.expose(), "https://api.telnyx.com/v2")?;
+    let telnyx = connect_connectors::Telnyx::new(
+        key.expose(),
+        connect_connectors::telnyx_api_base()?.as_str(),
+    )?;
     let vapi = vapi_client()?;
     connect_connectors::voice_native_setup::apply_with_clients(
         voice_state,
