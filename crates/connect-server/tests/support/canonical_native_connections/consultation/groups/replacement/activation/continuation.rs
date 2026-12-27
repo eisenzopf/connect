@@ -162,8 +162,10 @@ async fn production_replacement_audio_stops_at_a_revocation_while_the_conversati
 async fn production_replacement_audio_stops_when_the_one_who_stayed_is_revoked_under_the_lock() {
     exercise(Case::LockRevokeStayed).await;
 }
-/// The server's own save of the move finds the database in use and is let
-/// in before its last deadline. The move completes by itself.
+/// The server's own save of the move finds the database in use for two and
+/// a half seconds. That is shorter than the time one save waits for the
+/// database, so the save is not refused, it only waits, and the move
+/// completes by itself. A save that was refused is not this test's subject.
 #[tokio::test]
 async fn production_replacement_completes_by_itself_once_its_late_save_is_let_in() {
     exercise(Case::SavedLate).await;
@@ -370,8 +372,7 @@ pub(in super::super) async fn paused(
             .await
             .unwrap();
         writer.await.unwrap().unwrap();
-        // No command is repeated: the release of the server's own
-        // connection is what the save waited for.
+        // No command is repeated: the save waited inside its one attempt.
         let until = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             let record = status(f, credential, &command.operation_id).await;
