@@ -4471,7 +4471,7 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-length-of-a-missing-audio-packet.patch",
       "sha256": "f0efe5d1eff1d23a0b781741c27197ef2f65abf8429f643e22228fd08abc5982",
-      "source": "Compute the length of a missing audio packet from the packets around it, within a fixed bound, and go on with the next packet when it is not known."
+      "source": "The receive buffer reads the length of a missing audio packet from the timestamps of the packets around it: the difference divided by the number of packets between them, counted only between adjacent packets, and only when it is between 1 and 5760 samples."
     }
   ]
 }
