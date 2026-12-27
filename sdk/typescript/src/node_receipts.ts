@@ -15,6 +15,7 @@ export interface SdkDeliveryObservation {
         | "journal"
         | "client_reported"
         | "provider_observation"
+        | "provider_state"
         | "local_attempt";
     readonly observedAt: number;
 }
@@ -75,6 +76,7 @@ export function deliveryObservations(
                 "journal",
                 "client_reported",
                 "provider_observation",
+                "provider_state",
                 "local_attempt",
             ].includes(v.provenance)
         )

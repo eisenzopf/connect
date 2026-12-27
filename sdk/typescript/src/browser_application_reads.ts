@@ -43,6 +43,7 @@ export interface BrowserDeliveryObservation {
         | "journal"
         | "client_reported"
         | "provider_observation"
+        | "provider_state"
         | "local_attempt";
     readonly observedAt: number;
 }
@@ -334,6 +335,7 @@ export class BrowserApplicationReads {
                                     "journal",
                                     "client_reported",
                                     "provider_observation",
+                                    "provider_state",
                                     "local_attempt",
                                 ].includes(String(row.provenance))
                             )

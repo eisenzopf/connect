@@ -96,7 +96,11 @@ impl Conversation {
                     || !text(&receipt.delivery_id, 512)
                     || !matches!(
                         receipt.provenance.as_str(),
-                        "journal" | "client_reported" | "provider_observation" | "local_attempt"
+                        "journal"
+                            | "client_reported"
+                            | "provider_observation"
+                            | "provider_state"
+                            | "local_attempt"
                     )
                     || receipt.observed_at < 0
                     || receipt.observed_at > 9_007_199_254_740_991

@@ -291,3 +291,99 @@ async fn public_sdk_receipts_follow_current_preferences_and_membership_epochs() 
         eprintln!("SDK receipt authority {algorithm}: current preferences suppress/restore facts, removal refuses reader and hides old epoch, rejoin cannot inherit old source evidence");
     }
 }
+
+/// What the sender reads through the SDK about a text that has no answer from
+/// a provider: one on its way, and one that Connect holds back after STOP.
+#[tokio::test]
+async fn public_sdk_receipts_tell_a_text_on_its_way_and_one_held_back() {
+    use connect_store::{Route, SmsGrant, SmsGrantSnapshot};
+    const PHONE: &str = "+15555550101";
+    const SENDER: &str = "+15555550102";
+    let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+    let (owner, peer, peer_config, room, participant) = setup(&f).await;
+    let store = f.server.store.clone();
+    let credential = |secret: &str| store.authenticate(secret).unwrap().credential_id;
+    let cid = room.id().as_str().to_owned();
+    let route = Route {
+        id: "sdk-receipts-sms".into(),
+        identity_id: f.peer.identity_id.clone(),
+        credential_id: credential(&peer_config.credential),
+        conversation_id: cid.clone(),
+        connector: "telnyx".into(),
+        target: PHONE.into(),
+        source: Some(SENDER.into()),
+        enabled: true,
+        incoming_to: connect_protocol::messages::MessageAudience::all(),
+    };
+    store
+        .configure_route(&credential(&f.admin), &route)
+        .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let grant = SmsGrant {
+        id: "sdk-receipts".into(),
+        phone: PHONE.into(),
+        sender: SENDER.into(),
+        conversation_id: cid,
+        purpose: "Fixture".into(),
+        consent_id: "fixture-form".into(),
+        disclosure_version: "fixture-1".into(),
+        disclosure_text: "Fixture consent".into(),
+        submitted_at: now - 10,
+        approved_at: now - 5,
+        expires_at: now + 3600,
+    };
+    let grants = SmsGrantSnapshot {
+        revision: 1,
+        grants: vec![grant],
+    };
+    store.refresh_sms_grants("reviewed", &grants).unwrap();
+    let write = |id: &'static str| {
+        let (room, participant) = (room.clone(), participant.clone());
+        async move {
+            let message = id.parse::<sdk::MessageId>().unwrap();
+            let to = NonEmpty {
+                first: participant,
+                rest: vec![],
+            };
+            room.send(message.clone(), to, "A text".into(), mutation(id))
+                .await
+                .unwrap()
+                .wait(options())
+                .await
+                .unwrap();
+            message
+        }
+    };
+    let told = |message: sdk::MessageId| {
+        let room = room.clone();
+        async move {
+            let seen = room.receipts(message, options()).await.unwrap();
+            let mut texts = seen.into_iter().filter(|fact| fact.channel == "provider");
+            let text = texts.next().unwrap();
+            assert!(texts.next().is_none());
+            (text.state, text.provenance)
+        }
+    };
+
+    let sending = write("sdk-receipts-sending").await;
+    let waits = (sdk::DeliveryState::Queued, "journal".to_owned());
+    assert_eq!(told(sending.clone()).await, waits);
+    // The dispatcher has taken it and no provider has answered.
+    assert!(store.claim_provider_job().unwrap().is_some());
+    let on_its_way = (sdk::DeliveryState::Unknown, "journal".to_owned());
+    assert_eq!(told(sending).await, on_its_way);
+
+    // The next one waits behind it until STOP arrives.
+    let held_back = write("sdk-receipts-held-back").await;
+    assert_eq!(told(held_back.clone()).await, waits);
+    store
+        .receive_sms_control("stop", "stop-digest", PHONE, SENDER, "STOP", now)
+        .unwrap();
+    assert!(store.claim_provider_job().unwrap().is_none());
+    let refused = (sdk::DeliveryState::Failed, "journal".to_owned());
+    assert_eq!(told(held_back).await, refused);
+    peer.close(options()).await.unwrap();
+    owner.close(options()).await.unwrap();
+    drop(store);
+    f.server.shutdown().await.unwrap();
+}

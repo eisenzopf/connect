@@ -52,7 +52,7 @@ pub struct RecipientReceipt {
     pub channel: String,
     pub delivery_id: String,
     pub state: DeliveryState,
-    /// journal, client_reported, provider_observation, or local_attempt.
+    /// journal, client_reported, provider_observation, provider_state, or local_attempt.
     pub provenance: String,
     pub observed_at: i64,
 }

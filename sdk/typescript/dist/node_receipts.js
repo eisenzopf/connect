@@ -47,6 +47,7 @@ export function deliveryObservations(value, cid, mid) {
                 "journal",
                 "client_reported",
                 "provider_observation",
+                "provider_state",
                 "local_attempt",
             ].includes(v.provenance))
             return protocol();

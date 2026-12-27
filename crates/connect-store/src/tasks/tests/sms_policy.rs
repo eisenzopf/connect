@@ -192,6 +192,43 @@ fn stop_and_start_do_not_revive_the_old_effect_or_cancel_the_task() {
 }
 
 #[test]
+fn the_receipts_of_a_held_back_text_name_connects_own_record() {
+    use connect_protocol::{receipts::DeliveryState, Outcome};
+    let (f, _) = setup();
+    let write = |id: &str| super::recall_helpers::send(&f, &f.cid, id, "Requested draft");
+    // One text waits when STOP arrives. The other is written after it.
+    let waiting = write("waiting");
+    f.store
+        .receive_sms_control("stop", "stop-digest", PHONE, SENDER, "STOP", f.now)
+        .unwrap();
+    let later = write("later");
+    assert!(f.store.claim_provider_job().unwrap().is_none());
+    let told: Vec<_> = [waiting, later]
+        .into_iter()
+        .map(|message_id| {
+            let read = Operation::MessageReceipts {
+                conversation_id: f.cid.clone(),
+                message_id,
+                after: None,
+                limit: 10,
+            };
+            let Outcome::MessageReceipts(page) = f.store.execute(&f.key.id, &read).unwrap() else {
+                panic!("receipts")
+            };
+            let mut texts = page
+                .receipts
+                .into_iter()
+                .filter(|r| r.channel == "provider");
+            let text = texts.next().unwrap();
+            assert!(texts.next().is_none());
+            (text.state, text.provenance)
+        })
+        .collect();
+    let held_back = (DeliveryState::Failed, "journal".to_owned());
+    assert_eq!(told, [held_back.clone(), held_back]);
+}
+
+#[test]
 fn start_cannot_restore_a_cancelled_sms_task_or_its_invocation() {
     let (f, human) = setup();
     let task = Fixture::record(
