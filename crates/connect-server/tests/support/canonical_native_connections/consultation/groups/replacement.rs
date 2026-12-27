@@ -9,6 +9,8 @@ pub(super) mod decoded_readiness;
 #[cfg(feature = "test-support")]
 #[path = "replacement/final_control.rs"]
 mod final_control;
+#[path = "replacement/rejoin.rs"]
+mod rejoin;
 #[path = "replacement/start_replay.rs"]
 mod start_replay;
 #[cfg(feature = "test-support")]
@@ -859,7 +861,7 @@ async fn replacement_with_av_transfer_body(
             )
         };
         let codecs::Running {
-            f,
+            mut f,
             mut clients,
             cid,
             sh,
@@ -2370,6 +2372,37 @@ async fn replacement_with_av_transfer_body(
                 "replace-target-end-preserves-only-retained-peer",
             )
             .await;
+            if !observer && !av {
+                // The person comes back on another device, and the pair is
+                // decided like any other: roles, sign-in and further moves.
+                f.client.credential = key.token.clone();
+                let person = rejoin::person(&peers[1]);
+                let returned = rejoin::joins(&f, &cid, &mut peers, person, 0, 291).await;
+                rejoin::both_ways(&mut peers, returned, 0, "replace-rejoin").await;
+                rejoin::keeps_its_role(&f, &cid, &mut peers, returned, &source_role).await;
+                let config = peers[returned].config.clone().unwrap();
+                rejoin::renews_sign_in(&f, &mut peers[returned], &config).await;
+                rejoin::both_ways(&mut peers, returned, 0, "replace-rejoin-renewed").await;
+                let moved = rejoin::moves_on(
+                    &f,
+                    &cid,
+                    &mut peers,
+                    returned,
+                    292,
+                    &mut controller,
+                    &key.id,
+                )
+                .await;
+                rejoin::both_ways(&mut peers, moved, 0, "replace-rejoin-moved").await;
+                // Now the one who never moved leaves and comes back.
+                let left = peers.remove(0);
+                let moved = moved - 1;
+                let person = rejoin::person(&left);
+                let _ = left.client.shutdown().await;
+                wait_slots(&f, 1).await;
+                let other = rejoin::joins(&f, &cid, &mut peers, person, moved, 293).await;
+                rejoin::both_ways(&mut peers, other, moved, "replace-rejoin-stayed").await;
+            }
             for peer in peers {
                 let _ = peer.client.shutdown().await;
             }

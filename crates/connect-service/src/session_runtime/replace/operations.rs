@@ -44,6 +44,14 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         self.retire_uninstalled(slot, plan, successor, original_target, |_| true);
     }
 
+    /// Set once the finish of this accepted move is saved as completed.
+    pub(crate) fn saved_move(
+        &self,
+        original: &OriginalId,
+    ) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        self.carriers.lock().get(original).map(|e| e.saved.clone())
+    }
+
     /// Physical publication and confirmed absence are separate facts. Only
     /// their original attempt can settle a known movement as stopped.
     pub(crate) fn stopped_publication(

@@ -36,10 +36,28 @@ impl Slots {
     }
 }
 
+/// The end of a public programme: the move is saved and the device at the
+/// other end is gone for good. Neither fact is ever taken back.
+#[derive(Clone)]
+struct Ending {
+    peer: Peer,
+    /// The device from before the move. It stays out of the call.
+    before: ConnectionId,
+    saved: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Clone)]
+enum Peer {
+    Native(Arc<PhysicalRetirement>),
+    Telephone(tokio_util::sync::CancellationToken),
+}
+
 struct Program {
     /// The device that a public native move replaced. Any source other than
     /// this one and `peer` is not a matter of this programme.
     replaced: Option<ConnectionId>,
+    /// When this programme has nothing left to decide.
+    ending: Option<Ending>,
     /// The other people who came along with the new device.
     others: Vec<Arc<Carried>>,
     sip: Option<super::sip_installed::RetainedProgramme>,
@@ -256,6 +274,28 @@ impl PacketEpoch for Direction {
 }
 
 impl Program {
+    /// Only the other device's own end counts here. A lost right, an expiry
+    /// or a changed role is a refusal, and a private pair waits for its
+    /// return. The ordinary route decides anew for whoever joins next.
+    fn ended(&self) -> bool {
+        self.epoch.audio.private.is_none()
+            && self.ending.as_ref().is_some_and(|ending| {
+                ending.saved.load(Ordering::Acquire)
+                    && match &ending.peer {
+                        Peer::Native(device) => device.ended(),
+                        Peer::Telephone(line) => line.is_cancelled(),
+                    }
+            })
+    }
+
+    /// Whether this packet names the device that the move replaced, or the
+    /// one that ended since. Both stay out of the call.
+    fn from_the_past(&self, scope: &MediaScope<'_>) -> bool {
+        matches!((&self.ending, &scope.purpose), (Some(ending), MediaPurpose::Receive { source })
+            if source.connection == ending.before
+                || source.connection == *self.peer.connection.connection())
+    }
+
     fn carried(
         &self,
         scope: &MediaScope<'_>,
@@ -493,7 +533,8 @@ impl Routes {
         self.0
             .snapshot()
             .ok()?
-            .visible()?
+            .visible()
+            .filter(|program| !program.ended())?
             .sip
             .as_ref()?
             .admit(scope, transport, binding)
@@ -520,6 +561,11 @@ impl Routes {
         match self.0.snapshot() {
             Ok(slots) => {
                 let program = slots.visible()?;
+                if program.ended() {
+                    return program
+                        .from_the_past(scope)
+                        .then_some(Err(StreamControlError::Authority));
+                }
                 // A confirmed return owns a separate exact programme.
                 if program
                     .epoch
@@ -578,7 +624,8 @@ impl Routes {
         self.0
             .snapshot()
             .ok()?
-            .visible()?
+            .visible()
+            .filter(|program| !program.ended())?
             .carried(scope, source, transport, binding)
     }
 

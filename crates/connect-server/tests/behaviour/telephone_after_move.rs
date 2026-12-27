@@ -541,6 +541,73 @@ async fn no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call() {
     }
 }
 
+/// The owner hangs up the phone and joins again in the browser. They and the
+/// person who stayed hear each other as before the move, and so does a third
+/// person who came in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn someone_who_hung_up_the_phone_joins_again_and_everyone_hears_everyone() {
+    let Moved {
+        mut call,
+        person,
+        transfer,
+        phone,
+        route,
+        host,
+    } = Moved::new().await;
+    let (cid, reader) = (call.cid.clone(), transfer.reader);
+    route.phone.hang_up().await;
+    let gone = wait_connection(&reader, &cid, &phone, "retired", Duration::from_secs(5)).await;
+    assert_eq!(gone.map(|(state, _)| state).as_deref(), Some("retired"));
+
+    let mut client = person.client;
+    let handle = join_audio(&mut client, &cid, "third-offer", CONSULTED, "third-voice").await;
+    wait_completed(&host, &person.config.credential, &cid, "third-offer").await;
+    let mut third = Party::new(client, CONSULTED, handle, 0x7468_6972);
+    let remote = &mut call.remote;
+    hear_each_other(
+        &reader,
+        &cid,
+        (&mut third, "third-voice"),
+        (remote, "remote-voice"),
+    )
+    .await;
+    both_heard(&mut third, remote, "after the phone").await;
+
+    let mut back = come_back(&host, &cid).await;
+    for (person, voice) in [(&mut *remote, "remote-voice"), (&mut third, "third-voice")] {
+        hear_each_other(&reader, &cid, (&mut back, "back-voice"), (person, voice)).await;
+    }
+    both_heard(&mut back, remote, "back again").await;
+    both_heard(&mut back, &mut third, "back again").await;
+    both_heard(&mut third, remote, "all three").await;
+    // What the ended phone still sends reaches nobody, nor does the device
+    // from before the move.
+    drain(remote).await;
+    assert_eq!(hears_phone(&route.phone, remote).await, 0, "ended phone");
+    drain(remote).await;
+    assert!(!hears(&mut call.old, remote).await, "old device");
+    for party in [back, third] {
+        let _ = party.client.shutdown().await;
+    }
+    close(call).await;
+    host.finish().await;
+}
+
+async fn both_heard(one: &mut Party, other: &mut Party, when: &str) {
+    drain(other).await;
+    assert!(
+        hears(one, other).await,
+        "{when}: {} is silent",
+        one.connection
+    );
+    drain(one).await;
+    assert!(
+        hears(other, one).await,
+        "{when}: {} is silent",
+        other.connection
+    );
+}
+
 /// The owner leaves the conversation altogether.
 async fn remove_owner(host: &Host, call: &Call) {
     removal_of_the_owner(host, call).await
