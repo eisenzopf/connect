@@ -43,6 +43,10 @@ function fixture() {
             refresh: async () => { permitted(); service.conversationRefreshReads = (service.conversationRefreshReads ?? 0) + 1;
                 service.readEntered?.(); if (service.readBarrier) await service.readBarrier; return { id: cid, closed: false, participants: Object.entries(actors).map(([role, value]) =>
                 ({ id: "participant-" + role, identityId: value.identityId, active: true, membershipEpoch: service.membershipEpoch })) }; },
+            history: async () => { permitted(); return { messages: structuredClone(service.readable ?? []) }; },
+            receipts: async messageId => { permitted(); if (service.receiptsFail) throw Object.assign(Error("private"), { kind: "deadline" });
+                return [{ participantId: "participant-organizer", messageId, channel: "provider", state: "delivered", observedAt: 9 },
+                    { participantId: "participant-organizer", messageId, channel: "provider", state: "accepted", observedAt: 7 }]; },
             send: (sdk, options) => mutate("message.send", { conversationId: cid }, sdk, options, { messageId: sdk.messageId }),
             sessions: {
                 invite: (sdk, options) => mutate("session.invite", { conversationId: cid, sessionId: sdk.sessionId }, sdk, options, { id: sdk.sessionId }),
@@ -114,7 +118,7 @@ function fixture() {
                         generation: service.connectionGeneration ?? 1, state: "ready" } }] : []),
                     ...(service.peerConnectionPresent ? [
                         { kind: "connection", data: { connection_id: "peer-connection", session_id: "session-1", participant_id: "participant-organizer", state: "ready" } },
-                        { kind: "stream", data: { connection_id: "peer-connection", stream_id: "peer-audio", participant_id: "participant-organizer", medium: "audio", session_id: "session-1", state: "active" } },
+                        ...(service.peerOnTelephone ? [] : [{ kind: "stream", data: { connection_id: "peer-connection", stream_id: "peer-audio", participant_id: "participant-organizer", medium: "audio", session_id: "session-1", state: "active" } }]),
                     ] : []),
                     { kind: "stream", data: { connection_id: service.connectionId, stream_id: "stream-1", participant_id: "participant-owner", medium: "audio", session_id: "session-1" } },
                     ...(service.projectForeignStream ? [{ kind: "stream", data: { connection_id: service.connectionId,
@@ -267,6 +271,11 @@ test("Stream selection uses current present membership and the negotiated revisi
     f.service.peerConnectionPresent = true;
     const selected = await f.gateway.command("owner", "listen", action);
     assert.deepEqual(f.service.calls[0].sdk, { selectors: { first: { stream: "peer-audio" }, rest: [] }, expectedStreamRevision: 8 });
+    // A person on a telephone has a device and no stream that one could name.
+    f.service.peerOnTelephone = true;
+    const telephone = await f.gateway.command("owner", "listen-phone", action); f.service.peerOnTelephone = false;
+    assert.deepEqual(f.service.calls.pop().sdk.selectors, { first: { participant: "participant-organizer", kinds: { first: "audio", rest: [] } }, rest: [] });
+    assert.deepEqual(telephone.result, selected.result);
     assert.deepEqual(selected.result, { conversationId: action.conversationId, sessionId: action.sessionId, connectionId: action.connectionId });
     f.service.streamRevision = 17;
     const { peer, ...connectionScope } = action;
@@ -490,4 +499,61 @@ test("media admission and new Connection preparation accept current ready/active
             { type: "connection.offer", conversationId: binding.conversationId, sessionId: binding.sessionId, medium: "voice" }),
             { code: "invalid-app-request" });
     }
+});
+test("a file message keeps one original ID through a lost upload and a lost reply", async t => {
+    const service = fixture(), journal = await AppIntents.open(await mkdtemp(join(root, "file-"))), steps = [];
+    let interrupted = true;
+    const createFiles = () => ({
+        upload: async (operationId, cid, recipients) => { steps.push(["upload", operationId, recipients]);
+            if (interrupted) { interrupted = false; throw Object.assign(Error(), { code: "transport-uncertain" }); }
+            return { id: "file-1", content_type: "text/plain", size_bytes: 2 }; },
+        send: async (operationId, conversationId, input) => { steps.push(["send", operationId, input.attachment.id]);
+            service.records.set(operationId, { snapshot: { key: { operationId, command: "message.send", scope: { conversationId } },
+                state: "completed", revision: 1 }, value: { messageId: input.messageId } }); },
+    });
+    const withFiles = Object.fromEntries(Object.entries(actors).map(([role, actor]) => [role, { ...actor, files: "private.toml" }]));
+    const gateway = new AppGateway({ journal, actors: withFiles, createClient: service.createClient, createFiles });
+    t.after(async () => { await gateway.close(); journal.close(); });
+    const action = { type: "file.send", conversationId: "conversation-1", recipients: ["organizer"],
+        file: { name: "a.txt", mediaType: "text/plain", base64: "aGk=" } };
+    const first = await gateway.command("owner", "file-key", action);
+    assert.equal(first.operation.submission, "prepared"); assert.equal(first.result, null);
+    const second = await gateway.recover("owner", first.operation.operationId);
+    assert.equal(second.operation.state, "completed"); assert.equal(second.operation.command, "message.send");
+    await gateway.recover("owner", first.operation.operationId);
+    assert.deepEqual(steps.map(step => step[0]), ["upload", "upload", "send"]);
+    assert.equal(new Set(steps.map(step => step[1])).size, 1); assert.deepEqual(steps[0][2], ["participant-organizer"]);
+    assert.equal(service.calls.length, 0);
+});
+test("joining and working sound stay separate, and a shared choice belongs to one assistant call", async t => {
+    const service = fixture(), journal = await AppIntents.open(await mkdtemp(join(root, "voice-")));
+    const gateway = new AppGateway({ journal, actors, createClient: service.createClient });
+    t.after(async () => { await gateway.close(); journal.close(); });
+    const people = async () => (await gateway.view("owner", "conversation-1")).sessions[0].people;
+    assert.deepEqual(await people(), [{ role: "organizer", label: "Organizer", appearance: "invited", soundReady: false }]);
+    service.peerState = "present"; assert.equal((await people())[0].soundReady, false);
+    service.peerConnectionPresent = true; assert.equal((await people())[0].soundReady, true);
+    assert.deepEqual(gateway.assistant(), { mode: "manual", voice: false, waiting: [] }); assert.deepEqual(gateway.permittedContext("unknown"), []);
+    for (const changed of [{ recipients: ["organizer"] }, { medium: "text-chat" }, { context: ["message-1", "message-1"] }])
+        assert.throws(() => gateway.prepareIntent("owner", "context", { type: "session.invite", conversationId: "conversation-1",
+            recipients: ["assistant"], medium: "voice", context: ["message-1"], ...changed }), { code: "invalid-app-request" });
+    await assert.rejects(async () => gateway.file("owner", "conversation-1", "file-1"), { code: "app-files-unavailable" });
+});
+test("the way of one's own text message is told apart from a failed look at it", async t => {
+    const service = fixture(), journal = await AppIntents.open(await mkdtemp(join(root, "receipts-"))), seen = [];
+    const gateway = new AppGateway({ journal, actors, createClient: service.createClient, onError: (_, context) => seen.push(context.phase) });
+    t.after(async () => { await gateway.close(); journal.close(); });
+    const message = async role => (await gateway.view(role, "conversation-1")).messages[0];
+    assert.deepEqual((await message("owner")).deliveries, [{ label: "Organizer", channel: "provider", state: "delivered" }]);
+    assert.ok(!("deliveries" in await message("organizer")), "only the sender sees how a message travelled");
+    service.receiptsFail = true; assert.equal((await message("owner")).deliveries, null); assert.deepEqual(seen, ["message-receipts"]);
+});
+test("a quotation comes from what the writer can read now and names its author", async t => {
+    const service = fixture(), journal = await AppIntents.open(await mkdtemp(join(root, "quote-")));
+    const gateway = new AppGateway({ journal, actors, createClient: service.createClient }); t.after(async () => { await gateway.close(); journal.close(); });
+    const action = { type: "message.send", conversationId: "conversation-1", recipients: ["organizer"], text: "Can you confirm?", about: "message-1" };
+    service.readable = [{ messageId: "message-1", payload: { from: "participant-owner", content_type: "text/plain", body_encoding: "utf8", body: "visible text" } }];
+    await gateway.command("owner", "quote", action); assert.equal(service.calls[0].sdk.text, "Owner wrote: “visible text”\n\nCan you confirm?");
+    service.readable = []; await assert.rejects(gateway.prepareIntent("owner", "gone", action), { code: "app-citation-unavailable" });
+    assert.throws(() => gateway.prepareIntent("owner", "bad", { ...action, about: "" }), { code: "invalid-app-request" }); assert.equal(service.calls.length, 1);
 });

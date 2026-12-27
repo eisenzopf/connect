@@ -9,6 +9,19 @@ export function playoutTime(timestampUs, nowUs, audioNow) {
         !Number.isFinite(audioNow) || audioNow < 0) fail();
     return audioNow + (timestampUs - nowUs) / 1000000 + 0.08;
 }
+/** Sound that belongs together is played without a break. The audio clock moves
+ * in steps, so a time read for each frame would shift them against each other.
+ * A real gap, or a shift of a whole frame, starts at the measured time again. */
+export class PlayoutLine {
+    #next;
+    at(timestampUs, durationUs, desired) {
+        const next = this.#next, joined = next && Math.abs(timestampUs - next.timestampUs) <= 1000 && Math.abs(desired - next.time) < durationUs / 1000000;
+        const time = joined ? next.time : desired;
+        this.#next = { timestampUs: timestampUs + durationUs, time: time + durationUs / 1000000 };
+        return time;
+    }
+    clear() { this.#next = undefined; }
+}
 export function rtpTimestamp(timestampUs, rate) {
     if (!Number.isSafeInteger(timestampUs) || timestampUs < 0 || ![48000, 90000].includes(rate)) fail();
     return Number(BigInt.asUintN(32, (BigInt(timestampUs) * BigInt(rate) + 500000n) / 1000000n));
@@ -88,7 +101,13 @@ export class MediaTimeline {
             if (Number.isSafeInteger(mapped) && Math.abs(mapped - now) <= 10000000)
                 return { timestampUs: mapped, synchronized: true, changed, clockChanged };
         }
-        return { timestampUs: fallback, synchronized: false, changed, clockChanged };
+        // Without a sender report the first packet sets the clock, and that one
+        // may have waited while the call was set up. No packet arrives before it
+        // was sent, so one that seems early proves how late the first one was.
+        const lead = fallback - now;
+        if (lead <= 0) return { timestampUs: fallback, synchronized: false, changed, clockChanged };
+        t.local -= lead;
+        return { timestampUs: now, synchronized: false, changed, clockChanged: clockChanged || lead >= 20000 };
     }
     clear() { this.#tracks.clear(); this.#base = undefined; this.#version = 0; }
 }

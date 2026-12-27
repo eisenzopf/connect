@@ -48,6 +48,62 @@ provider. An explicit installed executable or application state location can be
 selected with `npm run app -- --connect /installed/bin/connect --state .local/demo`.
 No participant IDs, tokens or database changes are entered manually.
 
+### Rehearse the voice stages with simulated people
+
+Two flags add simulated people. Both run on this computer only, and neither starts a
+model, a phone company or a message provider.
+
+```sh
+npm run app -- --state .local/parley-people --assistant simulated --contacts simulated
+```
+
+- `--assistant simulated` starts an assistant that is an ordinary second SDK
+  participant with its own credential. It answers the owner's voice calls, calls the
+  organizer when asked, and plays a tone. It reports by message what came of a call:
+  it says how long it heard sound and never claims to have understood it.
+- `--contacts simulated` gives the organizer a telephone and text messages, and the
+  booker text messages. The command prints a second address, "Simulated phones". That
+  page answers, declines or hangs up calls, presses keys, switches a phone off, writes
+  texts and reports them as delivered. Setup creates two conversations and adds the
+  operator's phone account and routes to the server's settings
+  (`installation/server.local.toml`, written again at each start). The app and its
+  pages never see these settings or their keys.
+
+What the page tells apart:
+
+| Fact | Source |
+| --- | --- |
+| Handed to the phone company, delivered, failed, uncertain | the delivery observations of one's own message |
+| Invited, joined, sound ready | the Session, the appearance and the Connection |
+| Declined or unanswered, or uncertain whether it rang | the state of Connect's own dial operation |
+| Private, returned, handed over | the original consultation and handoff operations |
+| Interrupted | no device in a call that Connect still keeps open |
+
+A delivered text is not a reply, and an uncertain call is not repeated by itself. After a
+restart the assistant ends a call that has lost its sound and tells the owner once. A
+quotation in a new message comes from what its writer can read at that moment.
+
+With simulated contacts the owner has a telephone too. "Continue on my phone" calls it
+while the browser keeps the call. The switch happens only when the owner presses 1 on the
+phone, so a mailbox, a wrong key, a declined or an unanswered call leaves the browser call
+as it was. "Stay on this device" stops the ringing. If Connect cannot say how the attempt
+ended, the page shows that, and nothing is dialled again by itself. To come back, the owner
+hangs up on the phone itself and joins again from the browser in the same Session. Connect
+lets only a device end its own connection, so the page cannot hang up the phone, and the
+Node SDK cannot be the target of a device change. A call that the
+owner took over from the assistant stays in the browser: a change must name the other
+person's device, and Connect shows none to somebody who joined the running call.
+
+The app's rehearsals drive these stages in Chromium against a real server. Their comments
+show the arguments:
+
+| Script | Stages |
+| --- | --- |
+| `scripts/check-reference-app-stages.mjs` | messages, the assistant's calls, private talk and takeover |
+| `scripts/check-reference-app-contacts.mjs` | text messages and the organizer's telephone |
+| `scripts/check-reference-app-devices.mjs` | the owner's change to a phone and back |
+| `scripts/check-reference-app-continuity.mjs` | follow-up, lost answers and restarts |
+
 For an explicit developer CPU diagnostic, append `--cpu-profile bounded`. Only
 the app's Node process is sampled, for at most 120 seconds or until its original
 shutdown. Raw profiles have a private 8 MiB cap and stay in `.local/.../logs/`.
