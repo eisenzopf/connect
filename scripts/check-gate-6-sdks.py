@@ -74,7 +74,9 @@ def packages(output, build_python, ffmpeg):
              'PYTHON_VIEW_CONSUMER': wheel['view_consumer']}
     environment = {f'CONNECT_GATE6_{name}': str(ROOT / path) for name, path in files.items()}
     environment |= {'CONNECT_GATE6_INSTALLED_SDKS': '1', 'CONNECT_GATE6_AV_FIXTURES': str(output / 'codec'),
-                    'CONNECT_GATE6_FFMPEG': media['ffmpeg'], 'CONNECT_GATE6_ICE_DIAGNOSTICS': '1'}
+                    'CONNECT_GATE6_FFMPEG': media['ffmpeg'], 'CONNECT_GATE6_ICE_DIAGNOSTICS': '1',
+                    # Unoptimized test futures outgrow the default test thread.
+                    'RUST_MIN_STACK': '67108864'}
     archive = ROOT / kit['archive']
     return environment, {'npm_archive_sha256': file_digest(archive), 'installed_node_sha256': kit['installed_dist_sha256'],
                          'python_wheel_sha256': wheel.get('wheel_sha256')}
@@ -96,7 +98,7 @@ def run_one(programs, paths, environment, output, key, function):
     result = {'lane': key, 'function': function, 'passed': False}
     if len(found) != 1:
         return result | {'reason': f'{len(found)} tests of this name were built'}
-    artifacts = output / 'artifacts' / function
+    artifacts = output / 'artifacts' / f'{key}-{function}'
     artifacts.mkdir(parents=True)
     log = output / 'logs' / f'{key}-{function}.log'
     settings = {name: value.replace('{artifacts}', str(artifacts)) for name, value in test.environment.items()}

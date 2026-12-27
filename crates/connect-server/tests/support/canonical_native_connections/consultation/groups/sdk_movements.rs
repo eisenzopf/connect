@@ -89,7 +89,7 @@ pub(super) async fn handoff(
         panic!("handoff");
     };
     let parent=client.restore(json!({"schema":"connect-operation-reference/1","operation_id":group.command.operation_id,"command":"session.consult","scope":{"conversation_id":group.command.conversation_id,"session_id":group.command.session_id,"connection_id":group.command.connection_id},"continuation":{"kind":"consultation","retained_connection_id":group.command.intent.retained(),"record_id":group.record}}),client.operation_kinds().session_consult).unwrap();
-    let input = HandoffInput {
+    let input = |expected_topology_revision| HandoffInput {
         via: command.connection_id.as_ref().unwrap().parse().unwrap(),
         from_participant: source_participant.parse().unwrap(),
         to: target_participant.parse().unwrap(),
@@ -109,8 +109,7 @@ pub(super) async fn handoff(
                 .unwrap(),
             }
         },
-        expected_topology_revision: sdk::TopologyRevision::try_from(command.expected_revision)
-            .unwrap(),
+        expected_topology_revision,
         candidate: candidate_connid.as_ref().map(|id| id.parse().unwrap()),
         consultation: Some(parent.reference()),
     };
@@ -121,9 +120,21 @@ pub(super) async fn handoff(
         Some(json!(group.record))
     );
     opts.extensions = Some(ext);
+    let topology = sdk::TopologyRevision::try_from(command.expected_revision).unwrap();
+    // Encode the state revision's number where the topology's belongs: the
+    // types keep a caller from it, and the server refuses it on its own.
+    let current = session(&client, command).refresh(options()).await.unwrap();
+    assert_eq!(current.topology_revision.get(), topology.get());
+    assert_ne!(current.revision.get(), topology.get());
+    let foreign = sdk::TopologyRevision::try_from(current.revision.get()).unwrap();
+    let mut wrong = mutation(&format!("{}-state-revision", command.operation_id));
+    wrong.extensions = opts.extensions.clone();
+    assert!(
+        matches!(session(&client, command).handoff(input(foreign), wrong).await,Err(e) if e.certainty==sdk::Certainty::Refused)
+    );
     pilot_event("sdk_submit");
     let operation = session(&client, command)
-        .handoff(input, opts)
+        .handoff(input(topology), opts)
         .await
         .unwrap();
     pilot_event("sdk_reply");

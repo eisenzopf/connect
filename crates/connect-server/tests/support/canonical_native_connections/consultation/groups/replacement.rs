@@ -258,7 +258,13 @@ fn completed_movement(
 ) {
     assert_eq!(done.record_id, prepared.record_id);
     assert_eq!(done.state, OperationState::Completed);
-    assert!(done.effects.is_empty());
+    // One attempt outside the server: the switch, shown with its answer.
+    let [switch] = done.effects.as_slice() else {
+        panic!("one switch: {:?}", done.effects)
+    };
+    assert_eq!(switch.provider, "native-replacement-commit");
+    assert_eq!(switch.state, connect_protocol::transitions::EffectState::Confirmed);
+    assert_eq!(switch.attempt, 1);
     let steps = movement_steps(f, &done.operation_id);
     assert_eq!(steps.len(), 9);
     confirmed_setup(&steps[..7], 3);

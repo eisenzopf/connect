@@ -1,4 +1,5 @@
 //! Typed control workflow on real WT and bounded WSS fallback.
+use super::journal_facts::{Journal, MEMBERSHIP, MESSAGE};
 use super::*;
 use rcgen::PublicKeyData;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
@@ -107,31 +108,55 @@ async fn installed_chrome_typed_sessions_invitations_and_operation_recovery() {
         (before.0 + 4, before.1 + 2, before.2 + 4, before.3 + 4)
     );
     {
-        let database = rusqlite::Connection::open(&h.f.config.database).unwrap();
-        let count = |sql: &str| {
-            database
-                .query_row(sql, [], |row| row.get::<_, u64>(0))
-                .unwrap()
+        let journal = Journal::read(&h.f.config.database);
+        let updates = journal.commands("ConnectionUpdate");
+        let mut stale = updates
+            .iter()
+            .filter(|c| c.original.starts_with("screen-stale-resume-"));
+        let refused = stale.next().unwrap();
+        assert!(stale.next().is_none());
+        // Refused before any attempt on the media.
+        assert!(refused.failed("Conflict") && !refused.attempted);
+        let holds: Vec<_> = updates
+            .iter()
+            .filter(|c| c.original.starts_with("screen-hold-") && c.completed())
+            .filter(|c| {
+                ["connection", "conversation", "session"]
+                    .iter()
+                    .all(|k| c.seed[*k] == refused.seed[*k])
+            })
+            .collect();
+        assert_eq!(holds.len(), 1);
+        assert_eq!(
+            refused.seed["revision"].as_u64().unwrap() + 1,
+            holds[0].payload()["stream_revision"].as_u64().unwrap()
+        );
+        let messages = journal.originals(MESSAGE);
+        assert_eq!(messages.len(), 4);
+        for message in messages {
+            let change = &message.body["change"];
+            assert!(message.terminal && message.original.starts_with("typed-message-"));
+            assert_eq!(change["message"], message.original.as_str());
+            // Two people may read it: its sender and one other person.
+            let audience = change["recipients"].as_array().unwrap();
+            assert_eq!(audience.len(), 2);
+            let sender = |p: &&Value| p["participant"] == change["actor"]["participant"];
+            assert_eq!(audience.iter().filter(sender).count(), 1);
+            let other = audience.iter().find(|p| !sender(p)).unwrap();
+            assert_ne!(other["identity"], change["actor"]["identity"]);
+        }
+        let changes = journal.originals(MEMBERSHIP);
+        let changes: Vec<_> = changes
+            .iter()
+            .map(|f| &f.body["decision"])
+            .filter(|d| !d["request"]["change"].is_null())
+            .collect();
+        assert_eq!(changes.len(), 8);
+        let returned = |d: &&&Value| {
+            let person = &d["result"]["Ok"]["participant"];
+            person["membership_epoch"] == 2 && person["active"] == true
         };
-        assert_eq!(count("SELECT COUNT(*) FROM native_stream_operations n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.operation_id LIKE 'screen-stale-resume-%'"), 1);
-        assert_eq!(count("SELECT COUNT(*) FROM native_stream_operations n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.operation_id LIKE 'screen-stale-resume-%' AND o.state='failed' AND n.effect_started=0 AND n.effect_id IS NULL AND n.attempt_id IS NULL AND n.attempt_runtime IS NULL AND n.closed=1"), 1);
-        assert_eq!(count("SELECT COUNT(*) FROM native_stream_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN operations h ON h.connection_id=o.connection_id AND h.conversation_id=o.conversation_id AND h.session_id=o.session_id WHERE o.operation_id LIKE 'screen-stale-resume-%' AND h.operation_id LIKE 'screen-hold-%' AND h.state='completed' AND o.expected_revision+1=json_extract(h.result_json,'$.stream_revision')"), 1);
-        assert_eq!(
-            count("SELECT COUNT(*) FROM messages WHERE id LIKE 'typed-message-%'"),
-            4
-        );
-        assert_eq!(
-            count("SELECT COUNT(*) FROM operations WHERE command_type='send'"),
-            4
-        );
-        assert_eq!(count("SELECT COUNT(*) FROM message_audiences a JOIN messages m ON m.id=a.message_id WHERE m.id LIKE 'typed-message-%'"), 8);
-        assert_eq!(count("SELECT COUNT(*) FROM message_audiences a JOIN messages m ON m.id=a.message_id JOIN participants p ON p.participant_id=a.participant_id WHERE m.id LIKE 'typed-message-%' AND a.purpose='recipient' AND p.identity_id<>m.sender"), 4);
-        assert_eq!(count("SELECT COUNT(*) FROM message_audiences a JOIN messages m ON m.id=a.message_id WHERE m.id LIKE 'typed-message-%' AND a.purpose='sender' AND a.participant_id=m.sender_participant_id"), 4);
-        assert_eq!(count("SELECT COUNT(*) FROM operations WHERE command_type LIKE 'conversation.participant.%'"), 8);
-        assert_eq!(
-            count("SELECT COUNT(*) FROM participants WHERE membership_epoch=2 AND active=1"),
-            2
-        );
+        assert_eq!(changes.iter().filter(returned).count(), 2);
     }
     drop(chrome);
     drop(blackhole);

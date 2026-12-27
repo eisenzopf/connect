@@ -103,7 +103,7 @@ pub(in crate::canonical_native_connections::consultation) async fn browser_conta
     super::groups::handoff::browser_recovery::with_origins(f, origins, true).await
 }
 /// Like any other fixture, unless the browser lane is selected.
-pub(super) async fn contacts(f: Fixture) -> Fixture {
+pub(in crate::canonical_native_connections::consultation) async fn contacts(f: Fixture) -> Fixture {
     match Surface::consulting() {
         Surface::Browser(_) => browser_contacts(f).await,
         _ => f,
@@ -440,7 +440,7 @@ pub(in crate::canonical_native_connections::consultation) async fn custody(
 
 /// Start a consumer that may not get as far as its first answer. Returns the
 /// failure that the installed SDK reported.
-pub(super) async fn refused_start(
+pub(in crate::canonical_native_connections::consultation) async fn refused_start(
     f: &Fixture,
     surface: Surface,
     config: CanonicalClientConfig,
@@ -456,12 +456,12 @@ pub(super) async fn refused_start(
     value
 }
 /// One participant's installed SDK, asked for its own view.
-pub(super) struct ViewProbe {
+pub(in crate::canonical_native_connections::consultation) struct ViewProbe {
     probe: Probe,
     pub connections: Value,
 }
 impl ViewProbe {
-    pub(super) async fn open(
+    pub(in crate::canonical_native_connections::consultation) async fn open(
         f: &Fixture,
         surface: Surface,
         config: CanonicalClientConfig,
@@ -478,7 +478,11 @@ impl ViewProbe {
             connections: value["connections"].clone(),
         }
     }
-    pub(super) async fn ask(&self, action: &str, mut detail: Value) -> Value {
+    pub(in crate::canonical_native_connections::consultation) async fn ask(
+        &self,
+        action: &str,
+        mut detail: Value,
+    ) -> Value {
         detail["action"] = json!(action);
         self.probe
             .process
@@ -487,7 +491,7 @@ impl ViewProbe {
             .request(detail, action)
             .await
     }
-    pub(super) async fn close(self) {
+    pub(in crate::canonical_native_connections::consultation) async fn close(self) {
         self.probe.close().await;
     }
 }

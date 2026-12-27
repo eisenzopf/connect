@@ -18,17 +18,26 @@ options = RequestOptions(4000)
 client = Client(spec['config'])
 checkpoint = 'view'
 cursor = None
+validations = 0
 
 
 def emit(value):
     print(json.dumps(value, separators=(',', ':')), flush=True)
 
 
+def validate(envelope):
+    # Every accepted validation runs one short helper process of its own.
+    global validations
+    checked = client.raw.validate(envelope)
+    validations += 1
+    return checked
+
+
 async def exchange(kind, payload, operation=None):
     envelope = {'v': 2, 'id': 'view-attempt', 'ts': '2026-01-01T00:00:00Z', 'type': kind, 'cid': cid, 'payload': payload}
     if operation:
         envelope['operation_id'] = operation
-    return [frame.to_json() for frame in await client.raw.request(client.raw.validate(envelope), options)]
+    return [frame.to_json() for frame in await client.raw.request(validate(envelope), options)]
 
 
 async def replay():
@@ -61,8 +70,8 @@ async def catch_up():
 def version(v):
     # Only connect/2 envelopes leave this process.
     try:
-        client.raw.validate({'v': v, 'id': 'other-version', 'ts': '2026-01-01T00:00:00Z', 'type': 'conversation.get',
-                             'cid': cid, 'payload': {'limit': 1}})
+        validate({'v': v, 'id': 'other-version', 'ts': '2026-01-01T00:00:00Z', 'type': 'conversation.get',
+                  'cid': cid, 'payload': {'limit': 1}})
     except SdkError as error:
         return [v, error.kind, error.certainty]
     return [v]
@@ -94,7 +103,7 @@ async def joined():
         except ProcessLookupError:
             continue
         raise AssertionError('helper still exists')
-    return len(pids)
+    return len(pids) - validations
 
 
 async def run():

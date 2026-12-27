@@ -69,6 +69,7 @@ async fn exercise(recording_failure: bool) {
             .await
             .unwrap()
             .value;
+        let receiver_credential = receiver_config.credential.clone();
         let subscriber = Client::connect(receiver_config.clone(), "tnt_default".parse().unwrap())
             .await
             .unwrap();
@@ -175,14 +176,7 @@ async fn exercise(recording_failure: bool) {
                 .err()
                 .unwrap();
             assert_eq!(error.kind, sdk::ErrorKind::Conflict);
-            let rows: u64 = db
-                .query_row(
-                    "SELECT count(*) FROM operations WHERE operation_id='selection-busy'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(rows, 0);
+            assert_eq!(journal::mutations(&f, "selection-busy"), 0);
             db.execute_batch("DROP TRIGGER isolated_selection_record_failure")
                 .unwrap();
         }
@@ -349,8 +343,21 @@ async fn exercise(recording_failure: bool) {
             .unwrap()
             .is_none());
         fresh.close(options()).await.unwrap();
-        let effect:(u64,u64)=db.query_row("SELECT count(*),max(attempt) FROM operation_effects WHERE operation_record_id=(SELECT record_id FROM operations WHERE operation_id='selection-start')",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(effect, (1, 1));
+        assert_eq!(journal::mutations(&f, "selection-start"), 1);
+        let actor = f.server.store.authenticate(&receiver_credential).unwrap();
+        let get = connect_protocol::transitions::OperationAction::Get {
+            operation_id: "selection-start".into(),
+        };
+        let kept = f
+            .server
+            .store
+            .execute_operation_action(&actor.credential_id, get)
+            .unwrap();
+        let [effect] = kept.effects.as_slice() else {
+            panic!("one attempt: {:?}", kept.effects)
+        };
+        assert_eq!((effect.provider.as_str(), effect.attempt), ("native-stream", 1));
+        assert_eq!(effect.state, connect_protocol::transitions::EffectState::Confirmed);
         println!("SDK selection media {algorithm}: both SDK peers, decoded audio loud={loud},video pixels={pixels},unsubscribe absence,route restoration,noop,replay one effect,recording_failure={recording_failure}");
         source
             .end(

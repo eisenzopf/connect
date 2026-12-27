@@ -39,19 +39,22 @@ async fn every_sdk_refuses_an_unpinned_server_another_protocol_version_and_anoth
     assert_eq!(report.runtime_role, sdk::RuntimeRole::Rust);
     assert_eq!(report.selected_transport, sdk::Transport::Quic);
     assert_eq!(report.fallback_reason, None);
-    for feature in [
-        sdk::features::DURABLE_EVENTS,
-        sdk::features::INCOMING_INVITATIONS,
-        sdk::features::MESSAGE_RECEIPTS,
-        sdk::features::NATIVE_PROGRAMMATIC_MEDIA,
-        sdk::features::ORIGINAL_ID_OPERATIONS,
-        sdk::features::RAW_CANONICAL,
-    ] {
-        assert!(
-            report.features.iter().any(|known| known == feature),
-            "{feature}"
-        );
-    }
+    assert_eq!(
+        report.features,
+        [
+            sdk::features::DURABLE_EVENTS,
+            sdk::features::INCOMING_INVITATIONS,
+            sdk::features::NATIVE_PROGRAMMATIC_MEDIA,
+            sdk::features::ORIGINAL_ID_OPERATIONS,
+            sdk::features::RAW_CANONICAL,
+        ]
+    );
+    // This client has no application configuration, so it has no receipts.
+    let missing = owner
+        .capabilities()
+        .require(sdk::features::MESSAGE_RECEIPTS, options())
+        .await;
+    assert_eq!(missing.unwrap_err().kind, sdk::ErrorKind::Unsupported);
     for (index, (name, surface)) in [
         ("rust", None),
         ("node", Some(Surface::Node)),

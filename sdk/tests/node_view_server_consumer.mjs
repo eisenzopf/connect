@@ -11,7 +11,10 @@ assert.ok((await realpath(fileURLToPath(import.meta.resolve('@rudeless/connect')
 const opts = {timeoutMs: 4000}, client = new NodeClient({config: spec.config, executable: spec.executable});
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 const lines = createInterface({input: process.stdin});
-const exchange = async (type, payload, operation) => (await client.raw.request(client.raw.validate({
+// Every accepted validation runs one short helper process of its own.
+let validations = 0;
+const validate = value => {const checked = client.raw.validate(value);validations++;return checked;};
+const exchange = async (type, payload, operation) => (await client.raw.request(validate({
   v: 2, id: 'view-attempt', ts: '2026-01-01T00:00:00Z', type, cid, payload, ...(operation ? {operation_id: operation} : {}),
 }), opts)).map(frame => frame.value);
 let cursor;
@@ -40,7 +43,7 @@ const steps = {
   // Only connect/2 envelopes leave this process.
   async versions({versions}) {
     return {refused: versions.map(v => {
-      try {client.raw.validate({v, id: 'other-version', ts: '2026-01-01T00:00:00Z', type: 'conversation.get', cid, payload: {limit: 1}});}
+      try {validate({v, id: 'other-version', ts: '2026-01-01T00:00:00Z', type: 'conversation.get', cid, payload: {limit: 1}});}
       catch (error) {assert.ok(error instanceof NodeSdkError);return [v, error.kind, error.certainty];}
       return [v];
     })};
@@ -62,7 +65,7 @@ try {
     await client.close(opts);
     const pids = (await readFile(spec.pid_file, 'utf8')).trim().split('\n').map(Number);
     for (const pid of pids) assert.throws(() => process.kill(pid, 0), error => error.code === 'ESRCH');
-    emit({phase: 'closed', mode: spec.mode, helpers_joined: pids.length});break;
+    emit({phase: 'closed', mode: spec.mode, helpers_joined: pids.length - validations});break;
   }
 } catch (error) {
   emit({phase: 'failed', checkpoint, kind: error instanceof NodeSdkError ? error.kind : 'consumer-assertion',

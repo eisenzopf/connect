@@ -133,8 +133,11 @@ const steps = {
   async begin() {
     const {command, consultation} = detail, {intent} = command;
     const session = client.conversations.byId(command.conversation_id).sessions.byId(command.session_id);
+    const {policy_ref: policyRef, consultation_record_id: record, ...others} = command.payload_extensions ?? {};
+    same(others, {}, 'only named references accompany the command');
     if (intent.type === 'session.handoff') {
-      operation = await session.handoff({via: command.connection_id, from: intent.source_participant, to: intent.target_participant,
+      same(record, consultation.continuation.record_id, 'original consultation');
+      operation = await session.handoff({...(policyRef == null ? {} : {policyRef}), via: command.connection_id, from: intent.source_participant, to: intent.target_participant,
         retain: intent.retained_connid, ...(intent.candidate_connid == null ? {} : {candidate: intent.candidate_connid}),
         outgoing: intent.outgoing, role: intent.role_scope === 'session' ? {scope: 'session'}
           : {scope: 'conversation', expectedConversationRevision: intent.expected_conversation_revision},

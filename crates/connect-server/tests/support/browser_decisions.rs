@@ -1,4 +1,5 @@
 //! Actual transport selection with distinct transport-bound browser credentials.
+use super::journal_facts::{Journal, MESSAGE};
 use super::*;
 use rcgen::PublicKeyData;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
@@ -64,26 +65,27 @@ async fn installed_chrome_durable_decisions_recover_originals_on_wt_and_wss() {
         (before.0 + 2, before.1 + 1, before.2 + 2, before.3 + 2)
     );
     {
-        let database = rusqlite::Connection::open(&h.f.config.database).unwrap();
-        let count = |sql: &str| database.query_row(sql, [], |r| r.get::<_, u64>(0)).unwrap();
-        assert_eq!(
-            count("SELECT COUNT(*) FROM messages WHERE id LIKE 'decision-message-%'"),
-            2
-        );
-        assert_eq!(
-            count("SELECT COUNT(*) FROM operations WHERE command_type='send'"),
-            2
-        );
-        assert_eq!(count("SELECT COUNT(*) FROM operations WHERE command_type='operation.cancel' AND state='completed' AND connection_id IS NULL AND json_extract(result_json,'$.disposition')='already_terminal'"),6);
-        assert_eq!(
-            count("SELECT COUNT(*) FROM operation_decisions WHERE action='cancel'"),
-            6
-        );
-        assert_eq!(
-            count("SELECT COUNT(*) FROM operations WHERE command_type='operation.reconcile'"),
-            0
-        );
-        assert_eq!(count("SELECT COUNT(*) FROM operations WHERE command_type IN ('session.consult','session.consult.return','session.handoff','connection.replace')"),0);
+        let journal = Journal::read(&h.f.config.database);
+        let messages = journal.originals(MESSAGE);
+        assert_eq!(messages.len(), 2);
+        assert!(messages.iter().all(|m| {
+            let id = m.body["change"]["message"].as_str().unwrap();
+            id.starts_with("decision-message-")
+        }));
+        let cancels = journal.decisions("operation.cancel");
+        assert_eq!(cancels.len(), 6);
+        assert!(cancels
+            .iter()
+            .all(|d| d["result"]["disposition"] == "already_terminal"));
+        assert!(journal.decisions("operation.reconcile").is_empty());
+        for verb in [
+            "session.consult",
+            "session.consult.return",
+            "session.handoff",
+            "connection.replace",
+        ] {
+            assert!(journal.movements(verb).is_empty(), "{verb}");
+        }
     }
     drop(chrome);
     drop(blackhole);

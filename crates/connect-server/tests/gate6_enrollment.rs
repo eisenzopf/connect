@@ -39,6 +39,8 @@ mod enrollment_browser;
 mod enrollment_transport;
 #[path = "support/installed_sdks.rs"]
 mod installed_sdks;
+#[path = "support/journal_facts.rs"]
+mod journal_facts;
 
 struct Hosted {
     f: Fixture,
@@ -440,13 +442,9 @@ fn request(
         challenge_expires_at: chrono::Utc::now().timestamp() + 120,
     }
 }
+/// Credentials, devices, endpoints and signing keys that the journal holds.
 fn counts(h: &Hosted) -> (u64, u64, u64, u64) {
-    let c = rusqlite::Connection::open_with_flags(
-        h.f.server.store.path(),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    c.query_row("SELECT (SELECT COUNT(*) FROM credentials),(SELECT COUNT(*) FROM devices),(SELECT COUNT(*) FROM endpoints),(SELECT COUNT(*) FROM peer_signing_keys)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap()
+    journal_facts::Journal::read(h.f.server.store.path()).issued()
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn https_enrollment_admits_real_proofs_all_profiles_and_recovers_after_restart() {
