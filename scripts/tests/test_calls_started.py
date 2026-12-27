@@ -7,7 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/tests")]
 from calls_started_fixture import started
-from lib.calls_started import calls_started
+from lib.calls_started import calls_started, reads_refused
 from lib.transport_matrix import inventory
 from lib.transport_matrix_execution import configure_execution
 from lib.transport_matrix_verdict import evaluate_cell
@@ -37,7 +37,10 @@ def refused():
     yield "one person twice", changed(lambda calls: calls[1].update(role="participant-1"))
     yield "one call only", changed(lambda calls: [call.update(session_id="main") for call in calls])
     yield "reader failed", changed(lambda calls: calls[0].update(failure=dict(name="SdkError")))
-    yield "no calls", dict(waited_ms=0, calls=[])
+    yield "no calls", dict(waited_ms=0, refused_reads=[], calls=[])
+    record = started()
+    del record["refused_reads"]
+    yield "refused reads not recorded", record
 
 
 class CallsStarted(unittest.TestCase):
@@ -73,6 +76,20 @@ class CallsStarted(unittest.TestCase):
             with self.subTest(records=records, cycles=cycles):
                 self.assertEqual(status(records, cycles), "failed")
 
+    def test_a_run_that_repeated_a_refused_read_does_not_qualify(self):
+        self.assertEqual(reads_refused(dict(calls_started=[started()] * 3, movement=dict(refused_reads=0))), 0)
+        repeated = started()
+        repeated["refused_reads"] = [dict(read="participant-1 reads main", times=1, settled=True)]
+        self.assertTrue(calls_started(repeated))
+        cell = self.cell("native-quic")
+        facts = dict(host=dict(platform=cell["server"]), executables_unchanged=True, idle_resources={},
+            conversation_control=dict(actual_connection_workload_observed=True,
+                maximum_active_members_observed=4, concurrent_session_intents_observed=2))
+        self.assertEqual(self.workload(cell, **facts, calls_started=[started()]), "passed")
+        self.assertEqual(self.workload(cell, **facts, calls_started=[repeated]), "failed")
+        self.assertEqual(self.workload(cell, **facts, calls_started=[started()],
+            movement=dict(final_ends=dict(receipts=[dict(refused_reads=1)]))), "failed")
+
     def test_a_browser_cell_needs_the_record_of_every_cycle(self):
         for transport in ("chrome-webtransport", "chrome-wss-webrtc", "firefox-wss-webrtc"):
             cell = self.cell(transport)
@@ -102,6 +119,8 @@ class CallsStarted(unittest.TestCase):
         for name, record in refused():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "calls-not-started"):
                 verify_media_calls(dict(child, calls_started=record))
+        with self.assertRaisesRegex(ValueError, "read-refused-for-a-moment"):
+            verify_media_calls(dict(child, calls_started=started(), data_workload=dict(refused_reads=2)))
 
     def test_an_older_format_counts_only_for_a_revision_that_did_not_ask(self):
         def git(*args):
