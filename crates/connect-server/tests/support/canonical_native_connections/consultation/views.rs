@@ -6,7 +6,7 @@ use super::*;
 use connect_client::sdk;
 
 /// The same steps as the installed consumers, through the Rust SDK.
-struct RustView {
+pub(super) struct RustView {
     client: sdk::Client,
     cid: String,
     cursor: String,
@@ -99,7 +99,10 @@ impl RustView {
             }
             "versions" => {
                 let refused = detail["versions"].as_array().unwrap().iter().map(|v| {
-                    let refused = self.client.raw().validate(json!({"v":v,"id":"other-version",
+                    let refused = self
+                        .client
+                        .raw()
+                        .validate(json!({"v":v,"id":"other-version",
                         "ts":"2026-01-01T00:00:00Z","type":"conversation.get","cid":self.cid,
                         "payload":{"limit":1}}));
                     match refused {
