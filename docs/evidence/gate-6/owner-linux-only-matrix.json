@@ -1,0 +1,58 @@
+{
+  "format": "connect/gate6-owner-linux-only-matrix/1",
+  "date": "2026-12-27",
+  "tasks": [
+    "G6-058"
+  ],
+  "source_parent": "adc21aae7d3b94008b24dfc7e9b4a0ba8f19e00a",
+  "instructions": [
+    "We can skip Mac tests and focus on Linux",
+    "We now want to focus on making fixes so gate 6 passes",
+    "Skip local Mac in gates",
+    "Linux only"
+  ],
+  "confirmation": {
+    "instruction": "Yes",
+    "answers": [
+      "May the Linux configurations needed from here on be run, including the full 16 when they are ready?",
+      "Eight of the removed configurations pair a Mac server with a Linux client and go too. The release criteria that promise a local macOS setup and macOS packages stay as they are."
+    ]
+  },
+  "removed_cells": {
+    "count": 16,
+    "server": "macos-arm64",
+    "local": 8,
+    "remote_profile_with_linux_client": 8
+  },
+  "required_cells": {
+    "count": 16,
+    "checks": 216,
+    "server": "ubuntu24-arm64",
+    "client": "ubuntu24-arm64",
+    "networks": [
+      "local",
+      "remote-profile-fixture"
+    ],
+    "transports": [
+      "native-quic",
+      "chrome-webtransport",
+      "chrome-wss-webrtc",
+      "firefox-wss-webrtc"
+    ],
+    "signing": [
+      "EdDSA",
+      "ES256"
+    ],
+    "host": "The ARM Ubuntu 24.04 guest connect-gate6 on the owner's Mac Studio. The Mac carries the guest and the coordinator and runs no configuration."
+  },
+  "unchanged_requirements": [
+    "Checks, workload, media quality, movement, capture, authority, resource and cleanup rules of every Linux cell",
+    "A6-15 and A6-26, which name macOS",
+    "The deferral of G6-054 and of Linux x86_64",
+    "One commit for the full run"
+  ],
+  "historical_results_relabelled": false,
+  "verification_waived": false,
+  "task_complete": false,
+  "whole_gate_qualified": false
+}

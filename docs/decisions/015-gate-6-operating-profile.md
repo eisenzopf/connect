@@ -79,6 +79,15 @@ while this independent requirement is measured.
 
 ## Runtime and topology
 
+December 27 owner update: gate 6 runs on Linux only. The transport matrix has 16
+required cells, all with an Ubuntu 24.04 ARM64 server and client, and 216
+required checks. The 16 cells with a Mac server left the matrix, including the
+eight whose client ran in the Linux guest. No check, budget or evidence rule of
+a Linux cell changed. The Mac Studio still carries the ARM guest and the
+coordinator. Statements below about Mac runs and 32 cells describe earlier
+runs. Local macOS development and the macOS packages stay release criteria.
+See the [owner record](../evidence/gate-6/owner-linux-only-matrix.json).
+
 Local development/first run: macOS arm64. Baseline observed macOS and toolchain
 versions are recorded in [baseline](../evidence/gate-6/baseline.json). Rust/MSRV
 is the repository's 1.97.1 toolchain for this increment. Python minimum is 3.12;

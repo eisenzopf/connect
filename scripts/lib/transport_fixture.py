@@ -119,7 +119,7 @@ def inspect_seed(root, seed, parameters, *, arm64_component=False, private_root=
     matches = [c for c in matrix["cells"] if c["id"] == parameters["cell_id"]]
     if arm64_component:
         # Reuse the complete workload/seed validation without inventing a
-        # qualifying ARM cell in the frozen 32-cell acceptance inventory.
+        # qualifying ARM cell in the frozen acceptance inventory.
         match = re.fullmatch(r"G6-058-component/ubuntu24-arm64/local/native-quic/(EdDSA|ES256)", parameters["cell_id"])
         if match is None:
             raise FixtureError("fixture-arm64-component")

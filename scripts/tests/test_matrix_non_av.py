@@ -39,7 +39,7 @@ class NonAvMatrix(unittest.TestCase):
 
     def test_all_cells_visible_and_available_native_browser_cohorts_selected(self):
         matrix = self.matrix()
-        self.assertEqual(len(matrix["cells"]), 32)
+        self.assertEqual(len(matrix["cells"]), 16)
         ready = [c for c in matrix["cells"] if c["execution"]["runnable"]]
         self.assertEqual(len(ready), 8)
         self.assertEqual(sum(c["execution"]["producer"] == "native-data" for c in ready), 4)

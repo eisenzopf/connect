@@ -10,7 +10,6 @@
   ],
   "dimensions": {
     "server": [
-      "macos-arm64",
       "ubuntu24-arm64"
     ],
     "network": [
@@ -28,7 +27,7 @@
       "ES256"
     ]
   },
-  "required_cell_count": 32,
+  "required_cell_count": 16,
   "media_quality_profile": {
     "profile": "connect/media-transition-coverage/1",
     "maximum_handoff_interruption_ms": 1000,
@@ -124,11 +123,11 @@
   ],
   "network_scope": {
     "local": "Owned clients/server on the named native OS using loopback and configured trust.",
-    "remote-profile-fixture": "Isolated Remote-profile boundaries. Mac server/Linux guest and Ubuntu systemd server/separate network-namespace client are existing bounded fixture precedents, not named WAN hosts. Record the actual topology/addresses/kernel/emulation per cell; a precedent is not a current cell pass.",
+    "remote-profile-fixture": "Isolated Remote-profile boundaries. The Ubuntu systemd server with a client in a separate network namespace is the bounded fixture, not a named WAN host. Record the actual topology/addresses/kernel/emulation per cell; a precedent is not a current cell pass.",
     "named_remote": "Concrete external-host execution belongs to the separately authorized G6-093/G6-095 lane. No such execution is authorized or implied by this manifest."
   },
   "qualification_rules": [
-    "All 32 cells require their own exact source, platform, runtime, topology and result evidence.",
+    "All 16 cells require their own exact source, platform, runtime, topology and result evidence.",
     "A native peer, independent Rust HTTP3 peer or Node WebSocket SDK control result cannot qualify a Chrome, Firefox or decoded-media cell.",
     "The media profile, frozen browser versions and all behavior requirements remain binding while G6-054 is deferred.",
     "Uninstalled browser/remote environments and unexecuted cell producers remain not-run.",
@@ -143,7 +142,23 @@
   "deferred_server_platforms": [
     "ubuntu24-x86_64"
   ],
-  "owner_scope_update": "2026-11-02: owner directs ARM Linux focus; x86 deferred until later. Preserve all32 active Mac/ARM cells and all behavior/quality checks.",
+  "removed_server_platforms": {
+    "macos-arm64": {
+      "date": "2026-12-27",
+      "owner_instructions": [
+        "We can skip Mac tests and focus on Linux",
+        "Skip local Mac in gates",
+        "Linux only"
+      ],
+      "owner_confirmation": "2026-12-27: \"Yes\" to removing the eight Mac-server cells with a Linux client as well, and to keeping the release criteria for a local macOS setup and macOS packages.",
+      "evidence": "docs/evidence/gate-6/owner-linux-only-matrix.json",
+      "previous_required_cell_count": 32,
+      "removed_cells": "All 16 cells with a Mac server: eight Mac loopback cells and eight remote-profile cells whose client runs in the Linux guest.",
+      "unchanged": "Every Linux cell keeps its network, transport, signing, workload, checks, budgets and evidence rules. Earlier Mac results keep their recorded verdicts and qualify nothing here.",
+      "browser_pins": "expected_browsers_by_client_platform keeps its Mac entry for the browser tools that run outside this matrix."
+    }
+  },
+  "owner_scope_update": "2026-11-02: owner directs ARM Linux focus; x86 deferred until later. Preserve all32 active Mac/ARM cells and all behavior/quality checks. The Mac cells were removed on 2026-12-27, see removed_server_platforms.",
   "resource_profile": {
     "profile": "connect/matrix-resource-capacity/4",
     "status": "prospective until integrated and verified, no historical verdict changes",
