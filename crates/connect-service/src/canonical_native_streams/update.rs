@@ -9,6 +9,7 @@ use connect_protocol::{native_gates::GateObservation, native_streams::CodecObser
 use connect_session_runtime::connection::OfferOutcome;
 use control::{Armed, Start};
 use engine::Engine;
+use rvoip_core::staged_streams::StagedRtpAuthority;
 use rvoip_uctp::v2::native_negotiation::NativeOfferError;
 
 enum Update {
@@ -132,6 +133,41 @@ async fn change_gates(
 }
 
 impl Runtime {
+    /// Give a camera that came along closed its route before its gate opens.
+    /// A lock in use for a moment says nothing about this command: wait for
+    /// the release of exactly that lock, within the command's own deadline.
+    async fn stage_moved_camera(
+        &self,
+        engine: &Engine,
+        id: &ConnectionId,
+        invocation: &StreamInvocation,
+        deadline: Instant,
+    ) -> Result<Option<impl StagedRtpAuthority>> {
+        use rvoip_core::staged_streams::metadata_release;
+        let controller = engine.controller(id)?;
+        loop {
+            let scope = self.media.store.release_scope();
+            let (staged, refused) = scope
+                .scoped(async {
+                    metadata_release::recording(|| invocation.stage_moved_camera(&controller))
+                })
+                .await;
+            let busy = match staged {
+                Err(error) if error.code == "authority-busy" => error,
+                staged => return staged,
+            };
+            let (core, store) = (!refused.is_empty(), scope.refused());
+            if !core && !store {
+                return Err(busy);
+            }
+            tokio::select! { biased;
+                _ = tokio::time::sleep_until(deadline) => return Err(busy),
+                _ = refused.released(), if core => (),
+                _ = scope.busy(), if store => (),
+            }
+        }
+    }
+
     pub(super) async fn session_update(
         self: &Arc<Self>,
         a: Arc<AuthorizedEnvelope>,
@@ -176,10 +212,23 @@ impl Runtime {
                 Err(_) => return armed.fail(self, OfferOutcome::Refused).await,
             },
             Update::Gates(invocation) => {
+                let camera = tokio::select! {
+                    camera = self.stage_moved_camera(&engine, &id, &invocation, deadline) => camera,
+                    _ = self.stop.cancelled() => Err(Error::storage()),
+                    _ = armed.stop.cancelled() => Err(Error::forbidden()),
+                };
+                // The gate is still closed, so the camera is still muted.
+                let Ok(mut camera) = camera else {
+                    let refusal = armed.refused();
+                    return armed.fail(self, refusal).await;
+                };
                 let result = tokio::select! {
                     result = change_gates(&engine, &id, signed, invocation, deadline) => result,
                     _ = self.stop.cancelled() => None,
                 };
+                if let (Some(_), Some(camera)) = (&result, &mut camera) {
+                    camera.commit();
+                }
                 result
                     .ok_or_else(Error::storage)
                     .and_then(|(revision, streams)| {
