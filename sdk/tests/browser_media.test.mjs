@@ -336,6 +336,24 @@ test('target-owned native handoff preparation is captured once and mixed media r
  for(const patch of [{purpose:'forged'},{video:'video'},{screen:'screen'},{data:[{id:'data',protocol:'binary'}]},{audio:undefined}]){const client=new Control('audio'),peer=new BrowserMediaPeer(client);try{await assert.rejects(()=>peer.offerConnection({...offer,purpose:'handoff-preparation',...patch}),{code:'invalid-request'});assert.equal(client.sent.length,0);}finally{peer.close();}}
 });
 
+test('an answered private consultation sends the named record and requires the muted revision for that same record',async()=>{
+ const names=['AudioEncoder','AudioDecoder','AudioData','EncodedAudioChunk'],old=names.map(n=>[n,Object.getOwnPropertyDescriptor(globalThis,n)]);
+ class Codec {static async isConfigSupported(){return {supported:true};}state='unconfigured';configure(){this.state='configured';}close(){this.state='closed';}}
+ for(const name of names)Object.defineProperty(globalThis,name,{configurable:true,value:Codec});
+ const client=new Control('audio'),peer=new BrowserMediaPeer(client),offer={conversationId:'room',sessionId:'session',connectionId:'connection',operationId:'prepare',audio:'audio',consultation:'asked'};
+ client.operationStatus=async()=>({operation_id:'prepare',state:'completed',result:{stream_revision:2,private_consultation:{profile:'connect-private-audio-v1',operation_record_id:'asked',prepared_muted:true}}});
+ let original;const begin=client.begin;client.begin=function(type,payload,...args){if(type==='connection.offer'&&payload.substrate==='webtransport')original=structuredClone(payload);return begin.call(this,type,payload,...args);};
+ try{const pending=peer.offerConnection(offer);offer.consultation='forged';const prepared=await pending;assert.equal(prepared.revision,2);
+ assert.deepEqual(original.private_consultation,{profile:'connect-private-audio-v1',operation_record_id:'asked'});
+ for(const result of [{stream_revision:1,private_consultation:{profile:'connect-private-audio-v1',operation_record_id:'asked',prepared_muted:true}},{stream_revision:2,private_consultation:{profile:'connect-private-audio-v1',operation_record_id:'asked',prepared_muted:false}},{stream_revision:2},{stream_revision:2,private_consultation:{profile:'connect-private-audio-v1',operation_record_id:'other',prepared_muted:true}}]){
+  const client=new Control('audio'),peer=new BrowserMediaPeer(client);client.operationStatus=async()=>({operation_id:'prepare',state:'completed',result});
+  try{await assert.rejects(()=>peer.offerConnection({...offer,consultation:'asked'}),{code:'protocol'});assert.equal(client.closed,true);}finally{peer.close();}
+ }
+
+ }finally{peer.close();for(const[n,d]of old)if(d)Object.defineProperty(globalThis,n,d);else delete globalThis[n];}
+ for(const patch of [{purpose:'handoff-preparation'},{consultation:''},{video:'video'},{screen:'screen'},{data:[{id:'data',protocol:'binary'}]},{audio:undefined}]){const client=new Control('audio'),peer=new BrowserMediaPeer(client);try{await assert.rejects(()=>peer.offerConnection({...offer,consultation:'asked',...patch}),{code:'invalid-request'});assert.equal(client.sent.length,0);}finally{peer.close();}}
+});
+
 test('typed WT later observed control assertion waits for the original completed result before advancing local custody',async()=>{
  const client=new TypedControl(),peer=new BrowserMediaPeer(client);
  try{

@@ -36,6 +36,7 @@ denials and transport errors propagate. Waiting never resubmits the mutation.
 | `Session::invite_participants` | Nonempty targets, current media, original intent/capabilities and topology revision |
 | `Session::accept`, `reject`, `cancel_invitation`, `update`, `end` | Explicit topology revision |
 | `Session::offer_connection` | Saved new Connection ID and nonempty typed stream offers |
+| `Session::answer_consultation` | Saved new Connection ID, record ID of the consultation that names you and one duplex audio stream |
 | `Connection::end` | Saved operation ID, original reason and optional negotiated `StreamRevision` |
 | `Connection::update` runtime variants | Negotiated `StreamRevision`, explicit targets/hold direction or quality interval |
 
@@ -124,6 +125,11 @@ after the initial signed answer. The owned driver validates the later server
 parameter offer and signs its exact same-root confirmation. Native negotiation
 has no final ACK; `Operation::wait` reads the separate durable result. Status and
 durable decisions remain available while a parameter offer is pending.
+
+`Session::answer_consultation` joins the private consultation that names you with
+such a Connection. Its completed value is ready but muted, and names the
+consultation in `prepared_consultation`; the server switches the call itself. See
+[A person answers](native-consultation.md#a-person-answers).
 
 The builder supports PCMU, PCMA, mono Opus, VP8 video/screen and reliable ordered
 text/JSON/binary parameters. It preserves the original codec preference list,

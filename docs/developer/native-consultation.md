@@ -166,8 +166,33 @@ Participant epochs. One candidate is reserved per consultation. Registration
 creates no Connection, engine effect, readiness or operation progress, and cannot
 convert an existing public Connection into a private context. Repeated exact
 registration is idempotent; changed intent, Endpoint incarnation or source
-authority refuses. This registration is not yet called automatically by
-`session.consult`; invitation/provider initialization remains coordinator work.
+authority refuses. The provider host registers an AI's leg this way.
+
+### A person answers
+
+A person joins with a device of their own, through the public client:
+
+- Rust: `Session::answer_consultation`
+- Node and browser: `connections.answerConsultation`
+- Python: `connections.answer_consultation`
+
+The accepted `session.consult` is the invitation. The application may tell the
+person its record ID in any way it likes, because the ID is a name and grants
+nothing. The offer carries it in `private_consultation`, and the server registers
+the leg when it accepts that offer. It lets in only the person whom the agent
+named, at the membership epoch recorded then, on a verified Endpoint of their own,
+with one duplex audio stream, and only while the consultation is in `preparing`.
+The credentials of the agent and of the person are read again at the claim and at
+the switch. Everybody else gets the same `forbidden`, whether or not such a
+consultation exists. A second device of the named person gets `conflict` until the call is switched,
+and the same `forbidden` as everybody else after that.
+
+The claim lives with the Session's other live state and writes nothing of its own.
+Once the muted leg is ready, the server goes on by itself: the agent does not
+repeat `session.consult`. If the device fails or leaves before the switch, the
+consultation ends as failed, the call stays as it was, and the agent can ask
+again. There is no second answer to one consultation. A server that calls the
+person's configured phone does not take an offer for them as well.
 
 The registered offer carries `private_consultation` with
 `profile: "connect-private-audio-v1"` and its `operation_record_id`. This reference

@@ -6,6 +6,8 @@ import type { Json, JsonObject } from "./uctp_json.js";
 import type { CanonicalRequestOptions } from "./canonical_validation.js";
 export type ConnectionId = SdkId<"connection">;
 export type StreamId = SdkId<"stream">;
+/** Name of a recorded operation, such as an accepted `session.consult`. */
+export type OperationRecordId = SdkId<"operation-record">;
 export type SdkDirection = "sendonly" | "recvonly" | "sendrecv" | "inactive";
 export interface SdkOfferedStream {
     readonly id: StreamId;
@@ -128,6 +130,16 @@ export interface SdkConnections {
         readonly connectionId: ConnectionId;
         readonly streams: SdkNonEmpty<SdkOfferedStream>;
     }, options: SdkMutationOptions): Promise<SdkOperation<SdkConnection>>;
+    /** Join the private consultation that names you, with a device of your own.
+     * The record of the agent's `session.consult` is a name, not a permission.
+     * The device stays muted until the server switches the call; the completed
+     * operation names the consultation in `preparedConsultation`. A failed
+     * answer ends the consultation, and the agent asks again. */
+    answerConsultation(input: {
+        readonly connectionId: ConnectionId;
+        readonly consultationRecordId: OperationRecordId;
+        readonly audio: SdkOfferedStream;
+    }, options: SdkMutationOptions): Promise<SdkOperation<SdkConnection>>;
 }
 interface Kinds {
     readonly connection_offer: SdkOperationKind<SdkConnection>;
@@ -151,6 +163,8 @@ export declare class SdkConnection {
     private readonly ctx;
     readonly id: ConnectionId;
     readonly receiptStreamRevision?: SdkRevision<"stream"> | undefined;
+    /** The private consultation this muted device is ready for. */
+    readonly preparedConsultation?: OperationRecordId | undefined;
     get media(): SdkMediaConnection;
     readonly conversationId: ConversationId;
     readonly sessionId: SessionId;
@@ -165,7 +179,9 @@ export declare class SdkConnection {
             readonly expectedStreamRevision: SdkRevision<"stream">;
         }, options: SdkMutationOptions) => Promise<SdkOperation<SdkStreamSelectionReceipt>>;
     }>;
-    constructor(ctx: ConnectionContext, id: ConnectionId, receiptStreamRevision?: SdkRevision<"stream"> | undefined);
+    constructor(ctx: ConnectionContext, id: ConnectionId, receiptStreamRevision?: SdkRevision<"stream"> | undefined, 
+    /** The private consultation this muted device is ready for. */
+    preparedConsultation?: OperationRecordId | undefined);
     refresh(options: CanonicalRequestOptions): Promise<SdkConnectionSnapshot>;
     replaceDevice(input: SdkMoveInput, options: SdkMutationOptions): Promise<SdkOperation<SdkMoveResult>>;
     update(input: SdkConnectionUpdate, expectedStreamRevision: SdkRevision<"stream">, options: SdkMutationOptions): Promise<SdkOperation<SdkConnectionUpdateReceipt>>;

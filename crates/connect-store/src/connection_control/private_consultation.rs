@@ -329,10 +329,8 @@ pub(crate) fn context(
             return invitation_context(c, &record, &leg, Some((intent, endpoint))).map(Some);
         }
         if marker(intent)?.is_some() {
-            return Err(Error::new(
-                "not-ready",
-                "Private native invitation is not registered",
-            ));
+            // Never tell whether a private consultation exists.
+            return Err(Error::forbidden());
         }
         return Ok(None);
     }

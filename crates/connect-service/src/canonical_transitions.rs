@@ -132,7 +132,7 @@ impl Service {
                 | TransitionIntent::Handoff { .. }
         )
         .then(|| command.clone());
-        let (result, queue_credential) = tokio::task::spawn_blocking(move || {
+        let (result, queued) = tokio::task::spawn_blocking(move || {
             let result = match authority {
                 Some(authority) => store.admit_transition_with_peer(
                     &credential,
@@ -141,7 +141,7 @@ impl Service {
                 ),
                 None => store.admit_transition_command(&credential, command),
             };
-            let queue_credential = result
+            let queued = result
                 .as_ref()
                 .ok()
                 // An exact replay can read an unsupported historical handoff.
@@ -156,8 +156,8 @@ impl Service {
                         "session.consult" | "session.consult.return" | "session.handoff"
                     )
                 })
-                .filter(|r| {
-                    initialize_accepted
+                .and_then(|r| {
+                    let ready = initialize_accepted
                         || (r.command_type == "session.consult.return"
                             || r.command_type == "session.handoff"
                             || matches!(
@@ -175,18 +175,18 @@ impl Service {
                                     code = %error.code, record_id = %r.record_id,
                                     "Private leg readiness could not be read; its worker decides");
                                 true
-                            })
-                })
-                .and_then(|_| store.revalidate(&credential).ok())
-                .map(|actor| actor.credential_id);
-            Ok::<_, Error>((result, queue_credential))
+                            });
+                    let actor = store.revalidate(&credential).ok()?;
+                    Some((actor.credential_id, ready))
+                });
+            Ok::<_, Error>((result, queued))
         })
         .await
         .map_err(|_| Error::storage())??;
-        if let (Some(runtime), Some(command), Some(key), Ok(record)) = (
+        if let (Some(runtime), Some(command), Some((key, ready)), Ok(record)) = (
             self.canonical_runtime.get(),
             queued_command,
-            queue_credential,
+            queued,
             &result,
         ) {
             if matches!(command.intent, TransitionIntent::Handoff { .. }) {
@@ -207,7 +207,12 @@ impl Service {
                 record.state,
                 OperationState::Accepted | OperationState::Preparing | OperationState::Unknown
             ) {
-                runtime.queue_consultation(key, command, record.record_id.clone());
+                // The person who was asked may answer from now on. Nothing is
+                // left to do here until their device is ready.
+                runtime.open_invitation(&key, &command, &record.record_id);
+                if ready {
+                    runtime.queue_consultation(key, command, record.record_id.clone());
+                }
             }
         }
         if result.is_ok() {

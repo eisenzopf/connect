@@ -40,6 +40,15 @@ required; it retains the logical AI Participant identity and receives only the
 private projection. Never reuse a provider context that leaks consultation into
 the public leg.
 
+A consulted person joins from a device of their own while the consultation is
+being prepared. The accepted `session.consult` is their invitation. An application
+may pass its record ID on, but the ID is a name and never a grant. The server lets
+in only the named person, checks the credentials of both sides again at the claim
+and at the switch, and answers everybody else with the same `forbidden`. The switch
+follows the ready private leg without another `session.consult`. One consultation
+takes one answer: if that device fails before the switch, the consultation ends and
+the agent asks again.
+
 Cancel/return restores the earlier authorized speaking relationship. If the
 remote hangs up, end or explicitly settle the affected engagement and cancel
 pending media. Holding a connection does not fabricate a continuing remote call.

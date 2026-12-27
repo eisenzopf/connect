@@ -56,6 +56,10 @@ impl Service {
 }
 
 impl Host {
+    /// Whether the server itself calls this person on a configured telephone.
+    pub(crate) fn calls(&self, identity: &str) -> bool {
+        self.profiles.iter().any(|p| p.identity == identity)
+    }
     /// Hang up the private call of one consultation, at whatever stage it is.
     /// The call's own worker then ends it. Returns whether there was one.
     pub(crate) fn end_private(&self, record: &str) -> bool {

@@ -52,6 +52,9 @@ impl ConsultationOwner for Live {
     fn ended(&self, turn: &ConsultationTurn, cancelled: bool) {
         self.hear(Told::Ended(turn.record.clone(), cancelled));
     }
+    fn invitation(&self, _: &str, _: &str, _: &str) -> Option<String> {
+        None
+    }
 }
 
 fn cancel(f: &Fixture, key: &str, target: &str) -> OperationState {

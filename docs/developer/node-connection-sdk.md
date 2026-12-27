@@ -10,7 +10,8 @@ emulation results below remain historical evidence and cannot qualify ARM.
 G6-062 implementation is complete in its [recorded scope](../evidence/gate-6/node-implementation.json). Full installed package/platform parity and remaining runtime failures are tracked in G6-069/G6-070/G6-096/G6-098. Earlier evidence below retains its original scope.
 
 `session.connections` now exposes scoped `byId` and
-`offer` handles. Connection handles provide `refresh`, `update`, `end` and
+`offer` handles, and `answerConsultation` for the
+[private consultation that names you](native-consultation.md#a-person-answers). Connection handles provide `refresh`, `update`, `end` and
 `streams.byId/subscribe/unsubscribe`; Stream handles provide current `refresh`.
 The helper delegates to the original public Rust SDK Client, which owns native
 bindings across requests. Constructing or restoring metadata handles does not

@@ -65,6 +65,12 @@ pub trait ConsultationOwner: Send + Sync {
     /// The journal ended the command, or a phone that was being called for it
     /// will not join any more. The Session knows whether it already switched.
     fn ended(&self, turn: &ConsultationTurn, cancelled: bool);
+    /// The credential that asked for this consultation, while the Session
+    /// waits for `person` to answer it with their own device. `None` before and
+    /// after that, and when the server reaches that person in another way. It
+    /// does not say whom the consultation asks for. It reads only live state
+    /// and never waits.
+    fn invitation(&self, session: &str, consultation: &str, person: &str) -> Option<String>;
 }
 
 impl Store {
