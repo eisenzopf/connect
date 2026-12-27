@@ -4,12 +4,18 @@
 Requires root and an exact package directory. Optional distinct-source upgrade
 package qualifies an actual upgrade; otherwise reports that case as unrun.
 Never use on a host containing a real Connect installation.
+
+A run leaves its installation in place for inspection. --archive-previous moves
+what an earlier run of this check left into a dated folder under .local/ and
+exits. It deletes nothing, and refuses paths that no recorded run of this check
+found absent. It only renames, so it also refuses another filesystem.
 """
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import subprocess
@@ -19,6 +25,11 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = ROOT / '.local/gate6-installation/private'
 EVIDENCE = ROOT / '.local/gate6-installation/evidence'
+RUN = PRIVATE.parent
+# Written once the host is known to be clean, so what appears later is ours.
+OWNED = PRIVATE / 'started-on-a-clean-host.json'
+HOST = [Path(name) for name in ('/opt/connect', '/etc/connect', '/var/lib/connect',
+    '/etc/systemd/system/connect.service')]
 NS = 'connect-install-fixture'
 LINK = 'g6-install-host'
 BINARY = Path('/opt/connect/current/bin/connect')
@@ -147,21 +158,85 @@ def fresh_current(package, report):
     report['checks']['fresh_current_install'] = True
 
 
+def present(paths):
+    return [path for path in paths if path.exists() or path.is_symlink()]
+
+
+def user_exists(name):
+    try:
+        pwd.getpwnam(name)
+    except KeyError:
+        return False
+    return True
+
+
+def archived_runs(run_directory):
+    """Earlier runs of this checkout, so a failed one stays in view."""
+    runs = []
+    for folder in sorted(run_directory.parent.glob(run_directory.name + '-*')):
+        report = folder / 'run/evidence/installation.json'
+        passed = json.loads(report.read_text())['passed'] if report.is_file() else None
+        runs.append({'folder': folder.name, 'passed': passed})
+    return runs
+
+
+def archive_previous(run_directory, owned, host, stamp, service_state):
+    """Rename one recorded run and its installation aside; return the new folder."""
+    # A service that waits for its automatic restart is "activating", not stopped.
+    if service_state not in ('inactive', 'failed'):
+        raise ValueError(f'Stop connect.service first; it is {service_state or "in an unknown state"}')
+    if not owned.is_file():
+        raise ValueError('No recorded run of this check; inspect and move these paths yourself')
+    if json.loads(owned.read_text())['host_paths'] != [str(path) for path in host]:
+        raise ValueError('The recorded run used other paths')
+    device = run_directory.lstat().st_dev
+    if any(path.lstat().st_dev != device for path in present(host)):
+        raise ValueError(f'{run_directory.parent} is on another filesystem; a copy would lose owners and pipes')
+    archive = run_directory.with_name(run_directory.name + '-' + stamp)
+    archive.mkdir(mode=0o700)
+    for path in present(host):
+        destination = archive / 'host' / path.relative_to('/')
+        destination.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.rename(path, destination)
+    # The record moves last, so an interrupted move can be repeated.
+    os.rename(run_directory, archive / 'run')
+    return archive
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--package', required=True, type=Path)
+    parser.add_argument('--package', type=Path)
     parser.add_argument('--upgrade-package', type=Path)
+    parser.add_argument('--archive-previous', action='store_true')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('Disposable root/systemd host required')
-    if any(p.exists() or p.is_symlink() for p in (Path('/opt/connect'), Path('/etc/connect'), Path('/var/lib/connect'), Path('/etc/systemd/system/connect.service'))):
-        parser.error('Refusing a host with existing Connect paths')
     os.umask(0o077)
+    if args.archive_previous:
+        if args.package or args.upgrade_package:
+            parser.error('Archive first, then start the new run by itself')
+        state = subprocess.run(['systemctl', 'show', 'connect.service', '-p', 'ActiveState', '--value'],
+            capture_output=True, text=True).stdout.strip()
+        stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+        try:
+            archive = archive_previous(RUN, OWNED, HOST, stamp, state)
+        except ValueError as error:
+            parser.error(str(error))
+        subprocess.run(['systemctl', 'daemon-reload'], check=True)
+        print(f'Moved the previous run to {archive}')
+        return
+    if not args.package:
+        parser.error('--package is required')
+    if present(HOST):
+        parser.error('Refusing a host with existing Connect paths')
+    if present([PRIVATE]):
+        parser.error('An earlier run is recorded; use --archive-previous first')
     PRIVATE.mkdir(parents=True)
+    OWNED.write_text(json.dumps({'host_paths': [str(path) for path in HOST]}) + '\n')
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     package = args.package.resolve()
     manifest = json.loads((package / 'manifest.json').read_text())
-    report = {'source_revision': manifest['source_revision'], 'package_manifest_sha256': digest(package / 'manifest.json'), 'scope': 'Disposable native Ubuntu24.04 ARM64 systemd host; remote-profile signed client in a separate local network namespace. No public/WAN/provider/model/browser/media claim.', 'checks': {}, 'not_run': [], 'passed': False}
+    report = {'source_revision': manifest['source_revision'], 'package_manifest_sha256': digest(package / 'manifest.json'), 'scope': 'Disposable native Ubuntu24.04 ARM64 systemd host; remote-profile signed client in a separate local network namespace. No public/WAN/provider/model/browser/media claim.', 'connect_user_existed_before': user_exists('connect'), 'archived_earlier_runs': archived_runs(RUN), 'checks': {}, 'not_run': [], 'passed': False}
     try:
         installer_package = (args.upgrade_package or package).resolve()
         installer_manifest = json.loads((installer_package / 'manifest.json').read_text())

@@ -318,6 +318,18 @@ networking only. Raw state/logs remain under ignored `.local/`. Its curated repo
 must identify source/package digests and the actual assertions before G6-056 can
 be marked complete. Browser/media qualification remains G6-054.
 
+To qualify the upgrade, give the check two packages that were built from two
+different commits: `--package` with the older one and `--upgrade-package` with
+the candidate. Without the second package it reports the upgrade as not run and
+does not pass. Both commits must use the same database schema.
+
+A run leaves its installation in place, and the next run refuses to start. Run the
+check once with only `--archive-previous`. It moves the earlier run and its
+installation into a dated folder under `.local/`, and deletes nothing. It refuses
+while the service is running or restarting, and when `.local/` is on another
+filesystem than the installation. The system user `connect` stays, and the next
+report says so and names the earlier runs. Use a fresh host for the qualifying run.
+
 The [current operations guide](operations/README.md) adds original-operation
 reconciliation, scoped credential rotation, explicit fresh-state reprovisioning,
 retention and the [unpublished breaking-change draft](releases/gate-6-draft.md).
