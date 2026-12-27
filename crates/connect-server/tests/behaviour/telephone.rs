@@ -2323,6 +2323,48 @@ async fn a_member_revoked_between_mute_and_activation_refuses_the_transfer() {
     host.finish().await;
 }
 
+/// The same refusal with the two hang-ups in the other order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_transfer_is_failed_when_the_server_core_hangs_up_the_phone_first() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let call = establish_call(&host).await;
+    // Core withdraws the refused transfer and ends its phone by itself. The
+    // transfer's own hang-up then finds no route, which says nothing about
+    // the phone: the result of that one cleanup decides.
+    host.server()
+        .service
+        .let_core_end_canonical_telephone_first_for_test("muted-core-first")
+        .unwrap();
+    let pause = host
+        .server()
+        .service
+        .pause_canonical_telephone_muted_activation_for_test("muted-core-first")
+        .unwrap();
+    let mut transfer = start_transfer(&host, &call, &route, "muted-core-first").await;
+    let story = async {
+        pause.entered().await;
+        assert!(pause.answers(REMOTE, REMOTE) && pause.answers(OLD, OLD));
+        host.revoke(&call.remote_config.credential).await;
+        assert!(!pause.answers(REMOTE, REMOTE), "a revoked member");
+        pause.release();
+    };
+    let (done, ()) = tokio::join!(
+        answer_and_confirm(&route.phone, &mut transfer.controller, &transfer.command),
+        story
+    );
+    assert_eq!(state_of(&done), "failed");
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Bye, Duration::from_secs(5))
+            .await,
+        "the answered phone must be hung up"
+    );
+    close(call).await;
+    host.finish().await;
+}
+
 /// RTEST-1051. Keep the same two Core packet epochs across physical selection,
 /// delayed owner publication, a lost finish acknowledgement and replay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
