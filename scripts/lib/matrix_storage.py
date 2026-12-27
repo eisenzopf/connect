@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 
-# At most32 main+32 archive+16 borrowed admissions, each with61 reads,
+# Sized for the former 32-cell matrix: at most32 main+32 archive+16 borrowed admissions, each with61 reads,
 # plus bounded effects/fallbacks; round the finite envelope above5032.
 MAX_STORAGE_REQUESTS = 8192
 CONTROL_PARENT = Path('/workspace/.local')
@@ -21,7 +21,7 @@ MIB = 1024**2
 GIB = 1024**3
 # One bounded cleanup message (16KiB), two atomic copies, filesystem rounding.
 GUARD_RESERVE_BYTES = 64 * 1024
-# Full 32-cell metadata plus one atomic replacement and bounded failure receipts.
+# Sized for the former 32-cell matrix: full metadata plus one atomic replacement and bounded failure receipts.
 RUN_METADATA_LIMIT = 2 * MIB
 RUN_RESERVE_BYTES = 2 * RUN_METADATA_LIMIT + GUARD_RESERVE_BYTES
 RAW_SOURCE_BYTES = 6 * 62 * 30 * 640 * 360 * 3 // 2

@@ -6,7 +6,7 @@ successful control observations from the same original attempt.
 """
 import re
 
-from .transport_matrix import REQUIRED_CHECKS, SELECTION_CHECKS, media_quality_bound
+from .transport_matrix import REQUIRED_CELLS, REQUIRED_CHECKS, REQUIRED_VERDICTS, SELECTION_CHECKS, media_quality_bound
 from .rtc_source_frame_witness import report_bound as rtc_source_frame_report_bound
 
 
@@ -283,11 +283,11 @@ def summarize(matrix):
     counts = {status: sum(c["status"] == status for c in cells)
               for status in ("passed", "failed", "blocked", "not-run", "running", "incomplete")}
     requirements = [result for cell in cells for result in cell.get("check_results", {}).values()]
-    matrix["summary"] = dict(cells=counts, required_cells=32, required_checks=432,
+    matrix["summary"] = dict(cells=counts, required_cells=REQUIRED_CELLS, required_checks=REQUIRED_VERDICTS,
         checks={status: sum(r["status"] == status for r in requirements)
                 for status in ("passed", "failed", "blocked", "not-run", "running")})
     matrix["matrix_qualified"] = matrix["task_complete"] = (
-        len(cells) == 32 and counts["passed"] == 32 and len(requirements) == 432
+        len(cells) == REQUIRED_CELLS and counts["passed"] == REQUIRED_CELLS and len(requirements) == REQUIRED_VERDICTS
         and all(r["status"] == "passed" for r in requirements)
         and all(original_producer_verified(cell) for cell in cells))
     matrix["whole_gate_qualified"] = False

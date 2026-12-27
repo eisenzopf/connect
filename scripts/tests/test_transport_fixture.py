@@ -71,9 +71,9 @@ class FixtureBoundary(unittest.TestCase):
         path.chmod(0o600)
         self.parameters["seed_manifest_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
 
-    def test_mac_server_remote_requires_actual_native_arm_client_without_emulation(self):
-        self.parameters["cell_id"] = "G6-058/macos-arm64/remote-profile-fixture/native-quic/EdDSA"
-        self.parameters["topology"].update(kind="macos-linux-guest", server_platform="macos-arm64",
+    def test_remote_requires_actual_native_arm_client_without_emulation_and_no_mac_server(self):
+        self.parameters["cell_id"] = "G6-058/ubuntu24-arm64/remote-profile-fixture/native-quic/EdDSA"
+        self.parameters["topology"].update(kind="ubuntu-netns", server_platform="ubuntu24-arm64",
             client_platform="ubuntu24-arm64", client_emulated=False, native_endpoint="192.168.1.104:4433")
         self.server.update(network_profile="remote", bind="192.168.1.104:4433")
         self.operator.update(network_profile="remote", endpoint="192.168.1.104:4433")
@@ -81,6 +81,10 @@ class FixtureBoundary(unittest.TestCase):
         self.assertEqual(inspect_seed(self.root, self.seed, self.parameters)["cell"]["status"], "not-run")
         self.parameters["topology"]["client_emulated"] = True
         with self.assertRaisesRegex(FixtureError, "fixture-topology"):
+            inspect_seed(self.root, self.seed, self.parameters)
+        self.parameters["cell_id"] = self.parameters["cell_id"].replace("ubuntu24-arm64", "macos-arm64")
+        self.parameters["topology"].update(kind="macos-linux-guest", server_platform="macos-arm64", client_emulated=False)
+        with self.assertRaisesRegex(FixtureError, "fixture-cell"):
             inspect_seed(self.root, self.seed, self.parameters)
 
     def test_private_seed_inspection_preserves_trust_and_does_not_admit_runtime(self):
@@ -128,7 +132,7 @@ class FixtureBoundary(unittest.TestCase):
         self.assertTrue(plan["cell"]["component_only"])
         self.assertEqual(plan["cell"]["status"], "not-run")
         self.assertEqual(inventory(self.root, "a" * 40), before)
-        self.assertEqual(before["required_cells"], 32)
+        self.assertEqual(before["required_cells"], 16)
         self.parameters["topology"]["server_platform"] = "ubuntu24-x86_64"
         with self.assertRaisesRegex(FixtureError, "fixture-topology"):
             inspect_seed(self.root, self.seed, self.parameters, arm64_component=True)

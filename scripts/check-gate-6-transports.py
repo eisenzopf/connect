@@ -18,7 +18,7 @@ import traceback
 
 from lib.package_environment import fixture_environment
 from lib.sealed_executable import seal_executable
-from lib.transport_matrix import CONTROL_CASES, attach_control, digest, inventory
+from lib.transport_matrix import CONTROL_CASES, REQUIRED_CELLS, attach_control, digest, inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / ".local/gate6-transports"
@@ -77,7 +77,7 @@ def main():
     if args.phase == "inventory":
         matrix["inventory_valid"] = True
         (output / "matrix.json").write_text(json.dumps(matrix, indent=2) + "\n")
-        print(json.dumps(dict(inventory_valid=True, required_cells=32, matrix_qualified=False, task_complete=False)))
+        print(json.dumps(dict(inventory_valid=True, required_cells=REQUIRED_CELLS, matrix_qualified=False, task_complete=False)))
         return 0
 
     private = BASE / "private" / args.phase
