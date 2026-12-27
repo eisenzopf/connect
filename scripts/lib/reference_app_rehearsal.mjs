@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdir, readdir, readFile, writeFile, mkdtemp } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, stat, writeFile, mkdtemp } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,8 +125,9 @@ export async function rehearse(format, story) {
         await browser?.close(); for (const app of [...apps]) await app.stop();
         // Written by this run alone, below .local: what Connect did, for a failure that nobody can repeat at will.
         const logs = join(work, ".local/parley/logs"), names = (await readdir(logs).catch(() => [])).filter(name => name.endsWith("-server.log"));
-        for (const name of names) await cp(join(logs, name), join(output, name));
-        report.server_logs = names.length;
+        // The app stops a server whose log reaches 32 MiB, so a report shows how near a run came.
+        report.server_logs = [];
+        for (const name of names) { await cp(join(logs, name), join(output, name)); report.server_logs.push({ name, bytes: (await stat(join(output, name))).size }); }
         report.stopped = stopped; report.app_diagnostics = diagnostics;
         if (stopped.some(result => result.code !== 0)) report.passed = false;
         if (!report.passed) process.exitCode = 1;
