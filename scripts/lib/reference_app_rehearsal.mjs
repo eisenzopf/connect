@@ -3,11 +3,11 @@
 // and a report. No model, carrier or provider is used.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, stat, writeFile, mkdtemp } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 /** Everybody has a tone of their own, so what a page plays says whom it lets in. */
 const TONES = { owner: 300, assistant: 500, booker: 700, organizer: 900 };
@@ -99,6 +99,19 @@ export async function rehearse(format, story) {
         app.kill = () => { apps.delete(app); process.kill(-child.pid, "SIGKILL"); return finished; };
         /** The server stops answering, as one does whose machine hangs. */
         app.hang = () => process.kill(Number(execFileSync("pgrep", ["-g", String(child.pid), "-f", " serve --config "], { encoding: "utf8" }).trim().split("\n").at(-1)), "SIGSTOP");
+        /** What Connect itself shows one person of a conversation, read with that person's own credential. */
+        app.shows = async (actor, cid) => {
+            const { NodeClient } = await import(pathToFileURL(join(consumer, "node_modules/@rudeless/connect/dist/index.js")));
+            const state = join(work, ".local/parley"), config = JSON.parse(await readFile(join(state, "app.json"), "utf8")).actors[actor].config;
+            const client = new NodeClient({ config: join(state, config), executable: join(state, "runtime/connect") }), items = [];
+            try {
+                for (let page; ;) {
+                    const frames = await client.raw.read({ v: 2, id: "rehearsal_" + randomUUID(), ts: new Date().toISOString(), type: "conversation.get", payload: page ? { page } : {}, cid }, { timeoutMs: 5000 });
+                    const snapshot = frames.map(frame => frame.value).find(frame => frame.type === "conversation.snapshot").payload;
+                    items.push(...snapshot.items); if (!snapshot.has_more) return items; page = snapshot.next_page;
+                }
+            } finally { await client.close({ timeoutMs: 5000 }); }
+        };
         apps.add(app); return app;
     }
     /** A browser of their own for one person, with that person's tone. */
@@ -129,8 +142,8 @@ export async function rehearse(format, story) {
         report.server_logs = [];
         for (const name of names) { await cp(join(logs, name), join(output, name)); report.server_logs.push({ name, bytes: (await stat(join(output, name))).size }); }
         report.stopped = stopped; report.app_diagnostics = diagnostics;
-        // That run is neither a pass nor a fault of Connect.
-        if (diagnostics.includes('"code":"app-log-capacity"')) { report.log_limit = "log limit reached"; report.passed = false; process.stderr.write("log limit reached\n"); }
+        // That run is not a pass. Read the log before it is repeated: something may write without end.
+        if (diagnostics.includes('"code":"app-log-capacity"')) { report.log_limit = "log limit reached: read the log before this is run again"; report.passed = false; process.stderr.write(report.log_limit + "\n"); }
         if (stopped.some(result => result.code !== 0)) report.passed = false;
         if (!report.passed) process.exitCode = 1;
         report.state = work.slice(root.length); await writeFile(join(output, "report.json"), JSON.stringify(report, null, 2) + "\n");

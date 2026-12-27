@@ -69,11 +69,31 @@ await rehearse("connect/reference-app-contacts/1", async ({ start, person, check
     await call(); await rings("ringing"); await desk("/act", { phone: "organizer", action: "answer" }); await says("#takeover-status", "asks you to follow the call", 30000);
     const kept = (await phone("organizer")).calls;
     await press("Follow this call"); await says("#takeover-status", "The assistant is speaking with Organizer", 30000); await settled();
-    await press("Speak privately with the assistant"); await press("Join in private"); await says("#takeover-status", "is on hold and hears neither of you", 30000); await settled();
-    const held = await desk("/heard?phone=organizer&from=" + Date.now()); await press("Use my microphone"); await owner.plays(["assistant"]);
-    const from = Date.now(); await pause(1500); const aside = await desk("/heard?phone=organizer&from=" + from);
-    assert.deepEqual(aside.names, {}); await shot("075-private"); check("the-phone-hears-nothing-of-the-private-talk", { packets: aside.packets, before: held.packets });
+    /** The organizer's usable devices in the newest call, as Connect shows them to the owner. */
+    const devices = async () => {
+        const member = (await api("view", { conversationId: trip })).value.participants.find(value => value.role === "organizer").id;
+        return (await app.shows("owner", trip)).filter(item => item.kind === "connection" && item.data.participant_id === member &&
+            ["ready", "active"].includes(item.data.state)).map(item => ({ connection: item.data.connection_id, session: item.data.session_id }));
+    };
+    const listening = await devices();
+    /** Whom the phone hears from now on, for a while. */
+    const phoneHears = async ms => { const from = Date.now(); await pause(ms); return desk("/heard?phone=organizer&from=" + from); };
+    const assistantIsBack = () => until(() => desk("/heard?phone=organizer&from=" + (Date.now() - 1500)), value => value.packets > 40 && value.names.assistant > value.packets * 0.8, "the assistant's voice on the phone again");
+    // No is an answer: the caller never stops hearing the assistant.
+    await press("Speak privately with the assistant"); await press("Not now"); await says("#takeover-status", "The assistant is speaking with Organizer", 30000); await settled();
+    await assistantIsBack(); assert.deepEqual(await devices(), listening); check("a-declined-private-talk-changes-nothing-for-the-phone");
+    const aside = async () => {
+        await press("Speak privately with the assistant"); await press("Join in private"); await says("#takeover-status", "is on hold and hears neither of you", 30000); await settled();
+        await press("Use my microphone"); await owner.plays(["assistant"]);
+        const silent = await phoneHears(1500); assert.deepEqual(silent.names, {}); return silent.packets;
+    };
+    const packets = await aside(); await shot("075-private"); check("the-phone-hears-nothing-of-the-private-talk", { packets });
+    await press("Give the call back to the assistant"); await says("#takeover-status", "The assistant has the call back", 30000); await settled();
+    await assistantIsBack(); assert.deepEqual(await devices(), listening); assert.equal((await phone("organizer")).calls, kept); check("the-assistant-gets-the-phone-call-back");
+    await aside();
     await owner.page.locator("#takeover-agreed").check(); await press("Take over, assistant leaves"); await says("#takeover-status", "You are now speaking with Organizer", 30000); await settled();
     await until(() => desk("/heard?phone=organizer&from=" + (Date.now() - 1500)), value => value.packets > 40 && value.names.owner > value.packets * 0.8, "the owner's voice on the phone"); await owner.plays(["organizer"]);
     const after = await phone("organizer"); assert.deepEqual([after.calls, after.call?.state], [kept, "answered"]); await shot("075-taken-over"); check("the-owner-takes-over-the-same-phone-call");
+    const speaking = await devices(); check("connect-shows-the-owner", { before: listening, after: speaking });
+    assert.equal(speaking.length, 1); assert.deepEqual(speaking, listening); check("the-owner-sees-the-organizers-one-phone-connection");
 });
