@@ -141,7 +141,7 @@ index 5316967..85c136c 100644
          Ok(DeviceReplacementAdapterRoute {
              principal: context.principal.clone(),
 diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
-index 0418246..51dfca7 100644
+index 0418246..82e14a7 100644
 --- a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
 +++ b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
 @@ -31,6 +31,11 @@ fn ticket(name:&str)->(PreparedParticipantReplacement,AuthenticatedPrincipal,End
@@ -183,7 +183,7 @@ index 0418246..51dfca7 100644
          assert!(route.replacement.set(context.inner.clone()).is_ok());
          let record=format!("new-cut-{name}");let scope=SipManagedRouteScope::new((&record,"same-attempt","same-effect"),id,generation,SipManagedRouteRole::ReplacementTarget).unwrap();
          Self {coordinator,adapter,context,route,scope}
-@@ -384,3 +389,75 @@ fn activation_failure_is_published_before_the_route_ending() {
+@@ -384,3 +389,88 @@ fn activation_failure_is_published_before_the_route_ending() {
      assert_eq!(observer.failure_seen.get(), Some(&true));
      assert!(std::future::Future::poll(ended.as_mut(), &mut context).is_ready());
  }
@@ -244,19 +244,32 @@ index 0418246..51dfca7 100644
 +async fn an_end_that_comes_second_finds_no_route_and_the_context_still_has_the_result() {
 +    let f = Fixture::new("second-end").await;
 +    let id = f.route.connection_id.clone();
-+    let first = f.adapter.end(id.clone(), EndReason::Normal).await;
++    // No INVITE left for this route, so its cleanup has no wire step and
++    // nothing local can fail: the first end succeeds.
++    f.adapter.end(id.clone(), EndReason::Normal).await.unwrap();
 +    // The route has left the adapter. That alone says nothing of the cleanup.
 +    assert!(matches!(
 +        f.adapter.end(id.clone(), EndReason::Normal).await,
 +        Err(RvoipError::ConnectionNotFound(_))
 +    ));
 +    assert!(!f.adapter.is_connection_live(&id));
-+    let expected = if first.is_ok() {
-+        SipReplacementRouteEnd::Released
-+    } else {
-+        SipReplacementRouteEnd::Failed
-+    };
-+    assert_eq!(f.context.route_ended().await, expected);
++    assert_eq!(f.context.route_ended().await, SipReplacementRouteEnd::Released);
++    f.close().await;
++}
++
++#[tokio::test]
++async fn a_route_reserved_whose_invite_was_never_sent_is_released_by_its_one_cleanup() {
++    let f = Fixture::new("never-sent").await;
++    let id = f.route.connection_id.clone();
++    assert_eq!(f.route.cleanup_snapshot().0, SipOutboundWireState::NotStarted);
++    // Reserved and bound, yet nobody has ended it: no result, no waiting.
++    assert_eq!(f.context.route_ended().await, SipReplacementRouteEnd::NotStarted);
++    f.adapter.end(id.clone(), EndReason::Normal).await.unwrap();
++    // Nothing was sent, so nothing can ring: the route is released, and the
++    // wire state never left NotStarted.
++    assert_eq!(f.route.cleanup_snapshot().0, SipOutboundWireState::NotStarted);
++    assert_eq!(f.context.route_ended().await, SipReplacementRouteEnd::Released);
++    assert!(!f.adapter.is_connection_live(&id));
 +    f.close().await;
 +}
 diff --git a/crates/sip/rvoip-sip/src/lib.rs b/crates/sip/rvoip-sip/src/lib.rs
