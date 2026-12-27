@@ -96,20 +96,35 @@ def account():
     return user
 
 
-def initialize(binary, bind):
-    state = Path('/var/lib/connect/installation')
-    config = Path('/etc/connect/server.toml')
-    if state.exists() or state.is_symlink() or config.exists() or config.is_symlink():
-        raise ValueError('Initialization requires a fresh installation and configuration')
-    subprocess.run(['runuser', '-u', 'connect', '--', str(binary), 'init', '--directory', str(state), '--bind', bind], check=True)
+def installed_configuration(state):
+    """Return the initialized configuration for use outside the state directory."""
+    unexpected = 'Unexpected canonical initialization output; preserve state for review'
     raw = (state / 'server.toml').read_text()
     values = tomllib.loads(raw)
     for key in ('database', 'certificate', 'private_key', 'signing_private_key'):
         value = str(state / values[key])
         raw, count = re.subn(r'^' + key + r' = .*$', lambda _: key + ' = ' + json.dumps(value), raw, flags=re.M)
         if count != 1:
-            raise ValueError('Unexpected canonical initialization output; preserve state for review')
-    publish_configuration(config, raw, pwd.getpwnam('connect').pw_gid)
+            raise ValueError(unexpected)
+    # The server accepts only the exact session rules of its own release and has
+    # them built in. A path to the copy in the state directory would stop the
+    # first upgrade that changes the rules, and a restore elsewhere.
+    raw = re.sub(r'^orchestration_model = .*\n', '', raw, flags=re.M)
+    # The server looks for a relative path beside its configuration file. Any
+    # other file of the state directory would therefore be missing at start.
+    for value in tomllib.loads(raw).values():
+        if isinstance(value, str) and value and not Path(value).is_absolute() and (state / value).exists():
+            raise ValueError(unexpected)
+    return raw
+
+
+def initialize(binary, bind):
+    state = Path('/var/lib/connect/installation')
+    config = Path('/etc/connect/server.toml')
+    if state.exists() or state.is_symlink() or config.exists() or config.is_symlink():
+        raise ValueError('Initialization requires a fresh installation and configuration')
+    subprocess.run(['runuser', '-u', 'connect', '--', str(binary), 'init', '--directory', str(state), '--bind', bind], check=True)
+    publish_configuration(config, installed_configuration(state), pwd.getpwnam('connect').pw_gid)
 
 
 def publish_configuration(config, raw, service_gid):

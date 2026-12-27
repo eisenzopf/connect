@@ -67,6 +67,13 @@ initial operator credential and signing pin expire after 30 days. Enroll and
 renew deployment credentials through the authenticated administration interface
 before expiry. Protect `operator.toml` and its private key as credentials. Do
 not copy operator credentials to application participants or browser clients.
+The session rules come with the release: the server has them built in and accepts no
+others. So the installer leaves `orchestration_model` out of `/etc/connect/server.toml`,
+and an upgrade brings its own rules. The `connect.yaml` in the installation directory
+is only a copy to read. An installation made before this repair stops at start with
+`Open configured orchestration model`. Delete the `orchestration_model` line from
+`/etc/connect/server.toml` and start it again.
+
 The service account owns persistent state but cannot write the binary tree or
 root-owned service/configuration. Back up the complete state and protected
 configuration, not just the SQLite main file while WAL writers are active.

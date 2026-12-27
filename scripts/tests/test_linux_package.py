@@ -121,6 +121,31 @@ class Integrity(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Root on Ubuntu 24.04 ARM64 or x86_64 required'):
                     installer.check_platform()
 
+    def initialized(self, extra=''):
+        """The shape of `connect init`; the Rust installer test uses the real one."""
+        state = self.root.parent / 'installation'
+        state.mkdir(exist_ok=True)
+        for name in ('state.sqlite3', 'certificate.der', 'private-key.der', 'server-signing.der', 'connect.yaml', 'extra.pem'):
+            (state / name).write_bytes(b'fixture')
+        (state / 'server.toml').write_text(
+            'orchestration_model = "connect.yaml"\nnetwork_profile = "local"\n' + extra +
+            'database = "state.sqlite3"\ncertificate = "certificate.der"\n'
+            'private_key = "private-key.der"\nsigning_private_key = "server-signing.der"\n\n[limits]\nconnections = 64\n')
+        return state
+
+    def test_installed_configuration_names_no_file_beside_itself(self):
+        state = self.initialized()
+        values = installer.tomllib.loads(installer.installed_configuration(state))
+        self.assertEqual(values, {
+            'network_profile': 'local', 'database': str(state / 'state.sqlite3'),
+            'certificate': str(state / 'certificate.der'), 'private_key': str(state / 'private-key.der'),
+            'signing_private_key': str(state / 'server-signing.der'), 'limits': {'connections': 64}})
+
+    def test_an_unhandled_state_file_stops_the_installation(self):
+        state = self.initialized('new_setting = "extra.pem"\n')
+        with self.assertRaisesRegex(ValueError, 'Unexpected canonical initialization output'):
+            installer.installed_configuration(state)
+
     def test_sealed_release_directories_are_traversable_under_private_umask(self):
         prior = os.umask(0o077)
         try:

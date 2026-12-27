@@ -39,7 +39,8 @@ the typed tables, reviewing the resulting transitions and restarting.
 An embedded host can use `RuntimeModel::from_yaml` and
 `Service::install_canonical_runtime_with_model` to supply the same checked
 model. With no path configured, the server selects the embedded chart used by
-the library. `Service::canonical_runtime_model` exposes the installed release
+the library. The Linux installer configures no path, because its configuration
+outlives a release and the chart does not. `Service::canonical_runtime_model` exposes the installed release
 and SHA-256. This selection establishes model identity. Command coverage is
 tracked separately in the [migration plan](session-runtime-migration-plan.html).
 
