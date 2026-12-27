@@ -47,10 +47,10 @@ impl Store {
 impl RuntimeTarget {
     pub(super) fn scopes(&self, original: &RuntimeReplacement) -> Result<Vec<AuthorityScope>> {
         let mut scopes = original.scopes(false)?;
-        scopes.push(AuthorityScope::identity(
-            &self.route_owner,
-            AuthorityMode::Read,
-        )?);
+        // Admission refuses a target without its bound endpoint below.
+        if let Some(account) = self.generation.as_ref().and_then(|e| e.route_account()) {
+            scopes.push(AuthorityScope::identity(account, AuthorityMode::Read)?);
+        }
         if original.candidate.is_none() {
             scopes.push(AuthorityScope::connection(
                 &format!("replacement_{}", original.record),
@@ -141,8 +141,8 @@ impl RuntimeTarget {
             .generation
             .as_ref()
             .is_none_or(|bound| !Arc::ptr_eq(bound, &current))
-            || !meta.actor.permits_recipient(&current.route_owner)
-            || !controller.actor.permits_recipient(&current.route_owner)
+            || !current.permits_route(&meta.actor)
+            || !current.permits_route(&controller.actor)
             || current.tenant != original.tenant
             || current.identity != original.owner
             || current.revision != self.endpoint_revision
