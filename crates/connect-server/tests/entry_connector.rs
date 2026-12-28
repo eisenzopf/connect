@@ -122,7 +122,10 @@ async fn failed_result_commit_updates_health_and_preserves_uncertain_work_withou
         .components
         .iter()
         .any(|c| c.component == "provider-delivery" && c.reason == "worker-exited"));
-    assert_eq!(f.say("uncertain-send", "reference fact: violet").await, receipt);
+    assert_eq!(
+        f.say("uncertain-send", "reference fact: violet").await,
+        receipt
+    );
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
     db.execute_batch("DROP TRIGGER fail_result").unwrap();
     assert_eq!(server.store.recover_provider_jobs().unwrap(), 1);
@@ -136,7 +139,10 @@ async fn failed_result_commit_updates_health_and_preserves_uncertain_work_withou
     // The server whose delivery worker ended does not report a clean stop.
     assert!(server.shutdown().await.is_err());
     let server = f.start(vec![adapter.clone()]).await.unwrap();
-    assert_eq!(f.say("uncertain-send", "reference fact: violet").await, receipt);
+    assert_eq!(
+        f.say("uncertain-send", "reference fact: violet").await,
+        receipt
+    );
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
     server.shutdown().await.unwrap();
 }
@@ -186,5 +192,10 @@ async fn an_adapter_without_a_secret_that_receives_from_outside_is_refused_at_st
     assert_eq!(manifests, 0);
     // The adapter that is only called starts on the same installation.
     let (_, adapter) = fixture().await;
-    f.start(vec![adapter]).await.unwrap().shutdown().await.unwrap();
+    f.start(vec![adapter])
+        .await
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
 }

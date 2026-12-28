@@ -35,7 +35,11 @@ async fn a_host_program_runs_the_template_on_an_installation_and_keeps_one_effec
     let operator_file = installation.state.join("operator.application.toml");
 
     // The shipped program has no such connector compiled in and says so.
-    let shipped = connect(&["serve".as_ref(), "--config".as_ref(), server_file.as_os_str()]);
+    let shipped = connect(&[
+        "serve".as_ref(),
+        "--config".as_ref(),
+        server_file.as_os_str(),
+    ]);
     assert!(!shipped.status.success(), "connect serve started");
     assert!(
         String::from_utf8_lossy(&shipped.stderr)
@@ -72,7 +76,11 @@ async fn a_host_program_runs_the_template_on_an_installation_and_keeps_one_effec
     );
 
     // The operator's commands work on an installation that a host serves.
-    let health = connect(&["health".as_ref(), "--config".as_ref(), operator_file.as_os_str()]);
+    let health = connect(&[
+        "health".as_ref(),
+        "--config".as_ref(),
+        operator_file.as_os_str(),
+    ]);
     assert!(
         health.status.success(),
         "connect health: {}",
@@ -124,7 +132,9 @@ async fn a_host_program_runs_the_template_on_an_installation_and_keeps_one_effec
             .unwrap(),
         receipt
     );
-    installation.say("host-second", "Is violet still approved?").await;
+    installation
+        .say("host-second", "Is violet still approved?")
+        .await;
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             let bodies = installation.bodies().await;

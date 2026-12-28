@@ -478,14 +478,17 @@ fn a_connector_without_a_secret_field_is_accepted_only_when_it_is_called_and_hol
             let mut more = manifest.clone();
             more.operations.insert(operation);
             assert!(
-                more.validate_account_reference(&none, "ACCOUNT_REF").is_err(),
+                more.validate_account_reference(&none, "ACCOUNT_REF")
+                    .is_err(),
                 "{operation:?} without a secret field"
             );
         }
         // A secret field that is not required is still a declared secret: the
         // rule for connectors with a secret applies and refuses it.
         let mut optional = manifest.clone();
-        optional.configuration.push(field("callback-key", false, true));
+        optional
+            .configuration
+            .push(field("callback-key", false, true));
         assert!(optional
             .validate_account_reference(&none, "ACCOUNT_REF")
             .is_err());
@@ -499,8 +502,12 @@ fn a_connector_without_a_secret_field_is_accepted_only_when_it_is_called_and_hol
     // With one required secret field the receiving connector is accepted as
     // before, and only under its own reference.
     let mut receiving = Manifest::messaging(Descriptor::one_way("receiving"));
-    receiving.operations.insert(ConnectorOperation::MessageReceive);
-    receiving.configuration.push(field("callback-key", true, true));
+    receiving
+        .operations
+        .insert(ConnectorOperation::MessageReceive);
+    receiving
+        .configuration
+        .push(field("callback-key", true, true));
     let bound: BTreeMap<String, String> =
         [("callback-key".into(), "secret:ACCOUNT_REF".into())].into();
     receiving

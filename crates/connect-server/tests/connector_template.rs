@@ -39,7 +39,9 @@ fn database(installation: &Installation) -> rusqlite::Connection {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn template_context_and_independent_contact_survive_host_and_adapter_restart() {
     let (f, server, provider) = fixture().await;
-    let receipt = f.say("contributor-first", "The approved color is violet.").await;
+    let receipt = f
+        .say("contributor-first", "The approved color is violet.")
+        .await;
     let id = f.delivery(CONNECTOR, "delivered").await;
     assert_eq!(provider.effects(&id), 1);
     assert!(f
@@ -48,7 +50,8 @@ async fn template_context_and_independent_contact_survive_host_and_adapter_resta
         .iter()
         .any(|body| body.contains("Historical sources:") && body.contains("violet")));
     assert_eq!(
-        f.say("contributor-first", "The approved color is violet.").await,
+        f.say("contributor-first", "The approved color is violet.")
+            .await,
         receipt
     );
     server.shutdown().await.unwrap();
@@ -56,7 +59,8 @@ async fn template_context_and_independent_contact_survive_host_and_adapter_resta
     let provider = open(&f);
     let server = f.start(vec![provider.clone()]).await.unwrap();
     assert_eq!(
-        f.say("contributor-first", "The approved color is violet.").await,
+        f.say("contributor-first", "The approved color is violet.")
+            .await,
         receipt
     );
     assert_eq!(provider.effects(&id), 1);
@@ -82,8 +86,11 @@ async fn template_context_and_independent_contact_survive_host_and_adapter_resta
         1
     );
     // A fresh local request exports that inbound source as bounded history.
-    f.say("contact-follow-up", "What did the independent peer propose?")
-        .await;
+    f.say(
+        "contact-follow-up",
+        "What did the independent peer propose?",
+    )
+    .await;
     f.wait_for_body(&["amber", "Current request:"]).await;
     let next = f
         .delivery_where(CONNECTOR, |job, state| job != id && state == "delivered")
@@ -110,7 +117,9 @@ async fn unknown_effect_is_not_repeated_after_worker_and_adapter_restart() {
     use connect_connector_api::lifecycle::{Apply, Verification};
     let (f, server, provider) = fixture().await;
     provider.inject(Injection::UncertainMessage);
-    let receipt = f.say("contributor-unknown", "Uncertain provider response").await;
+    let receipt = f
+        .say("contributor-unknown", "Uncertain provider response")
+        .await;
     let id = f.delivery(CONNECTOR, "uncertain").await;
     assert_eq!(provider.effects(&id), 1);
     server.shutdown().await.unwrap();
@@ -118,7 +127,8 @@ async fn unknown_effect_is_not_repeated_after_worker_and_adapter_restart() {
     let provider = open(&f);
     let server = f.start(vec![provider.clone()]).await.unwrap();
     assert_eq!(
-        f.say("contributor-unknown", "Uncertain provider response").await,
+        f.say("contributor-unknown", "Uncertain provider response")
+            .await,
         receipt
     );
     assert_eq!(provider.effects(&id), 1);
@@ -206,11 +216,7 @@ async fn invalid_or_unready_composition_cannot_persist_contracts_or_claim_work()
         }];
         (
             manifest,
-            [(
-                "account-key".into(),
-                format!("secret:{}", support::SECRET),
-            )]
-            .into(),
+            [("account-key".into(), format!("secret:{}", support::SECRET))].into(),
         )
     }
     struct MissingSecret;
@@ -367,9 +373,7 @@ async fn normalized_host_receipts_preserve_sources_terminal_order_and_current_au
         .store
         .apply_connector_receipt(provider.name(), &receipt)
         .is_err());
-    assert!(
-        Worker::receive(server.service.as_ref(), provider.as_ref(), ROUTE, &contact).is_err()
-    );
+    assert!(Worker::receive(server.service.as_ref(), provider.as_ref(), ROUTE, &contact).is_err());
     assert!(
         Worker::reconcile(server.service.as_ref(), provider.as_ref(), &id)
             .await
@@ -439,7 +443,10 @@ impl Connector for CallbackFirst {
         final_receipt.observation.event_id = "final-first".into();
         final_receipt.observation.verification = Verification::VerifiedCallback;
         let (body, signature) = self.provider.signed_callback(&final_receipt.observation);
-        final_receipt.observation = self.provider.authenticate_callback(&body, &signature).unwrap();
+        final_receipt.observation = self
+            .provider
+            .authenticate_callback(&body, &signature)
+            .unwrap();
         let service = self.service.get().expect("the server is running").clone();
         let provider = self.provider.clone();
         response.observation.state = State::Message(MessageState::Accepted);
@@ -481,9 +488,12 @@ async fn final_callback_before_attempt_response_retains_answer_once() {
     f.say("callback-before-response", "Approved color is violet.")
         .await;
     let job = f.delivery(CONNECTOR, "delivered").await;
-    tokio::time::timeout(std::time::Duration::from_secs(20), driver.answered.notified())
-        .await
-        .expect("the attempt gave its answer");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        driver.answered.notified(),
+    )
+    .await
+    .expect("the attempt gave its answer");
     // The callback is applied; the attempt's own answer, arriving after it,
     // is the older fact; the same answer again changes nothing.
     assert_eq!(
@@ -519,7 +529,9 @@ async fn final_callback_before_attempt_response_retains_answer_once() {
     f.say("after-the-overtaken-answer", "Is the worker still there?")
         .await;
     let next = f
-        .delivery_where(CONNECTOR, |found, state| found != job && state == "delivered")
+        .delivery_where(CONNECTOR, |found, state| {
+            found != job && state == "delivered"
+        })
         .await;
     assert_eq!(provider.effects(&next), 1);
     server.shutdown().await.unwrap();
@@ -543,9 +555,7 @@ async fn independent_incoming_replay_checks_current_expiry_and_external_binding(
     assert!(Worker::receive(server.service.as_ref(), provider.as_ref(), ROUTE, &reused).is_err());
     tokio::time::sleep((life + std::time::Duration::from_secs(2)).saturating_sub(issued.elapsed()))
         .await;
-    assert!(
-        Worker::receive(server.service.as_ref(), provider.as_ref(), ROUTE, &contact).is_err()
-    );
+    assert!(Worker::receive(server.service.as_ref(), provider.as_ref(), ROUTE, &contact).is_err());
     // Today's server keeps an incoming message as the message itself in the
     // conversation's journal, bound to its route and the peer's ID. It is
     // there once, whatever was refused after it.
@@ -572,8 +582,7 @@ async fn independent_incoming_replay_checks_current_expiry_and_external_binding(
 /// comes from outside, so it declares the key it checks its callbacks with.
 struct ReceiveOnly;
 /// Calls of the connector's sending entry, which must stay at none.
-static RECEIVE_ONLY_SENDS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+static RECEIVE_ONLY_SENDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[async_trait::async_trait]
 impl Connector for ReceiveOnly {
     fn name(&self) -> &'static str {
@@ -591,11 +600,7 @@ impl Connector for ReceiveOnly {
         manifest
     }
     fn configuration(&self) -> std::collections::BTreeMap<String, String> {
-        [(
-            "callback-key".into(),
-            format!("secret:{}", support::SECRET),
-        )]
-        .into()
+        [("callback-key".into(), format!("secret:{}", support::SECRET))].into()
     }
     async fn deliver(
         &self,

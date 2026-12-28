@@ -47,7 +47,8 @@ async fn the_account_reference_of_a_connector_without_a_secret_is_never_looked_u
     let connector = Arc::new(CalledOnly(AtomicUsize::new(0)));
     let server = f.start(vec![connector.clone()]).await.unwrap();
     assert_eq!(connect_server::secrets::asked_for_test(SECRET), before);
-    f.say("called-first", "A question for the called connector").await;
+    f.say("called-first", "A question for the called connector")
+        .await;
     f.delivery("called-only", "delivered").await;
     f.wait_for_body(&["Answer of the called connector"]).await;
     assert_eq!(connector.0.load(Ordering::SeqCst), 1);

@@ -73,7 +73,12 @@ fn task_definition(f: &Installation) -> connect_client::tasks::TaskDefinition {
         initiating_event_id: None,
     }
 }
-fn question(f: &Installation, name: &str, task_id: &str, text: &str) -> connect_client::tasks::TaskCommand {
+fn question(
+    f: &Installation,
+    name: &str,
+    task_id: &str,
+    text: &str,
+) -> connect_client::tasks::TaskCommand {
     connect_client::tasks::TaskCommand::Invoke {
         request_id: name.into(),
         task_id: task_id.into(),
@@ -115,7 +120,9 @@ async fn refused(f: &Installation, drivers: Vec<Arc<dyn Connector>>) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn independent_prism_context_and_contact_survive_host_and_adapter_restart() {
     let (f, server, provider) = fixture().await;
-    let receipt = f.say("contributor-first", "The approved color is violet.").await;
+    let receipt = f
+        .say("contributor-first", "The approved color is violet.")
+        .await;
     let id = f.delivery(CONNECTOR, "delivered").await;
     assert_eq!(provider.effects(&id), 1);
     assert!(f
@@ -124,7 +131,8 @@ async fn independent_prism_context_and_contact_survive_host_and_adapter_restart(
         .iter()
         .any(|body| body.contains("Historical context:") && body.contains("violet")));
     assert_eq!(
-        f.say("contributor-first", "The approved color is violet.").await,
+        f.say("contributor-first", "The approved color is violet.")
+            .await,
         receipt
     );
     server.shutdown().await.unwrap();
@@ -132,7 +140,8 @@ async fn independent_prism_context_and_contact_survive_host_and_adapter_restart(
     let provider = open(&f);
     let server = f.start(vec![provider.clone()]).await.unwrap();
     assert_eq!(
-        f.say("contributor-first", "The approved color is violet.").await,
+        f.say("contributor-first", "The approved color is violet.")
+            .await,
         receipt
     );
     assert_eq!(provider.effects(&id), 1);
@@ -158,8 +167,11 @@ async fn independent_prism_context_and_contact_survive_host_and_adapter_restart(
         1
     );
     // A fresh local request exports that inbound source as bounded history.
-    f.say("contact-follow-up", "What did the independent peer propose?")
-        .await;
+    f.say(
+        "contact-follow-up",
+        "What did the independent peer propose?",
+    )
+    .await;
     f.wait_for_body(&["amber", "Historical context:"]).await;
     let next = f
         .delivery_where(CONNECTOR, |job, state| job != id && state == "delivered")
@@ -187,7 +199,9 @@ async fn unknown_effect_is_not_repeated_after_worker_and_adapter_restart() {
     use connect_connector_api::lifecycle::{Apply, Verification};
     let (f, server, provider) = fixture().await;
     provider.inject(Injection::UncertainMessage);
-    let receipt = f.say("contributor-unknown", "Uncertain provider response").await;
+    let receipt = f
+        .say("contributor-unknown", "Uncertain provider response")
+        .await;
     let id = f.delivery(CONNECTOR, "uncertain").await;
     assert_eq!(provider.effects(&id), 1);
     server.shutdown().await.unwrap();
@@ -195,7 +209,8 @@ async fn unknown_effect_is_not_repeated_after_worker_and_adapter_restart() {
     let provider = open(&f);
     let server = f.start(vec![provider.clone()]).await.unwrap();
     assert_eq!(
-        f.say("contributor-unknown", "Uncertain provider response").await,
+        f.say("contributor-unknown", "Uncertain provider response")
+            .await,
         receipt
     );
     assert_eq!(provider.effects(&id), 1);

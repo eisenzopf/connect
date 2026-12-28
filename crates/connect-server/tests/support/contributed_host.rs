@@ -14,7 +14,9 @@ use connect_protocol::{
     credential_issuance::CredentialIssueRequest, messages::MessageAudience, provisioning::*,
     Operation, Outcome,
 };
-use connect_server::canonical::{CanonicalConnectors, CanonicalServerConfig, RunningCanonicalServer};
+use connect_server::canonical::{
+    CanonicalConnectors, CanonicalServerConfig, RunningCanonicalServer,
+};
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -40,8 +42,13 @@ pub fn connect(arguments: &[&std::ffi::OsStr]) -> std::process::Output {
         .unwrap()
 }
 
-/// The built host example, beside the test programs in the target directory.
+/// The built host example, beside the test programs in the target directory,
+/// or the one `CONNECT_TEST_CONNECTOR_HOST` names.
 pub fn host_program() -> PathBuf {
+    // Another build of the same example, such as a release build.
+    if let Some(path) = std::env::var_os("CONNECT_TEST_CONNECTOR_HOST") {
+        return PathBuf::from(path);
+    }
     let tests = std::env::current_exe().unwrap();
     let path = tests
         .parent()
