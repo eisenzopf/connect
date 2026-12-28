@@ -124,9 +124,14 @@ class NativeNamespace:
             # arbitrary extra packet, SQL, account or global trace selectors.
             retention = ",connect_service::runtime_retention=debug"
             queue_summary = ",quinn_proto::datagram_queue=debug"
-            assert env["RUST_LOG"].count(retention) <= 1
-            assert env["RUST_LOG"].count(queue_summary) <= 1
-            profile = env["RUST_LOG"].replace(retention, "").replace(queue_summary, "")
+            # The commit profile's own bounded lines: receipts of data, and the
+            # stage and code of a refused target start.
+            receipts = ",connect_store::native_data_receipt=debug"
+            refused_start = ",connect_service::session_runtime::replacement=debug"
+            profile = env["RUST_LOG"]
+            for bounded in (retention, queue_summary, receipts, refused_start):
+                assert env["RUST_LOG"].count(bounded) <= 1
+                profile = profile.replace(bounded, "")
             summary = ",connect_store::authority_summary=debug,connect_service::peer_authority_lifetime=debug"
             assert profile in {base, commit, commit + summary, base + ",connect_service::canonical_replacement=debug,connect_service::replacement_phase_trace=debug,connect_store::authority_lifetime=debug"}
             selected["RUST_LOG"] = env["RUST_LOG"]

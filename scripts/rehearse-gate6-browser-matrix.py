@@ -326,7 +326,7 @@ def main():
     # These bounded counters are already collected on the media path and emit
     # only when each owned audio member retires. Preserve loss attribution
     # without adding per-packet logging to the measured programme.
-    env["RUST_LOG"] = "warn,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,rvoip_core::audio_summary=debug,connect_service::packet_refusal=debug,connect_service::runtime_retention=debug" + ",quinn_proto::datagram_queue=debug"
+    env["RUST_LOG"] = "warn,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,rvoip_core::audio_summary=debug,connect_service::packet_refusal=debug,connect_service::runtime_retention=debug,connect_service::session_runtime::replacement=debug" + ",quinn_proto::datagram_queue=debug"
     if args.trace_replacement_terminal:
         env["RUST_LOG"] += ",connect_service::original_replacement_terminal=debug"
     if args.trace_peer_read_admission:
