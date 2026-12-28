@@ -163,6 +163,18 @@ impl Installation {
     }
     /// The same, with the route's own credential ending after `life`.
     pub async fn with_route_credential_life(connector: &str, life: Duration) -> Self {
+        let installation = Self::without_settings(connector, life).await;
+        installation.add_settings(&installation.settings(connector, ""));
+        installation
+    }
+    /// The same, with the operator's line that the connector only receives.
+    pub async fn receive_only(connector: &str) -> Self {
+        let installation = Self::without_settings(connector, Duration::from_secs(600)).await;
+        installation.add_settings(&installation.settings(connector, "receive_only = true"));
+        installation
+    }
+    /// Everything but the connector's settings in `server.toml`.
+    pub async fn without_settings(connector: &str, life: Duration) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("installation");
         let done = connect(&[
@@ -267,7 +279,7 @@ impl Installation {
                 .participant_id
                 .clone()
         };
-        let installation = Self {
+        Self {
             fixture: temp.path().join("provider.json"),
             temp,
             operator,
@@ -283,13 +295,12 @@ impl Installation {
             conversation: room.id,
             endpoint,
             state,
-        };
-        installation.add_settings(&installation.settings(connector));
-        installation
+        }
     }
-    /// The operator's lines for one contributed connector: its account, the
-    /// Endpoint it serves and the route into the conversation.
-    pub fn settings(&self, connector: &str) -> String {
+    /// The operator's lines for one contributed connector: its account (with
+    /// any further `account_line`), the Endpoint it serves and the route into
+    /// the conversation.
+    pub fn settings(&self, connector: &str, account_line: &str) -> String {
         format!(
             r#"
 [provider_messages]
@@ -298,6 +309,7 @@ operator_credential_id = "{operator}"
 [[provider_messages.accounts]]
 connector = "{connector}"
 secret_reference = "{SECRET}"
+{account_line}
 
 [[provider_messages.endpoints]]
 route_id = "{ROUTE}"

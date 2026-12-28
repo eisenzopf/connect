@@ -568,6 +568,8 @@ async fn independent_incoming_replay_checks_current_expiry_and_external_binding(
     server.shutdown().await.unwrap();
 }
 
+/// A connector that brings messages in and cannot send. What it receives
+/// comes from outside, so it declares the key it checks its callbacks with.
 struct ReceiveOnly;
 #[async_trait::async_trait]
 impl Connector for ReceiveOnly {
@@ -578,7 +580,19 @@ impl Connector for ReceiveOnly {
         let mut manifest = connect_connector_api::manifest::Manifest::messaging(self.descriptor());
         manifest.operations =
             [connect_connector_api::manifest::ConnectorOperation::MessageReceive].into();
+        manifest.configuration = vec![connect_connector_api::manifest::ConfigField {
+            name: "callback-key".into(),
+            required: true,
+            secret: true,
+        }];
         manifest
+    }
+    fn configuration(&self) -> std::collections::BTreeMap<String, String> {
+        [(
+            "callback-key".into(),
+            format!("secret:{}", support::SECRET),
+        )]
+        .into()
     }
     async fn deliver(
         &self,
@@ -597,7 +611,26 @@ async fn receive_only_manifest_retains_ingress_but_fails_outbound_before_claim_o
         manifest::ConnectorOperation,
     };
     use connect_protocol::{Operation, Outcome};
-    let f = Installation::new("receive-only").await;
+    // On an ordinary account a connector that cannot send is refused, and so
+    // is a connector that can send on an account marked receive-only.
+    let ordinary = Installation::new("receive-only").await;
+    let told = refused(&ordinary, vec![Arc::new(ReceiveOnly)]).await;
+    assert!(
+        told.contains("Canonical message routes require sending capability"),
+        "{told}"
+    );
+    nothing_saved_or_claimed(&ordinary);
+    let marked = Installation::receive_only(CONNECTOR).await;
+    let told = refused(&marked, vec![open(&marked)]).await;
+    assert!(
+        told.contains(
+            "A receive-only message account requires a connector that receives and cannot send"
+        ),
+        "{told}"
+    );
+    nothing_saved_or_claimed(&marked);
+
+    let f = Installation::receive_only("receive-only").await;
     let driver = Arc::new(ReceiveOnly);
     let server = f.start(vec![driver.clone()]).await.unwrap();
     let connection = database(&f);

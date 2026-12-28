@@ -23,6 +23,11 @@ pub struct CanonicalMessagesConfig {
 pub struct MessageAccount {
     pub connector: String,
     pub secret_reference: String,
+    /// The connector only brings messages in. Its routes never send: a message
+    /// for such a route is told failed and no provider is called. The server
+    /// does not start if the connector could send.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receive_only: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,7 +178,13 @@ impl Host {
         };
         let expire = !test_composition && config.accounts.iter().any(|a| a.connector == "telnyx")
             || policy.is_some();
-        let worker = crate::providers::Worker::with_configured_endpoint_routes(
+        let receive_only = config
+            .accounts
+            .iter()
+            .filter(|a| a.receive_only)
+            .map(|a| a.connector.clone())
+            .collect();
+        let worker = crate::providers::Worker::with_configured_accounts(
             service.clone(),
             drivers,
             config.operator_credential_id.clone(),
@@ -181,6 +192,7 @@ impl Host {
             routes,
             policy,
             expire,
+            &receive_only,
         )
         .await?;
         let callback = if let Some(c) = &config.telnyx_callbacks {
