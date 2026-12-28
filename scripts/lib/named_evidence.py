@@ -255,7 +255,39 @@ def read_exceptions(path):
     return out
 
 
-def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_root=None):
+def read_run_log(text):
+    """test -> state from the file libtest writes with --logfile: one line per test, "ok NAME",
+    "failed NAME", "ignored NAME", with a reason after a colon for some ("ignored: why NAME"). A failed
+    should_panic test takes several lines; the name ends the last one. Output of the tests never
+    reaches this file, so a line cannot be split by it."""
+    out, state = {}, None
+    for line in text.splitlines():
+        word = line.split(" ", 1)[0].rstrip(":")
+        if word in ("ok", "failed", "ignored", "bench") and not line.startswith(" "):
+            state = {"ok": "pass", "failed": "fail", "ignored": "ignored", "bench": "ignored"}[word]
+        if state and " " in line:
+            name = line.rsplit(" ", 1)[1]
+            if TOKEN.fullmatch(name):
+                out.setdefault(name, state)
+    return out
+
+
+def dedicated_log_shows(text, test, commit, tree):
+    """None when the dedicated log of an ignored-by-design test proves that this test passed on this
+    commit, else what is missing. The log names the commit and the tree in full and holds the test's
+    own passing line, as cargo prints it ("test NAME ... ok") or as --logfile writes it ("ok NAME").
+    Any failing line for the test spoils it."""
+    if not commit or commit not in text or not tree or tree not in text:
+        return "the dedicated log does not name this commit and tree"
+    name = re.escape(test)
+    if re.search(rf'^(?:test {name}(?: - should panic)? \.\.\. FAILED|failed(?::.*)? {name})\s*$', text, re.M):
+        return "the dedicated log holds a failing line for this test"
+    if not re.search(rf'^(?:test {name}(?: - should panic)? \.\.\. ok|ok {name})\s*$', text, re.M):
+        return "the dedicated log does not hold this test's own passing line"
+    return None
+
+
+def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_root=None, commit=None, tree=None):
     """Lines to print and the failures among them."""
     named_programs, named_tests, unresolved = named(repo, results)
     required = set(named_programs) | {key for key, _ in named_tests}
@@ -333,6 +365,10 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
                 lines.append(f"EVIDENCE not run here, excepted as ignored-by-design\t{crate}\t{program}\t{test}\tits log: {found[3]}")
                 if final and not os.path.isfile(log):
                     failures.append(lines[-1] + "\tthe dedicated log does not exist")
+                elif final:
+                    missing = dedicated_log_shows(_read(log), test, commit, tree)
+                    if missing:
+                        failures.append(lines[-1] + "\t" + missing)
     for (what, name), sources in sorted(unresolved.items()):
         lines.append(f"NAME UNRESOLVED\t{what}\t{name}\t{sorted(sources)[0]}")
         failures.append(lines[-1])

@@ -85,15 +85,51 @@ class NamedEvidence(unittest.TestCase):
         self.assertTrue(any(line.startswith("PROGRAM not run here") for line in lines))
         self.assertFalse(any(line.startswith(("PROGRAM ok", "EVIDENCE pass")) for line in lines))
 
-    def test_the_final_run_wants_the_dedicated_log_of_an_ignored_test(self):
+    def test_the_final_run_wants_the_dedicated_log_to_show_that_test_passing_on_this_commit(self):
         logs = Path(tempfile.mkdtemp())
-        (logs / "firefox.log").write_text("test result: ok")
+        head = f"# gate check commit {COMMIT} tree {TREE}\n"
+        (logs / "good.log").write_text(head + f"test {LONG} ... ok\ntest result: ok\n")
+        (logs / "libtest.log").write_text(head + f"ok {LONG}\n")
+        (logs / "no-commit.log").write_text(f"test {LONG} ... ok\n")
+        (logs / "other-commit.log").write_text(f"# commit {'3' * 40} tree {TREE}\ntest {LONG} ... ok\n")
+        (logs / "other-test.log").write_text(head + f"test {LONG}_too ... ok\ntest other_case ... ok\ntest result: ok\n")
+        (logs / "red.log").write_text(head + f"test {LONG} ... ok\ntest {LONG} ... FAILED\n")
+        (logs / "ignored.log").write_text(head + f"test {LONG} ... ignored\ntest result: ok\n")
         results = f"{LONG}\tignored\nother_case\tpass\n"
-        _, failures, _, _ = self.judge(NAMED, results, ignored(LONG, "firefox.log"), final=True, log_root=str(logs))
-        self.assertEqual(failures, [])
-        _, failures, _, _ = self.judge(NAMED, results, ignored(LONG, "missing.log"), final=True, log_root=str(logs))
+
+        def final(log):
+            return self.judge(NAMED, results, ignored(LONG, log), final=True, log_root=str(logs), commit=COMMIT, tree=TREE)[1]
+
+        self.assertEqual(final("good.log"), [])
+        self.assertEqual(final("libtest.log"), [])
+        self.assertIn("dedicated log does not exist", final("missing.log")[0])
+        self.assertIn("does not name this commit and tree", final("no-commit.log")[0])
+        self.assertIn("does not name this commit and tree", final("other-commit.log")[0])
+        self.assertIn("own passing line", final("other-test.log")[0])
+        self.assertIn("own passing line", final("ignored.log")[0])
+        self.assertIn("failing line", final("red.log")[0])
+        # Without the commit the check cannot tie the log to anything, so it fails too.
+        _, failures, _, _ = self.judge(NAMED, results, ignored(LONG, "good.log"), final=True, log_root=str(logs))
         self.assertEqual(len(failures), 1)
-        self.assertIn("dedicated log does not exist", failures[0])
+
+    def test_libtests_own_file_is_read_per_test_and_a_test_it_does_not_hold_is_written_as_failed(self):
+        states = named_evidence.read_run_log(
+            "failed m::fails\nok m::passes\nignored: needs a browser m::skipped\n"
+            'failed: panic did not contain expected string\n      panic message: "b"\n expected substring: "a" m::wrong_message\n')
+        self.assertEqual({name: states.get(name) for name in ("m::fails", "m::passes", "m::skipped", "m::wrong_message")},
+                         {"m::fails": "fail", "m::passes": "pass", "m::skipped": "ignored", "m::wrong_message": "fail"})
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("run_named_evidence", SCRIPTS / "run-named-evidence.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        listed = ["m::fails", "m::passes", "m::skipped", "m::never_finished"]
+        text = runner.result_file("connect-server", "gate9_sample_program", COMMIT, TREE, listed, states, "cargo test -- x")
+        out = Path(tempfile.mkdtemp())
+        (out / "connect-server--gate9_sample_program.tsv").write_text(text)
+        problems = []
+        read = named_evidence.read_results([str(out)], COMMIT, TREE, None, problems)
+        self.assertEqual(problems, [])
+        self.assertEqual(read[PROGRAM], {"m::fails": "fail", "m::passes": "pass", "m::skipped": "ignored", "m::never_finished": "fail"})
 
     def test_an_exception_that_no_longer_fits_fails(self):
         _, failures, _, _ = self.judge(NAMED, f"{LONG}\tpass\nother_case\tpass\n", red())
