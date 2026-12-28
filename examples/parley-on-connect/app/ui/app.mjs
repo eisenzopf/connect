@@ -194,7 +194,11 @@ async function state(append = false) {
     const support = browserCaptureSupport(); $("microphone").disabled = !support.microphone; $("camera").disabled = !support.camera;
     $("media-capability").textContent = "Control connected through " + value.capabilities.transport.toUpperCase() + ". Microphone " +
         (support.microphone ? "available" : "unavailable") + "; camera " + (support.camera ? "available" : "unavailable") + ".";
-    notice("Connected · Local synthetic participants. Outcomes below are last observed states.");
+    notice(assistant.mode === "vapi" ? "Connected · The assistant is LIVE at a voice provider and calls to it are billed. The other people are local and synthetic."
+        : assistant.mode === "vapi-loopback" ? "Connected · A loopback stand-in answers for the provider. Nothing here is a live assistant."
+        : "Connected · Local synthetic participants. Outcomes below are last observed states.");
+    if (assistant.mode === "vapi") { document.querySelector(".fixture").textContent = "Live assistant · billed calls";
+        document.querySelector("footer").textContent = "The assistant's voice and answers come from a provider through Connect. This app itself calls no provider."; }
 }
 async function view() {
     if (!selectedId) return;

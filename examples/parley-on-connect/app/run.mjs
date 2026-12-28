@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createServer, createConnection } from "node:net";
 import { createSocket } from "node:dgram";
 import { AppIntents } from "./intents.mjs";
-import { privateDirectory, digest, loadOrCreatePlan, configureActors, verifyBootstrap, actorDefinitions } from "./setup.mjs";
+import { privateDirectory, writeExact, digest, loadOrCreatePlan, configureActors, verifyBootstrap, actorDefinitions } from "./setup.mjs";
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
 let stage = "arguments";
@@ -48,14 +48,18 @@ async function holdPort(port = 0, udp = false) {
 async function unusedPort(udp = false) { const held = await holdPort(0, udp); await held.release(); return held.port; }
 async function main() {
     process.umask(0o077);
-    let state = resolve(".local/parley"), selected = "connect", cpuProfile = false, assistant = false, simulatedContacts = false, nativeAudioTrace = false, serverLog = false;
+    let state = resolve(".local/parley"), selected = "connect", cpuProfile = false, assistant = false, live = null, simulatedContacts = false, nativeAudioTrace = false, serverLog = false;
     const args = process.argv.slice(2), seen = new Set();
     for (let index = 0; index < args.length; index += 2) {
         const flag = args[index], value = args[index + 1];
-        if (!["--state", "--connect", "--assistant", "--contacts", "--cpu-profile", "--native-audio-trace", "--server-log"].includes(flag) || !value || seen.has(flag)) fail("invalid-app-arguments");
+        if (!["--state", "--connect", "--assistant", "--contacts", "--cpu-profile", "--native-audio-trace", "--server-log", "--vapi-assistant", "--vapi-socket", "--vapi-model"].includes(flag) || !value || seen.has(flag)) fail("invalid-app-arguments");
         seen.add(flag);
         if (flag === "--state") state = resolve(value);
         else if (flag === "--connect") selected = value;
+        else if (flag === "--assistant" && ["vapi", "vapi-loopback"].includes(value)) live = { ...live, mode: value };
+        else if (flag === "--vapi-assistant") live = { ...live, assistantId: value };
+        else if (flag === "--vapi-socket") live = { ...live, socket: value };
+        else if (flag === "--vapi-model") live = { ...live, model: value };
         else if (flag === "--assistant" || flag === "--contacts") {
             if (value !== "simulated") fail("invalid-app-arguments");
             if (flag === "--assistant") assistant = true; else simulatedContacts = true;
@@ -64,6 +68,11 @@ async function main() {
             if (flag === "--cpu-profile") cpuProfile = true; else if (flag === "--server-log") serverLog = true; else nativeAudioTrace = true;
         }
     }
+    // A live assistant is asked for by name and has its provider's assistant named.
+    // It is never mixed with the simulated one, and the loopback stand-in takes no provider settings.
+    if (live && (!live.mode || assistant || simulatedContacts || (live.mode === "vapi" ? !live.assistantId : live.assistantId || live.socket))) fail("invalid-app-arguments");
+    let liveKey = null, loopback = null;
+    if (live?.mode === "vapi") { stage = "live-assistant-key"; liveKey = await (await import("./live-assistant.mjs")).liveSecret(); }
     const serverLogLimit = serverLog ? 32 * 1024 * 1024 : nativeAudioTrace ? 8 * 1024 * 1024 : undefined;
     // Resolve a regular installed package before creating any Connect state.
     stage = "installed-sdk";
@@ -203,12 +212,35 @@ async function main() {
             server = await child(runtime, ["serve", "--config", settings], "server", serverLogLimit, desk.serverEnvironment);
             await ready(server, plan.ports.http);
         }
+        if (live) {
+            // Which assistant answers is the operator's setting, so the server starts
+            // once more with it. The provider's key goes to the server alone.
+            stage = "live-assistant";
+            const { configureLiveAssistant, writeLiveServer, KEY, VAPI } = await import("./live-assistant.mjs");
+            let provider = { ...VAPI, ...(live.socket ? { socket: live.socket } : {}) }, references = liveKey?.references, environment = liveKey?.serverEnvironment;
+            if (live.mode === "vapi-loopback") {
+                const [{ LoopbackVapi }, { loadScenario }] = await Promise.all([import("../fixtures/vapi.mjs"), import("../scenario.mjs")]);
+                live.assistantId = "00000000-0000-4000-8000-000000000074";
+                loopback = await LoopbackVapi.start({ assistantId: live.assistantId, markerHz: (await loadScenario()).actors.assistant.marker_hz });
+                provider = loopback.provider; references = join(state, "loopback-secret-references.toml"); environment = { PARLEY_LOOPBACK_PROVIDER_KEY: loopback.key, CONNECT_SECRET_REFERENCES: references, CONNECT_VAPI_API_BASE_URL: provider.api };
+                await writeExact(references, Buffer.from(`version = 1\n[references.${KEY}]\nstorage = "environment"\nvariable = "PARLEY_LOOPBACK_PROVIDER_KEY"\n`));
+            }
+            const bound = await configureLiveAssistant({ directory: state, plan, actors, execute, assistantId: live.assistantId, createAdministrativeClient, createParticipantClient, signal: controller.signal });
+            server.process.kill("SIGTERM"); await bounded(server, 15000);
+            const settings = await writeLiveServer({ directory: state, endpointId: bound.endpointId, bound, references, provider, loopback: live.mode === "vapi-loopback", model: live.model ?? "gpt-4o-mini",
+                prompt: "You are the travel assistant of the Parley example. Speak briefly. Use what the owner chose to share with you, and say so when you were given nothing." });
+            stage = "server-startup";
+            server = await child(runtime, ["serve", "--config", settings], "server", serverLogLimit, environment);
+            await ready(server, plan.ports.http);
+        }
         stage = "application-startup";
         const app = await child(process.execPath, [fileURLToPath(new URL("./main.mjs", import.meta.url)), "--config", join(state, "app.json"),
-            ...(assistant ? ["--assistant", "simulated"] : []), ...(simulatedContacts ? ["--phone", join(state, "phone.json")] : [])], "app");
+            ...(assistant ? ["--assistant", "simulated"] : []), ...(live ? ["--assistant", live.mode] : []), ...(simulatedContacts ? ["--phone", join(state, "phone.json")] : [])], "app");
         await ready(app, plan.ports.ui);
         controller.signal.throwIfAborted();
         if (desk) process.stdout.write("Simulated phones: " + desk.origin + "\n");
+        if (loopback) process.stdout.write("Loopback provider, not a live assistant: " + loopback.origin + "\n");
+        if (live?.mode === "vapi") process.stdout.write("LIVE assistant at the provider: calls to it are billed to the provider account.\n");
         process.stdout.write("Parley local synthetic app: http://127.0.0.1:" + plan.ports.ui + "\n");
         stage = "application-running";
         // A stopped component ends this owned run. Never silently respawn it.
@@ -226,6 +258,7 @@ async function main() {
             if (running && (result.code !== 0 || result.signal || result.error || record.failed)) forced = true;
         }
         await desk?.close().catch(() => { forced = true; });
+        await loopback?.close().catch(() => { forced = true; });
         process.removeListener("SIGINT", stop); process.removeListener("SIGTERM", stop); ownership.close();
         if (forced) fail("app-cleanup-incomplete");
     }
