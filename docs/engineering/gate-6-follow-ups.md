@@ -90,6 +90,13 @@ Contracts and guides
   replays that one result. A caller must not rely on a refusal being repeated." and "A membership
   command is admitted when its decision is accepted; a decision that refuses it (conflict, closed
   Conversation, invalid request, no room) is a refusal before admission."
+- A data send that the Store's admission refuses for its media profile (`unsupported-media-profile`,
+  `crates/connect-store/src/peer_authority/native_data.rs`) reaches the client as 403
+  `auth/forbidden`, because admission has four answers only (`contracts/connect-uctp.md`, "Installed
+  Store policy admission"; `store_error` in `crates/connect-service/src/peer_authority.rs`). The
+  contract does not say that an unsupported profile at admission is a permission denial, and its
+  handler list answers a missing feature with 501. Either one sentence in the contract that says so,
+  or the refusal shown as 501 `unsupported/unsupported_feature`; with a test of the answer.
 
 Measurements
 - Database statements of a first call out to a phone with its hang-up, by the method used for a move
