@@ -145,119 +145,25 @@ async fn a_host_program_runs_the_template_on_an_installation_and_keeps_one_effec
     assert_eq!(ledger(&installation).effects(&job), 1);
 }
 
-/// The template with its first send held for good, so that a second message
-/// stays in the queue behind it.
-struct HoldsFirst {
-    provider: std::sync::Arc<LocalProvider>,
-    held: std::sync::atomic::AtomicBool,
-    entered: tokio::sync::Notify,
-}
-impl HoldsFirst {
-    async fn hold_the_first(&self) {
-        if !self.held.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            self.entered.notify_one();
-            std::future::pending::<()>().await;
-        }
-    }
-}
-#[async_trait::async_trait]
-impl connect_connector_api::Connector for HoldsFirst {
-    fn name(&self) -> &'static str {
-        connect_connector_api::Connector::name(self.provider.as_ref())
-    }
-    fn descriptor(&self) -> connect_connector_api::Descriptor {
-        connect_connector_api::Connector::descriptor(self.provider.as_ref())
-    }
-    fn manifest(&self) -> connect_connector_api::manifest::Manifest {
-        connect_connector_api::Connector::manifest(self.provider.as_ref())
-    }
-    fn configuration(&self) -> std::collections::BTreeMap<String, String> {
-        connect_connector_api::Connector::configuration(self.provider.as_ref())
-    }
-    fn message_extension(&self) -> Option<&dyn connect_connector_api::lifecycle::MessageExtension> {
-        Some(self)
-    }
-    async fn deliver(
-        &self,
-        request: &connect_connector_api::DeliveryRequest,
-        permit: connect_connector_api::DispatchPermit,
-    ) -> Result<connect_connector_api::Completion, connect_connector_api::Failure> {
-        self.hold_the_first().await;
-        connect_connector_api::Connector::deliver(self.provider.as_ref(), request, permit).await
-    }
-    async fn deliver_observed(
-        &self,
-        id: &str,
-        request: &connect_connector_api::DeliveryRequest,
-        permit: connect_connector_api::DispatchPermit,
-    ) -> Result<connect_connector_api::lifecycle::MessageReceipt, connect_connector_api::Failure>
-    {
-        self.hold_the_first().await;
-        connect_connector_api::Connector::deliver_observed(
-            self.provider.as_ref(),
-            id,
-            request,
-            permit,
-        )
-        .await
-    }
-}
-#[async_trait::async_trait]
-impl connect_connector_api::lifecycle::MessageExtension for HoldsFirst {
-    async fn message_status(
-        &self,
-        id: &str,
-        permit: connect_connector_api::DispatchPermit,
-    ) -> Result<connect_connector_api::lifecycle::MessageReceipt, connect_connector_api::Failure>
-    {
-        connect_connector_api::Connector::message_extension(self.provider.as_ref())
-            .unwrap()
-            .message_status(id, permit)
-            .await
-    }
-    async fn send(
-        &self,
-        request: &connect_connector_api::lifecycle::MessageRequest,
-        permit: connect_connector_api::DispatchPermit,
-    ) -> Result<connect_connector_api::lifecycle::MessageReceipt, connect_connector_api::Failure>
-    {
-        self.hold_the_first().await;
-        connect_connector_api::Connector::message_extension(self.provider.as_ref())
-            .unwrap()
-            .send(request, permit)
-            .await
-    }
+/// The operator's request for one status pass over unknown sends.
+fn ask_for_a_status_pass(host: &Program) {
+    rustix::process::kill_process(host.pid(), rustix::process::Signal::USR1).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_restored_copy_served_by_the_host_never_sends_what_the_original_had_queued() {
-    let wait = std::time::Duration::from_secs(20);
+async fn a_restored_copy_served_by_the_host_leaves_the_originals_unknown_send_alone() {
+    use connect_connector_api::conformance::Injection;
     let installation = Installation::new(CONNECTOR).await;
-    // A message is still in the queue when the original stops: the send
-    // before it never returns.
-    let held = std::sync::Arc::new(HoldsFirst {
-        provider: std::sync::Arc::new(ledger(&installation)),
-        held: Default::default(),
-        entered: tokio::sync::Notify::new(),
-    });
-    let server = installation.start(vec![held.clone()]).await.unwrap();
-    installation.say("held", "held-at-backup").await;
-    tokio::time::timeout(wait, held.entered.notified())
-        .await
-        .expect("the first send began");
-    let first = installation.deliveries(CONNECTOR).await;
-    assert_eq!(first.len(), 1, "{first:?}");
-    let first = first[0].0.clone();
-    installation.say("queued", "queued-at-backup").await;
-    let queued = installation
-        .delivery_where(CONNECTOR, |job, _| job != first)
-        .await;
-    tokio::time::timeout(wait, server.shutdown())
-        .await
-        .expect("the server stops with a send in flight")
-        .unwrap();
-    drop(held);
-    assert_eq!(ledger(&installation).effects(&queued), 0);
+    // The original sends a message whose answer is lost: the provider has it
+    // once, and the installation does not know the outcome.
+    let provider = std::sync::Arc::new(ledger(&installation));
+    provider.inject(Injection::UncertainMessage);
+    let server = installation.start(vec![provider.clone()]).await.unwrap();
+    installation.say("unknown", "unknown-at-backup").await;
+    let job = installation.delivery(CONNECTOR, "uncertain").await;
+    server.shutdown().await.unwrap();
+    drop(provider);
+    assert_eq!(ledger(&installation).effects(&job), 1);
 
     let backup = installation.temp.path().join("backup");
     let copy = installation.temp.path().join("copy");
@@ -290,35 +196,27 @@ async fn a_restored_copy_served_by_the_host_never_sends_what_the_original_had_qu
         String::from_utf8_lossy(&done.stderr)
     );
 
-    // The copy, served by the host program with the same connector: it sends
-    // its own new message and never the one the original had queued.
+    // The copy, served by the host program with the same connector and the
+    // same provider: asked for a status pass, it does not ask the provider
+    // about the original's send, which stays unknown and is not sent again.
     let host = Program::host(&copy, &installation.fixture).await.unwrap();
-    installation.say("copy-own", "said-in-the-copy").await;
-    installation
-        .wait_for_body(&["Current request: said-in-the-copy"])
-        .await;
-    let states = installation.deliveries(CONNECTOR).await;
-    eprintln!("copy states: {states:?}");
-    assert!(
-        states
-            .iter()
-            .any(|(job, state)| *job == queued && state == "uncertain"),
-        "{states:?}"
+    ask_for_a_status_pass(&host);
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(
+        installation.deliveries(CONNECTOR).await,
+        [(job.clone(), "uncertain".to_owned())]
     );
     host.stop().await;
-    assert_eq!(
-        ledger(&installation).effects(&queued),
-        0,
-        "the copy sent what the original had queued"
-    );
+    assert_eq!(ledger(&installation).effects(&job), 1);
 
-    // Control: the original, started again by the same program, sends it.
+    // Control: the original, served by the same program and asked the same
+    // way, reads the outcome from the provider and settles its send.
     let host = Program::host(&installation.state, &installation.fixture)
         .await
         .unwrap();
-    installation
-        .wait_for_body(&["Current request: queued-at-backup"])
-        .await;
+    assert_eq!(installation.delivery(CONNECTOR, "uncertain").await, job);
+    ask_for_a_status_pass(&host);
+    assert_eq!(installation.delivery(CONNECTOR, "delivered").await, job);
     host.stop().await;
-    assert_eq!(ledger(&installation).effects(&queued), 1);
+    assert_eq!(ledger(&installation).effects(&job), 1);
 }

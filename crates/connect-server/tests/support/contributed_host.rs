@@ -397,8 +397,15 @@ enabled = true
     }
     /// One application operation with the operator's credential.
     pub async fn request(&self, operation: Operation) -> Outcome {
-        self.application()
-            .await
+        let mut application = self.application().await;
+        if matches!(operation, Operation::Task { .. }) {
+            // A client asks for the task profile before its first task request.
+            application
+                .negotiate_tasks("connect:reviews@local", Some(&self.conversation))
+                .await
+                .unwrap();
+        }
+        application
             .execute(ApplicationOperation::try_from(operation).unwrap())
             .await
             .unwrap()

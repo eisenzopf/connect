@@ -65,7 +65,8 @@ fn task_definition(f: &Installation) -> connect_client::tasks::TaskDefinition {
                 TaskPermission::History,
                 TaskPermission::Inbox,
             ],
-            recipients: vec![f.assistant.clone()],
+            // The room has a third member, so a message to everybody needs both.
+            recipients: vec![f.assistant.clone(), f.person.clone()],
             sms_enrollments: vec![],
         },
         expires_at: chrono::Utc::now().timestamp() + 600,

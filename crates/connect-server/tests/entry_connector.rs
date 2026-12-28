@@ -25,7 +25,12 @@ const CONNECTOR: &str = "research-assistant";
 
 struct ResearchAssistant {
     calls: Arc<AtomicUsize>,
+    /// The installation's state file. When set, the journal refuses every
+    /// new fact from the moment the adapter has been called, so the answer
+    /// cannot be saved.
+    saves_fail_in: Option<std::path::PathBuf>,
 }
+const FAIL_SAVES: &str = "CREATE TRIGGER fail_result BEFORE INSERT ON durable_journal_facts BEGIN SELECT RAISE(FAIL, 'fixture commit failure'); END;";
 #[async_trait]
 impl Connector for ResearchAssistant {
     fn name(&self) -> &'static str {
@@ -44,6 +49,12 @@ impl Connector for ResearchAssistant {
     ) -> Result<Completion, Failure> {
         permit.admit_effect()?;
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(state) = &self.saves_fail_in {
+            rusqlite::Connection::open(state)
+                .unwrap()
+                .execute_batch(FAIL_SAVES)
+                .unwrap();
+        }
         assert!(request
             .context
             .as_deref()
@@ -60,6 +71,7 @@ async fn fixture() -> (Installation, Arc<ResearchAssistant>) {
     let installation = Installation::new(CONNECTOR).await;
     let adapter = Arc::new(ResearchAssistant {
         calls: Arc::new(AtomicUsize::new(0)),
+        saves_fail_in: None,
     });
     (installation, adapter)
 }
@@ -87,9 +99,12 @@ async fn independent_context_adapter_uses_composition_only_and_survives_restart(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_result_commit_updates_health_and_preserves_uncertain_work_without_resend() {
-    let (f, adapter) = fixture().await;
+    let f = Installation::new(CONNECTOR).await;
     let db = rusqlite::Connection::open(f.state.join("state.sqlite3")).unwrap();
-    db.execute_batch("CREATE TRIGGER fail_result BEFORE UPDATE OF provider_id ON provider_jobs BEGIN SELECT RAISE(FAIL, 'fixture commit failure'); END;").unwrap();
+    let adapter = Arc::new(ResearchAssistant {
+        calls: Arc::new(AtomicUsize::new(0)),
+        saves_fail_in: Some(f.state.join("state.sqlite3")),
+    });
     let server = f.start(vec![adapter.clone()]).await.unwrap();
     let receipt = f.say("uncertain-send", "reference fact: violet").await;
     tokio::time::timeout(Duration::from_secs(20), server.service.readiness.failed())
@@ -111,10 +126,13 @@ async fn failed_result_commit_updates_health_and_preserves_uncertain_work_withou
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
     db.execute_batch("DROP TRIGGER fail_result").unwrap();
     assert_eq!(server.store.recover_provider_jobs().unwrap(), 1);
-    let state: String = db
-        .query_row("SELECT state FROM provider_jobs", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(state, "uncertain");
+    let states: Vec<String> = f
+        .deliveries(CONNECTOR)
+        .await
+        .into_iter()
+        .map(|(_, state)| state)
+        .collect();
+    assert_eq!(states, ["uncertain"]);
     // The server whose delivery worker ended does not report a clean stop.
     assert!(server.shutdown().await.is_err());
     let server = f.start(vec![adapter.clone()]).await.unwrap();
