@@ -57,6 +57,9 @@ test("a run in which the app did not notice the ended line fails", () => {
 
 test("a busy look while Connect changes the call is named and fails the run", () => {
     assert.equal(lineEnded(busy()), "busy");
+    assert.equal(lineEnded({ ...busy(), category: "unavailable", reason: "authority-busy" }), "busy");
+    assert.equal(lineEnded({ ...busy(), category: null, reason: null }), "busy");
+    assert.equal(lineEnded({ ...busy(), reason: 7 }), null);
     assert.equal(lineEnded({ phase: "media-control-supervision", status: 503, code: null, name: "NodeSdkError", kind: "application", location: null,
         sdk_location: { file: "sdk_helper.js", line: 1, column: 1 } }), "busy");
     assert.throws(() => run({ at: 1100, said: busy() }, { at: 1622, said: cancelled() }, { at: 1627, said: stopped() }), /Connect answered busy to the app's look at its own line, 1 time:/);

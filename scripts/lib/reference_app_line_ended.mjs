@@ -18,7 +18,8 @@ export function lineEnded(said) {
     const { phase, code, name, kind, location, sdk_location: sdk, ...more } = said;
     if (phase === "media-control-supervision")
         return more.status === 503 && code === null && name === "NodeSdkError" && kind === "application" && location === null && sdk?.file === "sdk_helper.js" &&
-            Object.keys(more).every(key => key === "status" || (TIMING.includes(key) && Number.isFinite(more[key]))) ? "busy" : null;
+            Object.keys(more).every(key => key === "status" || (TIMING.includes(key) && Number.isFinite(more[key])) ||
+                (["category", "reason"].includes(key) && (more[key] === null || typeof more[key] === "string"))) ? "busy" : null;
     if (Object.keys(more).length || location?.file !== "media.mjs") return null;
     if (phase === undefined && code === "app-media-stopped" && name === "Error" && kind === null && sdk === null) return "stopped";
     if ([undefined, "packet-native-negotiation"].includes(phase) && code === null && name === "NodeSdkError" && kind === "cancelled" &&
