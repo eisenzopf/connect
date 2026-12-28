@@ -1,1 +1,3 @@
 crate	program	test or *	kind	reason	owner	tracked at	signed by
+connect-server	behaviour_telephone	telephone::a_phone_calling_the_server_is_refused_at_once_and_nothing_is_held	ignored-by-design	needs the outside caller's address on the loopback interface of the Linux guest; run by check-gate6-incoming-calls.py --refusal-only	incoming call gate check	.local/gate-6/incoming-calls/refusal-tests.log	
+connect-server	behaviour_telephone	telephone::after_a_hundred_refused_callers_a_move_to_a_phone_still_completes	ignored-by-design	needs the outside caller's address on the loopback interface of the Linux guest; run by check-gate6-incoming-calls.py --refusal-only	incoming call gate check	.local/gate-6/incoming-calls/refusal-tests.log	
