@@ -1,0 +1,152 @@
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+index 02498e9..e1b4cb3 100644
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -2004,6 +2004,11 @@ pub struct Config {
+     /// [`DialogPeerPolicy`](rvoip_sip_dialog::DialogPeerPolicy).
+     pub dialog_peers: Option<rvoip_sip_dialog::DialogPeerPolicy>,
+ 
++    /// This listener takes no calls: every first INVITE of a new call gets
++    /// one 403 before any session or media port exists. Calls dialled from
++    /// here, and requests inside them, are untouched. Default `false`.
++    pub refuse_new_calls: bool,
++
+     /// Default Digest credentials for UAC 401/407 retry.
+     ///
+     /// This is the Digest shorthand. When a supported outbound request is
+@@ -2812,6 +2817,7 @@ impl std::fmt::Debug for Config {
+             .field("session_timer_secs", &self.session_timer_secs)
+             .field("session_timer_min_se", &self.session_timer_min_se)
+             .field("dialog_peers", &self.dialog_peers)
++            .field("refuse_new_calls", &self.refuse_new_calls)
+             .field("credentials_configured", &self.credentials.is_some())
+             .field("auth_configured", &self.auth.is_some())
+             .field("pai_configured", &self.pai_uri.is_some())
+@@ -2995,6 +3001,7 @@ impl Config {
+             session_timer_secs: None,
+             session_timer_min_se: 90,
+             dialog_peers: None,
++            refuse_new_calls: false,
+             credentials: None,
+             auth: None,
+             pai_uri: None,
+@@ -3118,6 +3125,7 @@ impl Config {
+             session_timer_secs: None,
+             session_timer_min_se: 90,
+             dialog_peers: None,
++            refuse_new_calls: false,
+             credentials: None,
+             auth: None,
+             pai_uri: None,
+@@ -12118,6 +12126,7 @@ impl UnifiedCoordinator {
+             .with_min_se(config.session_timer_min_se)
+             .with_dialog_peers(config.dialog_peers.clone())
+             .with_dialog_config(|mut dialog| {
++                dialog.refuse_new_calls = config.refuse_new_calls;
+                 dialog.advertised_local_address = config.sip_advertised_addr;
+                 dialog.local_contact_uri = config.contact_uri.clone();
+                 dialog.tls_local_address = dialog_tls_local_address;
+diff --git a/crates/sip/sip-dialog/src/api/config.rs b/crates/sip/sip-dialog/src/api/config.rs
+index 42ebfb9..93afc0b 100644
+--- a/crates/sip/sip-dialog/src/api/config.rs
++++ b/crates/sip/sip-dialog/src/api/config.rs
+@@ -292,6 +292,13 @@ pub struct DialogConfig {
+     /// [`ClientRequestWriteAuthority::dialog_peers`](crate::transaction::egress::ClientRequestWriteAuthority::dialog_peers).
+     #[serde(default)]
+     pub peers: Option<crate::dialog::DialogPeerPolicy>,
++
++    /// This listener takes no calls: the first INVITE of every new call is
++    /// refused with one 403 before a transaction, a dialog, a session or a
++    /// media port exists, wherever it comes from. Requests inside calls that
++    /// this side dialled are untouched. Default `false`.
++    #[serde(default)]
++    pub refuse_new_calls: bool,
+ }
+ 
+ fn default_min_se() -> u32 {
+@@ -317,6 +324,7 @@ impl Default for DialogConfig {
+             session_timer_secs: None,
+             session_timer_min_se: default_min_se(),
+             peers: None,
++            refuse_new_calls: false,
+         }
+     }
+ }
+diff --git a/crates/sip/sip-dialog/src/manager/dialog_peers.rs b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+index 1cc40a1..31b9328 100644
+--- a/crates/sip/sip-dialog/src/manager/dialog_peers.rs
++++ b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+@@ -38,6 +38,22 @@ fn listener_policy(config: &SharedConfig) -> Option<DialogPeerPolicy> {
+     config.as_ref()?.dialog_config().peers.clone()
+ }
+ 
++/// Whether this listener refuses the first INVITE of every new call.
++fn refuses_new_calls(config: &SharedConfig) -> bool {
++    config
++        .read()
++        .ok()
++        .and_then(|config| config.as_ref().map(|c| c.dialog_config().refuse_new_calls))
++        .unwrap_or(false)
++}
++
++/// May the first INVITE of a new call from `source` open a call here? A
++/// listener that takes no calls says no to every address, also to one that
++/// its networks name.
++fn admits_new_call(refused: bool, policy: Option<&DialogPeerPolicy>, source: std::net::IpAddr) -> bool {
++    !refused && policy.is_none_or(|policy| policy.admits_caller(source))
++}
++
+ fn listeners(config: &SharedConfig, bound: SocketAddr) -> Vec<SocketAddr> {
+     let mut own = vec![bound];
+     if let Ok(config) = config.read() {
+@@ -108,9 +124,11 @@ impl DialogPeerGate for PeerGate {
+             Some(None) => true,
+             // The first INVITE of a call. Its source is the address that
+             // later requests are held to.
+-            None if request.method() == Method::Invite => {
+-                listener_policy(&self.config).is_none_or(|policy| policy.admits_caller(source.ip()))
+-            }
++            None if request.method() == Method::Invite => admits_new_call(
++                refuses_new_calls(&self.config),
++                listener_policy(&self.config).as_ref(),
++                source.ip(),
++            ),
+             None => true,
+         };
+         if !admitted {
+@@ -421,3 +439,35 @@ impl DialogManager {
+         Ok(vec![target])
+     }
+ }
++
++#[cfg(test)]
++mod new_call_tests {
++    use super::*;
++    use std::net::IpAddr;
++
++    const OUTSIDE: &str = "203.0.113.7";
++    const NAMED: &str = "198.51.100.9";
++
++    fn ip(text: &str) -> IpAddr {
++        text.parse().unwrap()
++    }
++
++    #[test]
++    fn a_listener_that_takes_calls_admits_an_outside_caller() {
++        assert!(admits_new_call(false, None, ip(OUTSIDE)));
++        assert!(admits_new_call(false, Some(&DialogPeerPolicy::default()), ip(OUTSIDE)));
++        // The address rule still holds: an internal caller is not admitted.
++        assert!(!admits_new_call(false, Some(&DialogPeerPolicy::default()), ip("127.0.0.1")));
++    }
++
++    #[test]
++    fn a_listener_that_takes_no_calls_refuses_every_caller() {
++        let named = DialogPeerPolicy::new(vec!["198.51.100.0/24".parse().unwrap()]);
++        assert!(admits_new_call(false, Some(&named), ip(NAMED)), "control");
++        for policy in [None, Some(&DialogPeerPolicy::default()), Some(&named)] {
++            for source in [OUTSIDE, NAMED, "127.0.0.1"] {
++                assert!(!admits_new_call(true, policy, ip(source)), "{source}");
++            }
++        }
++    }
++}
