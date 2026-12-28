@@ -566,6 +566,30 @@ impl Service {
             .ok_or_else(Error::forbidden)?;
         Ok(session)
     }
+    /// Be a Session change of one conversation for a set time, as a command
+    /// that holds the conversation's Session state is. Reads of the
+    /// conversation meet it; sound does not.
+    #[cfg(feature = "test-support")]
+    pub async fn hold_session_change_for_test(
+        &self,
+        conversation_id: &str,
+        time: std::time::Duration,
+    ) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let writer = runtime
+            .membership_writer()
+            .map_err(|_| Error::forbidden())?;
+        if writer
+            .host
+            .hold_change_for_test(conversation_id, time)
+            .await
+        {
+            Ok(())
+        } else {
+            Err(Error::forbidden())
+        }
+    }
+
     /// Be the other change that one connection in a call is in the middle of,
     /// such as a credential renewal, until the returned permit is dropped.
     #[cfg(feature = "test-support")]

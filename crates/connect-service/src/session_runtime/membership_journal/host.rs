@@ -946,6 +946,24 @@ pub(crate) fn actor(proof: &RuntimeSessionAdmission) -> ApiResult<Actor> {
     })
 }
 
+impl Host {
+    /// Be a Session change of this conversation for a set time: hold its
+    /// room cell as a command does, then let go.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn hold_change_for_test(&self, cid: &str, time: std::time::Duration) -> bool {
+        let room = self
+            .rooms
+            .lock()
+            .ok()
+            .and_then(|rooms| rooms.get(cid).cloned());
+        let Some(room) = room else {
+            return false;
+        };
+        let _held = room.lock().await;
+        tokio::time::sleep(time).await;
+        true
+    }
+}
 impl Server {
     /// See `Host::read_state`. Without a Session journal nothing changes.
     pub(crate) fn read_state(&self, cid: &str) -> ReadState {
