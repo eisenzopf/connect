@@ -37,7 +37,7 @@ class NamedTestFiles(unittest.TestCase):
 
     def test_only_files_that_a_command_runs_count_as_named(self):
         (self.root / 'node.log').write_text('ℹ tests 7\nℹ pass 7\n')
-        (self.root / 'rust.log').write_text('running 3 tests\n...\nrunning 1 test\n')
+        (self.root / 'rust.log').write_text('running 3 tests\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 397 filtered out; finished in 1s\nrunning 1 test\n')
         (self.root / 'gate.log').write_text('Ran 5 tests in 0.1s\n')
         result = self.compare(
             ('node.log', 'node --test sdk/tests/all.test.mjs'),
@@ -49,10 +49,23 @@ class NamedTestFiles(unittest.TestCase):
             'crates/server/tests/calls.rs', 'crates/store/tests/moves.rs', 'sdk/tests/alone.test.mjs'])
         self.assertEqual(result['files'], 9)
         self.assertEqual([c['tests_run'] for c in result['commands']], [7, 4, 5, None])
+        self.assertEqual([c['tests_filtered_out'] for c in result['commands']], [0, 397, 0, None])
 
     def test_a_folder_pattern_names_each_file(self):
         result = self.compare(('node.log', 'node --test sdk/tests/*.test.mjs'))
         self.assertFalse([f for f in result['unnamed'] if f.endswith('.mjs')])
+
+    def test_a_package_without_a_selection_runs_every_program(self):
+        result = self.compare(('rust.log', 'cargo test --no-fail-fast -p server -- --test-threads=1'))
+        self.assertNotIn('crates/server/tests/calls.rs', result['unnamed'])
+        self.assertIn('crates/store/tests/moves.rs', result['unnamed'])
+        result = self.compare(('rust.log', 'cargo test -p server --lib'))
+        self.assertIn('crates/server/tests/calls.rs', result['unnamed'])
+
+    def test_a_command_that_only_a_shell_understands_is_refused(self):
+        for command in ('node --test $(ls sdk/tests/*.test.mjs | grep -v alone)', 'a && b'):
+            with self.assertRaises(ValueError):
+                self.compare(('node.log', command))
 
 
 if __name__ == '__main__':

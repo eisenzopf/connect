@@ -3,8 +3,10 @@
 
 The run's index has one line for each command: log name, exit code, seconds,
 sha256, time and command, separated by tabs. This script reads it, writes which
-test files no command names, and how many tests each log says it ran. It decides
-nothing: a file that no command names has to be explained in the run's record.
+test files no command names, and how many tests each log says it ran and left
+out. A Rust program counts as named even if a command picks single tests in it,
+so read the number left out beside it. The script decides nothing: a file that no
+command names has to be explained in the run's record.
 """
 import argparse
 import json
@@ -38,12 +40,21 @@ def matching(root, files, folder, pattern):
 
 def named(root, files, command):
     """The test files that this one command runs."""
+    if any(sign in command for sign in ('$(', '`', '|', ';', '&&')):
+        raise ValueError('Write the files out: only the shell knows what this names: ' + command)
     words = shlex.split(command)
     if 'cargo' in words:
         packages = [words[i + 1] for i, word in enumerate(words) if word in ('-p', '--package')]
         targets = [words[i + 1] for i, word in enumerate(words[:-1]) if word == '--test']
-        return {f for f in files if (m := RUST.match(f)) and m[1] in packages and m[2] in targets}
+        # Without a selection cargo runs every test program of the package.
+        chosen = {'--test', '--lib', '--bin', '--bins', '--doc', '--example', '--examples',
+                  '--bench', '--benches'} & set(words[:words.index('--')] if '--' in words else words)
+        return {f for f in files if (m := RUST.match(f)) and m[1] in packages
+                and (m[2] in targets or '--tests' in words or not chosen)}
     result = set()
+    if 'sdk/tests/check_packet_codec.py' in words:
+        # This one starts the two packet codec test files itself.
+        return {f'sdk/tests/{name}' for name in ('packet_codec.test.mjs', 'test_packet_codec.py')} & set(files)
     if 'discover' in words:
         option = lambda name, other: words[words.index(name) + 1] if name in words else other
         return matching(root, files, option('-s', '.'), option('-p', 'test*.py'))
@@ -67,9 +78,13 @@ def named(root, files, command):
     return result
 
 
-def tests_run(log):
-    text = log.read_text(errors='replace')
+def tests_run(text):
     return sum(int(n) for pattern in COUNTS for n in pattern.findall(text))
+
+
+def left_out(text):
+    """Tests in the programs that this cargo command chose not to run."""
+    return sum(int(n) for n in re.findall(r'; (\d+) filtered out', text))
 
 
 def compare(root, index):
@@ -81,8 +96,10 @@ def compare(root, index):
         mine = named(root, files, command)
         covered |= mine
         log = index.parent / name
+        text = log.read_text(errors='replace') if log.is_file() else None
         commands.append({'log': name, 'exit_code': int(exit_code), 'files_named': len(mine),
-                         'tests_run': tests_run(log) if log.is_file() else None})
+                         'tests_run': None if text is None else tests_run(text),
+                         'tests_filtered_out': None if text is None else left_out(text)})
     return {'format': 'connect/named-test-files/1', 'files': len(files), 'named': len(covered),
             'commands': commands, 'unnamed': sorted(set(files) - covered)}
 
