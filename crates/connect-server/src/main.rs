@@ -31,6 +31,7 @@ enum Command {
         #[command(subcommand)]
         command: connect_server::cli::agent_access::Command,
     },
+    #[command(hide = true)]
     /// Run an owner-configured Vapi task host with protected callback setup.
     VapiTask {
         #[command(subcommand)]
@@ -52,6 +53,7 @@ enum Command {
         #[arg(long)]
         job_id: String,
     },
+    #[command(hide = true)]
     Demo {
         #[command(subcommand)]
         command: DemoCommand,
@@ -129,6 +131,7 @@ enum Command {
         #[arg(long)]
         http_bind: Option<std::net::SocketAddr>,
     },
+    #[command(hide = true)]
     PresenceInit {
         #[arg(long)]
         directory: PathBuf,
@@ -165,6 +168,7 @@ enum Command {
         #[arg(long)]
         application: bool,
     },
+    #[command(hide = true)]
     /// Carry native PCMU audio over a bounded binary helper side channel.
     MediaStdio {
         #[arg(long)]
@@ -176,6 +180,7 @@ enum Command {
         #[arg(long)]
         remote_identity_id: String,
     },
+    #[command(hide = true)]
     VoiceIngress {
         #[arg(long)]
         config: PathBuf,
@@ -186,6 +191,7 @@ enum Command {
         #[arg(long)]
         phone_number_id: String,
     },
+    #[command(hide = true)]
     VoiceRoute {
         #[arg(long)]
         config: PathBuf,
@@ -194,6 +200,7 @@ enum Command {
         #[arg(long)]
         input: PathBuf,
     },
+    #[command(hide = true)]
     Route {
         #[arg(long)]
         config: PathBuf,
@@ -337,6 +344,12 @@ enum ProviderCommand {
 async fn main() -> Result<()> {
     use connect_server::cli::media_diagnostics;
 
+    // A command of the 0.1 server ends here, before any file is read.
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(refusal) = connect_server::cli::retired::refusal(&arguments) {
+        anyhow::bail!(refusal);
+    }
+
     // Default logs retain no tokens, private key material or application bodies.
     let (media_logs, _media_reporter) = media_diagnostics::stderr();
     tracing_subscriber::fmt()
@@ -410,7 +423,7 @@ async fn main() -> Result<()> {
         } => {
             anyhow::ensure!(
                 example.as_deref() != Some("connected-app"),
-                "The connected-app preset awaits the canonical SDK migration"
+                connect_server::cli::retired::CONNECTED_APP
             );
             let algorithm = match signing_algorithm.as_str() {
                 "EdDSA" => connect_protocol::provisioning::SigningAlgorithm::EdDSA,
