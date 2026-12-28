@@ -22,6 +22,7 @@ pub(super) fn producer(
         encoder.set_bitrate(Bitrate::Bits(32000)).unwrap();
         let mut sequence = u16::MAX - 5;
         let mut sent = 0u64;
+        let mut before = tokio::time::Instant::now();
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -44,11 +45,17 @@ pub(super) fn producer(
                 (sent as u32).wrapping_mul(960),
             );
             packet.payload = bytes[..count].to_vec().into();
+            let begun = tokio::time::Instant::now();
+            let since = begun - std::mem::replace(&mut before, begun);
             let result = tokio::time::timeout(
                 Duration::from_millis(500),
                 track.write_rtp_with_extensions(packet, &[]),
             )
             .await;
+            let took = begun.elapsed();
+            if since.max(took) > Duration::from_millis(100) {
+                tracing::warn!(?since, ?took, sent, ssrc, "Synthetic Opus source is late");
+            }
             if !matches!(result, Ok(Ok(()))) {
                 tracing::warn!(
                     ?result,

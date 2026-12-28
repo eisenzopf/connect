@@ -144,6 +144,10 @@ Calls that come in
 - A warning in the server's status before a phone's route account expires.
 - `connect setup demo` and the documented `connect voice-route` refuse on a current installation.
 - The wording of the release notice; the list of public error codes.
+- A move with video: between the old camera's last picture and the new one's first, the people
+  who watch the mover get no picture (measured over 126 moves: median 87 ms, nine in ten within
+  165 ms, longest 596 ms beside a build). A save that waits does not lengthen it. Open:
+  whether the longest can be brought under 200 ms under load.
 
 ## After the gate
 
