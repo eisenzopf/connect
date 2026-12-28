@@ -52,16 +52,26 @@ fn old_required_fact_outside_initial_context_is_recalled_without_other_conversat
         sources[0].body.as_deref(),
         Some("The approved budget is 42; keep this decision.")
     );
-    let accepted: i64 = f
+    // The time the Store itself reports for that message in history.
+    let Outcome::History { messages, .. } = f
         .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT accepted_at FROM messages WHERE id=?1",
-            [&old],
-            |r| r.get(0),
+        .execute(
+            &f.key.id,
+            &Operation::History {
+                conversation_id: f.cid.clone(),
+                after: None,
+                limit: 100,
+            },
         )
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("history")
+    };
+    let accepted = messages
+        .iter()
+        .find(|m| m.id == old)
+        .and_then(|m| m.accepted_at)
+        .expect("the old message has a recorded acceptance time");
     assert_eq!(sources[0].created_at, Some(accepted));
     assert!(!sources[0].provenance.contains("timestamp-not-recorded"));
     assert_eq!(omitted, 39);

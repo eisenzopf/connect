@@ -3,6 +3,7 @@ use super::{
     fixture::Fixture,
     replies::{setup, task},
 };
+use crate::Scope;
 use connect_protocol::tasks::*;
 
 /// Ask through the task itself, so its journaled effect owns the question.
@@ -94,39 +95,48 @@ fn unknown_wrong_conversation_undelivered_and_ambiguous_questions_do_not_mutate(
         crate::Store::inspect_snapshot(&f._dir.path().join("state.sqlite3")).unwrap(),
         before
     );
-    let c = f.change_fixture();
-    c.execute(
-        "DELETE FROM journal WHERE message_id=?1 AND recipient=?2",
-        rusqlite::params![a, human],
-    )
-    .unwrap();
-    drop(c);
+    // Undelivered: somebody who joined after the question was sent never
+    // received it, so their answer cannot be bound to it.
+    let late = f.store.create_identity("late").unwrap().id;
+    let late_key = f
+        .store
+        .issue(
+            &late,
+            Scope::messaging(vec![f.owner.clone()]),
+            f.now + 3_600,
+        )
+        .unwrap();
+    let expected_revision = f
+        .store
+        .membership_snapshot(&f.key.id, &f.cid)
+        .unwrap()
+        .revision;
+    f.store
+        .execute_membership(
+            &f.key.id,
+            connect_protocol::membership::MembershipRequest {
+                operation_id: "add-late".into(),
+                conversation_id: f.cid.clone(),
+                expected_revision,
+                change: connect_protocol::membership::MembershipAction::Add {
+                    identity_id: late,
+                    kind: connect_protocol::provisioning::IdentityKind::Human,
+                    role: "participant".into(),
+                },
+            },
+        )
+        .unwrap();
     assert_eq!(
         f.store
-            .execute_task(&key.id, &reply(&f, &a, "undelivered"))
+            .execute_task(&late_key.id, &reply(&f, &a, "undelivered"))
             .unwrap_err()
             .code,
         "forbidden"
     );
-    crate::conversations::insert_event(
-        &f.store.connection().unwrap(),
-        &human,
-        &f.cid,
-        "message",
-        Some(&a),
-    )
-    .unwrap();
-    let two = task(&f, &human, "two");
-    let c = f.change_fixture();
-    c.execute("INSERT INTO task_effects SELECT 'ambiguous',?1,step_id,request_id,digest,operation_json,state,outcome_json,reply_to,created_at,updated_at FROM task_effects WHERE id='effect-a'",[&two.id]).unwrap();
-    drop(c);
-    assert_eq!(
-        f.store
-            .execute_task(&key.id, &reply(&f, &a, "ambiguous"))
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
+    // The earlier "ambiguous" case copied one effect row to a second task in
+    // a table that is no longer kept. A message now belongs to the one effect
+    // that sent it, so that state cannot exist.
+    let _ = human;
 }
 
 #[test]
