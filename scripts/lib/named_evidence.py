@@ -17,7 +17,10 @@ NAMING = ["scripts/*.py", "scripts/*.mjs", "scripts/*.sh", "scripts/lib/**/*", "
           "docs/developer/validation/*.json", "contracts/*.json"]
 # This module, its checker and the rulings file name tests in order to report on them, not as evidence.
 NOT_NAMING = {"scripts/lib/named_evidence.py", "scripts/check-named-evidence-ran.py",
-              "scripts/fixtures/named-evidence-exceptions.tsv"}
+              "scripts/fixtures/named-evidence-exceptions.tsv",
+              # A list of known failures claims nothing passed (ruled 2026-12-28). Its tests stay judged
+              # as members of the Store library, which is required through other names.
+              "docs/developer/store-library-failures-8d768b72d.csv"}
 TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*')
 TESTFILE = re.compile(r'crates/([a-z0-9-]+)/tests/([a-z0-9_]+)\.rs')
 DASHTEST = re.compile(r'--test[ =",\']+([a-z0-9_]+)')

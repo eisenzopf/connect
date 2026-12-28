@@ -191,6 +191,60 @@ class NamedEvidence(unittest.TestCase):
             for feature in features.split(","):
                 self.assertRegex(declared, rf'(?m)^{feature}\s*=', f"{crate} has no feature {feature}")
         self.assertEqual(runner.command("connect-store", "lib", 1)[6:10], ["connect-store", "--features", "test-support", "--lib"])
+        # The confirming run's own list uses the same table, and ends with the runner's final call.
+        commands = [line for line in (SCRIPTS / "fixtures" / "confirming-run-commands.txt").read_text().splitlines()
+                    if line and not line.startswith("#")]
+        cargo = [line for line in commands if "cargo test " in line]
+        self.assertGreater(len(cargo), 10)
+        for line in cargo:
+            found = re.search(r'-p (\S+)(?: --features (\S+))?', line)
+            self.assertEqual(found.group(2) or "", runner.FEATURES.get(found.group(1), ""), line)
+            self.assertIn("--locked --offline --no-fail-fast", line)
+        self.assertRegex(commands[-1], r'^python3 scripts/run-named-evidence\.py .*--final\b')
+
+    def test_a_list_of_known_failures_is_not_a_naming_file(self):
+        self.assertIn("docs/developer/store-library-failures-8d768b72d.csv", named_evidence.NOT_NAMING)
+        self.assertNotIn("docs/developer/store-library-failures-8d768b72d.csv", named_evidence.naming_files(str(SCRIPTS.parent)))
+
+    def test_the_ledgers_not_run_sentence_goes_only_when_the_test_passed_in_the_runners_results(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("record_last_run", SCRIPTS / "record-top-down-last-run.py")
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+
+        def case(name, command, selector, last_run=None):
+            binding = {"command": command, "selector": selector}
+            if last_run:
+                binding["last_run"] = last_run
+            return {"id": name, "binding": binding}
+
+        cargo = "cargo test --locked --offline -p connect-server --features test-support --test gate9_sample_program "
+        old = "Not run since the migration. Needs Firefox."
+        ledger = {"verification": {"requirements": [{"test_cases": [
+            case("A", cargo + "green", "fn green_case(", old),
+            case("B", cargo + "red", "fn red_case(", old),
+            case("C", cargo + "never", "fn never_listed("),
+            case("D", cargo + "ignored", "fn ignored_case("),
+            case("E", "cargo test -p connect-store --lib unit", "async fn unit_case(", old),
+            case("F", "node --test --test-name-pattern '^browser\\ thing$' sdk/tests/x.test.mjs", "browser thing", old),
+            case("G", "node --test --test-name-pattern '^other\\ thing$' sdk/tests/x.test.mjs", "other thing"),
+            case("H", "python3 -m unittest discover -s scripts/tests -p t.py -k test_x", "def test_x(", old),
+            case("I", "python3 scripts/check-sample.py", "def check("),
+            {"id": "J", "binding": None},
+        ]}]}}
+        results = {PROGRAM: {"m::green_case": "pass", "m::red_case": "fail", "m::ignored_case": "ignored"},
+                   ("connect-store", "lib"): {"tests::unit_case": "pass"}}
+        logs = ["✔ browser thing (3ms)\n✖ other thing (1ms)\ntest_x (t.T.test_x) ... ok\n"]
+        lines = tool.record(ledger, results, logs, COMMIT)
+        self.assertEqual([line.split("\t")[:2] for line in lines], [
+            ["CLEARED", "A"], ["KEPT", "B"], ["SET", "C"], ["SET", "D"], ["CLEARED", "E"], ["CLEARED", "F"], ["SET", "G"],
+            ["CLEARED", "H"], ["LEFT ALONE", "I"]])
+        bindings = {c["id"]: c["binding"] for c in ledger["verification"]["requirements"][0]["test_cases"]}
+        self.assertEqual({name for name, b in bindings.items() if b and "last_run" in b}, {"B", "C", "D", "G"})
+        self.assertEqual(bindings["B"]["last_run"], old)
+        self.assertTrue(bindings["C"]["last_run"].startswith("Not run since the migration. The confirming run on 111111111 "))
+        # Without logs the node and unittest rows are not cleared.
+        self.assertEqual([line.split("\t")[0] for line in tool.record(ledger, results, [], COMMIT)][5:8], ["SET", "KEPT", "SET"])
 
     def test_an_exception_that_no_longer_fits_fails(self):
         _, failures, _, _ = self.judge(NAMED, f"{LONG}\tpass\nother_case\tpass\n", red())
