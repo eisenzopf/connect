@@ -636,7 +636,10 @@ impl Room {
 
 /// Read what the server tells everybody, for as long as `time`.
 async fn attend(calls: &mut [&mut Room], time: Duration) {
-    let until = tokio::time::Instant::now() + time;
+    attend_until(calls, tokio::time::Instant::now() + time).await;
+}
+
+async fn attend_until(calls: &mut [&mut Room], until: tokio::time::Instant) {
     let everybody = calls
         .iter_mut()
         .flat_map(|call| call.people.iter_mut().chain(&mut call.retired));
@@ -1377,7 +1380,7 @@ async fn a_held_database_only_delays_the_first_notice_of_a_webtransport_move() {
 /// Somebody else writes to the database for three seconds from just before
 /// the switch, so the result of the move is saved late. The moved device holds
 /// the call from the switch on: it hears and sees the person it watches while
-/// the save still waits.
+/// the save still waits. So does the person who watches the mover.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_moved_webtransport_device_sees_the_call_while_the_result_of_its_move_is_not_saved() {
     sees_the_call_unsaved(false).await;
@@ -1437,8 +1440,27 @@ async fn sees_the_call_unsaved(refused: bool) {
         "CONTRACT-OBSERVATION unsaved, refused {refused}: the moved device heard after {heard:?} and saw {} pictures in 600 ms",
         got.pictures[&watched]
     );
+    // The person who watches the mover hears and sees the new device from
+    // the switch on too. The save that still waits holds neither back.
+    let (watcher, new) = (1, calls[0].base + coming.index);
+    let almost = tokio::time::Instant::from_std(free) - Duration::from_millis(150);
+    attend_until(calls, almost).await;
+    let unsaved = calls[0].people[watcher].got.lock().unwrap().clone();
+    assert!(Instant::now() < free, "the save was no longer held");
+    assert!(
+        unsaved.sound.get(&new).is_some_and(|heard| *heard >= 50),
+        "the watcher does not hear the new device while the save waits: {unsaved:?}"
+    );
+    assert!(
+        unsaved.pictures.get(&new).is_some_and(|seen| *seen >= 25),
+        "the watcher does not see the new device while the save waits: {unsaved:?}"
+    );
+    eprintln!(
+        "CONTRACT-OBSERVATION unsaved, refused {refused}: the watcher heard {} packets and saw {} pictures of the new device before the save, longest time without a picture {:?}",
+        unsaved.sound[&new], unsaved.pictures[&new], unsaved.picture_gap
+    );
+    tokio::time::sleep_until(free.into()).await;
     if refused {
-        tokio::time::sleep_until(free.into()).await;
         faults.hold_outcomes(false);
     }
     coming.complete(calls).await;
