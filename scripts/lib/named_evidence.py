@@ -1,0 +1,359 @@
+"""Which test programs and tests are NAMED as evidence, and what a run's result files say about them.
+
+Reads only. A checker that confirms a test is named does not confirm that it ran; this module joins the two.
+"""
+import collections
+import glob
+import importlib.util
+import json
+import os
+import re
+import sys
+
+NAMING = ["scripts/*.py", "scripts/*.mjs", "scripts/*.sh", "scripts/lib/**/*", "scripts/fixtures/**/*", "scripts/video/*",
+          "docs/evidence/gate-6/*.json", "docs/gate-6-acceptance.json", "docs/gate-6-uctp-coverage.json",
+          "docs/developer/*.json", "docs/developer/*.csv", "docs/developer/orchestration-readiness/*.json",
+          "docs/developer/validation/*.json", "contracts/*.json"]
+# This module, its checker and the rulings file name tests in order to report on them, not as evidence.
+NOT_NAMING = {"scripts/lib/named_evidence.py", "scripts/check-named-evidence-ran.py",
+              "scripts/fixtures/named-evidence-exceptions.tsv"}
+TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*')
+TESTFILE = re.compile(r'crates/([a-z0-9-]+)/tests/([a-z0-9_]+)\.rs')
+DASHTEST = re.compile(r'--test[ =",\']+([a-z0-9_]+)')
+STATES = ("pass", "fail", "ignored")
+KINDS = ("known-red", "ignored-by-design", "not-evidence")
+SIGNERS = ("independent validator", "adversarial validator")
+
+
+def _read(path):
+    with open(path, errors="replace") as handle:
+        return handle.read()
+
+
+def programs(repo):
+    """(crate, program) -> source path; a library's unit tests are program "lib"."""
+    out = {}
+    for cargo in sorted(glob.glob(os.path.join(repo, "crates", "*", "Cargo.toml"))):
+        text = _read(cargo)
+        crate = re.search(r'^name\s*=\s*"([^"]+)"', text, re.M).group(1)
+        root = os.path.dirname(cargo)
+        for path in sorted(glob.glob(os.path.join(root, "tests", "*.rs"))):
+            out[(crate, os.path.basename(path)[:-3])] = os.path.relpath(path, repo)
+        for name, path in re.findall(r'\[\[test\]\]\s*name\s*=\s*"([^"]+)"\s*path\s*=\s*"([^"]+)"', text):
+            out[(crate, name)] = os.path.relpath(os.path.join(root, path), repo)
+        if os.path.exists(os.path.join(root, "src", "lib.rs")):
+            out[(crate, "lib")] = os.path.relpath(os.path.join(root, "src", "lib.rs"), repo)
+    return out
+
+
+def naming_files(repo):
+    seen = []
+    for pattern in NAMING:
+        for path in sorted(glob.glob(os.path.join(repo, pattern), recursive=True)):
+            rel = os.path.relpath(path, repo)
+            if (os.path.isfile(path) and "/tests/" not in rel and "__pycache__" not in rel
+                    and rel not in NOT_NAMING and rel not in seen):
+                seen.append(rel)
+    return seen
+
+
+def read_results(directories, commit=None, tree=None, not_before=None, problems=None):
+    """(crate, program) -> {test: state}. One file per program, written by the runner from the binary's own
+    listing. First line:
+
+        # crate--program commit <40 hex> tree <40 hex> listed <N> command <the command that ran>
+
+    then one line per listed test, "name<TAB>state" or "state<TAB>name", state pass, fail or ignored.
+    With `commit` given the header is enforced: a file for another commit or tree, one whose count of test
+    lines differs from `listed`, one without a crate or a command, or one written before the commit was
+    made (`not_before`, seconds) is reported in `problems` and not read."""
+    out = {}
+    for directory in directories:
+        for path in sorted(glob.glob(os.path.join(directory, "**", "*.tsv"), recursive=True)):
+            with open(path) as handle:
+                lines = handle.read().splitlines()
+            if not lines:
+                continue
+            head = lines[0]
+            word = head.lstrip("# ").split()[0]
+            crate, _, program = word.rpartition("--")
+            tests = {}
+            for line in lines[1:]:
+                a, b = (line.split("\t") + [""])[:2]
+                if a.lower() in STATES and b.lower() not in STATES:
+                    tests[b] = a.lower()
+                elif b.lower() in STATES:
+                    tests[a] = b.lower()
+                else:
+                    raise SystemExit(f"{path}: unreadable line: {line}")
+            if commit is not None:
+                where = os.path.relpath(path, directory)
+                ran = re.search(r'\bcommit ([0-9a-f]{40})\b', head)
+                ran_tree = re.search(r'\btree ([0-9a-f]{40})\b', head)
+                listed = re.search(r'\blisted (\d+)\b', head)
+                wrong = None
+                if not crate:
+                    wrong = "RESULT WITHOUT A CRATE"
+                elif not ran or not ran_tree or ran.group(1) != commit or ran_tree.group(1) != tree:
+                    wrong = "RESULT FROM ANOTHER COMMIT"
+                elif not listed or int(listed.group(1)) != len(tests) or len(tests) != len(lines) - 1:
+                    wrong = "RESULT DOES NOT HOLD THE BINARY'S WHOLE LISTING"
+                elif not re.search(r'\bcommand \S', head):
+                    wrong = "RESULT WITHOUT ITS COMMAND"
+                elif not_before is not None and os.path.getmtime(path) < not_before:
+                    wrong = "RESULT OLDER THAN THE COMMIT"
+                if wrong:
+                    problems.append(f"{wrong}\t{crate}\t{program}\t{where}")
+                    continue
+            if (crate, program) in out:
+                raise SystemExit(f"{path}: second result file for {word}")
+            out[(crate, program)] = tests
+    return out
+
+
+def result_of(results, crate, program):
+    return results.get((crate, program))
+
+
+# evidence inventory -> programs it mentions as a file path (an input). Filled by named(); printed by
+# --list-naming so that reviewers can see exactly which mentions the check does not count as claims.
+INPUT_ONLY = collections.defaultdict(set)
+
+
+def named(repo, results):
+    """Returns (named programs, named tests, unresolved names).
+    named programs: (crate, program) -> {naming file: {"path", "--test", "name"}}
+    named tests: ((crate, program), test) -> {naming file}; resolved through the result files' listings
+    unresolved: (what, name) -> {naming file}"""
+    known = programs(repo)
+    by_name = collections.defaultdict(list)
+    for key in known:
+        by_name[key[1]].append(key)
+    full, last = collections.defaultdict(set), collections.defaultdict(set)
+    for key in known:
+        for test in result_of(results, *key) or {}:
+            full[test].add(key)
+            last[test.split("::")[-1]].add((key, test))
+    source_tests = set()
+    pattern = re.compile(r'#\[(?:tokio::)?test[^\]]*\](?:\s*#\[[^\]]*\])*\s*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)', re.S)
+    for path in glob.glob(os.path.join(repo, "crates", "**", "*.rs"), recursive=True):
+        source_tests.update(pattern.findall(_read(path)))
+
+    INPUT_ONLY.clear()
+    named_programs = collections.defaultdict(lambda: collections.defaultdict(set))
+    named_tests = collections.defaultdict(set)
+    unresolved = collections.defaultdict(set)
+    for rel in naming_files(repo):
+        text = _read(os.path.join(repo, rel))
+        here = set()
+        for crate_dir, stem in TESTFILE.findall(text):
+            keys = [k for k in by_name.get(stem, []) if known[k].startswith(f"crates/{crate_dir}/")]
+            for key in keys:
+                # A file path in an evidence inventory is a list of inputs (a digest), not a claim that the
+                # program ran. Anywhere else, and with a command, a status or a test name, it is a claim.
+                if rel.startswith("docs/evidence/"):
+                    INPUT_ONLY[rel].add(key)
+                else:
+                    named_programs[key][rel].add("path")
+                here.add(key)
+            if not keys and not os.path.isdir(os.path.join(repo, "crates", crate_dir, "tests", stem)):
+                unresolved[("test file that does not exist", f"crates/{crate_dir}/tests/{stem}.rs")].add(rel)
+        for stem in DASHTEST.findall(text):
+            for key in by_name.get(stem, []):
+                named_programs[key][rel].add("--test")
+                here.add(key)
+        # A bare name is looked for outside the file paths, which were judged above.
+        tokens = set(TOKEN.findall(TESTFILE.sub(" ", text)))
+        for token in tokens:
+            if "::" not in token and token != "lib" and "_" in token and len(token) >= 10:
+                for key in by_name.get(token, []):
+                    named_programs[key][rel].add("name")
+                    here.add(key)
+        for token in tokens:
+            hits = set()
+            if token in full and ("::" in token or (len(token) >= 20 and "_" in token)):
+                hits |= {(key, token) for key in full[token]}
+            head, _, rest = token.partition("::")
+            if rest and head in by_name and rest in full:
+                hits |= {(key, rest) for key in full[rest] if key[1] == head}
+            tail = token.split("::")[-1]
+            if not hits and len(tail) >= 20 and "_" in tail and tail in last:
+                parts = token.split("::")
+                for key, test in last[tail]:
+                    if test.endswith(token) or "::" not in token or (parts[0] == key[1] and test.endswith("::".join(parts[1:]))):
+                        hits.add((key, test))
+            if hits:
+                for hit in ({h for h in hits if h[0] in here} or hits):
+                    named_tests[hit].add(rel)
+            elif "::" not in token and len(token) >= 25 and token.count("_") >= 3 and token in source_tests:
+                unresolved[("test in the sources that no result file lists", token)].add(rel)
+    return named_programs, named_tests, unresolved
+
+
+def selector_hits(tests, selector):
+    return [t for t in tests if t == selector or t.endswith("::" + selector) or selector.endswith("::" + t)]
+
+
+def exact_lists(repo):
+    """The exact names that the checkers themselves build: (where, program, selector). Each must resolve to
+    exactly one listed test; a name matching no listing would otherwise be dropped in silence."""
+    out = []
+    module = os.path.join(repo, "scripts", "lib", "replacement_checks.py")
+    if os.path.exists(module):
+        sys.path.insert(0, os.path.join(repo, "scripts"))
+        try:
+            spec = importlib.util.spec_from_file_location("lib.replacement_checks", module)
+            checks = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(checks)
+            plan, _children = checks.schedule()
+        finally:
+            sys.path.pop(0)
+        for program, names in sorted(plan.items()):
+            out += [("scripts/lib/replacement_checks.py schedule()", program, name) for name in names]
+    inventory = os.path.join(repo, "docs", "evidence", "gate-6", "final-system-verification-inventory.json")
+    if os.path.exists(inventory):
+        def walk(node):
+            if isinstance(node, dict):
+                if isinstance(node.get("target"), str) and isinstance(node.get("cases"), list):
+                    out.extend(("docs/evidence/gate-6/final-system-verification-inventory.json", node["target"], case)
+                               for case in node["cases"] if isinstance(case, str))
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+        walk(json.loads(_read(inventory)))
+    return out
+
+
+def read_exceptions(path):
+    """crate, program, test or *, kind, reason, owner, tracked at, signed by. The file is committed and read
+    by the reviewers; no run writes it.
+    not-evidence: a whole program only (*), so it cannot hide one red test of a program that is evidence;
+      `signed by` names both validators.
+    known-red: one test, never *, so a new red test in the program still fails; `tracked at` says where the
+      repair is followed (a page entry or a table line). It never passes a run made with --final.
+    ignored-by-design: one test, never *; `tracked at` is the path of the dedicated log of the run in which
+      the test does run. With --final that file must exist."""
+    out = {}
+    if not path or not os.path.exists(path):
+        return out
+    for number, line in enumerate(_read(path).splitlines(), 1):
+        if not line.strip() or line.startswith("#") or line.startswith("crate\t"):
+            continue
+        cols = line.split("\t")
+        if len(cols) != 8 or cols[3] not in KINDS or not all(c.strip() for c in cols[:7]):
+            raise SystemExit(f"{path}:{number}: an exception needs crate, program, test or *, one of {KINDS}, "
+                             "a reason, an owner, where it is tracked, and who signed")
+        if (cols[3] == "not-evidence") != (cols[2] == "*"):
+            raise SystemExit(f"{path}:{number}: not-evidence is for a whole program (*); {cols[3]} names one test, never *")
+        if cols[3] == "not-evidence" and not all(s in cols[7].lower() for s in SIGNERS):
+            raise SystemExit(f"{path}:{number}: not-evidence needs both signatures: {SIGNERS}")
+        if (cols[0], cols[1], cols[2]) in out:
+            raise SystemExit(f"{path}:{number}: second exception for the same name")
+        out[(cols[0], cols[1], cols[2])] = (cols[3], cols[4], cols[5], cols[6], cols[7])
+    return out
+
+
+def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_root=None):
+    """Lines to print and the failures among them."""
+    named_programs, named_tests, unresolved = named(repo, results)
+    required = set(named_programs) | {key for key, _ in named_tests}
+    lines, failures, used = list(problems), list(problems), set()
+    by_name = collections.defaultdict(list)
+    for key in programs(repo):
+        by_name[key[1]].append(key)
+    for where, program, selector in (exact_lists(repo) if exact is None else exact):
+        keys = by_name.get(program, [])
+        if not keys:
+            lines.append(f"NAME MISSING\t{program}\t{selector}\tno such program in crates/\t{where}")
+            failures.append(lines[-1])
+            continue
+        required.update(keys)
+        listed = [(key, results[key]) for key in keys if key in results]
+        hits = [(key, test) for key, tests in listed for test in selector_hits(tests, selector)]
+        if len(hits) == 1:
+            named_tests[hits[0]].add(where)
+        elif listed:
+            what = "not in the binary's listing" if not hits else f"{len(hits)} tests match"
+            lines.append(f"NAME MISSING\t{program}\t{selector}\t{what}\t{where}")
+            failures.append(lines[-1])
+
+    def exception(crate, program, test):
+        key = (crate, program, test)
+        if key in exceptions:
+            used.add(key)
+            return exceptions[key]
+        return None
+
+    for crate, program in sorted(required):
+        tests = result_of(results, crate, program)
+        if exception(crate, program, "*"):
+            lines.append(f"PROGRAM excepted as not-evidence\t{crate}\t{program}\tsigned: {exceptions[(crate, program, '*')][4]}")
+            for key in sorted(exceptions):
+                if key[:2] == (crate, program) and key[2] != "*":
+                    used.add(key)
+                    lines.append(f"EXCEPTION UNUSED\t{crate}\t{program}\t{key[2]}\tthe program is excepted as a whole")
+                    failures.append(lines[-1])
+            continue
+        if tests is None:
+            lines.append(f"PROGRAM MISSING\t{crate}\t{program}\tno result file")
+            failures.append(lines[-1])
+            continue
+        count = collections.Counter(tests.values())
+        state = "ok"
+        if count["pass"] + count["fail"] == 0:
+            # A program in which no test ran never counts as passed. With an exception for every test it
+            # reads "not run here", and each exception names the log of the run in which the test does run.
+            state = "NO TEST RAN"
+            if tests and all(exceptions.get((crate, program, t), ("",))[0] == "ignored-by-design" for t in tests):
+                state = "not run here"
+        lines.append(f"PROGRAM {state}\t{crate}\t{program}\t{count['pass']} pass / {count['fail']} fail / {count['ignored']} ignored")
+        if state == "NO TEST RAN":
+            failures.append(lines[-1])
+        for test in sorted(tests):
+            got, found = tests[test], exception(crate, program, test)
+            kind = found[0] if found else None
+            wanted = {"fail": "known-red", "ignored": "ignored-by-design"}.get(got)
+            if got == "pass" and kind is None:
+                if ((crate, program), test) in named_tests:
+                    lines.append(f"EVIDENCE pass\t{crate}\t{program}\t{test}")
+            elif got == "pass":
+                lines.append(f"EVIDENCE pass BUT EXCEPTED AS {kind}\t{crate}\t{program}\t{test}\tremove the exception")
+                failures.append(lines[-1])
+            elif kind != wanted:
+                lines.append(f"EVIDENCE {'RED' if got == 'fail' else 'NOT RUN (ignored)'}\t{crate}\t{program}\t{test}")
+                failures.append(lines[-1])
+            elif kind == "known-red":
+                lines.append(f"EVIDENCE RED, excepted as known-red\t{crate}\t{program}\t{test}\ttracked at: {found[3]}")
+                if final:
+                    failures.append(lines[-1] + "\ta known-red test never passes the final run")
+            else:
+                log = found[3] if os.path.isabs(found[3]) else os.path.join(log_root or repo, found[3])
+                lines.append(f"EVIDENCE not run here, excepted as ignored-by-design\t{crate}\t{program}\t{test}\tits log: {found[3]}")
+                if final and not os.path.isfile(log):
+                    failures.append(lines[-1] + "\tthe dedicated log does not exist")
+    for (what, name), sources in sorted(unresolved.items()):
+        lines.append(f"NAME UNRESOLVED\t{what}\t{name}\t{sorted(sources)[0]}")
+        failures.append(lines[-1])
+    for key in sorted(set(exceptions) - used):
+        lines.append(f"EXCEPTION UNUSED\t{key[0]}\t{key[1]}\t{key[2]}\tremove the exception")
+        failures.append(lines[-1])
+    return lines, failures, len(required), len(named_tests)
+
+
+def naming_report(repo, results):
+    """One line per naming file: its kind, the programs it claims, the programs it lists only as inputs."""
+    named_programs, named_tests, _ = named(repo, results)
+    claims = collections.Counter()
+    for sources in named_programs.values():
+        for rel in sources:
+            claims[rel] += 1
+    tests = collections.Counter()
+    for sources in named_tests.values():
+        for rel in sources:
+            tests[rel] += 1
+    out = []
+    for rel in naming_files(repo):
+        out.append(f"{rel}\t{claims[rel]} programs claimed\t{tests[rel]} tests named\t{len(INPUT_ONLY.get(rel, ()))} programs only as an input path")
+    return out
