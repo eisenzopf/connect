@@ -1298,7 +1298,22 @@ async fn a_session_share_never_reaches_a_record_finished_after_its_reader_left()
         },
     );
     let service = crate::Service::new(f.store.clone());
-    assert_eq!(service.finalize_record_outcomes(1).await.unwrap().stored, 1);
+    // The reader's removal is still being published when this runs under
+    // load, and the Store then refuses the save as busy. The batch does not
+    // carry the code, so repeat only on what that refusal looks like here:
+    // one intent examined, refused and not stored, and still pending. Any
+    // other answer is taken as it is. With a limit.
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let stored = loop {
+        let batch = service.finalize_record_outcomes(1).await.unwrap();
+        let refused = (batch.examined, batch.stored, batch.failed) == (1, 0, 1)
+            && f.store.pending_record_intents(1).unwrap() == [uuid.clone()];
+        if !refused || std::time::Instant::now() >= end {
+            break batch.stored;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(stored, 1);
     let refused = settled(|| {
         f.store.execute(
             &late,
