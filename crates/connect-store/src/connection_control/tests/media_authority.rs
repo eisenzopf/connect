@@ -7,7 +7,6 @@ use std::{
 };
 mod hints;
 mod packet_reads;
-mod snapshot_binding;
 impl Fixture {
     fn media_attempt(
         &self,
