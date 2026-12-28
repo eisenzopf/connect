@@ -468,6 +468,19 @@ async fn the_caller_is_left_alone_without_the_agent(revoked: bool) {
         alone(&call, owner, &desk.identity),
         [call.owner_participant.clone()]
     );
+    // Asked of the server itself: it holds the consulted person's route now.
+    // The name is the server's own, so a name it never knew cannot pass below.
+    #[cfg(feature = "test-support")]
+    let route = {
+        let store = &call.f.server.store;
+        let origin = store
+            .held_origin_for_test(replace_support::SESSION, &leg.connection)
+            .expect("the consulted person's connection is held");
+        let route = origin.runtime_connection_id().to_owned();
+        let service = &call.f.server.service;
+        assert_eq!(service.canonical_native_connection_live(&route), Some(true));
+        route
+    };
     if revoked {
         let store = &call.f.server.store;
         let admin = store.authenticate(&call.f.admin).unwrap();
@@ -493,6 +506,15 @@ async fn the_caller_is_left_alone_without_the_agent(revoked: bool) {
         let store = &call.f.server.store;
         let held = store.held_origin_for_test(replace_support::SESSION, &leg.connection);
         assert!(held.is_err(), "the private connection outlived the agent");
+        // And the server no longer holds the device's route. This proves
+        // the result, not the shut-off step of the ending: the device's own
+        // worker ends its connection once its right is withdrawn, and that
+        // step only waits for it. No planted fault has turned this line red.
+        assert_eq!(
+            service.canonical_native_connection_live(&route),
+            Some(false),
+            "the server still holds the consulted person's device"
+        );
     }
     assert_ne!(
         session_state(&call).await,

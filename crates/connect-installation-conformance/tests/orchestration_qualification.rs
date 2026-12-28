@@ -117,6 +117,7 @@ fn the_route_observation_has_no_caller_in_product_code() {
     let mut found = Vec::new();
     sources(&crates.join("connect-service/src"), &mut found);
     sources(&crates.join("connect-server/src"), &mut found);
+    sources(&crates.join("connect-mcp/src"), &mut found);
     assert_eq!(
         found,
         [(crates.join("connect-service/src/lib.rs"), 1)],
@@ -405,11 +406,16 @@ async fn signed_handoff(cohort: Cohort) {
                     "call_restored_ms": restored.duration_since(withdrawn).as_millis() as u64,
                 })
             );
-            // The server shuts the device off before it gives the call back.
-            // When the device itself sees its connection close is not promised:
-            // that message may still be on its way (contracts/private-consultation.md,
+            // The call comes back only after the server no longer holds the
+            // revoked device's route. What holds that order here is the
+            // device's own worker: it waits for the route's removal before it
+            // lets go, and only then is the consultation ended. The shut-off
+            // step of the ending is not what this test proves. When the device
+            // itself sees its connection close is not promised: that message
+            // may still be on its way (contracts/private-consultation.md,
             // "The server ends it itself"). So ask the server, at the first
-            // restored sound, and not the device.
+            // restored sound, and not the device. The same route read
+            // "still held" above, or the test would have stopped there.
             assert!(ended.duration_since(withdrawn) < Duration::from_millis(1500));
             assert_eq!(
                 programme.live_at_restore(),
