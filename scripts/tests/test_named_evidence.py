@@ -249,6 +249,49 @@ class NamedEvidence(unittest.TestCase):
         # Without logs the node and unittest rows are not cleared.
         self.assertEqual([line.split("\t")[0] for line in tool.record(ledger, results, [], COMMIT)][5:8], ["SET", "KEPT", "SET"])
 
+    def test_switching_a_test_off_cannot_turn_the_run_green(self):
+        results = f"{LONG}\tpass\nother_case\tignored\n"
+        # An ignored test of a required program that is on no list fails, in the final run too.
+        for final in (False, True):
+            _, failures, _, _ = self.judge(NAMED, results, final=final)
+            self.assertEqual(failures, ["EVIDENCE NOT RUN (ignored)\tconnect-server\tgate9_sample_program\tother_case"])
+        # On the reviewed list with its reason, and named nowhere, it passes the final run.
+        soak = {PROGRAM + ("other_case",): ("ignored-not-evidence", "soak test, one hour", "owner", "crates/x.rs:3", "")}
+        lines, failures, _, _ = self.judge(NAMED, results, soak, final=True)
+        self.assertEqual(failures, [])
+        self.assertIn("IGNORED, not evidence\tconnect-server\tgate9_sample_program\tother_case\tsoak test, one hour", lines)
+        # The same kind on a test that IS named as evidence fails: it needs its own run and log.
+        named_one = {PROGRAM + (LONG,): ("ignored-not-evidence", "soak test", "owner", "crates/x.rs:1", "")}
+        _, failures, _, _ = self.judge(NAMED + f"\nTEST = '{LONG}'", f"{LONG}\tignored\nother_case\tpass\n", named_one, final=True)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("it needs ignored-by-design and its log", failures[0])
+        # It never covers a red test, and a test that runs after all makes the line fail.
+        _, failures, _, _ = self.judge(NAMED, f"{LONG}\tpass\nother_case\tfail\n", soak)
+        self.assertEqual(failures, ["EVIDENCE RED\tconnect-server\tgate9_sample_program\tother_case"])
+        _, failures, _, _ = self.judge(NAMED, f"{LONG}\tpass\nother_case\tpass\n", soak)
+        self.assertTrue(any("BUT EXCEPTED AS ignored-not-evidence" in line for line in failures))
+        # A program in which nothing ran never passes on such lines alone.
+        both = {**soak, PROGRAM + (LONG,): ("ignored-not-evidence", "soak", "owner", "crates/x.rs:1", "")}
+        _, failures, _, _ = self.judge(NAMED, f"{LONG}\tignored\nother_case\tignored\n", both)
+        self.assertTrue(any(line.startswith("PROGRAM NO TEST RAN") for line in failures))
+
+    def test_the_draft_of_ignored_lines_takes_reason_and_place_from_the_source(self):
+        root, read = self.tree(NAMED, f"{LONG}\tpass\nm::soak_for_an_hour\tignored\nm::unknown_one\tignored\n")
+        (root / "crates" / "connect-server" / "tests" / "gate9_sample_program.rs").write_text(
+            f"#[test]\nfn {LONG}() {{}}\nmod m {{\n#[tokio::test]\n#[ignore = \"soak: one hour\"]\nasync fn soak_for_an_hour() {{}}\n}}\n")
+        self.assertEqual(named_evidence.draft_ignored(str(root), read, {}), [
+            "connect-server\tgate9_sample_program\tm::soak_for_an_hour\tignored-not-evidence\tsoak: one hour\tFILL IN: owner\t"
+            "crates/connect-server/tests/gate9_sample_program.rs:5\t",
+            "connect-server\tgate9_sample_program\tm::unknown_one\tignored-not-evidence\tFILL IN: 0 #[ignore] found for this name\t"
+            "FILL IN: owner\tFILL IN\t"])
+
+    def test_a_drafted_line_that_was_not_filled_in_is_refused(self):
+        path = Path(tempfile.mkdtemp()) / "exceptions.tsv"
+        path.write_text("connect-server\tp\tt\tignored-not-evidence\tsoak\tFILL IN: owner\tcrates/x.rs:1\t\n")
+        with self.assertRaises(SystemExit) as refused:
+            named_evidence.read_exceptions(str(path))
+        self.assertIn("FILL IN", str(refused.exception))
+
     def test_an_exception_that_no_longer_fits_fails(self):
         _, failures, _, _ = self.judge(NAMED, f"{LONG}\tpass\nother_case\tpass\n", red())
         self.assertTrue(any("BUT EXCEPTED AS known-red" in line for line in failures))
