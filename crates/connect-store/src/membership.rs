@@ -6,6 +6,8 @@ pub(crate) mod journal;
 pub(crate) mod mutations;
 mod queries;
 #[cfg(test)]
+mod refusal_tests;
+#[cfg(test)]
 mod removal_tests;
 use crate::{audience, identity::actor_from_connection, now, Actor, Store};
 use connect_protocol::{membership::*, Error, Result};
