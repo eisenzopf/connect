@@ -5,7 +5,7 @@ use super::{
     permit::Permit,
     TelephoneMove,
 };
-use crate::canonical_media::{owner_members::active, Connection};
+use crate::canonical_media::owner_members::active;
 use crate::canonical_runtime::participant_role;
 use connect_media::replace::{
     live::{Preparation, SourceMedia},
@@ -22,30 +22,31 @@ use std::sync::Arc;
 impl TelephoneMove {
     fn preparation(&self, context: &ReplaceContext) -> Result<Arc<Preparation>> {
         let until = self.route.expires_at.min(self.pair.controller.deadline());
-        let from = |entry: &Connection, public: &str, runtime: &str, generation: u64| {
-            entry
-                .project_for_replacement(
-                    &OwnerConnection {
-                        connection_id: public.into(),
-                        runtime_connection_id: runtime.into(),
-                        generation,
-                    },
-                    until,
-                )
-                .map_err(|_| Error::forbidden())
+        let source = OwnerConnection {
+            connection_id: context.source_connection_id.clone(),
+            runtime_connection_id: context.source_runtime_connection_id.clone(),
+            generation: context.source_generation,
         };
-        let source = from(
-            &self.pair.source,
-            &context.source_connection_id,
-            &context.source_runtime_connection_id,
-            context.source_generation,
-        )?;
-        let retained = from(
-            &self.pair.retained,
-            &context.retained_connection_id,
-            &context.retained_runtime_connection_id,
-            context.retained_generation,
-        )?;
+        let retained = OwnerConnection {
+            connection_id: context.retained_connection_id.clone(),
+            runtime_connection_id: context.retained_runtime_connection_id.clone(),
+            generation: context.retained_generation,
+        };
+        let (source, retained) = match self.pair.retained.device() {
+            Ok(kept) => (
+                self.pair.source.project_for_replacement(&source, until),
+                kept.project_for_replacement(&retained, until),
+            ),
+            Err(_) => {
+                let (source, phone) = self
+                    .pair
+                    .project_incumbents(&source, &retained, until)
+                    .map_err(|_| Error::forbidden())?;
+                (Ok(source), Ok(phone))
+            }
+        };
+        let source = source.map_err(|_| Error::forbidden())?;
+        let retained = retained.map_err(|_| Error::forbidden())?;
         Ok(Arc::new(Preparation {
             context: context.clone(),
             caller: source.target.session.clone(),

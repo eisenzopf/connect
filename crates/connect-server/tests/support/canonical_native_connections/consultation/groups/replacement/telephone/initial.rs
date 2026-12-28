@@ -19,6 +19,9 @@ mod membership;
 mod native_cut;
 #[path = "initial/original_receiver.rs"]
 mod original_receiver;
+#[cfg(feature = "test-support")]
+#[path = "initial/own_phone.rs"]
+mod own_phone;
 #[path = "initial/private_candidate.rs"]
 mod private_candidate;
 #[path = "initial/received.rs"]
@@ -405,13 +408,7 @@ async fn initial_selected_signal_case(
     http_first: bool,
     signal: Option<&str>,
 ) {
-    let ConfiguredInitial {
-        f,
-        peer,
-        phone_credential,
-        target_reference,
-        ..
-    } = configured_initial_profile(
+    let configured = configured_initial_profile(
         algorithm,
         Some(0),
         30,
@@ -420,6 +417,15 @@ async fn initial_selected_signal_case(
         signal != Some("missing-receive"),
     )
     .await;
+    #[cfg(feature = "test-support")]
+    let (configured, own_phone) = own_phone::provide(configured, signal).await;
+    let ConfiguredInitial {
+        f,
+        peer,
+        phone_credential,
+        target_reference,
+        ..
+    } = configured;
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut room_input =
         connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
@@ -449,9 +455,10 @@ async fn initial_selected_signal_case(
     }];
     // Everyone who may hear the phone is named by the invitation that dials it.
     let handoff = handoff::case(signal);
+    let with_cameras = signal == Some(handoff::WATCHES_SOMEBODY);
     let named = match handoff {
         Some((_, handoff::Way::ToALaterGuest)) => vec![],
-        Some((_, handoff::Way::BesideOthers)) => vec![
+        Some((_, way)) if way.beside_others() => vec![
             ("phone-handoff-listener", IdentityKind::Human),
             ("phone-handoff-person", IdentityKind::Human),
         ],
@@ -484,12 +491,27 @@ async fn initial_selected_signal_case(
                 } else {
                     received::privacy::signal_scope()
                 };
-                party_with_scope(&f, identity, 152 + index, vec!["audio".into()], scope)
+                let capabilities = if with_cameras {
+                    vec!["audio".into(), "video".into()]
+                } else {
+                    vec!["audio".into()]
+                };
+                party_with_scope(&f, identity, 152 + index, capabilities, scope)
             },
         )
         .await;
         participants.push(receiver.participant.clone());
         receivers.push(receiver);
+    }
+    // A phone with another codec can only join a call that offered it.
+    let codecs = if signal == Some(own_phone::PCMA) {
+        vec!["g.711-mu", "g.711-a"]
+    } else {
+        vec!["g.711-mu"]
+    };
+    let mut capabilities = json!({"audio": codecs});
+    if with_cameras {
+        capabilities["video"] = json!(["vp8"]);
     }
     let request = connect_protocol::session_control::Request {
         operation_id: "public-initial-invite".into(),
@@ -499,9 +521,9 @@ async fn initial_selected_signal_case(
         expected_revision: None,
         action: connect_protocol::session_control::Action::Invite {
             participants,
-            medium: "voice".into(),
+            medium: if with_cameras { "voice+video" } else { "voice" }.into(),
             intent: "call".into(),
-            capabilities: json!({"audio":["g.711-mu"]}),
+            capabilities,
         },
     };
     let mut http = if reference_kind != "participant" {
@@ -621,14 +643,28 @@ async fn initial_selected_signal_case(
     } else {
         None
     };
-    let answer = negotiate_named(
-        &mut client,
-        &room.id,
-        "initial-native-offer",
-        "initial-native",
-        "initial-native-audio",
-    )
-    .await;
+    let answer = if with_cameras {
+        let voice = json!([{"id":"initial-native-audio","kind":"audio","direction":"sendrecv",
+            "codec_preferences":["g.711-mu"]}]);
+        let (operation, line) = ("initial-native-offer", "initial-native");
+        crate::canonical_native_connections::negotiate_av(
+            &mut client,
+            &room.id,
+            operation,
+            line,
+            voice,
+        )
+        .await
+    } else {
+        negotiate_named(
+            &mut client,
+            &room.id,
+            "initial-native-offer",
+            "initial-native",
+            "initial-native-audio",
+        )
+        .await
+    };
     wait_native_operation(&f, &f.client.credential, &room.id, "initial-native-offer").await;
     assert!(!admission.read(&db).unwrap().retired);
     let selected = {
@@ -696,6 +732,34 @@ async fn initial_selected_signal_case(
         None
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
+    #[cfg(feature = "test-support")]
+    if own_phone.is_some() && handoff.is_none() {
+        let [person] = native;
+        own_phone::exercise(f, peer, own_phone.unwrap(), person, &room.id, &target).await;
+        return;
+    }
+    #[cfg(feature = "test-support")]
+    if let Some(then) = native_cut::Then::case(signal) {
+        use futures_util::FutureExt;
+        use std::panic::AssertUnwindSafe;
+        let [mut person] = native;
+        let outcome = AssertUnwindSafe(native_cut::beside_a_phone(
+            &f,
+            &peer,
+            &mut person,
+            &room.id,
+            then,
+        ))
+        .catch_unwind()
+        .await;
+        person.client.close();
+        let drain = tokio::time::timeout(Duration::from_secs(30), f.server.shutdown()).await;
+        if let Err(failure) = outcome {
+            std::panic::resume_unwind(failure);
+        }
+        drain.expect("the server drains").unwrap();
+        return;
+    }
     #[cfg(feature = "test-support")]
     if let Some(retained) = retained {
         use futures_util::FutureExt;
@@ -819,7 +883,10 @@ async fn initial_selected_signal_case(
     }
     if let Some(case) = handoff {
         let [agent] = native;
-        handoff::exercise(f, peer, agent, receivers, &target, &room.id, case).await;
+        handoff::exercise(
+            f, peer, agent, receivers, &target, &room.id, case, own_phone,
+        )
+        .await;
         return;
     }
     if signal == Some("received-primary") {

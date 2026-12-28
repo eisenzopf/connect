@@ -152,7 +152,19 @@ fn resources(
         let heard = heard.map(|e| (new.clone(), name(&e.source)));
         let hearing = issued.switch_sources.iter().filter(sound);
         let hearing = hearing.map(|e| (name(&e.receiver), new.clone()));
-        if heard.chain(hearing).collect::<BTreeSet<_>>() != requirements.replacement_audio_edges {
+        // The Session has no route of a called phone. The programme below asks
+        // for both of its directions and for nothing else.
+        let phone = held
+            .root
+            .sip
+            .as_ref()
+            .filter(|_| held.root.retained.is_phone());
+        let selected = requirements
+            .replacement_audio_edges
+            .iter()
+            .filter(|(to, from)| !phone.is_some_and(|sip| sip.names(to) || sip.names(from)))
+            .cloned();
+        if heard.chain(hearing).collect::<BTreeSet<_>>() != selected.collect() {
             tracing::warn!(stage = "carried-edges", "Replacement cut refused");
             return Err(StreamControlError::Authority);
         }

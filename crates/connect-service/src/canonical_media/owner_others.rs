@@ -211,7 +211,9 @@ impl NativeMove {
             _ => return false,
         };
         self.private.is_none()
-            && self.sip.is_none()
+            // Beside a called phone only sound comes along, and only native.
+            && (self.sip.is_none()
+                || (self.retained.is_phone() && native && self.video.is_none()))
             && (self.provisional.is_none() || (native && self.video.is_none()))
     }
 
@@ -230,6 +232,31 @@ impl NativeMove {
             .map(|e| (new.clone(), name(&e.source)))
             .chain(viewers.map(|e| (name(&e.receiver), new.clone())))
             .collect()
+    }
+
+    /// A phone takes over from one device beside one person, and nobody else
+    /// comes along. Asked before the phone is called, and again at the switch,
+    /// because somebody may begin to listen or to speak while it rings.
+    pub(super) fn phone_moves_alone(&self, runtime: &Runtime) -> Result<()> {
+        use connect_protocol::provisioning::EndpointTransport;
+        if self.endpoint.transport != EndpointTransport::Telephone {
+            return Ok(());
+        }
+        let [old, retained, _] = self.ends()?;
+        let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        // Pictures count too, although the command maps none for a phone.
+        let others = owner
+            .read(self.slot, |s| {
+                touching(s, &old, &retained, true).next().is_some()
+            })
+            .map_err(|_| Error::forbidden())?;
+        if others {
+            return Err(Error::new(
+                "unsupported-operation",
+                "A phone cannot take over while somebody else hears or sees this person, or is heard or seen by them",
+            ));
+        }
+        Ok(())
     }
 
     fn ends(&self) -> Result<[Attachment; 3]> {
@@ -339,7 +366,8 @@ impl NativeMove {
                 carried = false;
             }
             selected.insert(pair);
-            if carried {
+            // The Session has no route of a called phone to keep or to drop.
+            if carried && !(self.retained.is_phone() && other.as_str() == retained.as_str()) {
                 live.insert(Edge {
                     source: from,
                     receiver: to,
@@ -665,9 +693,11 @@ impl NativeMove {
             .iter()
             .filter(|(id, _)| {
                 *id != &self.candidate
-                    && ![&self.source, &self.retained]
-                        .iter()
-                        .any(|c| c.origin.runtime_connection_id() == id.as_str())
+                    && ![
+                        self.source.origin.runtime_connection_id(),
+                        self.retained.origin.runtime_connection_id(),
+                    ]
+                    .contains(&id.as_str())
             })
             .map(|(id, revision)| (id.clone(), *revision))
             .collect()

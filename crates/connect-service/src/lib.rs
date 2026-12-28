@@ -803,7 +803,10 @@ impl Service {
     /// transfer asks for the same hang-up. Nothing is paused: the transfer
     /// waits for the result of Core's cleanup and then goes on.
     #[cfg(feature = "test-support")]
-    pub fn let_core_end_canonical_telephone_first_for_test(&self, operation_id: &str) -> Result<()> {
+    pub fn let_core_end_canonical_telephone_first_for_test(
+        &self,
+        operation_id: &str,
+    ) -> Result<()> {
         self.canonical_runtime
             .get()
             .ok_or_else(Error::forbidden)?

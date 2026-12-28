@@ -21,10 +21,10 @@ mod invite_peer;
 mod replace_harness;
 #[path = "sip_harness.rs"]
 mod sip_harness;
-#[path = "telephone_membership.rs"]
-mod telephone_membership;
 #[path = "telephone_after_move.rs"]
 mod telephone_after_move;
+#[path = "telephone_membership.rs"]
+mod telephone_membership;
 use replace_harness::*;
 use sip_harness::*;
 
@@ -2160,6 +2160,69 @@ async fn the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_th
         hears(&mut call.remote, &mut third).await,
         "remote→third after the transfer"
     );
+    let _ = third.client.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
+
+/// A phone cannot bring a listener along. The refusal comes before the phone
+/// rings, and everybody goes on as they were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_phone_is_called_for_a_person_whom_somebody_else_hears() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let (mut call, mut third, _) = three_person_call(&host).await;
+    let listens = "third-hears-old";
+    subscribe(&mut third.client, &call.cid, THIRD, listens, 2, "old-voice").await;
+    assert!(hears(&mut call.old, &mut third).await, "old→third before");
+    let (reader, _) = host.device(&host.owner.identity_id, "beside-others-reader", &[]);
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("beside-others", &call.cid, revision, &route.endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let refused = controller.http.transition(command).await.unwrap_err();
+    let refused = format!("{refused:?}");
+    assert!(refused.contains("unsupported"), "{refused}");
+    natives_still_talk(&mut call, "after the refusal").await;
+    assert!(hears(&mut call.old, &mut third).await, "old→third after");
+    assert!(!route.phone.received(Method::Invite), "a phone was called");
+    let _ = third.client.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
+
+/// Somebody begins to listen while the phone rings. The switch refuses then,
+/// and the call goes on as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listener_who_comes_while_the_phone_rings_stops_the_switch() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let (mut call, mut third, _) = three_person_call(&host).await;
+    let pause = host
+        .server()
+        .service
+        .pause_canonical_telephone_muted_activation_for_test("late-listener")
+        .unwrap();
+    let mut transfer = start_transfer(&host, &call, &route, "late-listener").await;
+    let story = async {
+        pause.entered().await;
+        let listens = "third-hears-old";
+        subscribe(&mut third.client, &call.cid, THIRD, listens, 2, "old-voice").await;
+        pause.release();
+    };
+    let (done, ()) = tokio::join!(
+        answer_and_confirm(&route.phone, &mut transfer.controller, &transfer.command),
+        story
+    );
+    assert_ne!(state_of(&done), "completed", "{done:?}");
+    // The phone that was answered is hung up, once.
+    let within = Duration::from_secs(5);
+    assert!(route.phone.wait_for(Method::Bye, within).await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let methods = route.phone.methods.lock().unwrap().clone();
+    let byes = methods.iter().filter(|m| **m == Method::Bye).count();
+    assert_eq!(byes, 1, "{methods:?}");
+    natives_still_talk(&mut call, "after the refused switch").await;
+    assert!(hears(&mut call.old, &mut third).await, "old→third after");
     let _ = third.client.shutdown().await;
     close(call).await;
     host.finish().await;

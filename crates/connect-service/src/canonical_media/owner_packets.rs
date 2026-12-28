@@ -83,16 +83,13 @@ impl PrivateAudio {
             })
             && root.prepared.get().is_some_and(|p| !p.is_committed())
             && !root.source.physical_retirement.peer_ended()
-            && !root.retained.physical_retirement.peer_ended()
+            && !root.retained.peer_ended()
     }
 }
 impl PacketEpoch for PrivateAudio {
     fn current(&self) -> bool {
         self.common_current()
-            && self
-                .root
-                .upgrade()
-                .is_some_and(|root| root.edges.remote_current())
+            && self.root.upgrade().is_some_and(|root| root.hears_kept())
             && self.route.upgrade().is_some_and(|route| route.is_current())
     }
 }

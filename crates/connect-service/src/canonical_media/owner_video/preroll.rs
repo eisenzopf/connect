@@ -101,7 +101,7 @@ impl NativeMove {
                                 && s.session.as_str() == origin.session_id()
                                 && s.conversation.as_str() == origin.conversation_id()
                         };
-                        is(&self.retained.origin)
+                        self.retained.origin.device().is_some_and(|kept| is(kept))
                             // Another person's camera has its own mapped
                             // receiver. The reserved preview shows only the
                             // retained person.

@@ -114,7 +114,7 @@ pub(super) fn connection_ended(f: &Fixture, connection: &str) -> bool {
     )
 }
 
-async fn happens(f: &Fixture, phone: &PeerSip, peers: &[Peer], what: What) {
+pub(in super::super) async fn happens(f: &Fixture, phone: &PeerSip, peers: &[Peer], what: What) {
     let policy = |field: &str| -> String {
         live_row(
             f,
@@ -142,7 +142,7 @@ async fn happens(f: &Fixture, phone: &PeerSip, peers: &[Peer], what: What) {
 
 /// Everything that arrived until now is read and forgotten, so that a later
 /// count holds only what arrived after the stop had its 200 ms.
-pub(super) async fn forget_what_arrived(phone: &PeerSip, peers: &mut [Peer]) {
+pub(in super::super) async fn forget_what_arrived(phone: &PeerSip, peers: &mut [Peer]) {
     let mut bytes = [0; 4096];
     while phone.media.try_recv_from(&mut bytes).is_ok() {}
     for peer in peers.iter_mut().filter(|p| p.live && p.handle != 0) {

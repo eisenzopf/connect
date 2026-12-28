@@ -873,6 +873,11 @@ async fn worker(
         .media
         .install_successors(&pairs)
         .map_err(|_| DispatchError::Authority)?;
+    if let Some(owner) = runtime.session_owner.get() {
+        for (old, next) in &pairs {
+            owner.signed_in_anew(&old.origin, &next.origin);
+        }
+    }
     staged_rtp.finish();
     staged_private.finish();
     drop(staged_telephone);

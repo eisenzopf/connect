@@ -462,6 +462,45 @@ async fn tones_reach_the_phone_after_the_call_moved_to_it() {
     m.finish().await;
 }
 
+/// Beside a phone that somebody moved to, the other person cannot change
+/// device. They are told no more than for a line that does not exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_changes_device_beside_a_phone_that_somebody_moved_to() {
+    let mut m = Moved::new().await;
+    let identity = m.host.peer.identity_id.clone();
+    let (_, endpoint) = m
+        .host
+        .device(&identity, "beside-the-phone", &["stream.subscribe"]);
+    let key = m.host.issue(&identity, &["connection.replace"]);
+    let mut http = CanonicalHttpClient::open(m.host.http_config(&key.token))
+        .await
+        .unwrap();
+    for (operation, line) in [
+        ("beside-nobody", "no-such-line"),
+        ("beside-the-phone", m.phone.as_str()),
+    ] {
+        let revision = topology_revision(&m.transfer.reader, &m.call.cid).await;
+        let mut command = replace_command(operation, &m.call.cid, revision, &endpoint);
+        command.connection_id = Some(REMOTE.into());
+        command.intent = TransitionIntent::Replace {
+            endpoint_id: Some(endpoint.clone()),
+            candidate_connid: None,
+            retained_connid: line.into(),
+            video: None,
+        };
+        match http.transition(command).await {
+            Err(connect_client::ClientError::Application(problem)) => {
+                assert_eq!(problem.code, "forbidden", "{operation}: {problem:?}")
+            }
+            other => panic!("{operation} is refused: {:?}", other.map(|u| state_of(&u))),
+        }
+    }
+    assert!(phone_hears(&mut m.call.remote, &m.route.phone).await > 30);
+    assert!(hears_phone(&m.route.phone, &mut m.call.remote).await > 30);
+    assert_eq!(m.route.phone.calls(), 1);
+    m.finish().await;
+}
+
 /// The server recorded the tone but never learned that it did. It must say
 /// that the outcome is unknown, and not that it was only busy. The same
 /// operation never sends the tone, and a restarted server still has it.
