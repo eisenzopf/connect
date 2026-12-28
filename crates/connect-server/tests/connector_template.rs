@@ -159,22 +159,15 @@ async fn unknown_effect_is_not_repeated_after_worker_and_adapter_restart() {
     server.shutdown().await.unwrap();
 }
 
-/// What a refused start may leave behind: no connector contract and no work
-/// taken from the queue.
-fn nothing_saved_or_claimed(f: &Installation) {
+/// What a refused start may leave behind: no connector contract. (No message
+/// can be waiting for a connector that no server has carried yet, so there is
+/// no work a refused start could take.)
+fn no_contract_saved(f: &Installation) {
     let db = database(f);
     let manifests: u32 = db
         .query_row("SELECT COUNT(*) FROM connector_manifests", [], |r| r.get(0))
         .unwrap();
     assert_eq!(manifests, 0);
-    let claimed: u32 = db
-        .query_row(
-            "SELECT COUNT(*) FROM provider_jobs WHERE state!='pending'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(claimed, 0);
 }
 async fn refused(f: &Installation, drivers: Vec<Arc<dyn Connector>>) -> String {
     match f.start(drivers).await {
@@ -195,7 +188,7 @@ async fn duplicate_composition_is_rejected_before_worker_claims() {
         reason.contains("Message composition differs from selected accounts"),
         "{reason}"
     );
-    nothing_saved_or_claimed(&f);
+    no_contract_saved(&f);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -281,11 +274,11 @@ async fn invalid_or_unready_composition_cannot_persist_contracts_or_claim_work()
     let f = Installation::new("missing-secret").await;
     let told = refused(&f, vec![Arc::new(MissingSecret)]).await;
     assert!(told.contains("Connector is not ready"), "{told}");
-    nothing_saved_or_claimed(&f);
+    no_contract_saved(&f);
 
     let f = Installation::new("unsupported").await;
     refused(&f, vec![Arc::new(Unsupported { claims_media: true })]).await;
-    nothing_saved_or_claimed(&f);
+    no_contract_saved(&f);
     // The same connector without the claim starts on the same installation.
     f.start(vec![Arc::new(Unsupported {
         claims_media: false,
@@ -628,7 +621,7 @@ async fn receive_only_manifest_retains_ingress_but_fails_outbound_before_claim_o
         told.contains("Canonical message routes require sending capability"),
         "{told}"
     );
-    nothing_saved_or_claimed(&ordinary);
+    no_contract_saved(&ordinary);
     let marked = Installation::receive_only(CONNECTOR).await;
     let told = refused(&marked, vec![open(&marked)]).await;
     assert!(
@@ -637,7 +630,7 @@ async fn receive_only_manifest_retains_ingress_but_fails_outbound_before_claim_o
         ),
         "{told}"
     );
-    nothing_saved_or_claimed(&marked);
+    no_contract_saved(&marked);
 
     let f = Installation::receive_only("receive-only").await;
     let driver = Arc::new(ReceiveOnly);

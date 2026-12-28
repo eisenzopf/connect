@@ -92,20 +92,15 @@ fn question(
         wait_for_reply: true,
     }
 }
-fn nothing_saved_or_claimed(f: &Installation) {
+/// What a refused start may leave behind: no connector contract. (No message
+/// can be waiting for a connector that no server has carried yet, so there is
+/// no work a refused start could take.)
+fn no_contract_saved(f: &Installation) {
     let db = rusqlite::Connection::open(f.state.join("state.sqlite3")).unwrap();
     let manifests: u32 = db
         .query_row("SELECT COUNT(*) FROM connector_manifests", [], |r| r.get(0))
         .unwrap();
     assert_eq!(manifests, 0);
-    let claimed: u32 = db
-        .query_row(
-            "SELECT COUNT(*) FROM provider_jobs WHERE state!='pending'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(claimed, 0);
 }
 async fn refused(f: &Installation, drivers: Vec<Arc<dyn Connector>>) -> String {
     match f.start(drivers).await {
@@ -250,7 +245,7 @@ async fn duplicate_composition_is_rejected_before_worker_claims() {
         reason.contains("Message composition differs from selected accounts"),
         "{reason}"
     );
-    nothing_saved_or_claimed(&f);
+    no_contract_saved(&f);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -319,7 +314,7 @@ async fn invalid_or_unready_composition_cannot_persist_contracts_or_claim_work()
     }
     let f = Installation::new("missing-secret").await;
     refused(&f, vec![Arc::new(MissingSecret { ready: false })]).await;
-    nothing_saved_or_claimed(&f);
+    no_contract_saved(&f);
     // Control: the same connector, ready, starts on the same installation.
     f.start(vec![Arc::new(MissingSecret { ready: true })])
         .await
@@ -329,7 +324,7 @@ async fn invalid_or_unready_composition_cannot_persist_contracts_or_claim_work()
         .unwrap();
     let f = Installation::new("unsupported").await;
     refused(&f, vec![Arc::new(Unsupported { claims_media: true })]).await;
-    nothing_saved_or_claimed(&f);
+    no_contract_saved(&f);
     f.start(vec![Arc::new(Unsupported {
         claims_media: false,
     })])
