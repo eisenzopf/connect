@@ -777,6 +777,42 @@ impl Reserved {
             owner,
         }
     }
+    pub(super) fn begin(
+        &self,
+        f: &Fixture,
+        wait: &crate::AuthorityWait,
+    ) -> crate::NativeHandoffAttempt {
+        let signal = f.store.authority.release_signal();
+        loop {
+            let seen = signal.seen();
+            if let Some((attempt, read)) = f
+                .store
+                .try_begin_prepared_native_handoff(
+                    &self.lease,
+                    self.lease.expires_at(),
+                    wait,
+                    || Ok(()),
+                )
+                .unwrap()
+            {
+                drop(read);
+                return attempt;
+            }
+            wait.block(signal, seen).unwrap();
+        }
+    }
+    /// The physical switch and its record.
+    pub(super) fn confirm(&self, f: &Fixture, attempt: crate::NativeHandoffAttempt) {
+        let reservation = self.lease.session_owner_reservation().unwrap();
+        reservation.with_cut(|| (), |_| true).unwrap();
+        let observed =
+            super::super::handoff_custody::observation(&self.legs, &self.origin, &self.plan);
+        let metadata =
+            crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+        let applied = attempt.applied(observed, metadata).unwrap();
+        f.store.record_native_handoff_applied(&applied).unwrap();
+        f.store.complete_native_handoff(&applied).unwrap().unwrap();
+    }
 }
 
 fn reserved_retirement(
@@ -787,17 +823,17 @@ fn reserved_retirement(
 ) {
     use connect_protocol::transitions::{EffectState, OperationAction, OperationState};
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(5));
+    let reserved = Reserved::new(f, consultation, &chosen, 2, &wait);
     let Reserved {
-        legs,
         command,
         origin,
-        plan,
         lease,
         owner,
-    } = Reserved::new(f, consultation, &chosen, 2, &wait);
+        ..
+    } = &reserved;
     let (_, _, effect) = lease.attempt_binding();
     assert!(
-        !f.store.refuse_withdrawn_native_handoff(&lease).unwrap(),
+        !f.store.refuse_withdrawn_native_handoff(lease).unwrap(),
         "an intact reservation was refused"
     );
     if point == RetirementPoint::Cancelled {
@@ -813,28 +849,9 @@ fn reserved_retirement(
             .unwrap();
     }
     if matches!(point, RetirementPoint::Started | RetirementPoint::Confirmed) {
-        let signal = f.store.authority.release_signal();
-        let attempt = loop {
-            let seen = signal.seen();
-            if let Some((attempt, read)) = f
-                .store
-                .try_begin_prepared_native_handoff(&lease, lease.expires_at(), &wait, || Ok(()))
-                .unwrap()
-            {
-                drop(read);
-                break attempt;
-            }
-            wait.block(signal, seen).unwrap();
-        };
+        let attempt = reserved.begin(f, &wait);
         if point == RetirementPoint::Confirmed {
-            let reservation = lease.session_owner_reservation().unwrap();
-            reservation.with_cut(|| (), |_| true).unwrap();
-            let observed = super::super::handoff_custody::observation(&legs, &origin, &plan);
-            let metadata =
-                crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
-            let applied = attempt.applied(observed, metadata).unwrap();
-            f.store.record_native_handoff_applied(&applied).unwrap();
-            f.store.complete_native_handoff(&applied).unwrap().unwrap();
+            reserved.confirm(f, attempt);
         }
     }
     // The issued cut fences traffic until its physical outcome is known.
@@ -893,12 +910,12 @@ fn reserved_retirement(
             .unwrap()
     };
     assert_eq!(
-        f.store.refuse_withdrawn_native_handoff(&lease).unwrap(),
+        f.store.refuse_withdrawn_native_handoff(lease).unwrap(),
         withdrawn
     );
     let settled = get();
     assert!(
-        !f.store.refuse_withdrawn_native_handoff(&lease).unwrap(),
+        !f.store.refuse_withdrawn_native_handoff(lease).unwrap(),
         "same sealed result executed twice"
     );
     assert_eq!(get().revision, settled.revision);

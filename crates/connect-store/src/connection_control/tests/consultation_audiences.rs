@@ -59,13 +59,22 @@ fn audience_plan(
     candidate: &NativeMediaOrigin,
     origin: &crate::NativeConsultationOrigin,
 ) -> Value {
+    audience_plan_from(sources, candidate, origin, 1)
+}
+/// `heard` is the receiver revision at which the two held ports are now.
+fn audience_plan_from(
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &NativeMediaOrigin,
+    origin: &crate::NativeConsultationOrigin,
+    heard: u64,
+) -> Value {
     let (p, r, c, outside) = (
         sources[0].runtime_connection_id(),
         sources[1].runtime_connection_id(),
         candidate.runtime_connection_id(),
         sources[2].runtime_connection_id(),
     );
-    json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[p,c],"receivers":{p:[c],c:[p],r:[]},"activate_muted":c,"expected_receiver_revisions":{p:1,r:1,c:2,outside:1}})
+    json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[p,c],"receivers":{p:[c],c:[p],r:[]},"activate_muted":c,"expected_receiver_revisions":{p:heard,r:heard,c:2,outside:1}})
 }
 pub(super) fn prepare(
     f: &Fixture,
@@ -73,7 +82,21 @@ pub(super) fn prepare(
     candidate: &Arc<NativeMediaOrigin>,
     origin: &crate::NativeConsultationOrigin,
 ) -> crate::NativeConsultationLease {
-    let plan = audience_plan(sources, candidate, origin);
+    prepare_plan(
+        f,
+        sources,
+        candidate,
+        origin,
+        audience_plan(sources, candidate, origin),
+    )
+}
+fn prepare_plan(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &crate::NativeConsultationOrigin,
+    plan: Value,
+) -> crate::NativeConsultationLease {
     let read = f
         .store
         .try_native_consultation_scene_read(
@@ -165,7 +188,8 @@ fn primary_private_content_floor_precedes_submission_and_rejects_broad_or_public
 #[test]
 fn unsubmitted_cancel_releases_primary_floor_but_uncertain_submission_keeps_it_closed() {
     for started in [false, true] {
-        let (f, sources, command, origin) = consultation_reads::fixture_with_consultant(IdentityKind::Human, false);
+        let (f, sources, command, origin) =
+            consultation_reads::fixture_with_consultant(IdentityKind::Human, false);
         let candidate = candidate(&f, &origin);
         let lease = prepare(&f, &sources, &candidate, &origin);
         let attempt = if started {
@@ -313,6 +337,22 @@ pub(super) fn establish<T>(
     ) -> T,
 ) -> (crate::NativeConsultationApplied, T) {
     let lease = prepare(f, sources, candidate, origin);
+    establish_from(f, sources, candidate, origin, lease, capture)
+}
+fn establish_from<T>(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &crate::NativeConsultationOrigin,
+    lease: crate::NativeConsultationLease,
+    capture: impl FnOnce(
+        &Fixture,
+        &[Arc<NativeMediaOrigin>],
+        &Arc<NativeMediaOrigin>,
+        &crate::NativeConsultationAttempt,
+        &mut crate::NativeConsultationRead,
+    ) -> T,
+) -> (crate::NativeConsultationApplied, T) {
     let plan = lease.plan().unwrap();
     let read = f.store.native_consultation_attempt_read(&lease).unwrap();
     let (attempt, mut read) = f.store.begin_native_consultation(lease, read).unwrap();
