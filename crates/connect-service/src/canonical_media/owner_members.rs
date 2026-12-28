@@ -122,8 +122,8 @@ impl NativeMove {
 
     /// The moved device or the person it is talking to.
     pub(super) fn incumbent(&self, id: &ConnectionId) -> ControlResult<&Arc<Connection>> {
-        [&self.source, &self.retained]
-            .into_iter()
+        std::iter::once(&self.source)
+            .chain(self.retained.device().ok())
             .find(|c| c.origin.runtime_connection_id() == id.as_str())
             .ok_or(StreamControlError::Authority)
     }
@@ -184,6 +184,18 @@ impl NativeMove {
         if let Some(sip) = &self.sip {
             let phone = sip.phone.owner.connection.connection();
             if from == phone || to == phone {
+                let other = if from == phone { to } else { from };
+                if self.retained.is_phone()
+                    && medium == Medium::Audio
+                    && other != &self.candidate
+                    && self.incumbent(other).is_err()
+                {
+                    let entry = self.member(runtime, other)?;
+                    return sip
+                        .joined_to(&entry, from == phone)
+                        .then_some(())
+                        .ok_or(StreamControlError::Authority);
+                }
                 return (sip.current()
                     && retained_audio_selection(
                         medium,

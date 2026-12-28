@@ -241,6 +241,17 @@ impl Views {
         ))
     }
 
+    /// Who started this live Session.
+    pub(super) fn initiator(&self, dir: &Directory, sid: &str) -> Option<String> {
+        let state = self.state.read().ok()?;
+        let key = (*state.names.get(sid)?)?;
+        let live = state.sessions.get(&key)?;
+        (key.0 == dir.tenant_k
+            && live.conversation_k == dir.conversation_k
+            && !terminal(&live.session.state))
+        .then(|| live.initiator.clone())
+    }
+
     pub(super) fn invitation_turn(
         &self,
         admission: &Admission,

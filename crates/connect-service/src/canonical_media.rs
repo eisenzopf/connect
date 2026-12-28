@@ -47,6 +47,7 @@ mod owner_custody;
 mod owner_cut;
 mod owner_execution;
 mod owner_final_current;
+mod owner_kept;
 mod owner_members;
 mod owner_observation;
 mod owner_others;
@@ -129,6 +130,8 @@ pub(crate) struct Connection {
     snapshots: Published<native_snapshots::Routes>,
     established_quic: Option<established_native::NativeQuicBindings>,
     private_audio_retired: Arc<AtomicBool>,
+    /// Set for good once this person's renewed sign-in has taken over here.
+    renewed: Arc<AtomicBool>,
     pub(crate) physical_retirement: Arc<PhysicalRetirement>,
     lifetime: Published<Option<connect_store::NativeConnectionLifetimeSnapshot>>,
     negotiated_remote: Published<EndpointMediaCapabilities>,
@@ -948,6 +951,7 @@ impl Policy {
             owner_view: Default::default(),
             routes: Default::default(),
             owner_attachment: Default::default(),
+            renewed: Default::default(),
         });
         // Really hold this Connection's own route map through its first
         // registration, which then reports the contention itself.
@@ -1532,19 +1536,26 @@ impl MediaPolicy for Policy {
         if let Some(refusal) = self.outside_private_group(scope) {
             return Some(Err(refusal));
         }
+        let ordinary = || self.current_sip_rtp_packet(scope, transport, binding);
         // This unchanged SIP receiver remains on its original adapter. Consult
         // the newly selected publisher's exact programme at the same Core cut.
         if let (Transport::Sip, MediaPurpose::Receive { source }) = (transport, &scope.purpose) {
             match self.staged_targets.active(&source.connection) {
                 Ok(Some(staged)) => {
-                    if let Some(admit) = staged.routes().retained_sip(scope, transport, binding) {
+                    if let Some(admit) = staged
+                        .routes()
+                        .retained_sip(scope, transport, binding, &ordinary)
+                    {
                         return Some(admit);
                     }
                 }
                 Err(error) => return Some(Err(error)),
                 Ok(None) => {
                     if let Ok(entry) = self.entry(&source.connection) {
-                        if let Some(admit) = entry.routes.retained_sip(scope, transport, binding) {
+                        if let Some(admit) = entry
+                            .routes
+                            .retained_sip(scope, transport, binding, &ordinary)
+                        {
                             return Some(admit);
                         }
                     }
@@ -1557,12 +1568,13 @@ impl MediaPolicy for Policy {
             Ok(None) => {}
         }
         if let Ok(target) = self.entry(scope.connection) {
-            if let Some(result) = target
-                .routes
-                .admit_installed(scope, transport, binding, || {
-                    self.current_native_quic_packet(scope, transport, binding, Some(&target))
-                        .unwrap_or(Err(StreamControlError::Authority))
-                })
+            if let Some(result) =
+                target
+                    .routes
+                    .admit_installed(scope, transport, binding, &ordinary, || {
+                        self.current_native_quic_packet(scope, transport, binding, Some(&target))
+                            .unwrap_or(Err(StreamControlError::Authority))
+                    })
             {
                 return Some(result);
             }

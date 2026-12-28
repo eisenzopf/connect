@@ -35,7 +35,7 @@ pub(super) fn events(
         .ok_or_else(Error::storage)?;
     let cid = member.conversation_id.as_str();
     if !media.snapshot_ready(cid) {
-        return Err(admission::changed());
+        return Err(admission::unsettled());
     }
     let (principal, room, tenant) = crate::events::delivery_address(c, &actor.identity_id, cid)?;
     let mut q = c
@@ -104,7 +104,7 @@ pub(crate) fn context_event(
                 .and_then(std::sync::Weak::upgrade)
                 .ok_or_else(Error::storage)?;
             if !media.snapshot_ready(&member.conversation_id) {
-                return Err(admission::changed());
+                return Err(admission::unsettled());
             }
             Ok(project(c, media.as_ref(), actor, member, row)?.map(|p| p.event))
         }

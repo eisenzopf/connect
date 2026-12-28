@@ -92,13 +92,17 @@ impl SnapshotReader {
             match wait {
                 Some(wait) => wait.block(&self.1, seen)?,
                 None => {
-                    return Err(Error::new(
-                        "authority-busy",
-                        "Snapshot metadata readers are already in use",
-                    ))
+                    super::admission::refused("readers in use");
+                    return Err(Error::new("authority-busy", super::admission::READERS));
                 }
             }
         }
+    }
+
+    /// Resolves once a reader is returned after this call. Ask before the
+    /// try whose refusal it is to outlast, so that no return is missed.
+    pub(crate) fn returned(&self) -> event_listener::EventListener {
+        self.1.listen()
     }
 
     pub(crate) fn take_for_handoff_cut(

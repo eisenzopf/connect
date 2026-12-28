@@ -2,13 +2,14 @@
 //! participant. The old selections authorize preparation only. The successor
 //! binds Core's new ports to the same SIP publisher and a new signed device.
 use super::*;
-use crate::canonical_media::owner_move::NativeMove;
+use crate::canonical_media::{owner_move::NativeMove, owner_telephone::line::Line};
 use rvoip_core::staged_streams::{
     audience::AudioAudienceCommit, reliable_data::same_credential, StreamController,
 };
 
 pub(in crate::canonical_media) struct Retained {
     pub(in crate::canonical_media) phone: CutOwner,
+    leg: std::sync::Weak<crate::initial_telephone::policy::Leg>,
     controller: std::sync::Weak<StreamController>,
     into: Route,
     out: Route,
@@ -73,6 +74,7 @@ impl Policy {
                 return Err(StreamControlError::Authority);
             }
             selected = Some(Retained {
+                leg: Arc::downgrade(&leg),
                 controller: leg
                     .controller
                     .get()
@@ -95,6 +97,77 @@ impl NativeMove {
     }
 }
 
+/// The line that the moving person takes the pair over with.
+pub(in crate::canonical_media) enum Successor<'a> {
+    Device(&'a Arc<Connection>),
+    Phone(&'a Arc<Line>, &'a AuthenticatedPrincipal),
+}
+
+impl Successor<'_> {
+    fn principal(&self) -> &AuthenticatedPrincipal {
+        match self {
+            Self::Device(connection) => &connection.principal,
+            Self::Phone(_, route) => route,
+        }
+    }
+
+    fn names(&self, binding: &ConnectionBinding) -> bool {
+        match self {
+            Self::Device(device) => {
+                binding.connection().as_str() == device.origin.runtime_connection_id()
+                    && binding.generation() == device.origin.generation()
+            }
+            Self::Phone(line, _) => line.names(binding),
+        }
+    }
+
+    /// What must stay true while this line carries the pair's sound.
+    fn mover(&self, old: &Connection, kept: &Membership) -> ControlResult<Mover> {
+        Ok(match self {
+            Self::Device(device) => Mover::Device {
+                connection: Arc::downgrade(device),
+                role: device
+                    .origin
+                    .retained_sip_direction(
+                        old.origin.connection_id(),
+                        kept.identity().as_str(),
+                        kept.participant().as_str(),
+                        kept.epoch(),
+                    )
+                    .map_err(denied)?,
+            },
+            Self::Phone(line, _) => Mover::Phone(Arc::downgrade(line)),
+        })
+    }
+}
+
+#[derive(Clone)]
+enum Mover {
+    Device {
+        connection: std::sync::Weak<Connection>,
+        role: connect_store::SessionLifetime,
+    },
+    /// The line's own membership names both people, their roles and epochs.
+    Phone(std::sync::Weak<Line>),
+}
+
+impl Mover {
+    fn current(&self, speaks: bool) -> bool {
+        match self {
+            Self::Device { connection, role } => {
+                role.publication_direction_current()
+                    && connection.upgrade().is_some_and(|native| {
+                        !native.physical_retirement.peer_ended()
+                            && native.origin.runtime_successor_current() == Some(true)
+                    })
+            }
+            Self::Phone(line) => line
+                .upgrade()
+                .is_some_and(|line| line.permits_sound(speaks)),
+        }
+    }
+}
+
 impl Retained {
     pub(in crate::canonical_media) fn names(&self, id: &ConnectionId) -> bool {
         self.phone.owner.connection.connection() == id
@@ -104,6 +177,30 @@ impl Retained {
         self.controller
             .upgrade()
             .filter(|_| self.phone.epoch.current())
+    }
+
+    /// Somebody else in the call keeps exactly the direction with this phone
+    /// that is installed for them now. The move neither gives nor takes one.
+    pub(in crate::canonical_media) fn joined_to(
+        &self,
+        other: &Arc<Connection>,
+        heard: bool,
+    ) -> bool {
+        let Some(leg) = self.leg.upgrade().filter(|_| self.phone.epoch.current()) else {
+            return false;
+        };
+        let direction = if heard {
+            Direction::OutOfSip
+        } else {
+            Direction::IntoSip
+        };
+        let id = ConnectionId::from_string(other.origin.runtime_connection_id());
+        leg.installed_routes().paths.snapshot().is_ok_and(|paths| {
+            paths.routes(direction, Some(&id)).iter().any(|route| {
+                route.native.as_ref().is_some_and(|native| native.is(other))
+                    && route.lease.epoch.current()
+            })
+        })
     }
 
     /// A SIP leg never has a native counteroffer. Core's opaque commit
@@ -120,6 +217,27 @@ impl Retained {
             && controller.revision() == after
             && self.phone.epoch.current())
         .then_some((before, after))
+    }
+
+    /// The Store follows what Core did to this phone, so that a private talk or
+    /// a handoff can begin from there. A failure never undoes the switch.
+    pub(in crate::canonical_media) fn follow(
+        &self,
+        store: &connect_store::Store,
+        (before, after): (u64, u64),
+    ) {
+        let followed = self
+            .leg
+            .upgrade()
+            .and_then(|leg| leg.origin().ok())
+            .ok_or_else(connect_protocol::Error::forbidden)
+            .and_then(|phone| store.observe_phone_beside_move(&phone, before, after));
+        if let Err(error) = followed {
+            tracing::error!(
+                code = error.code,
+                "A completed move left the phone's stream revision behind"
+            );
+        }
     }
 
     pub(in crate::canonical_media) fn current(&self) -> bool {
@@ -144,6 +262,52 @@ impl Retained {
         Ok(owner)
     }
 
+    /// Another start of this phone's stream is not the phone, and once one of
+    /// the installed rights has ended nothing of the pair is certified.
+    #[cfg(feature = "test-support")]
+    pub(in crate::canonical_media) fn check_limits(&self, admits: impl Fn(&MediaSource) -> bool) {
+        let owner = &self.phone.owner;
+        let port = self.out.source.as_ref().expect("the phone's own port");
+        let own = MediaSource {
+            conversation: owner.member.conversation().clone(),
+            session: owner.presence.session().clone(),
+            connection: port.connection.clone(),
+            participant: owner.member.participant().clone(),
+            membership_epoch: owner.member.epoch(),
+            connection_generation: port.binding.connection_generation,
+            logical_id: port.binding.negotiated.requested.logical_id.clone(),
+            transport_id: port.binding.transport_id.clone(),
+            stream_generation: port.binding.generation,
+        };
+        let mut later = own.clone();
+        later.stream_generation ^= 1;
+        assert!(!admits(&later), "another start of the phone's stream");
+        let mut elsewhere = own;
+        elsewhere.transport_id = rvoip_core::ids::StreamId::from_string("somewhere-else");
+        assert!(!admits(&elsewhere), "another stream of the phone");
+        let right = &self.phone.epoch;
+        let ended = Self {
+            phone: CutOwner {
+                epoch: Arc::new(Epoch {
+                    authority: right.authority.clone(),
+                    publisher_control: right.publisher_control,
+                    source_may_publish: right.source_may_publish,
+                    target_port: right.target_port.clone(),
+                    source_port: right.source_port.clone(),
+                    stop: right.stop.clone(),
+                    cut: Some(Visibility::Control(Arc::new(AtomicBool::new(false)))),
+                    credential: Default::default(),
+                }),
+                ..self.phone.clone()
+            },
+            leg: self.leg.clone(),
+            controller: self.controller.clone(),
+            into: self.into.clone(),
+            out: self.out.clone(),
+        };
+        assert!(!ended.current(), "the phone's right has ended");
+    }
+
     pub(in crate::canonical_media) fn source(&self, source: &MediaSource) -> bool {
         let owner = &self.phone.owner;
         self.current()
@@ -158,10 +322,28 @@ impl Retained {
             && source.membership_epoch == owner.member.epoch()
     }
 
+    /// The person on this phone, chosen by name instead of by port. The
+    /// route account that carries them is a different principal.
+    pub(in crate::canonical_media) fn participant_source(
+        &self,
+        source: &rvoip_core::staged_streams::MediaParticipantSource,
+    ) -> bool {
+        let owner = &self.phone.owner;
+        self.current()
+            && source.medium == Medium::Audio
+            && source.connection == *owner.connection.connection()
+            && source.conversation == *owner.member.conversation()
+            && source.session == *owner.presence.session()
+            && source.participant == *owner.member.participant()
+            && source.identity == *owner.member.identity()
+            && source.membership_epoch == owner.member.epoch()
+            && same_credential(&source.principal, &self.phone.principal)
+    }
+
     pub(in crate::canonical_media) fn stage(
         &self,
         old: &Connection,
-        candidate: &Arc<Connection>,
+        successor: Successor<'_>,
         owner: &MediaOwner,
         edges: &[SelectedRtpEdge],
         publication: PeerCutPublication,
@@ -175,36 +357,29 @@ impl Retained {
             || owner.member.epoch() != old.origin.membership_epoch()
             || owner.member.conversation() != member.conversation()
             || owner.presence.session() != phone.presence.session()
-            || target.as_str() != candidate.origin.runtime_connection_id()
-            || owner.connection.generation() != candidate.origin.generation()
+            || !successor.names(&owner.connection)
             || !owner.receive_media.contains(&Medium::Audio)
             || !owner.send_media.contains(&Medium::Audio)
         {
             return Err(StreamControlError::Authority);
         }
-        let role = candidate
-            .origin
-            .retained_sip_direction(
-                old.origin.connection_id(),
-                member.identity().as_str(),
-                member.participant().as_str(),
-                member.epoch(),
-            )
-            .map_err(denied)?;
+        let mover = successor.mover(old, member)?;
+        // Core changes the codec between two phones, never for a device.
+        let device = matches!(successor, Successor::Device(_));
         let expires = self
             .phone
             .principal
             .expires_at
             .ok_or(StreamControlError::Authority)?
             .min(
-                candidate
-                    .principal
+                successor
+                    .principal()
                     .expires_at
                     .ok_or(StreamControlError::Authority)?,
             );
         let route = |incoming: bool| -> ControlResult<Arc<RetainedLease>> {
             let (from, to, peer, receiving, principal) = if incoming {
-                (id, target, phone, owner, &candidate.principal)
+                (id, target, phone, owner, successor.principal())
             } else {
                 (target, id, owner, phone, &self.phone.principal)
             };
@@ -212,7 +387,7 @@ impl Retained {
                 .iter()
                 .filter(|e| &e.source.connection == from && &e.target.connection == to);
             let edge = selected.next().ok_or(StreamControlError::Authority)?;
-            let (sip, native) = if incoming {
+            let (sip, new) = if incoming {
                 (&edge.source, &edge.target)
             } else {
                 (&edge.target, &edge.source)
@@ -220,9 +395,10 @@ impl Retained {
             if selected.next().is_some()
                 || sip.transport != Transport::Sip
                 || !self.phone.names(id, std::slice::from_ref(&sip.binding))
-                || native.binding.connection_generation != owner.connection.generation()
-                || native.binding.negotiated.requested.medium != Medium::Audio
-                || audio(native).map_err(denied)? != audio(sip).map_err(denied)?
+                || device == (new.transport == Transport::Sip)
+                || new.binding.connection_generation != owner.connection.generation()
+                || new.binding.negotiated.requested.medium != Medium::Audio
+                || (device && audio(new).map_err(denied)? != audio(sip).map_err(denied)?)
             {
                 return Err(StreamControlError::Authority);
             }
@@ -237,8 +413,8 @@ impl Retained {
                 epoch: Arc::new(RetainedEpoch {
                     edge: edge.clone(),
                     phone: self.phone.clone(),
-                    candidate: Arc::downgrade(candidate),
-                    role: role.clone(),
+                    mover: mover.clone(),
+                    speaks: !incoming,
                     expires,
                     publication: publication.clone(),
                 }),
@@ -263,8 +439,9 @@ impl Retained {
 struct RetainedEpoch {
     edge: SelectedRtpEdge,
     phone: CutOwner,
-    candidate: std::sync::Weak<Connection>,
-    role: connect_store::SessionLifetime,
+    mover: Mover,
+    /// The mover is the speaker of this direction.
+    speaks: bool,
     expires: chrono::DateTime<chrono::Utc>,
     publication: PeerCutPublication,
 }
@@ -273,13 +450,9 @@ impl PacketEpoch for RetainedEpoch {
         self.publication.is_published()
             && chrono::Utc::now() < self.expires
             && self.phone.epoch.current()
-            && self.role.publication_direction_current()
             && !self.edge.source.is_retired()
             && !self.edge.target.is_retired()
-            && self.candidate.upgrade().is_some_and(|native| {
-                !native.physical_retirement.peer_ended()
-                    && native.origin.runtime_successor_current() == Some(true)
-            })
+            && self.mover.current(self.speaks)
     }
 }
 
@@ -416,13 +589,29 @@ impl RetainedProgramme {
                 "live":epoch.current(),
                 "publisher":epoch.phone.epoch.current(),
                 "published":epoch.publication.is_published(),
-                "role":epoch.role.publication_direction_current(),
+                "mover":epoch.mover.current(epoch.speaks),
                 "retired":[epoch.edge.source.is_retired(),epoch.edge.target.is_retired()],
-                "candidate":epoch.candidate.upgrade().map(|c|
-                    (c.origin.runtime_successor_current(),c.physical_retirement.peer_ended())),
             })
         };
         serde_json::json!({"from_phone":inspect(&self.out),"to_phone":inspect(&self.into)})
+    }
+
+    /// The direction between these two lines, whatever its state.
+    fn direction(&self, scope: &MediaScope<'_>) -> Option<&Arc<RetainedLease>> {
+        let MediaPurpose::Receive { source } = &scope.purpose else {
+            return None;
+        };
+        [&self.into, &self.out].into_iter().find(|lease| {
+            let edge = &lease.epoch.edge;
+            &edge.target.connection == scope.connection
+                && edge.source.connection == source.connection
+        })
+    }
+
+    /// Whether this is sound between the two lines, and then whether the mover
+    /// is the one who speaks.
+    pub(in crate::canonical_media) fn concerns(&self, scope: &MediaScope<'_>) -> Option<bool> {
+        self.direction(scope).map(|lease| lease.epoch.speaks)
     }
 
     pub(in crate::canonical_media) fn admit(
@@ -434,17 +623,8 @@ impl RetainedProgramme {
         let MediaPurpose::Receive { source } = &scope.purpose else {
             return None;
         };
-        let lease = if transport == Transport::Sip {
-            &self.into
-        } else {
-            &self.out
-        };
+        let lease = self.direction(scope)?;
         let edge = &lease.epoch.edge;
-        if &edge.target.connection != scope.connection
-            || edge.source.connection != source.connection
-        {
-            return None;
-        }
         #[cfg(feature = "test-support")]
         lease.counters[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if scope.conversation != lease.owner.member.conversation()

@@ -110,11 +110,11 @@ impl Restore {
                 .matches_original_binding(&self.adapter, &self.physical)
             || !root.edges.video_from_remote()
             || !Self::active(old)
-            || !Self::active(&root.retained)
+            || !root.retained.device().is_ok_and(|kept| Self::active(kept))
         {
             return Err(StreamControlError::Authority);
         }
-        let retained = &root.retained;
+        let retained = root.retained.device()?;
         let publisher = retained.owner(&retained.original_view, &retained.principal, false)?;
         let publisher = retained
             .activation()?
@@ -195,7 +195,7 @@ impl MediaAuthorityLease for Lease {
             root.source
                 .principal
                 .expires_at?
-                .min(root.retained.principal.expires_at?),
+                .min(root.retained.device().ok()?.principal.expires_at?),
         )
     }
 }

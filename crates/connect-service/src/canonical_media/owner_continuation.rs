@@ -430,14 +430,7 @@ impl Held {
         let origin = self.invocation.owner(&source.connection)?;
         if let Some(sip) = self.invocation.root.phone(&source.connection) {
             // SIP signs for this installed call on behalf of its exact party.
-            if source.medium != Medium::Audio
-                || source.conversation != *origin.member.conversation()
-                || source.session != *origin.presence.session()
-                || source.participant != *origin.member.participant()
-                || source.identity != *origin.member.identity()
-                || source.membership_epoch != origin.member.epoch()
-                || !same_credential(&source.principal, &sip.phone.principal)
-            {
+            if !sip.participant_source(source) {
                 return Err(StreamControlError::Authority);
             }
         } else {

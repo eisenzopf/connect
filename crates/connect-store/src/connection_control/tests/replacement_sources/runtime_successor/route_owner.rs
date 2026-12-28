@@ -170,7 +170,7 @@ impl Next {
         let pair = RuntimeController {
             candidate: None,
             source,
-            retained: scene.retained.clone(),
+            retained: scene.retained.clone().into(),
             target: store
                 .endpoint_directory()
                 .unwrap()

@@ -339,6 +339,22 @@ These are refused:
 - a private consultation by the new agent after the handoff. The call goes on as
   it was.
 
+The agent of such a caller may change to another device of their own: before a
+handoff, or as the new agent once the former one has left. The phone's call goes
+on as it was. The conditions are in
+[device-replacement.md](../../contracts/device-replacement.md), "Connect operation
+source and preparation control". Refused, with nothing changed: a former agent, a
+phone on hold, and a phone whose own account ended meanwhile. No private
+consultation can begin while the new device gets ready. A device that waited for a
+direct handoff can't be exchanged, with or without a phone. One that was asked in
+private first can.
+
+They may also go on with their own phone. Connect calls it, waits for the digits
+that confirm it, and joins the two phones in one step. The caller's phone is not
+called again and hears no digits. The two phones may use different G.711 codecs.
+Refused, with the call left as it was: a phone account that does not name both
+people, somebody else in the call, and another change of device from that phone.
+
 ### When a prepared handoff can no longer switch
 
 A Rust Session-owned handoff that is reserved but has not switched ends at once

@@ -10,8 +10,8 @@ const REFUSED_RETURN: &str = "native-consultation-return-not-applied";
 const REFUSED_HANDOFF: &str = "native-handoff-not-applied";
 
 /// Two people on a call, and one more who can be consulted.
-struct Scene {
-    desk: Desk,
+pub(super) struct Scene {
+    pub(super) desk: Desk,
     candidate: CanonicalClient,
     faults: Arc<SwitchFaults>,
     at_caller: Arrivals,
@@ -22,7 +22,7 @@ struct Scene {
     epoch: Instant,
 }
 impl Scene {
-    async fn new() -> (Call, Self) {
+    pub(super) async fn new() -> (Call, Self) {
         let mut call = replace_support::call().await;
         let (desk, candidate) = Desk::new(&mut call).await;
         let scene = Self {
@@ -37,7 +37,7 @@ impl Scene {
         };
         (call, scene)
     }
-    fn voices(&self) -> (Arc<AtomicU8>, Instant) {
+    pub(super) fn voices(&self) -> (Arc<AtomicU8>, Instant) {
         (self.agent.clone(), self.epoch)
     }
     async fn ask(&mut self, call: &Call, name: &str) -> Leg {
@@ -46,19 +46,19 @@ impl Scene {
         desk.consult(call, candidate, name, &connection).await
     }
     /// A consultation completes once both have been heard.
-    async fn consult(&mut self, call: &Call, name: &str) -> Leg {
+    pub(super) async fn consult(&mut self, call: &Call, name: &str) -> Leg {
         let leg = self.ask(call, name).await;
         let on_leg = (&self.candidate, leg.handle, CONSULTED);
         speaking(on_leg, self.epoch, self.desk.settled(call, name)).await;
         leg
     }
-    async fn public(&self, mark: u8, what: &str) {
+    pub(super) async fn public(&self, mark: u8, what: &str) {
         self.agent.store(mark, Ordering::Release);
         let from = Instant::now();
         heard_at_least(&self.at_caller, mark, 50, SOON, what).await;
         heard_after(&self.at_agent, CALLER, from, what).await;
     }
-    async fn private(&self, leg: &Leg, mark: u8, what: &str) {
+    pub(super) async fn private(&self, leg: &Leg, mark: u8, what: &str) {
         self.agent.store(mark, Ordering::Release);
         let from = Instant::now();
         speaking(
@@ -133,7 +133,7 @@ impl Scene {
             assert_eq!(late, 0, "somebody is heard after the end");
         }
     }
-    async fn close(self, call: Call) {
+    pub(super) async fn close(self, call: Call) {
         self.stop(call).await.unwrap();
     }
     /// A stopping server may report the one result that it could not save,
@@ -156,7 +156,7 @@ impl Scene {
     }
 }
 /// The caller and the agent speak while `story` runs.
-async fn on_air<T>(
+pub(super) async fn on_air<T>(
     call: &Call,
     (agent, epoch): (Arc<AtomicU8>, Instant),
     story: impl std::future::Future<Output = T>,
@@ -168,7 +168,7 @@ async fn on_air<T>(
         () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
     }
 }
-async fn revoke(call: &Call, token: &str) {
+pub(super) async fn revoke(call: &Call, token: &str) {
     let (store, admin, token) = (
         call.f.server.store.clone(),
         call.f.admin.clone(),

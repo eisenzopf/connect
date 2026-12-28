@@ -26,7 +26,7 @@ impl PacketEpoch for Epoch {
             && !audio.control.target.principal.is_expired()
             && pair.controller.current()
             && !pair.source.physical_retirement.peer_ended()
-            && !pair.retained.physical_retirement.peer_ended()
+            && !pair.retained.peer_ended()
             && pair
                 .prepared
                 .get()

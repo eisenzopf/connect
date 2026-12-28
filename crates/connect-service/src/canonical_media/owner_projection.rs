@@ -1,6 +1,7 @@
 //! Project each incumbent from its own negotiated connection. The target's
 //! endpoint and identity never stand in for the retained participant.
 use super::{established_native::private_rtp::PrivateMove, owner_move::NativeMove, Connection};
+use crate::canonical_runtime::Runtime;
 use connect_media::replace::{
     live::{ConnectionProjection, NativeMedia, SessionProjection},
     target::Refusal,
@@ -8,22 +9,22 @@ use connect_media::replace::{
 };
 
 impl NativeMove {
-    pub(crate) fn project_incumbents(
+    pub(super) fn project_devices(
         &self,
+        runtime: &Runtime,
+        kept: &Connection,
         source: &OwnerConnection,
         retained: &OwnerConnection,
         deadline: i64,
     ) -> Result<(NativeMedia, NativeMedia), Refusal> {
-        let runtime = self.current().map_err(|_| Refusal::forbidden())?;
         let consultation = self.private_consultation();
         let promoted = consultation.is_none()
-            && PrivateMove::public_pair(&runtime, &self.source, &self.retained, true)
+            && PrivateMove::public_pair(runtime, &self.source, kept, true)
                 .map_err(|_| Refusal::forbidden())?;
         Ok((
             self.source
                 .project_replacement_leg(source, deadline, consultation, promoted)?,
-            self.retained
-                .project_replacement_leg(retained, deadline, consultation, promoted)?,
+            kept.project_replacement_leg(retained, deadline, consultation, promoted)?,
         ))
     }
 }
@@ -35,6 +36,14 @@ impl Connection {
         deadline: i64,
     ) -> Result<NativeMedia, Refusal> {
         self.project_replacement_leg(expected, deadline, None, false)
+    }
+
+    pub(super) fn project_beside_phone(
+        &self,
+        expected: &OwnerConnection,
+        deadline: i64,
+    ) -> Result<NativeMedia, Refusal> {
+        self.project_replacement_leg(expected, deadline, None, true)
     }
 
     fn project_replacement_leg(

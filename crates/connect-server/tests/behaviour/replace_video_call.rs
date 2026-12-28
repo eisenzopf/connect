@@ -882,3 +882,58 @@ async fn sound_and_picture_of_the_same_person_are_carried_apart() {
     room.check("after the move").await;
     room.close().await;
 }
+
+/// Reading a conversation changes nothing, so readers never refuse each
+/// other. The lone reader first shows that nothing else refuses here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn readers_of_one_quiet_conversation_never_refuse_each_other() {
+    async fn refused(client: &mut CanonicalClient, cid: &str) -> usize {
+        let limit = serde_json::from_value(json!({"limit":100})).unwrap();
+        match client.conversation_snapshot(cid, limit).await {
+            Ok(_) => 0,
+            Err(error) => {
+                assert!(format!("{error:?}").contains("authority-busy"), "{error:?}");
+                1
+            }
+        }
+    }
+    let room = Room::open(4, &RING, &RING).await;
+    let mut readers = Vec::new();
+    for (index, name) in NAMES.iter().enumerate() {
+        for copy in 0..2 {
+            let name = format!("{name}-reads-{copy}");
+            let identity = &room.people[index].identity;
+            let (config, _) = room
+                .host
+                .device_that_can(identity, &name, &[], 600, &["audio"]);
+            readers.push(CanonicalClient::open(config).await.unwrap());
+        }
+    }
+    let mut alone = 0;
+    for _ in 0..400 {
+        alone += refused(&mut readers[0], &room.cid).await;
+    }
+    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(readers.len()));
+    let mut work = Vec::new();
+    for mut client in readers {
+        let (gate, cid) = (gate.clone(), room.cid.clone());
+        work.push(tokio::spawn(async move {
+            let mut count = 0;
+            for _ in 0..200 {
+                gate.wait().await;
+                count += refused(&mut client, &cid).await;
+            }
+            count
+        }));
+    }
+    let mut together = 0;
+    for one in work {
+        together += one.await.unwrap();
+    }
+    room.close().await;
+    assert_eq!(
+        (alone, together),
+        (0, 0),
+        "refused of 400 alone, of 1,600 together"
+    );
+}

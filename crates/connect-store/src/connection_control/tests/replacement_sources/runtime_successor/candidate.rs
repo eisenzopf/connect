@@ -43,7 +43,7 @@ fn a_pending_offer_supplies_only_its_own_ordinary_attempt_and_bound_target() {
     drop(proof);
     let mut pair = RuntimeController {
         source: scene.source.clone(),
-        retained: scene.retained.clone(),
+        retained: scene.retained.clone().into(),
         candidate: Some(candidate.clone()),
         target: candidate.endpoint().clone(),
         tenant: scene.original.tenant.clone(),

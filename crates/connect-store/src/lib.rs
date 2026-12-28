@@ -33,6 +33,7 @@ mod conversations;
 mod cursor;
 mod events;
 mod external_effects;
+pub use events::admission::ReadRefusal;
 pub use events::{RuntimePublication, SessionObservationActivity, SessionObservationSource};
 mod credential_issuance;
 mod enrollment;
@@ -189,7 +190,7 @@ pub use peer_authority::{
 mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};
 pub use peer_authority::{
-    RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership,
+    RetainedOrigin, RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership,
     RuntimeCredentialWitness, RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard,
     RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };

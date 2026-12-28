@@ -207,7 +207,7 @@ impl Policy {
             (Telephone(leg), None) => leg.enroll_snapshot_route(&self.store, None),
             (Initial(leg), Some(Native(native, None)))
             | (Native(native, None), Some(Initial(leg)))
-                if leg.uses_installed_rtp() && native.has_ordinary_established_rtp() =>
+                if leg.uses_installed_rtp() && native.may_pair_with_installed_sip() =>
             {
                 let edges = core
                     .try_selected_rtp_pair(

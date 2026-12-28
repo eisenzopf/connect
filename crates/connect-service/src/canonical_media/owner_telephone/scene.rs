@@ -3,6 +3,7 @@
 use super::audio::Audio;
 use crate::canonical_media::{
     owner_members::{active, published_medium, require_participant, require_scope},
+    sip_installed::Retained,
     Connection, Policy,
 };
 use crate::canonical_runtime::Runtime;
@@ -149,6 +150,14 @@ impl Scene {
                     return Err(Error::forbidden());
                 }
                 self.audio.owner().map_err(deny)?.connection.generation()
+            } else if let Some(phone) = pair.phone(id) {
+                let (before, after) = phone
+                    .observe_audience(commit)
+                    .ok_or_else(Error::forbidden)?;
+                if before != after {
+                    return Err(Error::forbidden());
+                }
+                phone.control_owner().map_err(deny)?.connection.generation()
             } else {
                 let controller = runtime.connection_media_controller(id)?;
                 let (before, after) = commit.revisions_for(&controller).map_err(deny)?;
@@ -213,6 +222,26 @@ impl MediaAuthorityLease for Held {
     }
 }
 
+/// Whoever answers is on a device, or on a phone that this server called.
+enum Person<'a> {
+    Device(Arc<Connection>),
+    Phone(&'a Retained),
+}
+impl Person<'_> {
+    fn owner(&self) -> ControlResult<MediaOwner> {
+        match self {
+            Self::Device(entry) => active(entry),
+            Self::Phone(phone) => phone.control_owner(),
+        }
+    }
+    fn principal(&self) -> &rvoip_core::identity::AuthenticatedPrincipal {
+        match self {
+            Self::Device(entry) => &entry.principal,
+            Self::Phone(phone) => &phone.phone.principal,
+        }
+    }
+}
+
 /// Somebody else in the call. Their own owner and credential answer, and
 /// only for what they already hear. The muted leg adds nothing to it.
 struct Member {
@@ -224,28 +253,31 @@ impl Member {
         audio: &Arc<Audio>,
         scope: &MediaScope<'_>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        let (_, entry) = Self::current(audio, scope.connection)?;
-        let owner = active(&entry)?;
         if !matches!(scope.purpose, MediaPurpose::Control) {
             return Err(StreamControlError::Authority);
         }
-        require_scope(scope, &owner, &entry.principal)?;
+        let (_, person) = Self::current(audio, scope.connection)?;
+        let owner = person.owner()?;
+        require_scope(scope, &owner, person.principal())?;
         Ok(Box::new(Self {
             audio: audio.clone(),
             owner,
         }))
     }
     /// This exact transfer is still being prepared and `id` is still in it.
-    fn current(
-        audio: &Audio,
+    fn current<'a>(
+        audio: &'a Audio,
         id: &rvoip_core::ids::ConnectionId,
-    ) -> ControlResult<(Arc<Runtime>, Arc<Connection>)> {
+    ) -> ControlResult<(Arc<Runtime>, Person<'a>)> {
         let permit = &audio.control.permit;
         let runtime = permit
             .current()
             .map_err(|_| StreamControlError::Authority)?;
-        let entry = permit.leg.pair.member(&runtime, id)?;
-        Ok((runtime, entry))
+        let person = match permit.leg.pair.phone(id) {
+            Some(phone) => Person::Phone(phone),
+            None => Person::Device(permit.leg.pair.member(&runtime, id)?),
+        };
+        Ok((runtime, person))
     }
     fn id(&self) -> &rvoip_core::ids::ConnectionId {
         self.owner.connection.connection()
@@ -261,7 +293,8 @@ impl Member {
             return Err(StreamControlError::Authority);
         }
         pair.hears(runtime, source, self.id(), medium)?;
-        let mut owner = active(&*pair.member(runtime, self.id())?)?;
+        let (_, listener) = Self::current(&self.audio, self.id())?;
+        let mut owner = listener.owner()?;
         owner.may_route_source = true;
         Ok(Box::new(owner))
     }
@@ -271,20 +304,28 @@ impl MediaAuthorityLease for Member {
         &self.owner
     }
     fn control_owner(&self) -> ControlResult<Box<MediaOwner>> {
-        let (_, entry) = Self::current(&self.audio, self.id())?;
-        active(&entry).map(Box::new)
+        let (_, person) = Self::current(&self.audio, self.id())?;
+        person.owner().map(Box::new)
     }
     fn control_receive(&self, source: &MediaSource) -> ControlResult<Box<MediaOwner>> {
-        let (runtime, entry) = Self::current(&self.audio, &source.connection)?;
-        let medium = published_medium(source, &entry, &active(&entry)?)?;
+        let (runtime, speaker) = Self::current(&self.audio, &source.connection)?;
+        let medium = match &speaker {
+            Person::Device(entry) => published_medium(source, entry, &active(entry)?)?,
+            Person::Phone(phone) if phone.source(source) => Medium::Audio,
+            Person::Phone(_) => return Err(StreamControlError::Authority),
+        };
         self.hears(&runtime, &source.connection, medium)
     }
     fn control_participant_receive(
         &self,
         source: &MediaParticipantSource,
     ) -> ControlResult<Box<MediaOwner>> {
-        let (runtime, entry) = Self::current(&self.audio, &source.connection)?;
-        require_participant(source, &active(&entry)?)?;
+        let (runtime, speaker) = Self::current(&self.audio, &source.connection)?;
+        match &speaker {
+            Person::Device(entry) => require_participant(source, &active(entry)?)?,
+            Person::Phone(phone) if phone.participant_source(source) => (),
+            Person::Phone(_) => return Err(StreamControlError::Authority),
+        }
         self.hears(&runtime, &source.connection, source.medium)
     }
 }

@@ -12,6 +12,18 @@ use connect_store::{RuntimeSessionAdmission, RuntimeSessionDirectory as Provisio
 use std::sync::Weak;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
+/// What a read of a conversation meets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadState {
+    /// No Session change is under way.
+    Ready,
+    /// A Session change is being saved or published. It ends by itself.
+    Changing,
+    /// The conversation is not in use here, or a change could not be
+    /// published. Waiting does not help.
+    Unready,
+}
+
 pub(super) struct Activated {
     pub(super) provision: Provisioning,
     pub(super) directory: Arc<Directory>,
@@ -19,7 +31,7 @@ pub(super) struct Activated {
 /// How long the people in a call may wait, without hearing each other, for
 /// storage to show who still belongs to it. After that their access is gone.
 const RENEWAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
-type Room = Arc<AsyncMutex<Option<Activated>>>;
+type Room = Arc<super::counted::Cell>;
 
 #[derive(Default)]
 pub(crate) struct Host {
@@ -459,24 +471,80 @@ impl Host {
     }
 
     pub(crate) fn snapshot_ready(&self, cid: &str) -> bool {
+        matches!(self.read_state(cid), ReadState::Ready)
+    }
+
+    /// Whether a read of this conversation may be taken now. It looks at the
+    /// counts of the holders and takes neither the room cell nor the
+    /// receipts turn, so it refuses no other read and no save.
+    pub(crate) fn read_state(&self, cid: &str) -> ReadState {
         let Ok(rooms) = self.rooms.lock() else {
-            return false;
+            return ReadState::Unready;
         };
         let Some(room) = rooms.get(cid).cloned() else {
-            return true;
+            return ReadState::Ready;
         };
         drop(rooms);
-        let Ok(active) = room.try_lock() else {
-            return false;
+        if room.tally().held() {
+            return ReadState::Changing;
+        }
+        let Some(seen) = room.seen() else {
+            return ReadState::Unready;
         };
-        let Some(active) = active.as_ref() else {
-            return false;
+        let dir = &seen.directory;
+        if !seen.provision.current() || dir.propagation_failed.load(MemoryOrder::Acquire) {
+            // A holder that came meanwhile may be replacing what was seen.
+            return if room.tally().held() {
+                ReadState::Changing
+            } else {
+                ReadState::Unready
+            };
+        }
+        if dir.withdrawing.load(MemoryOrder::Acquire) != 0
+            || dir.receipts.tally().held()
+            || room.tally().held()
+        {
+            return ReadState::Changing;
+        }
+        ReadState::Ready
+    }
+
+    /// Wait until something that `read_state` looks at has changed, for a
+    /// caller that holds nothing. The notices are taken before the look, so
+    /// a change during it is not missed, and the wait ends at once unless
+    /// the look answers `Changing`. The answer is the state afterwards.
+    pub(crate) async fn read_settles(&self, cid: &str) -> ReadState {
+        let room = match self.rooms.lock() {
+            Ok(rooms) => rooms.get(cid).cloned(),
+            Err(_) => return ReadState::Unready,
         };
-        let dir = &active.directory;
-        active.provision.current()
-            && !dir.propagation_failed.load(MemoryOrder::Acquire)
-            && dir.withdrawing.load(MemoryOrder::Acquire) == 0
-            && dir.receipts.try_write().is_ok()
+        let Some(room) = room else {
+            return ReadState::Ready;
+        };
+        let seen = room.seen();
+        let cell = room.tally().notice();
+        tokio::pin!(cell);
+        cell.as_mut().enable();
+        let receipts = seen.map(|seen| seen.directory.receipts.tally().clone());
+        let turn = receipts.as_ref().map(|tally| tally.notice());
+        tokio::pin!(turn);
+        if let Some(notice) = turn.as_mut().as_pin_mut() {
+            notice.enable();
+        }
+        let state = self.read_state(cid);
+        if !matches!(state, ReadState::Changing) {
+            return state;
+        }
+        tokio::select! {
+            _ = cell => {}
+            _ = async {
+                match turn.as_pin_mut() {
+                    Some(notice) => notice.await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+        }
+        self.read_state(cid)
     }
 
     pub(super) fn installed(&self) -> bool {
@@ -879,6 +947,20 @@ pub(crate) fn actor(proof: &RuntimeSessionAdmission) -> ApiResult<Actor> {
 }
 
 impl Server {
+    /// See `Host::read_state`. Without a Session journal nothing changes.
+    pub(crate) fn read_state(&self, cid: &str) -> ReadState {
+        match self.membership_writer() {
+            Ok(writer) => writer.host.read_state(cid),
+            Err(_) => ReadState::Ready,
+        }
+    }
+    /// See `Host::read_settles`.
+    pub(crate) async fn read_settles(&self, cid: &str) -> ReadState {
+        match self.membership_writer() {
+            Ok(writer) => writer.host.read_settles(cid).await,
+            Err(_) => ReadState::Unready,
+        }
+    }
     pub(crate) fn membership_writer(&self) -> ApiResult<&Writer> {
         self.session_owner
             .get()

@@ -39,7 +39,7 @@ fn acquire_for(
     let pair = RuntimeController {
         candidate: None,
         source: sources[moving].clone(),
-        retained: sources[staying].clone(),
+        retained: sources[staying].clone().into(),
         tenant: target.tenant.clone(),
         durable_keys: (1, 2),
         initiator,
