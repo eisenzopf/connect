@@ -10,7 +10,8 @@ import { startPhysicalReplacementTarget } from "../lib/transport_replacement_tar
 // A real separately owned process exercises controller lifecycle only. It is
 // explicitly synthetic and performs no native negotiation or media IO.
 async function fixture(body, failBeforeCompletion = false, preparationStates = null,
-    malformedCompleted = null, submissionFailure = null, foreignRetirement = false, standby = false, standbyCleanupFailure = null) {
+    malformedCompleted = null, submissionFailure = null, foreignRetirement = false, standby = false, standbyCleanupFailure = null,
+    completionFailure = null) {
     const parent = resolve(".local"); await mkdir(parent, { recursive: true, mode: 0o700 });
     const root = await mkdtemp(join(parent, "replacement-owner-test-"));
     const executable = join(root, "synthetic-target"), config = join(root, "client.toml");
@@ -70,6 +71,12 @@ const poll = setInterval(() => {
         retained: [{ id: "retained", refresh: async () => ({ id: "retained", generation: 1 }) }],
         topologyRevision: 2, conversationRevision: 3, binding: { deviceId: "device" } };
     const operation = { referenceJson: () => reference, wait: async options => {
+        if (completionFailure) {
+            // The target process runs until the server records the end.
+            while (!await stat(join(directory, "target-observation.pid")).catch(() => false))
+                await new Promise(resolve => setTimeout(resolve, 10));
+            throw completionFailure;
+        }
         if (!failBeforeCompletion) return { snapshot: { state: "completed" }, value: malformedCompleted ?
             { get connection() { throw malformedCompleted; } } : moved };
         return new Promise((_, reject) => {
@@ -129,7 +136,7 @@ const poll = setInterval(() => {
         assert.equal(failBeforeCompletion, false, "failed target unexpectedly admitted");
         await body({ owner, directory, preparationReads, counters: () => ({ submitted, retired, restored }) });
     } catch (error) {
-        if (!failBeforeCompletion && !malformedCompleted && !submissionFailure) throw error;
+        if (!failBeforeCompletion && !malformedCompleted && !submissionFailure && !completionFailure) throw error;
         await body({ error, directory, waitAborted, counters: () => ({ submitted, retired, restored }) });
     } finally {
         await owner?.stopAndJoin().catch(() => {});
@@ -323,4 +330,21 @@ test("standby cleanup refusal retains the original failure and still seals its p
         assert.equal(stage.target_executable_unchanged, true);
         assert.equal(stage.target_standby_cleanup_failure.message, cleanup.message);
     }, false, null, null, cancellation, false, true, cleanup);
+});
+
+for (const [name, details, outcome, isolated] of [
+    ["recorded failure", { kind: "application", certainty: "recorded", observation: { state: "failed", revision: 4 } }, "recorded-unsuccessful", true],
+    ["read that ran out of time", { kind: "deadline", certainty: "read-only" }, "unknown", false],
+    ["recorded state that is not an end", { kind: "application", certainty: "recorded", observation: { state: "preparing", revision: 2 } }, "unknown", false],
+]) test(`a move with a ${name} ${isolated ? "lets" : "does not let"} the other call go on`, async () => {
+    const original = Object.assign(Error("original end"), { name: "NodeSdkError", ...details });
+    await fixture(async ({ error, counters }) => {
+        assert.equal(error, original);
+        const { facts } = privateTargetCleanup(error);
+        assert.equal(facts.logical_outcome, outcome);
+        assert.equal(facts.worker_started, true);
+        assert.equal(facts.target_worker_joined, true);
+        assert.equal(isolatedPrivateTargetFailure(error), isolated);
+        assert.deepEqual(counters(), { submitted: 1, retired: 0, restored: 0 });
+    }, false, null, null, null, false, false, null, original);
 });

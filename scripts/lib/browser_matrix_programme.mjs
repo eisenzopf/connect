@@ -1,3 +1,4 @@
+import {operationFailure} from './transport_failure.mjs';
 const check=(condition,message)=>{if(!condition)throw Error(message);};
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,Math.max(0,ms)));
 
@@ -38,7 +39,9 @@ export function browserMatrixKeepalive(actors) {
 }
 
 function failureDetails(error){return {name:error?.name??'Error',kind:error?.kind??null,certainty:error?.certainty??null,
-    problem:error?.problem?{code:error.problem.code,reason:error.problem.reason}:null};}
+    problem:error?.problem?{code:error.problem.code,reason:error.problem.reason}:null,
+    // The end that the server recorded for this operation, with its code.
+    ...operationFailure(error)};}
 function retainKeepaliveFailure(report,error){report.keepalive_failure??=failureDetails(error);report.passed=false;}
 
 /** Join the original reachability batch, retain its failure, then attempt the
@@ -283,7 +286,7 @@ export async function firefoxProgrammeCadence(sources,observer,deadline,{now=()=
 /** Real six-source, two-Session programme and four original device moves.
  * Independent decoded receive/capture/expiry/idle proof is still required by
  * the full cell verifier; source draws and completed moves cannot stand in. */
-export async function browserMatrixProgramme({state,actors,plan,sources,journal,keepalive,report,observer,selectedTransport,cleanupMoves,retirementStatistics,callsStarted,requireFirefoxCadence=false}) {
+export async function browserMatrixProgramme({state,actors,plan,sources,journal,keepalive,report,observer,selectedTransport,cleanupMoves,retirementStatistics,callsStarted,requireFirefoxCadence=false,moveOnlySource=null}) {
     check(plan.programmeMs===62000&&plan.moves.length===4,'Approved fixed programme and four moves required');
     const startupDeadline=performance.now()+8000;
     let decoderStartupFailure;
@@ -418,20 +421,23 @@ export async function browserMatrixProgramme({state,actors,plan,sources,journal,
         }catch(error){
             report.failures.push({operation_id:intent.operation,source_index:route.index,ordinal:intent.ordinal,
                 phase, owner_receipts:ownerReceipts,
-                name:error.name,kind:error.kind??null,certainty:error.certainty??null,
-                problem:error.problem?{code:error.problem.code,reason:error.problem.reason}:null});
+                ...failureDetails(error)});
             await journal({kind:'move-failure',operationId:intent.operation,reference:operation?.referenceJson()??cleanupEntry?.reference??null,
                 phase, owner_receipts:ownerReceipts,
-                certainty:error.certainty??null,kindOfFailure:error.kind??error.name});throw error;
+                certainty:error.certainty??null,kindOfFailure:error.kind??error.name,...operationFailure(error)});throw error;
         }
     }
     // The media load runs. Every call must have started before the first device
     // in it is asked to move.
     try{report.calls_started=await callsStarted({withinMs:10000});}
     catch(error){report.calls_started=error.observation??null;throw error;}
+    // One call alone is a diagnostic. It cannot pass: the programme needs all
+    // four moves.
+    const moves=moveOnlySource===null?plan.moves:plan.moves.filter(move=>move.source===moveOnlySource);
+    if(moveOnlySource!==null)report.move_only_source=moveOnlySource;
     for(const offset of [15000,40000]){
         await sleep(original.originMs+offset-performance.now());
-        const outcomes=await Promise.allSettled(plan.moves.filter(move=>move.scheduledStartMs===offset).map(move));
+        const outcomes=await Promise.allSettled(moves.filter(move=>move.scheduledStartMs===offset).map(move));
         // Keep the fixed original programme and every independent observer
         // running after a failed move. Its return depends on that move and is
         // recorded as blocked above, never retried or submitted against self.

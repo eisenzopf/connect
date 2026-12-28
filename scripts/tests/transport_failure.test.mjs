@@ -34,3 +34,10 @@ test("the verified native target-stop code remains visible without private opera
     assert.deepEqual(value, { original_recorded_observation: { state: "failed", revision: 14, problem_code: "native-target-stopped" } });
     assert.ok(!JSON.stringify(value).includes("private"));
 });
+
+test("every end that the server records for a device move keeps its code", () => {
+    for (const code of ["expired", "refused", "invalid", "provider-failed", "credential-revoked", "uncertain", "target-lost",
+        "not-published", "interrupted", "capacity-exceeded", "authority-unavailable", "storage-unavailable"])
+        assert.deepEqual(operationFailure({ observation: { state: "failed", revision: 4, problem: { code } } }),
+            { original_recorded_observation: { state: "failed", revision: 4, problem_code: code } });
+});

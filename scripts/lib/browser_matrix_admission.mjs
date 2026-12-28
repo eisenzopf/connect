@@ -1,3 +1,4 @@
+import {operationFailure} from './transport_failure.mjs';
 // Shared admission for real browser matrix owners; no Node or private Store IO.
 // The caller retains these actual owners for the full original media programme.
 const check = (ok, message) => { if (!ok) throw Error(message); };
@@ -187,6 +188,14 @@ export async function browserMatrixAdmission({actors, plan, journal, selectedTra
 }
 
 
+// Why an accepted end did not complete, with the state and code that the server
+// recorded for it. Its text is not kept.
+const endFailure=error=>({name:String(error?.name??'Error').slice(0,64),
+    kind:typeof error?.kind==='string'?error.kind.slice(0,64):null,
+    certainty:typeof error?.certainty==='string'?error.certainty.slice(0,64):null,
+    problem:error?.problem?{code:error.problem.code,reason:String(error.problem.reason??'').slice(0,128)}:null,
+    ...operationFailure(error)});
+
 // The admission-only caller requests one terminal intent here. Future full media
 // callers retain these same owners until the unchanged programme terminal.
 export async function retireBrowserMatrixAdmission({state,actors,plan,journal,now=()=>performance.now(),terminalMs,reason='matrix-admission-complete',closeOriginalClients,cleanupMoves,onRetirementPhase}) {
@@ -211,10 +220,7 @@ export async function retireBrowserMatrixAdmission({state,actors,plan,journal,no
             stage='original-end-wait';
             const result=await operation.wait(left());check(result.snapshot.state==="completed","original browser end must complete");
         }catch(error){
-            fact.failure={stage,name:String(error?.name??'Error').slice(0,64),
-                kind:typeof error?.kind==='string'?error.kind.slice(0,64):null,
-                certainty:typeof error?.certainty==='string'?error.certainty.slice(0,64):null,
-                problem:error?.problem?{code:error.problem.code,reason:String(error.problem.reason??'').slice(0,128)}:null};
+            fact.failure={stage,...endFailure(error)};
             throw error;
         }
     }));
@@ -248,7 +254,8 @@ export async function retireBrowserMatrixAdmission({state,actors,plan,journal,no
     return {passed,elapsedMs,...(cleanupRecovery?{cleanupRecovery}:{}),
         originalConnectionEnds:ends.map((outcome,index)=>({...endFacts[index],status:outcome.status})),
         originalSessionEnds:sessionEnds.map((outcome,index)=>({session_id:state.sessions[index].id,
-            operation_id:plan.sessions[index].end,status:outcome.status})),
+            operation_id:plan.sessions[index].end,status:outcome.status,
+            ...(outcome.status==='rejected'?{failure:endFailure(outcome.reason)}:{})})),
         originalClientCloses:closes.map((outcome,index)=>({role:Object.keys(actors)[index],
             device_id:Object.values(actors)[index].deviceId??null,status:outcome.status,
             deadline_met:outcome.status==='fulfilled'&&outcome.value.deadlineMet===true})),
@@ -268,6 +275,9 @@ export function browserMatrixCycleSummary(cycle,result,evidence){
     return {index:cycle.index,workload_id:cycle.workload_id,passed:result.passed===true,
         workload_started:result.workload_started===true,workload_complete:result.workload_complete===true,
         ...(result.failure?{failure:structuredClone(result.failure)}:{}),
+        // Every cycle keeps why its moves failed, not only the first one.
+        ...(result.programme?.failures?.length?{failed_moves:structuredClone(result.programme.failures),
+            blocked_moves:structuredClone(result.programme.blocked_moves??[])}:{}),
         evidence:structuredClone(evidence)};
 }
 export function browserMatrixCycleOutcome(cycles){
