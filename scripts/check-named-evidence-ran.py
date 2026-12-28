@@ -59,6 +59,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import named_evidence
+from lib.judging_run import refuse_recording
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -78,6 +79,8 @@ def main():
     args = parser.parse_args()
     if bool(args.commit) != bool(args.tree):
         parser.error("give --commit and --tree together")
+    if args.final:
+        refuse_recording(stream=sys.stderr)
 
     def git(*what):
         return subprocess.run(["git", "-C", args.repo, *what], check=True, capture_output=True, text=True).stdout.strip()

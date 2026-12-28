@@ -352,7 +352,7 @@ class FixtureReceiptTests(unittest.TestCase):
 import sys
 arguments = sys.argv[1:]
 payload = open(arguments[arguments.index('-i') + 1], 'rb').read()[44:]
-colour = {{82: (254, 0, 0), 71: (0, 128, 0), 66: (0, 0, 254)}}[payload[-1]]
+colour = {{82: (254, 0, 0), 71: (0, 128, 1), 66: (0, 0, 254), 76: (0, 254, 0)}}[payload[-1]]
 open(arguments[-1], 'wb').write(bytes(colour) * (64 * 64))
 """
 
@@ -390,6 +390,21 @@ open(arguments[-1], 'wb').write(bytes(colour) * (64 * 64))
         with self.assertRaisesRegex(ValueError, 'red.vp8: decodes to another colour'):
             self.maker.write(self.fixture, self.decoder)
         self.assertFalse((self.root / 'vp8-sha256.json').exists())
+
+    def test_a_bright_green_file_gets_no_receipt_because_the_tests_refuse_it(self):
+        frame = (self.fixture / 'green.vp8').read_bytes()
+        (self.fixture / 'green.vp8').write_bytes(frame[:-1] + b'L')
+        with self.assertRaisesRegex(ValueError, r'green\.vp8: decodes to another colour.*\[0, 254, 0\]'):
+            self.maker.write(self.fixture, self.decoder)
+        self.assertFalse((self.fixture.parent / self.maker.RECEIPT).exists())
+
+    def test_the_rule_is_the_one_of_the_server_tests(self):
+        accepted = {0: [254, 0, 0], 1: [0, 128, 1], 2: [0, 0, 254]}
+        for channel, mean in accepted.items():
+            self.assertTrue(self.maker.is_colour(channel, mean))
+        for channel, mean in ((0, [200, 0, 0]), (0, [254, 40, 0]), (1, [5, 128, 1]), (1, [0, 133, 1]),
+                              (1, [0, 123, 1]), (1, [0, 128, 6]), (1, [0, 254, 0]), (2, [40, 0, 254])):
+            self.assertFalse(self.maker.is_colour(channel, mean), (channel, mean))
 
     def test_a_file_that_is_no_key_frame_gets_no_receipt(self):
         (self.fixture / 'blue.vp8').write_bytes(b'not a picture at all')
