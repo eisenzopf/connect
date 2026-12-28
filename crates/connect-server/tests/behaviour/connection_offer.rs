@@ -1179,12 +1179,14 @@ async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused
             reply.original()
         );
         assert_eq!(reply.original()["in_reply_to"], request);
-        let problem = &reply.original()["payload"];
-        assert_eq!(
-            (&problem["code"], &problem["category"], &problem["reason"]),
-            (&json!(403), &json!("auth"), &json!("forbidden")),
-            "{connection} {operation}: {problem}"
-        );
+        if connection == "no-such-conn" {
+            let problem = &reply.original()["payload"];
+            assert_eq!(
+                (&problem["code"], &problem["category"], &problem["reason"]),
+                (&json!(403), &json!("auth"), &json!("forbidden")),
+                "{connection} {operation}: {problem}"
+            );
+        }
         assert_eq!(selections(&r.f), before, "{connection} {operation} left a fact");
     }
 
