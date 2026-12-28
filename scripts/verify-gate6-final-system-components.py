@@ -16,9 +16,11 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
+from lib.judging_run import refuse_recording
 from lib.native_matrix_process import NativeOwner, publish
 
 
@@ -363,6 +365,7 @@ def interrupt(*_):
 
 
 def main():
+    refuse_recording(stream=sys.stderr)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workspace', type=Path, default=ROOT, help='Clean checkout used for the sealed build')
     parser.add_argument('--sealed', type=Path, required=True, help='Exact system binary archive receipt JSON')

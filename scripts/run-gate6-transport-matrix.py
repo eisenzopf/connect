@@ -19,6 +19,7 @@ import subprocess
 import sys
 import traceback
 
+from lib.judging_run import refuse_recording
 from lib.transport_matrix import REQUIRED_CELLS, digest, inventory, load_contract
 from lib.vm_workload_lease import GuardedVmWorkloadLease
 from lib.matrix_storage import (MetadataReserve, StorageAdmissionError, atomic_json,
@@ -337,6 +338,7 @@ def execute_selected(matrix, ids, output, execute, *, storage_admit=None, drain_
 
 def main():
     global _METADATA_RESERVE
+    refuse_recording(stream=sys.stderr)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=("probe", "run", "worker", "merge"), required=True)
     parser.add_argument("--output", type=Path, required=True, help="New private directory under .local")
