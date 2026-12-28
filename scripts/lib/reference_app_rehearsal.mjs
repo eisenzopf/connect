@@ -86,6 +86,10 @@ export async function rehearse(format, story) {
     let stage = "start", diagnostics = "", browser; const pages = {}, failures = [], stopped = [], apps = new Set();
     // Every failure line the app wrote, with the moment it arrived, so that a scene can say which ones it expects.
     const appLines = []; let unread = "";
+    // Values handed to the app that nothing may print: each stream is looked at as it arrives, across its pieces.
+    const secrets = new Map(), printedSecrets = new Set();
+    const guarded = () => { let tail = ""; return bytes => { const text = tail + bytes; tail = text.slice(-512);
+        for (const [name, value] of secrets) if (text.includes(value)) printedSecrets.add(name); }; };
     const reads = bytes => {
         diagnostics = (diagnostics + bytes).slice(-16384); unread += bytes;
         for (let end; (end = unread.indexOf("\n")) >= 0; unread = unread.slice(end + 1)) {
@@ -102,13 +106,15 @@ export async function rehearse(format, story) {
         const child = spawn(process.execPath, [join(work, "app/run.mjs"), "--state", join(work, ".local/parley"), "--connect", connect, "--server-log", "bounded", ...flags],
             { cwd: work, env: { ...Object.fromEntries(["PATH", "HOME", "LANG"].filter(key => process.env[key]).map(key => [key, process.env[key]])), ...environment }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
         const finished = new Promise(done => child.once("close", (code, signal) => done({ code, signal })));
+        for (const [name, value] of Object.entries(environment)) if (typeof value === "string" && value.length >= 24 && !value.startsWith("/")) secrets.set(name, value);
+        child.stderr.on("data", guarded()); child.stdout.on("data", guarded());
         child.stderr.on("data", reads);
         const printed = await new Promise((done, reject) => {
             let text = ""; child.stdout.on("data", bytes => { text += bytes; if (/ app: http:\S+\n/.test(text)) done(text); });
             void finished.then(() => reject(Object.assign(Error("The app stopped during setup"), { setup: /PARLEY_SETUP_FAILURE (\{[^\n]+\})/.exec(diagnostics)?.[1] })));
         });
         const address = name => new RegExp(name + ": (http://127\\.0\\.0\\.1:\\d+)").exec(printed)?.[1];
-        const app = { origin: address("app"), phones: address("phones"), provider: /not a live assistant: (http:\/\/127\.0\.0\.1:\d+)/.exec(printed)?.[1],
+        const app = { state: join(work, ".local/parley"), printedSecrets: () => [...printedSecrets].sort(), origin: address("app"), phones: address("phones"), provider: /not a live assistant: (http:\/\/127\.0\.0\.1:\d+)/.exec(printed)?.[1],
             stop: () => { apps.delete(app); child.kill("SIGINT"); return finished.then(result => { stopped.push(result); return result; }); } };
         /** As a power cut does it: the app, its server and its phones at once. */
         app.kill = () => { apps.delete(app); process.kill(-child.pid, "SIGKILL"); return finished; };

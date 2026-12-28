@@ -221,7 +221,8 @@ async function main() {
             if (live.mode === "vapi-loopback") {
                 const [{ LoopbackVapi }, { loadScenario }] = await Promise.all([import("../fixtures/vapi.mjs"), import("../scenario.mjs")]);
                 live.assistantId = "00000000-0000-4000-8000-000000000074";
-                loopback = await LoopbackVapi.start({ assistantId: live.assistantId, markerHz: (await loadScenario()).actors.assistant.marker_hz });
+                // The stand-in's key comes the way the provider's does: in a variable of the shell, named by a reference, never written by the app.
+                loopback = await LoopbackVapi.start({ assistantId: live.assistantId, markerHz: (await loadScenario()).actors.assistant.marker_hz, key: process.env.PARLEY_LOOPBACK_PROVIDER_KEY });
                 provider = loopback.provider; references = join(state, "loopback-secret-references.toml"); environment = { PARLEY_LOOPBACK_PROVIDER_KEY: loopback.key, CONNECT_SECRET_REFERENCES: references, CONNECT_VAPI_API_BASE_URL: provider.api };
                 await writeExact(references, Buffer.from(`version = 1\n[references.${KEY}]\nstorage = "environment"\nvariable = "PARLEY_LOOPBACK_PROVIDER_KEY"\n`));
             }

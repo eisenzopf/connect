@@ -28,18 +28,29 @@ function* frames(state) {
         state.pending = bytes.subarray(at + 4 + length); yield { opcode: bytes[0] & 15, payload };
     }
 }
+/** How every typed answer of the stand-in begins. */
+export const LOOPBACK_ANSWER = "Loopback provider, not a live assistant. I read ";
+
 export class LoopbackVapi {
-    #server; #key = randomBytes(24).toString("base64url"); #calls = new Map(); #facts = { calls: 0, sockets: 0, audioFrames: 0, heardFrames: 0, contexts: 0, ended: 0, refused: 0 };
-    static async start({ assistantId, markerHz }) {
-        const provider = new LoopbackVapi();
+    #server; #key; #calls = new Map(); #facts = { calls: 0, sockets: 0, audioFrames: 0, heardFrames: 0, contexts: 0, ended: 0, refused: 0, chats: 0 };
+    static async start({ assistantId, markerHz, key }) {
+        if (typeof key !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(key)) throw Object.assign(new Error("app-live-assistant-key"), { code: "app-live-assistant-key" });
+        const provider = new LoopbackVapi(); provider.#key = key;
         provider.#server = createServer((request, response) => {
             const reply = (status, value) => { response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }); response.end(JSON.stringify(value)); };
             if (request.method === "GET" && request.url === "/state") return reply(200, { ...provider.#facts });
             provider.#facts.requests = [...(provider.#facts.requests ?? []), request.method + " " + request.url.split("?")[0]].slice(-12);
-            if (request.method !== "POST" || request.url !== "/call" || !same(request.headers.authorization, "Bearer " + provider.#key)) { provider.#facts.refused++; return reply(401, {}); }
+            if (request.method !== "POST" || !["/call", "/chat"].includes(request.url) || !same(request.headers.authorization, "Bearer " + provider.#key)) { provider.#facts.refused++; return reply(401, {}); }
             let text = ""; request.on("data", bytes => { text += bytes; if (text.length > 262144) request.destroy(); });
             request.on("end", () => {
                 let body; try { body = JSON.parse(text); } catch { return reply(400, {}); }
+                if (request.url === "/chat") {
+                    // A typed message to the assistant: one answer that says what was read and that a stand-in wrote it.
+                    if (body.assistantId !== assistantId || typeof body.input !== "string" || !body.input) { provider.#facts.refused++; return reply(400, {}); }
+                    provider.#facts.chats++;
+                    return reply(201, { id: "parley-loopback-chat-" + randomBytes(9).toString("base64url"), assistantId,
+                        output: [{ role: "assistant", content: LOOPBACK_ANSWER + body.input.length + " characters." }] });
+                }
                 const audio = body.transport?.audioFormat;
                 if (body.assistantId !== assistantId || body.transport?.provider !== "vapi.websocket" || audio?.format !== "mulaw" || audio?.sampleRate !== 8000) { provider.#facts.refused++; return reply(400, {}); }
                 const call = "parley-loopback-" + randomBytes(9).toString("base64url"); provider.#calls.set(call, { asked: body }); provider.#facts.calls++;

@@ -13,7 +13,9 @@
 // `--provider loopback` uses a stand-in on this computer instead. It proves the
 // wiring only and its report says so: it never qualifies the live mode.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { rehearse } from "./lib/reference_app_rehearsal.mjs";
 
@@ -28,21 +30,29 @@ await rehearse("connect/reference-app-live-assistant/1", async ({ start, startWi
     assert.equal(JSON.parse(refused?.setup ?? "{}").code, "app-live-assistant-key", "a run without the key must stop for that reason");
     check("without-the-key-nothing-starts", { stage: JSON.parse(refused.setup).stage });
 
-    let environment = {};
+    // The stand-in's key is made here for this run and handed over like the provider's: by a variable.
+    const standInKey = randomBytes(33).toString("base64url");
+    let environment = { PARLEY_LOOPBACK_PROVIDER_KEY: standInKey }, keyName = "PARLEY_LOOPBACK_PROVIDER_KEY";
     if (live) {
         // Only the names leave this process: the file's path and the one variable it names.
         const references = process.env.CONNECT_SECRET_REFERENCES; assert.ok(references, "CONNECT_SECRET_REFERENCES names the installation's secret references");
         const variable = /^\[references\.VAPI_PRIVATE_KEY\][^[]*?^variable\s*=\s*["']([A-Z][A-Z0-9_]*)["']/ms.exec(await readFile(references, "utf8"))?.[1];
-        environment = { CONNECT_SECRET_REFERENCES: references, ...(variable && process.env[variable] ? { [variable]: process.env[variable] } : {}) };
+        environment = { CONNECT_SECRET_REFERENCES: references, ...(variable && process.env[variable] ? { [variable]: process.env[variable] } : {}) }; keyName = variable;
     }
     const began = Date.now(), app = await startWith(environment, ...flags), { origin } = app; check("one-command-setup", { provider });
     const owner = await person("owner"), { page, press, says, hears, audience, api, shot, metrics } = owner;
     await page.goto(origin); await says("#notice", "Connected");
     // The conversation that the setup made and the server's settings name for the hosted assistant.
     await page.locator("#conversations button").first().click(); await says("#conversation-title", /Conversation/); await owner.settled();
-    await audience("#message-contacts", ["Assistant (simulated)"]);
+    // The assistant is named for what answers. Nothing on the page calls it simulated.
+    const named = live ? "Assistant (live, Vapi)" : "Assistant (loopback provider)";
+    await page.locator("#message-contacts label").filter({ hasText: named }).waitFor(); await audience("#message-contacts", [named]);
+    assert.doesNotMatch(await page.locator("body").innerText(), /Assistant \(simulated\)|Local synthetic participants\. Outcomes/);
     await page.locator("#message").fill("I missed my flight. Please find a way to the event."); await press("Send message");
     await says("#timeline", "I missed my flight"); await owner.settled();
+    // The typed answer comes from the provider through Connect, as the same assistant.
+    if (!live) await says("#timeline", "Loopback provider, not a live assistant. I read 51 characters.", 30000);
+    check("the-assistant-is-named-for-what-answers-and-answers-a-typed-message", { named });
     await page.locator("#file").setInputFiles({ name: "arrival.txt", mimeType: "text/plain", buffer: Buffer.from("Sandbox arrival plan\n") });
     await press("Send file to this audience"); await says("#timeline", "Shared a file: arrival.txt"); await owner.settled();
     const conversationId = (await api("state", {})).value.conversations[0].id;
@@ -74,7 +84,19 @@ await rehearse("connect/reference-app-live-assistant/1", async ({ start, startWi
     check("the-call-is-kept-in-the-same-conversation", { kinds, callSeconds: Math.round(callMs / 1000), runSeconds: Math.round((Date.now() - began) / 1000) });
     if (!live) {
         const facts = await (await fetch(app.provider + "/state")).json();
-        assert.ok(facts.calls === 1 && facts.sockets === 1 && facts.heardFrames > 50 && facts.contexts >= 1 && facts.refused === 0, "the stand-in was called once, heard the owner and got the chosen messages: " + JSON.stringify(facts));
+        assert.ok(facts.calls === 1 && facts.sockets === 1 && facts.heardFrames > 50 && facts.contexts >= 1 && facts.refused === 0 && facts.chats === 1, "the stand-in was called once, heard the owner and got the chosen messages: " + JSON.stringify(facts));
         check("LOOPBACK-stand-in-not-a-live-assistant", facts);
     }
+
+    // The key's value is in no file that the run made and in nothing the app printed. Only its name is told here.
+    const value = environment[keyName];
+    if (value) {
+        const holds = [];
+        for (const directory of [app.state, resolve(options.output)]) for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
+            if (!entry.isFile()) continue; const file = join(entry.parentPath, entry.name);
+            if ((await readFile(file)).includes(value)) holds.push(file.slice(directory.length));
+        }
+        assert.deepEqual({ files: holds, printed: app.printedSecrets() }, { files: [], printed: [] }, "the key's value was written or printed");
+        check("the-keys-value-is-in-no-file-and-no-output", { key: keyName, looked_in: ["the app's state directory", "this report's directory", "all the app printed"] });
+    } else check("the-keys-value-never-reached-this-run", { storage: "keychain" });
 });
