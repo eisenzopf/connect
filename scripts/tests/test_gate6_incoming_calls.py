@@ -1,6 +1,7 @@
 """The incoming-call gate checks judge a run correctly; no server is started."""
 import copy
 import importlib.util
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -126,6 +127,19 @@ class Judging(unittest.TestCase):
             path = Path(directory) / 'x.rs'
             path.write_text('// media_ingress is the older path\nlet s = RunningServer::start();\n')
             self.assertEqual(ic.older_path_uses([path]), ['x.rs:2 uses RunningServer::'])
+
+
+class OneBuild(unittest.TestCase):
+    def test_the_check_builds_its_programs_with_the_features_of_the_named_evidence_runner(self):
+        # Another feature set would build the server a second time in the
+        # confirming run, and show the tests on a build nothing else uses.
+        source = (ROOT / 'scripts/run-named-evidence.py').read_text()
+        table = dict(re.findall(r'^    "([a-z-]+)": "([a-z,-]+)",$', source, re.M))
+        document = ic.load_clauses()
+        runs = [document['test_program']] + document.get('also_run', [])
+        self.assertTrue(runs)
+        for run in runs:
+            self.assertEqual(run['features'], table[run['package']], run['test'])
 
 
 class Refusal(unittest.TestCase):

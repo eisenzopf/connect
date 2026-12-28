@@ -1,5 +1,9 @@
 # Connected review app
 
+> **This page belongs to the 0.1 server.** `connect init --example connected-app` is refused by name on the current server and `connect-example connected-app` uses the 0.1 client.
+> On the current server run `connect init --example review-loop` and use the public SDK with the files it writes ([Rust SDK](developer/rust-sdk.md)).
+> The same journey (ask for a decision on a draft, answer another's request, one business effect after both restart) is the server test `earlier_gates_review_app`.
+
 The `connected-app` mode is a developer-owned application using the public Rust
 SDK over UCTP/QUIC. It initiates a review of actual draft content and accepts
 independently initiated submissions from configured contacts. It stores an

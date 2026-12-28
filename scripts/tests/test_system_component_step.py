@@ -38,7 +38,7 @@ class Guest:
         if arguments[0] == 'cat':
             body = self.receipt if arguments[1].endswith('receipt.json') else self.summary
             return (1, b'') if body is None else (0, json.dumps(body).encode())
-        if arguments[1].endswith('seal-gate6-system-components.py'):
+        if any(word.endswith('seal-gate6-system-components.py') for word in arguments):
             return self.seal, b'sealed'
         return self.run, self.banner.encode()
 
@@ -187,6 +187,35 @@ class HostTests(unittest.TestCase):
             self.assertFalse((root / 'scratch/original.log').exists())
 
 
+class CasesLogTests(unittest.TestCase):
+    def test_the_log_proves_exactly_the_cases_that_ran_and_passed(self):
+        from lib import named_evidence
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            git = lambda *arguments: subprocess.run(['git', *arguments], cwd=root, check=True, capture_output=True)
+            git('init', '-q')
+            git('config', 'user.email', 'test@example.invalid')
+            git('config', 'user.name', 'test')
+            (root / 'file').write_text('x\n')
+            git('add', '-A')
+            git('commit', '-q', '-m', 'candidate')
+            commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=root, text=True).strip()
+            case = lambda name, passed: {'test': name, 'passed': passed, 'archive_log_sha256': 'd' * 64}
+            summary = {'scratch': '/tmp/s', 'targets': {'gate6_canonical_webtransport': {
+                'resolved': [{'test': name, 'ignored': True} for name in ('a::green', 'a::red', 'a::never')],
+                'cases': [case('a::green', True), case('a::red', False)]}}}
+            log = runner.write_cases_log(root, commit, summary)
+            self.assertEqual(log, root / runner.CASES_LOG)
+            text = log.read_text()
+            self.assertIsNone(named_evidence.dedicated_log_shows(text, 'a::green', commit, tree))
+            self.assertIn('failing line', named_evidence.dedicated_log_shows(text, 'a::red', commit, tree))
+            self.assertIn('passing line', named_evidence.dedicated_log_shows(text, 'a::never', commit, tree))
+            self.assertIn('commit and tree', named_evidence.dedicated_log_shows(text, 'a::green', 'b' * 40, tree))
+            # A name that only ends like a green one proves nothing.
+            self.assertIn('passing line', named_evidence.dedicated_log_shows(text, 'green', commit, tree))
+
+
 class ReceiptTests(unittest.TestCase):
     def checkout(self, root):
         git = lambda *arguments: subprocess.run(['git', *arguments], cwd=root, check=True, capture_output=True)
@@ -259,6 +288,91 @@ class ReceiptTests(unittest.TestCase):
         text = (SCRIPTS / 'verify-gate6-final-system-components.py').read_text()
         self.assertIn("if (manifest['source'], manifest['source_lock_sha256']) != (sources, lock):", text)
         self.assertEqual(tuple(runner.TARGETS), tuple(sealer.TARGETS))
+
+
+class EnvironmentTests(unittest.TestCase):
+    def test_both_scripts_run_with_the_named_environment_and_cat_without(self):
+        guest = Guest(receipt(), summary())
+        record = step.run_step(REVISION, '/workspace/.local/run', '/fixture/vp8', '/usr/bin/ffmpeg',
+                               environment={'PATH': '/opt/cargo/bin:/usr/bin', 'CARGO_HOME': '/opt/cargo'},
+                               guest=guest, say=lambda line, flush=False: None)
+        self.assertEqual(record['status'], 'passed')
+        scripts = [command for command in guest.commands if command[0] != 'cat']
+        self.assertEqual(len(scripts), 2)
+        for command in scripts:
+            self.assertEqual(command[:4], ['env', 'CARGO_HOME=/opt/cargo', 'PATH=/opt/cargo/bin:/usr/bin', 'python3'])
+
+    def test_a_build_that_cannot_start_leaves_no_folder(self):
+        sealer = load('sealer_no_folder', 'seal-gate6-system-components.py')
+        with tempfile.TemporaryDirectory() as path:
+            output = Path(path) / 'system-components'
+            sealer.identity = lambda root, expected=None: {'source': REVISION}
+
+            def no_cargo(arguments):
+                raise FileNotFoundError('cargo')
+            with self.assertRaises(FileNotFoundError):
+                sealer.seal(Path(path), output, build=no_cargo)
+            self.assertFalse(output.exists())
+            output.mkdir()
+            with self.assertRaises(FileExistsError):
+                sealer.seal(Path(path), output, build=no_cargo)
+
+
+class FixtureReceiptTests(unittest.TestCase):
+    """The decoder here is a stand-in that paints by the payload's last byte."""
+
+    DECODER = """#!{python}
+import sys
+arguments = sys.argv[1:]
+payload = open(arguments[arguments.index('-i') + 1], 'rb').read()[44:]
+colour = {{82: (254, 0, 0), 71: (0, 128, 0), 66: (0, 0, 254)}}[payload[-1]]
+open(arguments[-1], 'wb').write(bytes(colour) * (64 * 64))
+"""
+
+    def setUp(self):
+        self.maker = load('fixture_receipt', 'make-gate6-vp8-fixture-receipt.py')
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name)
+        self.fixture = self.root / 'vp8'
+        self.fixture.mkdir()
+        self.decoder = self.root / 'decoder'
+        self.decoder.write_text(self.DECODER.format(python=sys.executable))
+        self.decoder.chmod(0o500)
+        for name, letter in (('red.vp8', b'R'), ('green.vp8', b'G'), ('blue.vp8', b'B')):
+            self.payload(name, letter)
+
+    def payload(self, name, letter):
+        key_frame = bytes([0x10, 0, 0]) + b'\x9d\x01\x2a' + (64).to_bytes(2, 'little') * 2
+        (self.fixture / name).write_bytes(key_frame + letter)
+
+    def test_the_receipt_is_what_the_component_script_accepts(self):
+        runner = load('runner_for_receipt', 'verify-gate6-final-system-components.py')
+        receipt_path, manifest = self.maker.write(self.fixture, self.decoder)
+        self.assertEqual(receipt_path, self.root / 'vp8-sha256.json')
+        self.assertEqual(receipt_path.stat().st_mode & 0o777, 0o400)
+        self.assertEqual(runner.check_fixture_inputs(self.fixture, receipt_path, self.decoder)['vp8'], manifest)
+
+    def test_an_existing_receipt_is_never_replaced(self):
+        self.maker.write(self.fixture, self.decoder)
+        with self.assertRaises(FileExistsError):
+            self.maker.write(self.fixture, self.decoder)
+
+    def test_a_file_of_another_colour_gets_no_receipt(self):
+        self.payload('red.vp8', b'B')
+        with self.assertRaisesRegex(ValueError, 'red.vp8: decodes to another colour'):
+            self.maker.write(self.fixture, self.decoder)
+        self.assertFalse((self.root / 'vp8-sha256.json').exists())
+
+    def test_a_file_that_is_no_key_frame_gets_no_receipt(self):
+        (self.fixture / 'blue.vp8').write_bytes(b'not a picture at all')
+        with self.assertRaisesRegex(ValueError, 'blue.vp8: not one VP8 key frame'):
+            self.maker.write(self.fixture, self.decoder)
+
+    def test_a_missing_file_gets_no_receipt(self):
+        (self.fixture / 'green.vp8').unlink()
+        with self.assertRaisesRegex(ValueError, 'green.vp8'):
+            self.maker.write(self.fixture, self.decoder)
 
 
 if __name__ == '__main__':

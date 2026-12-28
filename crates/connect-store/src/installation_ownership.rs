@@ -715,7 +715,11 @@ impl Store {
         loop {
             check()?;
             let (changed, seen) = self.packet_connections.changed();
-            match self.retain_packet_observers() {
+            // A refusal can also come from the short ownership lock, held for
+            // a moment by a reader that changes nothing and so never advances
+            // `changed`. The attempt records that exact unlock.
+            let (attempt, mut unlock) = Self::contended_attempt(|| self.retain_packet_observers());
+            match attempt {
                 Ok(scope) => {
                     // A cancelled/late opener drops only its resource lease;
                     // another live owner keeps its original shared generation.
@@ -731,10 +735,15 @@ impl Store {
                     // is covered by the generation check. A cancellation or
                     // release during either readiness check advances wake.
                     let mut released = pin!(changed.listen());
+                    let mut unlocked = pin!(unlock.released());
                     let parked = wake.seen();
                     check()?;
                     if changed.seen() != seen
                         || released
+                            .as_mut()
+                            .poll(&mut Context::from_waker(&waker))
+                            .is_ready()
+                        || unlocked
                             .as_mut()
                             .poll(&mut Context::from_waker(&waker))
                             .is_ready()

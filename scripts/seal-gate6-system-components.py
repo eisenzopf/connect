@@ -76,10 +76,14 @@ def built_programs(messages):
 
 def seal(root, output, expected=None, build=None):
     before = identity(root, expected)
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    if output.exists():
+        raise FileExistsError(f'{output} exists; name a new folder')
     build = build or (lambda arguments: subprocess.run(
         arguments, cwd=root, check=True, stdout=subprocess.PIPE, text=True).stdout)
+    # The folder is made only once there is something to put in it, so that a
+    # build that could not start leaves nothing a second try would meet.
     programs = built_programs(build(command()))
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
     binaries = {}
     for target in TARGETS:
         copy = output / target

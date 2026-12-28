@@ -54,8 +54,19 @@ def case_lines(summary):
     return lines
 
 
-def run_step(revision, remote_output, fixture, ffmpeg, *, guest=colima, say=print):
-    """Seal the programs and run the named cases. Returns the record of the step."""
+def with_environment(environment, command):
+    """The command as the guest runs it. A plain ssh has no cargo on its PATH."""
+    if not environment:
+        return command
+    return ['env', *(f'{key}={value}' for key, value in sorted(environment.items())), *command]
+
+
+def run_step(revision, remote_output, fixture, ffmpeg, *, environment=None, guest=colima, say=print):
+    """Seal the programs and run the named cases. Returns the record of the step.
+
+    `environment` is what the guest's build needs (the coordinator's VM_ENV);
+    both scripts run with it.
+    """
     record = {'format': FORMAT, 'status': 'running', 'source': revision, 'cases': []}
     if not fixture or not ffmpeg:
         return failed(record, 'component-inputs-not-named',
@@ -63,9 +74,10 @@ def run_step(revision, remote_output, fixture, ffmpeg, *, guest=colima, say=prin
     sealed = PurePosixPath(remote_output) / 'system-components'
     scripts = WORKSPACE / 'scripts'
     try:
-        code, out = guest(['python3', str(scripts / 'seal-gate6-system-components.py'),
-                           '--workspace', str(WORKSPACE), '--output', str(sealed),
-                           '--expected-revision', revision], BUILD_SECONDS)
+        code, out = guest(with_environment(environment, [
+            'python3', str(scripts / 'seal-gate6-system-components.py'),
+            '--workspace', str(WORKSPACE), '--output', str(sealed),
+            '--expected-revision', revision]), BUILD_SECONDS)
         if code != 0:
             return failed(record, 'component-programs-not-sealed', out.decode(errors='replace'))
         code, receipt_bytes = guest(['cat', str(sealed / 'receipt.json')], 60)
@@ -78,9 +90,10 @@ def run_step(revision, remote_output, fixture, ffmpeg, *, guest=colima, say=prin
                       command=receipt['command'], binaries=receipt['binaries'])
         if receipt['source'] != revision:
             return failed(record, 'component-receipt-for-another-commit')
-        code, out = guest(['python3', str(scripts / 'verify-gate6-final-system-components.py'),
-                           '--workspace', str(WORKSPACE), '--sealed', str(sealed / 'receipt.json'),
-                           '--av-fixture-dir', str(fixture), '--ffmpeg', str(ffmpeg)], RUN_SECONDS)
+        code, out = guest(with_environment(environment, [
+            'python3', str(scripts / 'verify-gate6-final-system-components.py'),
+            '--workspace', str(WORKSPACE), '--sealed', str(sealed / 'receipt.json'),
+            '--av-fixture-dir', str(fixture), '--ffmpeg', str(ffmpeg)]), RUN_SECONDS)
         text = out.decode(errors='replace')
         folder = next((line for line in text.splitlines() if line.startswith('/')), None)
         if folder is None:
@@ -91,7 +104,8 @@ def run_step(revision, remote_output, fixture, ffmpeg, *, guest=colima, say=prin
             return failed(record, 'component-summary-unreadable', text)
         summary = json.loads(summary_bytes)
         record.update(summary_sha256=sha256(summary_bytes), summary_path=folder, host=summary.get('host'),
-                      excluded=summary.get('excluded', []), cases=case_lines(summary))
+                      excluded=summary.get('excluded', []), cases=case_lines(summary),
+                      fixture_digests=summary.get('fixture_digests'))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         return failed(record, 'component-step-fault', f'{type(error).__name__}: {error}')
     for case in record['cases']:

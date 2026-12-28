@@ -84,6 +84,12 @@ Contracts and guides
 - The comment "so this ends" in the repair of a returned group corrected.
 - A clearer result code for a move that ends because the people in the call changed (today
   "credential-revoked" or "refused").
+- Two sentences for `contracts/connect-operations.md`, to main with the owner's yes: "A command
+  refused before admission leaves no record under its operation id: sent again under the same id
+  when the reason no longer holds, it is admitted as a first attempt, and every later repeat
+  replays that one result. A caller must not rely on a refusal being repeated." and "A membership
+  command is admitted when its decision is accepted; a decision that refuses it (conflict, closed
+  Conversation, invalid request, no room) is a refusal before admission."
 
 Measurements
 - Database statements of a first call out to a phone with its hang-up, by the method used for a move

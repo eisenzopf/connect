@@ -49,6 +49,27 @@ def source_identity(root):
     return source, digest(root / 'dependencies/source-lock.json')
 
 
+CASES_LOG = '.local/gate-6/system-components/cases.log'
+
+
+def write_cases_log(root, source, summary):
+    """One file that names the commit and its tree and holds this run's verdict on each case, in the
+    words of a test run: a line for a case appears only once the case has run, "ok" only if it passed.
+    The check of the named evidence reads it for the cases that the source marks as ignored."""
+    tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=root, text=True).strip()
+    lines = [f'# system components commit {source} tree {tree} summary {summary["scratch"]}']
+    for target, record in summary['targets'].items():
+        for case in record['cases']:
+            lines.append(f'test {case["test"]} ... {"ok" if case["passed"] else "FAILED"}')
+            lines.append(f'# {target} log sha256 {case["archive_log_sha256"]}')
+    path = root / CASES_LOG
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text('\n'.join(lines) + '\n')
+    temporary.replace(path)
+    return path
+
+
 def scheduled_cases(inventory):
     selected = {name: [] for name in TARGETS}
     excluded = []
@@ -427,6 +448,8 @@ def main():
                          and all(len(target['cases']) == len(selected[name])
                                  and all(case['passed'] for case in target['cases'])
                                  for name, target in summary['targets'].items()))
+    if not options.resolve_only:
+        summary['cases_log'] = str(write_cases_log(root, sources, summary))
     publish(output / 'summary.json', summary)
     return 0 if options.resolve_only or summary['passed'] else 1
 
