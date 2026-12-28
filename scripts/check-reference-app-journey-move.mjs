@@ -12,6 +12,11 @@ import { setTimeout as pause } from "node:timers/promises";
 import { rehearse } from "./lib/reference_app_rehearsal.mjs";
 /** How long the two phones must speak after the change without a break. */
 const HOLD_MS = 70_000;
+/** The longest silence that a call may have beside a change that fails, and once
+ * the phones have it: the gate's own limit for a call that nobody touches. */
+const STEADY_MS = 200;
+/** The longest silence in either direction while the call goes to the phone. */
+const SWITCH_MS = 1000;
 await rehearse("connect/reference-app-journey-move/1", async ({ start, person, check }) => {
     const app = await start("--assistant", "simulated", "--contacts", "simulated"); check("one-command-setup");
     const desk = async (path, body) => {
@@ -55,12 +60,14 @@ await rehearse("connect/reference-app-journey-move/1", async ({ start, person, c
     // Every way in which the owner's phone does not take the call leaves it in the browser.
     const calls = async () => { await press("Continue on my phone"); await rings("owner", "ringing"); await says("#connections", "Your phone is being called"); await settled(); };
     const outcome = async () => { await says("#connections", /did not switch to your phone|has not switched/, 60000); return (await session()).device.step; };
+    const within = (gaps, limit) => assert.ok(Object.values(gaps).every(ms => ms < limit), "silence over " + limit + " ms: " + JSON.stringify(gaps));
     /** Neither the call nor the sound in it changed since `from`. */
     const stays = async (name, from, shown) => {
         await rings("owner", null); await settled(); await owner.plays(["organizer"]); await hears("organizer", "owner"); assert.deepEqual(await organizer(), kept);
         const spoken = await heard("organizer", from); assert.deepEqual(Object.keys(spoken.names), ["owner"]);
         assert.deepEqual(await owner.heardSince(from), ["organizer"]); assert.equal((await phone("organizer")).calls, 1);
-        check(name, { ...(shown ? { shown } : {}), organizerWithoutOwnerMs: spoken.voices.owner.longestGapMs });
+        const gaps = { organizerWithoutOwnerMs: spoken.voices.owner.longestGapMs, ownerWithoutOrganizerMs: await owner.without("organizer", from) };
+        within(gaps, STEADY_MS); check(name, { ...(shown ? { shown } : {}), ...gaps });
     };
     let from = Date.now(); await calls(); await shot("077-ringing"); await press("Stay on this device"); await says("#connections", "You stayed on this device"); await stays("cancelled", from);
     from = Date.now(); await calls(); await act("owner", "hang-up"); await stays("declined", from, await outcome());
@@ -79,8 +86,8 @@ await rehearse("connect/reference-app-journey-move/1", async ({ start, person, c
     assert.deepEqual(await organizer(), kept); assert.equal((await phone("organizer")).calls, 1); await shot("077-switched");
     const last = await page.evaluate(() => window.__heard.findLast(entry => entry.names.includes("organizer")).at);
     const [toOrganizer, toOwner] = [(await heard("organizer", pressed)).voices.owner, (await heard("owner", pressed)).voices.organizer];
-    check("the-owners-phone-takes-the-call-beside-the-organizers", { kept: kept[0], organizerWithoutOwnerMs: toOrganizer.longestGapMs,
-        ownerWithoutOrganizerMs: Math.max(0, toOwner.first - last), keyToPhoneMs: toOwner.first - pressed });
+    const gaps = { organizerWithoutOwnerMs: toOrganizer.longestGapMs, ownerWithoutOrganizerMs: Math.max(0, toOwner.first - last) };
+    within(gaps, SWITCH_MS); check("the-owners-phone-takes-the-call-beside-the-organizers", { kept: kept[0], ...gaps, keyToPhoneMs: toOwner.first - pressed });
 
     // An older page cannot take the call back, and the phones speak on.
     const refused = async action => { const answer = await api("command", { key: "test_" + crypto.randomUUID(), action }); assert.ok(answer.status !== 200 || answer.value.error, JSON.stringify(answer)); return answer.value.error.code; };
@@ -96,7 +103,7 @@ await rehearse("connect/reference-app-journey-move/1", async ({ start, person, c
         longest = { organizerWithoutOwnerMs: Math.max(longest.organizerWithoutOwnerMs, one.voices.owner.longestGapMs), ownerWithoutOrganizerMs: Math.max(longest.ownerWithoutOrganizerMs, other.voices.organizer.longestGapMs) };
     }
     const spoke = Date.now() - held; assert.ok(spoke >= HOLD_MS); assert.deepEqual(await organizer(), kept); assert.equal((await phone("organizer")).calls, 1);
-    assert.ok(Object.values(longest).every(ms => ms < 500), JSON.stringify(longest)); check("the-two-phones-keep-speaking", { ms: spoke, ...longest });
+    within(longest, STEADY_MS); check("the-two-phones-keep-speaking", { ms: spoke, ...longest });
 
     // The voice ends for both phones. The conversation stays.
     await press("End session"); await rings("owner", null); await rings("organizer", null); await settled();
