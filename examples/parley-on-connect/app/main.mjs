@@ -42,7 +42,8 @@ async function main() {
         options[args[index]] = args[index + 1];
     }
     const simulatedAssistant = options["--assistant"] === "simulated";
-    if (!options["--config"] || (options["--assistant"] && !simulatedAssistant)) fail("invalid-app-configuration");
+    const hostedAssistant = ["vapi", "vapi-loopback"].includes(options["--assistant"]);
+    if (!options["--config"] || (options["--assistant"] && !simulatedAssistant && !hostedAssistant)) fail("invalid-app-configuration");
     const configPath = resolve(options["--config"]), directory = dirname(configPath), info = await lstat(configPath);
     if (!directory.split(sep).includes(".local") || !info.isFile() || info.isSymbolicLink() ||
         info.size > 65536 || (info.mode & 0o077) || (await lstat(directory)).mode & 0o077 ||
@@ -99,6 +100,10 @@ async function main() {
             permittedContext: sessionId => gateway.permittedContext(sessionId),
             line: model.respond("opening").text, frequency: scenario.actors.assistant.marker_hz, onError });
     }
+    // Connect hosts this assistant at the provider. The app only knows that a voice call to it can be answered.
+    if (hostedAssistant) actors.assistant.label = (await import("./live-assistant.mjs")).hostedLabel(options["--assistant"]);
+    if (hostedAssistant) assistant = new (await import("./live-assistant.mjs")).HostedAssistant({ mode: options["--assistant"],
+        createClient: () => createClient({ config: inside(directory, "assistant-host/sdk.toml") }), ownerIdentityId: actors.owner.identityId, identityId: actors.assistant.identityId, onError });
     const gateway = new AppGateway({ journal, actors, createRtpPacket, createClient, createFiles, assistant, onError });
     async function close(failed = false) {
         if (!closing) closing = (async () => {

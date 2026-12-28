@@ -102,6 +102,44 @@ stays in the browser: Connect moves only a call between two to a phone. Connect 
 its own connection, so the page cannot hang up the phone, and the Node SDK cannot be the
 target of a device change.
 
+### Talk with a live assistant at a provider
+
+`--assistant vapi` replaces the simulated assistant with one that Connect hosts at
+Vapi. The assistant keeps the same identity and place in the conversation; its voice
+and its typed answers come from the provider through Connect. The app calls no
+provider itself. Calls to a live assistant are billed to the provider account.
+
+```sh
+export CONNECT_SECRET_REFERENCES="$PWD/.local/secret-references.toml"
+npm run app -- --state .local/parley-live --assistant vapi --vapi-assistant <assistant id>
+```
+
+- The key is never given to the app as a flag or written into its files. The file
+  that `CONNECT_SECRET_REFERENCES` names (mode 600, see `docs/SETUP.md`) must hold a
+  reference `[references.VAPI_PRIVATE_KEY]`, either `storage = "environment"` with
+  `variable = "VAPI_PRIVATE_KEY"`, or `storage = "keychain"` with
+  `service = "Connect/provider"` and `account = "vapi"`. With the first, the variable
+  must be set in the shell that starts the app, which hands it to the Connect server
+  alone.
+- Without a usable reference the app stops with `app-live-assistant-key` before it
+  creates anything. It never falls back to the simulated assistant.
+- `--vapi-assistant` is the id of an assistant in the provider account. Make a new
+  one for this example and keep its id, like every provider answer and recording,
+  under `.local/`.
+- The setup creates the conversation with the assistant and names it in the server's
+  settings, because Connect hosts an assistant only in conversations bound to it
+  there. Open that conversation in the page; the assistant is labelled
+  "Assistant (live, Vapi)" and the page says that calls are billed.
+- `--assistant vapi-loopback` runs the same path against a stand-in on this computer
+  (`fixtures/vapi.mjs`). It is labelled as a loopback provider and proves nothing
+  about a live assistant.
+
+`node scripts/check-reference-app-live-assistant.mjs --provider vapi|loopback` (from
+the repository root, with `--consumer`, `--connect` and `--output` as for the other
+rehearsals) first shows that a start without the key fails, then makes one call and
+records its length. It has no default provider and repeats nothing by itself.
+
+
 A change must name the other person's device. After the owner took a call over from the
 assistant, Connect shows the owner the phone of a caller whom it called, and no device of
 somebody who was in the call with a browser before the owner joined. The second kind of
