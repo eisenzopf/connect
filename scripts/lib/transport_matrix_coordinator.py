@@ -185,7 +185,8 @@ def run(root, args, *, focused_cell=None, prepare=None):
     if focused_cell is None:
         components = system_component_step.run_step(
             revision, remote_output, getattr(args, "component_av_fixture_dir", None),
-            getattr(args, "component_ffmpeg", None))
+            getattr(args, "component_ffmpeg", None),
+            environment=dict(VM_ENV, **storage.remote_environment))
     else:
         components = dict(format=system_component_step.FORMAT, status=system_component_step.FOCUSED)
     state["system_components"] = components
