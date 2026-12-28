@@ -1,6 +1,18 @@
 //! Pure original-source binding against real authenticated native origins.
+//! The two origins are those of an accepted call under the installed Session
+//! owner; no device move is admitted or needed.
 use super::*;
 use crate::{NativeMediaRead, NativeMediaSnapshot};
+
+/// A call of two people as the Session owner presents it: the fixture and the
+/// live origin of each person's device.
+fn call() -> (Fixture, [Arc<NativeMediaOrigin>; 2]) {
+    let (f, _, origins) = Fixture::pending_replacement_pair();
+    let f = Arc::try_unwrap(f)
+        .ok()
+        .expect("the fixture has one owner once the call is published");
+    (f, origins)
+}
 use std::time::{Duration, Instant};
 
 fn current(snapshot: &NativeMediaSnapshot) -> NativeMediaRead {
@@ -19,13 +31,13 @@ fn current(snapshot: &NativeMediaSnapshot) -> NativeMediaRead {
 fn with_original_source(
     run: impl FnOnce(&Store, &NativeMediaSnapshot, &NativeMediaOrigin, &NativeMediaOrigin),
 ) {
-    let m = fixture_scoped(true, &["stream.subscribe"]);
-    let source = m.sources[1].clone();
-    let other = m.sources[0].clone();
+    let (f, origins) = call();
+    let source = origins[1].clone();
+    let other = origins[0].clone();
     // All original setup and signed resource selection happened before this
     // worker is enabled. Remaining fixture fields retain its original directory
     // and packet observation scope throughout shutdown and source release.
-    let store = Arc::new(m.f.store);
+    let store = Arc::new(f.store);
     let weak_store = Arc::downgrade(&store);
     let captured_source = source.clone();
     let snapshot = store
@@ -108,10 +120,10 @@ fn unary_snapshot_refuses_expired_original_without_renewing_live_publication() {
 
 #[test]
 fn original_presence_lifetime_snapshot_observes_without_sql_and_rejects_foreign_origin() {
-    let m = fixture_scoped(true, &["stream.subscribe"]);
-    let source = m.sources[1].clone();
-    let other = m.sources[0].clone();
-    let store = Arc::new(m.f.store);
+    let (f, origins) = call();
+    let source = origins[1].clone();
+    let other = origins[0].clone();
+    let store = Arc::new(f.store);
     let snapshot = store
         .try_register_native_connection_lifetime_snapshot(source.clone())
         .unwrap();
@@ -153,9 +165,8 @@ fn original_presence_lifetime_snapshot_observes_without_sql_and_rejects_foreign_
 
 #[test]
 fn retained_lifetime_metadata_releases_retired_installation_only_after_actual_io_drains() {
-    let m = fixture_scoped(true, &["stream.subscribe"]);
-    let source = m.sources[1].clone();
-    let mut f = m.f;
+    let (mut f, origins) = call();
+    let source = origins[1].clone();
     // Use the actual server ownership shape: Store and immutable origins borrow
     // this runtime owner; only admitted SQL/IO may keep it alive after retire.
     drop(f.packet_scope.take());

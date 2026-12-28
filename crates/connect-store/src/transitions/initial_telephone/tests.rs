@@ -626,6 +626,9 @@ fn initial_cancel_after_submission_preserves_unknown_quota_and_forbids_generic_c
         .inspect_transition_for_cleanup(&f.keys[0], signal.origin().record_id())
         .is_err());
 }
+/// The process that prepared a dial is gone. A dial that never reached the
+/// point where an INVITE may leave is failed and gives its room back. One
+/// that reached it stays unknown and keeps its room.
 #[test]
 fn initial_recovery_without_signaling_can_retire_dormant_but_submission_stays_unknown() {
     for submitted in [false, true] {
@@ -640,36 +643,48 @@ fn initial_recovery_without_signaling_can_retire_dormant_but_submission_stays_un
                 .unwrap()
                 .unwrap();
         }
-        let writer = f
-            .store
-            .runtime_conversation_authority(|_| Ok(vec![f.request.conversation_id.clone()]))
-            .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE operations SET worker_runtime='departed-runtime' WHERE record_id=?1",
-            [a.origin().record_id()],
-        )
-        .changed();
-        let row = rows::by_record(&c, a.origin().record_id()).unwrap();
-        assert!(recover_one(&c, &row, &f.store).unwrap());
+        let Fixture {
+            packet_scope,
+            _session_host: host,
+            _dir,
+            store,
+            keys,
+            ..
+        } = f;
+        drop(packet_scope);
+        let path = store.path.clone();
+        drop(store);
+        let saved = host.stop_for_restart();
+        let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let _host = store.restored_session_host_for_test(saved, &keys[0]);
+        let state = store
+            .execute_operation_action(
+                &keys[0],
+                OperationAction::Get {
+                    operation_id: a.origin().operation_id().into(),
+                },
+            )
+            .unwrap()
+            .state;
         assert_eq!(
-            rows::by_record(&c, a.origin().record_id())
-                .unwrap()
-                .record
-                .state,
+            state,
             if submitted {
                 OperationState::Unknown
             } else {
                 OperationState::Failed
             }
         );
-        drop(c);
-        drop(writer);
-        assert_eq!(
-            f.connection_state(a.origin()),
-            if submitted { "unknown" } else { "retired" }
-        );
-        assert!(f.store.initial_telephone_allocation_read(&a).is_err());
+        let connection: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM current_native_connections WHERE id=?1",
+                [a.origin().connection_id()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(connection, if submitted { "unknown" } else { "retired" });
+        assert!(store.initial_telephone_allocation_read(&a).is_err());
     }
 }
 #[test]
@@ -825,16 +840,9 @@ fn answer_accepts_only_own_invited_participant_without_publishing_readiness() {
     assert_eq!(read.member().participant_id, f.parts[1]);
     assert_eq!(f.connection_state(signal.origin()), "preparing");
     drop(read);
-    let own = f
-        .store
-        .execute_operation_action(
-            &f.keys[1],
-            OperationAction::Get {
-                operation_id: format!("answer_{}", signal.origin().record_id()),
-            },
-        )
-        .unwrap();
-    assert_eq!(own.state, OperationState::Completed);
+    // The acceptance is a command of the Session owner under the name
+    // `answer_<record>`. The owner keeps no operation record for it; what it
+    // did is read from the Session: the phone's own participant is present.
     let c = f.store.connection().unwrap();
     let present =
         crate::runtime_membership::adapters::require(&c, &f.request.session_id, &f.parts[1], 1)
@@ -913,10 +921,23 @@ fn unsupported_answer_codec_keeps_fact_and_rolls_back_own_acceptance() {
         .media
         .is_none());
     let c = f.store.connection().unwrap();
-    assert!(c
-        .execute("UPDATE initial_telephone_answers SET accepted=1", [])
-        .is_err());
-    assert!(c.execute("UPDATE initial_telephone_answers SET accepted=1,acceptance_record_id=(SELECT parent_record_id FROM issued_initial_telephone_operations)",[]).is_err());
+    // The answer is a fact of the signed journal. SQL has no row to forge
+    // an acceptance on.
+    for sql in [
+        "UPDATE initial_telephone_answers SET accepted=1",
+        "UPDATE initial_telephone_answers SET accepted=1,acceptance_record_id=(SELECT parent_record_id FROM issued_initial_telephone_operations)",
+    ] {
+        assert_eq!(c.execute(sql, []).unwrap_or(0), 0, "{sql}");
+    }
+    assert_eq!(
+        c.query_row(
+            "SELECT accepted FROM issued_initial_telephone_answers",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap(),
+        false
+    );
     assert!(f
         ._session_host
         .invited_for_test(&f.request.session_id, &f.parts[1]));
@@ -1213,6 +1234,95 @@ fn initial_receive_projection_is_original_source_scoped_and_metadata_retry_is_ex
 }
 
 #[test]
+fn initial_local_absence_preserves_unknown_submission_and_records_separate_cleanup() {
+    let f = Fixture::new();
+    let signal = Arc::new(f.signal());
+    f.store
+        .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
+        .unwrap();
+    let c = f.store.connection().unwrap();
+    let outcome:String=c.query_row("SELECT state FROM issued_private_external_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
+    assert_eq!(outcome, "unknown");
+    let cleanup:String=c.query_row("SELECT state FROM issued_private_external_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NOT NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
+    assert_eq!(cleanup, "confirmed");
+    drop(c);
+    assert_eq!(f.connection_state(signal.origin()), "retired");
+    assert!(f
+        .store
+        .begin_initial_telephone_allocation(signal.origin())
+        .is_err());
+}
+
+// Controlled runtime witnesses at the Store boundary; physical mixed-transport
+// qualification is performed separately by the production listener tests.
+fn ready_phone(
+    f: &Fixture,
+) -> (
+    Arc<InitialTelephoneSignaling>,
+    Arc<InitialTelephoneMediaOrigin>,
+) {
+    let signal = Arc::new(f.signal());
+    let capture = signal.capture_answer(signal.sip_call_id(), "pcmu").unwrap();
+    let media = f
+        .store
+        .record_initial_telephone_answer(&capture)
+        .unwrap()
+        .media
+        .unwrap();
+    f.store
+        .record_initial_telephone_connected(
+            media.clone(),
+            &ReadyFixture(InitialTelephoneReadyObservation {
+                runtime_connection_id: signal.runtime_connection_id().into(),
+                call_id: signal.sip_call_id().into(),
+                participant_id: f.parts[1].clone(),
+                membership_epoch: 1,
+                generation: 1,
+                stream_revision: 1,
+                participant_revision: 1,
+                streams: vec!["telephone-audio".into()],
+            }),
+        )
+        .unwrap();
+    (signal, media)
+}
+fn activation_phase(f: &Fixture) -> String {
+    crate::session_control::view(
+        &f.store.connection().unwrap(),
+        &f.request.conversation_id,
+        &f.request.session_id,
+    )
+    .unwrap()
+    .state
+}
+fn creator_leaves(f: &Fixture) {
+    let view = f
+        .store
+        .session_view(
+            &f.keys[0],
+            &f.request.conversation_id,
+            &f.request.session_id,
+        )
+        .unwrap();
+    f.store
+        .execute(
+            &f.keys[0],
+            &Operation::SessionControl {
+                request: session_control::Request {
+                    operation_id: "unready-creator-leaves".into(),
+                    conversation_id: f.request.conversation_id.clone(),
+                    session_id: f.request.session_id.clone(),
+                    by_participant: Some(f.parts[0].clone()),
+                    expected_revision: Some(view.topology_revision),
+                    action: session_control::Action::Leave {
+                        participant_id: f.parts[0].clone(),
+                    },
+                },
+            },
+        )
+        .unwrap();
+}
+#[test]
 fn initial_confirmed_cleanup_retires_an_already_fenced_session_end_without_another_generation() {
     let f = Fixture::new();
     let signal = Arc::new(f.signal());
@@ -1286,96 +1396,6 @@ fn initial_confirmed_cleanup_retires_an_already_fenced_session_end_without_anoth
         )
         .unwrap();
     assert_eq!(state, ("retired".into(), 2));
-}
-
-#[test]
-fn initial_local_absence_preserves_unknown_submission_and_records_separate_cleanup() {
-    let f = Fixture::new();
-    let signal = Arc::new(f.signal());
-    f.store
-        .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
-        .unwrap();
-    let c = f.store.connection().unwrap();
-    let outcome:String=c.query_row("SELECT state FROM issued_private_external_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
-    assert_eq!(outcome, "unknown");
-    let cleanup:String=c.query_row("SELECT state FROM issued_private_external_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NOT NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
-    assert_eq!(cleanup, "confirmed");
-    drop(c);
-    assert_eq!(f.connection_state(signal.origin()), "retired");
-    assert!(f
-        .store
-        .begin_initial_telephone_allocation(signal.origin())
-        .is_err());
-}
-
-// Controlled runtime witnesses at the Store boundary; physical mixed-transport
-// qualification is performed separately by the production listener tests.
-fn ready_phone(
-    f: &Fixture,
-) -> (
-    Arc<InitialTelephoneSignaling>,
-    Arc<InitialTelephoneMediaOrigin>,
-) {
-    let signal = Arc::new(f.signal());
-    let capture = signal.capture_answer(signal.sip_call_id(), "pcmu").unwrap();
-    let media = f
-        .store
-        .record_initial_telephone_answer(&capture)
-        .unwrap()
-        .media
-        .unwrap();
-    f.store
-        .record_initial_telephone_connected(
-            media.clone(),
-            &ReadyFixture(InitialTelephoneReadyObservation {
-                runtime_connection_id: signal.runtime_connection_id().into(),
-                call_id: signal.sip_call_id().into(),
-                participant_id: f.parts[1].clone(),
-                membership_epoch: 1,
-                generation: 1,
-                stream_revision: 1,
-                participant_revision: 1,
-                streams: vec!["telephone-audio".into()],
-            }),
-        )
-        .unwrap();
-    (signal, media)
-}
-fn creator_leaves(f: &Fixture) {
-    let view = f
-        .store
-        .session_view(
-            &f.keys[0],
-            &f.request.conversation_id,
-            &f.request.session_id,
-        )
-        .unwrap();
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::SessionControl {
-                request: session_control::Request {
-                    operation_id: "unready-creator-leaves".into(),
-                    conversation_id: f.request.conversation_id.clone(),
-                    session_id: f.request.session_id.clone(),
-                    by_participant: Some(f.parts[0].clone()),
-                    expected_revision: Some(view.topology_revision),
-                    action: session_control::Action::Leave {
-                        participant_id: f.parts[0].clone(),
-                    },
-                },
-            },
-        )
-        .unwrap();
-}
-fn activation_phase(f: &Fixture) -> String {
-    crate::session_control::view(
-        &f.store.connection().unwrap(),
-        &f.request.conversation_id,
-        &f.request.session_id,
-    )
-    .unwrap()
-    .state
 }
 #[test]
 fn initial_ready_phone_waits_for_other_accepted_participants_and_rows_cannot_rebuild_origin_custody(
@@ -1542,7 +1562,6 @@ fn initial_ready_activation_storage_failure_retries_metadata_without_new_media_o
         0
     );
 }
-
 #[test]
 fn unready_session_scan_does_not_queue_a_writer_behind_an_existing_media_interval() {
     let f = Fixture::new();

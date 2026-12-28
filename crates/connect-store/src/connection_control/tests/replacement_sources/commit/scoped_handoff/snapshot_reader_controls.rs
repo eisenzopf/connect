@@ -1,15 +1,41 @@
 //! Genuine opaque offer retirement while an authorized, disjoint public
 //! snapshot transaction remains live. No fake media grant or external Writer.
+//! In the first test the connection that is retired is an established one of
+//! a call of four; no device move is prepared (the Store no longer admits one),
+//! so the retirement takes the ordinary path, not the scoped one.
 use super::*;
+
+/// Four people in one engaged call, as the old set-up had them before it
+/// prepared a move. The first person's established connection and the lease of
+/// the offer that made it are returned.
+fn established() -> (Fixture, crate::NativeOfferLease, Arc<NativeMediaOrigin>) {
+    let mut f = Fixture::new();
+    for actor in 0..4 {
+        let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.push("stream.subscribe".into());
+        f.keys[actor] = f
+            .store
+            .issue(&identity, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+    }
+    let mut first = None;
+    for actor in 0..4 {
+        let request = f.native_request_for(actor, 600, &format!("isolation-primary-{actor}"));
+        let made = ready_with_lease(&f, actor, request, false, true);
+        first.get_or_insert(made);
+    }
+    f.engage_session();
+    let (origin, lease) = first.unwrap();
+    (f, lease, origin)
+}
 
 #[test]
 fn scoped_original_retirement_honors_wait_for_affected_reader() {
     for cancel in [false, true] {
-        let (setup, call, affected) = prepare(Kind::OriginalCleanup);
-        let store = &setup.movement.f.store;
-        let Call::Original(lease) = call else {
-            panic!()
-        };
+        let (f, lease, affected) = established();
+        let store = &f.store;
         let absence = Absent {
             origin: &affected,
             probe: None,
@@ -46,7 +72,7 @@ fn scoped_original_retirement_honors_wait_for_affected_reader() {
             .connection()
             .unwrap()
             .query_row(
-                "SELECT state,generation FROM connections WHERE id=?1",
+                "SELECT state,generation FROM current_native_connections WHERE id=?1",
                 [affected.connection_id()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
