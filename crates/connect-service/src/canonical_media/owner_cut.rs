@@ -3,7 +3,7 @@
 use super::{
     owner_continuation::Invocation,
     owner_move::NativeMove,
-    owner_others::{is_audio, Stale},
+    owner_others::{is_moved, Stale},
     *,
 };
 use crate::{
@@ -56,9 +56,10 @@ impl NativeMove {
         // consultation, or an unrelated retiring attachment. Anybody besides
         // the retained person is matched with the captured set below.
         let others = self.moves_others();
+        let video = self.video.is_some();
         let further = |edge: &connect_session_runtime::Edge| {
             others
-                && is_audio(edge)
+                && is_moved(edge, video)
                 && edge.source.as_str() != remote
                 && edge.receiver.as_str() != remote
         };
@@ -80,13 +81,25 @@ impl NativeMove {
         let switches = if observer {
             !self.publishes_video() && issued.switch_sources.iter().all(further)
         } else {
-            self.edges.local_current()
-                && exact(&issued.switch_sources, old, remote, self.publishes_video())
+            // Somebody else hears this device and the retained person never
+            // did. That was so when the move began and must still be so.
+            self.heard()
+                && if self.edges.retained_hears() {
+                    exact(
+                        &issued.switch_sources,
+                        old,
+                        remote,
+                        self.publishes_video() && self.edges.retained_watches(),
+                    )
+                } else {
+                    issued.switch_sources.iter().all(further)
+                }
         };
         let removed = if self.video_overlap().is_some() {
             // This profile drains old audio only. Video stops at the cut.
+            let own: Vec<_> = issued.remove.iter().filter(|edge| !further(edge)).collect();
             self.receives_video()
-                && matches!(issued.remove.as_slice(), [edge]
+                && matches!(own.as_slice(), [edge]
                 if edge.source.as_str()==remote && edge.receiver.as_str()==old && edge.track.as_str()=="video")
         } else {
             exact(&issued.remove, remote, old, self.receives_video())
@@ -189,7 +202,8 @@ impl NativeMove {
         };
         // Everybody else in the call goes along, or is left out because they
         // lost their own part, in Core and in the Session alike.
-        let (plan, issued) = match self.settle_others(&runtime, plan, issued)? {
+        let pictures = self.pictures(&runtime, &cancel).await?;
+        let (plan, issued) = match self.settle_others(&runtime, plan, issued, &pictures)? {
             Ok(settled) => settled,
             Err(Stale::Behind(person)) => return Err(Unprepared::Behind(person)),
         };

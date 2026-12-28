@@ -291,9 +291,8 @@ impl NativePrivateConsultationSeal {
                AND o.state IN ('preparing','ready','committing','completed')
                AND e.provider='native-consultation' AND e.attempt=1 AND e.submission_generation=1
                AND e.state IN ('submitting','confirmed')
-               AND NOT EXISTS(SELECT 1 FROM issued_native_returns r
-                   JOIN issued_consultation_effects f ON f.id=r.effect_id AND f.state='confirmed'
-                   WHERE r.consultation_record_id=o.record_id AND r.applied_json IS NOT NULL)
+               AND NOT EXISTS(SELECT 1 FROM restored_consultations r
+                   WHERE r.operation_record_id=o.record_id)
                AND NOT EXISTS(SELECT 1 FROM issued_native_handoffs h
                    JOIN handoff_operations move ON move.record_id=h.operation_record_id
                    JOIN handoff_effects f ON f.id=h.effect_id AND f.operation_record_id=h.operation_record_id AND f.state='confirmed'

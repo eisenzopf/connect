@@ -398,7 +398,7 @@ fn has_private_ancestor(c: &Connection, connection: &str) -> Result<bool> {
     )
 }
 fn context_consumed(c: &Connection, record: &str) -> Result<bool> {
-    c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL) OR EXISTS(SELECT 1 FROM issued_native_handoffs h JOIN handoff_operations o ON o.record_id=h.operation_record_id JOIN handoff_effects e ON e.id=h.effect_id AND e.operation_record_id=h.operation_record_id AND e.state='confirmed' WHERE h.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())
+    c.query_row("SELECT EXISTS(SELECT 1 FROM restored_consultations WHERE operation_record_id=?1) OR EXISTS(SELECT 1 FROM issued_native_handoffs h JOIN handoff_operations o ON o.record_id=h.operation_record_id JOIN handoff_effects e ON e.id=h.effect_id AND e.operation_record_id=h.operation_record_id AND e.state='confirmed' WHERE h.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())
 }
 /// The floor that still binds this Connection. See `floor::open`.
 pub(crate) fn open_floor(c: &Connection, connection: &str) -> Result<Option<Floor>> {

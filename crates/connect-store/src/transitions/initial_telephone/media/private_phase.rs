@@ -77,7 +77,7 @@ impl Store {
                 (false, None)
             }
         } else {
-            let closed: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.runtime_epoch=?2 AND r.applied_json IS NOT NULL) OR EXISTS(SELECT 1 FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1 AND n.runtime_epoch=?2)", params![record,self.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?;
+            let closed: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM restored_consultations WHERE operation_record_id=?1 AND runtime_epoch=?2) OR EXISTS(SELECT 1 FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1 AND n.runtime_epoch=?2)", params![record,self.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?;
             if closed {
                 return Ok((PrivateInitialTelephonePhase::Closed, None));
             }

@@ -122,6 +122,7 @@ impl Pair {
         publication: &PeerCutPublication,
         principal: &AuthenticatedPrincipal,
         edges: &[SelectedRtpEdge],
+        ports: &[SelectedRtpPort],
         owner_of: &impl Fn(&ConnectionId) -> ControlResult<MediaOwner>,
         entry_of: &impl Fn(&ConnectionId) -> ControlResult<Arc<Connection>>,
     ) -> ControlResult<Vec<Arc<Carried>>> {
@@ -140,16 +141,26 @@ impl Pair {
             .map(|edge| {
                 let (to, from) = (&edge.target.connection, &edge.source.connection);
                 let speaks = from == &root.candidate;
-                if edge.source.binding.negotiated.requested.medium != Medium::Audio
-                    || speaks == (to == &root.candidate)
+                let medium = edge.source.binding.negotiated.requested.medium;
+                let track = match medium {
+                    Medium::Audio => "audio",
+                    Medium::Video if root.video.is_some() => "video",
+                    _ => return Err(denied()),
+                };
+                if speaks == (to == &root.candidate)
+                    || !root.selected_ports(edge)
+                    || (speaks
+                        && !ports.iter().any(|port| {
+                            port.connection == *from
+                                && port.matches(edge.source.transport, &edge.source.binding)
+                        }))
                 {
                     return Err(denied());
                 }
                 let entry = entry_of(if speaks { to } else { from })?;
                 let mut receiver = owner_of(to)?;
                 let source = owner_of(from)?;
-                if !receiver.send_media.contains(&Medium::Audio)
-                    || !source.receive_media.contains(&Medium::Audio)
+                if !receiver.send_media.contains(&medium) || !source.receive_media.contains(&medium)
                 {
                     return Err(denied());
                 }
@@ -163,7 +174,7 @@ impl Pair {
                     view: view.clone(),
                     from: AttachmentId::new(from.as_str()).map_err(|_| denied())?,
                     to: AttachmentId::new(to.as_str()).map_err(|_| denied())?,
-                    track: TrackId::new("audio").map_err(|_| denied())?,
+                    track: TrackId::new(track).map_err(|_| denied())?,
                     granted: OnceLock::new(),
                     source_role: publisher
                         .capture_publication_direction()
@@ -290,6 +301,7 @@ impl Pair {
             &pair.publication,
             principal,
             others,
+            ports,
             &owner_of,
             &entry_of,
         )?;
@@ -333,6 +345,18 @@ impl Pair {
         {
             return Err(denied());
         }
+        // In a larger call the retained person may never have chosen to hear
+        // the moving device. Then it sends to the others only.
+        let unheard =
+            entry.is_some() && !observer && root.moves_others() && !root.edges.retained_hears();
+        if unheard
+            && (!root.heard()
+                || edges
+                    .iter()
+                    .any(|e| &e.target.connection != target || e.source.connection != remote))
+        {
+            return Err(denied());
+        }
         for (this, peer, principal, routes) in [
             (target, &remote, principal, routes),
             (
@@ -363,10 +387,11 @@ impl Pair {
                         })
                 })
                 .collect();
-            // An Observer has no publication direction to capture. The
+            // An Observer has no publication direction to capture, and an
+            // unheard device none towards this person. The
             // retained endpoint uses the very same selected forward epoch
             // for sending and programme visibility. No receive port exists.
-            if observer && this == &remote {
+            if (observer || unheard) && this == &remote {
                 let (_, receiver) = pair.programs.first().ok_or_else(denied)?;
                 if !incoming.is_empty()
                     || outgoing.is_empty()
@@ -378,6 +403,11 @@ impl Pair {
                 let program = Arc::new(Program {
                     replaced: replaced.clone(),
                     ending: ending(this == target),
+                    unchosen: if unheard {
+                        vec![Medium::Audio, Medium::Video]
+                    } else {
+                        Vec::new()
+                    },
                     others: Vec::new(),
                     sip: None,
                     principal: principal.clone(),
@@ -432,12 +462,13 @@ impl Pair {
             let needs_video = if this == target {
                 root.receives_video()
             } else {
-                root.publishes_video()
+                root.publishes_video() && root.edges.retained_watches()
             };
             if !incoming
                 .iter()
                 .any(|e| e.source.binding.negotiated.requested.medium == Medium::Audio)
                 || (!observer
+                    && !unheard
                     && !outgoing
                         .iter()
                         .any(|p| p.binding.negotiated.requested.medium == Medium::Audio))
@@ -447,8 +478,8 @@ impl Pair {
                         .iter()
                         .any(|e| e.source.binding.negotiated.requested.medium == Medium::Video)
                 || (needs_video
-                    && (!owner.receive_media.contains(&Medium::Video)
-                        || !other.send_media.contains(&Medium::Video)))
+                    && (!owner.send_media.contains(&Medium::Video)
+                        || !other.receive_media.contains(&Medium::Video)))
                 || !owner.send_media.contains(&Medium::Audio)
                 || !other.receive_media.contains(&Medium::Audio)
                 || (!observer && !owner.receive_media.contains(&Medium::Audio))
@@ -477,6 +508,14 @@ impl Pair {
             let program = Arc::new(Program {
                 replaced: replaced.clone(),
                 ending: ending(this == target),
+                unchosen: if this == &remote
+                    && root.publishes_video()
+                    && !root.edges.retained_watches()
+                {
+                    vec![Medium::Video]
+                } else {
+                    Vec::new()
+                },
                 others: if this == target {
                     std::mem::take(&mut carried)
                 } else {
@@ -497,7 +536,7 @@ impl Pair {
         let [(_, target), (_, remote)] = pair.programs.as_slice() else {
             return Err(denied());
         };
-        if !observer {
+        if !observer && !unheard {
             target
                 .send
                 .set(remote.epoch.clone())
