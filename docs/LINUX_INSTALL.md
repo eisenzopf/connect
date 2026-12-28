@@ -143,7 +143,9 @@ is not refreshed: replace it with the new `certificate.der`, or those clients
 are refused. While it works the command keeps the previous pair beside the
 files as `.previous` copies and removes them at the end. If it is interrupted,
 run it again: when both copies are there it first puts the previous pair back,
-and a single left-over copy is removed because the pair in place is whole. A
+the certificate and then the key. A left-over copy of the key alone means that
+putting back was itself interrupted, and the next run finishes it. A left-over
+copy of the certificate alone is removed because the pair in place is whole. A
 server that is started or reloaded in the interrupted state and cannot load
 the pair says that `connect rotate-tls` must be run again; a running server
 keeps the pair it has.

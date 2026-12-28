@@ -285,29 +285,44 @@ fn beside(path: &Path, mark: &str) -> std::path::PathBuf {
 }
 
 /// A rotation that was killed before it finished left copies of the old pair
-/// beside the paths, named `<file>.previous`. With both copies present the
-/// switch may be half done, so the old pair is put back whole. With only one
-/// copy the pair at the paths is whole (the copies are made before the first
-/// switch and removed after the second), so that copy is only removed.
+/// beside the paths, named `<file>.previous`. Every step is ordered so that
+/// what is left says what to do: the copies are made certificate first and
+/// removed key first, and the pair is put back certificate first.
+///
+/// - Both copies: a switch may be half done. Put the old pair back.
+/// - Only the key's copy: an earlier run was putting the pair back and had
+///   done the certificate. Finish with the key.
+/// - Only the certificate's copy: the copies were being made (nothing was
+///   switched) or being removed (both were switched). The pair at the paths
+///   is whole; remove the copy.
 fn restore_interrupted(certificate: &Path, private_key: &Path) -> Result<()> {
     let (kept_key, kept_certificate) = (
         beside(private_key, ".previous"),
         beside(certificate, ".previous"),
     );
-    if kept_key.is_file() && kept_certificate.is_file() {
+    if kept_key.is_file() {
+        if kept_certificate.is_file() {
+            std::fs::rename(&kept_certificate, certificate)?;
+            killed_at("while-putting-back");
+        }
         std::fs::rename(&kept_key, private_key)?;
-        std::fs::rename(&kept_certificate, certificate)?;
-    } else {
-        for kept in [&kept_key, &kept_certificate] {
-            if kept.is_file() {
-                std::fs::remove_file(kept)?;
-            }
+    } else if kept_certificate.is_file() {
+        std::fs::remove_file(&kept_certificate)?;
+    }
+    // Unfinished files of that rotation are never used.
+    for path in [private_key, certificate] {
+        for mark in [".rotating", ".previous.writing"] {
+            let _ = std::fs::remove_file(beside(path, mark));
         }
     }
-    // An unfinished new file of that rotation is never used.
-    for path in [private_key, certificate] {
-        let _ = std::fs::remove_file(beside(path, ".rotating"));
-    }
+    Ok(())
+}
+
+/// A copy appears under its name only when it is complete.
+fn keep_copy(copy: &Path, bytes: &[u8]) -> Result<()> {
+    let writing = beside(copy, ".writing");
+    private_write(&writing, bytes)?;
+    std::fs::rename(&writing, copy)?;
     Ok(())
 }
 
@@ -340,39 +355,50 @@ fn replace_pair(
         beside(certificate, ".previous"),
     );
     let old = (std::fs::read(private_key)?, std::fs::read(certificate)?);
-    let files: [(&Path, &[u8]); 4] = [
-        (&next_key, new_private_key),
-        (&next_certificate, new_certificate),
-        (&kept_key, &old.0),
-        (&kept_certificate, &old.1),
-    ];
-    let mut created = 0;
+    for copy in [&kept_key, &kept_certificate] {
+        anyhow::ensure!(
+            !copy.exists(),
+            "{} is in the way of the rotation",
+            copy.display()
+        );
+    }
+    let mut created: Vec<&Path> = Vec::new();
     let mut switch = || -> Result<()> {
-        for (path, bytes) in files {
+        for (path, bytes) in [
+            (&next_key, new_private_key),
+            (&next_certificate, new_certificate),
+        ] {
             private_write(path, bytes)
                 .with_context(|| format!("{} is in the way of the rotation", path.display()))?;
-            created += 1;
+            created.push(path);
         }
+        // The certificate's copy first: see `restore_interrupted`.
+        keep_copy(&kept_certificate, &old.1)?;
+        created.push(&kept_certificate);
+        keep_copy(&kept_key, &old.0)?;
+        created.push(&kept_key);
         std::fs::rename(&next_key, private_key)?;
         killed_at("between-switches");
         std::fs::rename(&next_certificate, certificate)?;
+        killed_at("after-switches");
         Ok(())
     };
     if let Err(error) = switch() {
         // Only files that this call created are touched; a file that was in
         // the way stays for the operator to look at.
-        if created == files.len() {
-            std::fs::rename(&kept_key, private_key)?;
-            std::fs::rename(&kept_certificate, certificate)?;
-            let _ = std::fs::remove_file(&next_key);
-            let _ = std::fs::remove_file(&next_certificate);
+        if created.len() == 4 {
+            restore_interrupted(certificate, private_key)?;
         } else {
-            for (path, _) in &files[..created] {
+            for path in created {
                 let _ = std::fs::remove_file(path);
+            }
+            for path in [&kept_key, &kept_certificate] {
+                let _ = std::fs::remove_file(beside(path, ".writing"));
             }
         }
         return Err(error);
     }
+    // The key's copy first: a lone certificate copy means "clean up".
     std::fs::remove_file(&kept_key)?;
     killed_at("between-clean-ups");
     std::fs::remove_file(&kept_certificate)?;

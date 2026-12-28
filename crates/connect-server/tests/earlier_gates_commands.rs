@@ -657,6 +657,47 @@ async fn rotate_tls_renews_the_pair_of_todays_installation_and_old_trust_is_refu
         .await
         .expect("fifth pair");
 
+    // Two kills in a row: the first after both switches, the second while
+    // the next run is putting the old pair back (certificate done, key not
+    // yet). What is left says how to finish, and the pair that was in place
+    // before the first kill comes back whole.
+    let first_kill = rotate(&operator, &["--reload-pid", &pid], Some("after-switches")).await;
+    assert!(!first_kill.status.success());
+    assert!(
+        pair().0 != fifth.0 && pair().1 != fifth.1,
+        "both were switched"
+    );
+    let second_kill = rotate(
+        &operator,
+        &["--reload-pid", &pid],
+        Some("while-putting-back"),
+    )
+    .await;
+    assert!(!second_kill.status.success());
+    assert_eq!(
+        leftovers(&state),
+        [format!(
+            "{}.previous",
+            key.file_name().unwrap().to_str().unwrap()
+        )],
+        "only the key's copy is left"
+    );
+    assert_eq!(pair().0, fifth.0, "the certificate was put back");
+    assert_ne!(pair().1, fifth.1, "the key was not yet");
+    std::fs::create_dir(&blocked).unwrap();
+    let finishing = rotate(&operator, &["--reload-pid", &pid], None).await;
+    std::fs::remove_dir(&blocked).unwrap();
+    assert!(!finishing.status.success());
+    assert_eq!(
+        pair(),
+        fifth,
+        "the next run finished putting the old pair back"
+    );
+    assert!(leftovers(&state).is_empty(), "{:?}", leftovers(&state));
+    connects(&installed, "agent", None)
+        .await
+        .expect("the server and its client files agree again");
+
     // Killed between the switches again, and this time the server is
     // started in that state: it refuses and names the command to run.
     let killed = rotate(&operator, &["--reload-pid", &pid], Some("between-switches")).await;
