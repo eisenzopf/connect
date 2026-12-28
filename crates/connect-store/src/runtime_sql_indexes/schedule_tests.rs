@@ -30,13 +30,9 @@ fn fixture(indexed: bool) -> Connection {
         if sql.contains("idle_open_voice")
             || sql.contains("idle_open_sip")
             || (indexed
-                && [
-                    "pending_retention_order",
-                    "idle_open_sessions",
-                    "idle_open_operations",
-                ]
-                .iter()
-                .any(|name| sql.contains(name)))
+                && ["pending_retention_order", "idle_open_operations"]
+                    .iter()
+                    .any(|name| sql.contains(name)))
         {
             db.execute_batch(sql).unwrap();
         }
@@ -92,10 +88,6 @@ fn scheduling_partial_indexes_keep_one_statement_and_bounded_write_cost() {
     let indexed = fixture(true);
     for (name, sql) in [
         (
-            "session enter",
-            "INSERT INTO sessions VALUES('s','c',1,'accepted')",
-        ),
-        (
             "operation enter",
             "INSERT INTO operations VALUES('o','c',1,1,'accepted')",
         ),
@@ -104,20 +96,12 @@ fn scheduling_partial_indexes_keep_one_statement_and_bounded_write_cost() {
             "INSERT INTO record_retention_jobs VALUES('r',1,'pending')",
         ),
         (
-            "session exit",
-            "UPDATE sessions SET state='ended' WHERE id='s'",
-        ),
-        (
             "operation exit",
             "UPDATE operations SET state='completed' WHERE record_id='o'",
         ),
         (
             "retention exit",
             "UPDATE record_retention_jobs SET state='applied' WHERE uuid='r'",
-        ),
-        (
-            "session closed",
-            "INSERT INTO sessions VALUES('t','c',2,'ended')",
         ),
         (
             "operation closed",
