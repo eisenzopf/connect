@@ -5,7 +5,7 @@ import {browserMatrixObservation} from '../lib/browser_matrix_observation.mjs';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from '../../sdk/tests/native_activation_fixture.mjs';
 const deferred=()=>{let resolve;const promise=new Promise(value=>resolve=value);return {promise,resolve};};
 const flush=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
-async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=false,snapshotRefusal=false,earlyTerminalWake=false,cleanupTracking=false,delayedActivation=false,receiptRefusal=null,precutOwnerFailure=null,activationRefusal=false,statisticsAtTerminal=false}={}){
+async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=false,snapshotRefusal=false,earlyTerminalWake=false,cleanupTracking=false,delayedActivation=false,receiptRefusal=null,precutOwnerFailure=null,activationRefusal=false,statisticsAtTerminal=false,moveOnlySource=null}={}){
  const originalClock=globalThis.performance,originalTimer=globalThis.setTimeout,originalDocument=globalThis.document;
  let now=0;const timers=[],timeOrigin=1_800_000_000_000;globalThis.performance={now:()=>now,timeOrigin};globalThis.setTimeout=(resolve,ms)=>{timers.push({at:now+ms,resolve});};
  globalThis.document={createElement:()=>({getContext:()=>({})})};
@@ -109,7 +109,7 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
   prepared(value,connection){assert.equal(connection.id,'target-'+value.intent.operation);cleanupCalls.push(['prepared',value.intent.operation]);}}:undefined;
  const work=browserMatrixProgramme({state,actors,plan,sources,journal:async value=>journals.push(value),
   keepalive:{check(){if(keepaliveFailure&&now>=20000)throw reachabilityError;}},report,observer,selectedTransport:'webtransport',cleanupMoves,
-  callsStarted:async()=>({calls:[]})});
+  callsStarted:async()=>({calls:[]}),moveOnlySource});
  const advance=async at=>{now=at;for(const timer of timers.splice(0).filter(timer=>timer.at<=at))timer.resolve();await flush();};
  const audio=(connectionId,timestamp,sequence=1)=>{
   const entry=byOperation.get(connectionId.slice('target-'.length)),index=entry.index;
@@ -164,7 +164,7 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
   }
   await work;
   if(invalidReceipt||oldRefusal||snapshotRefusal||receiptRefusal||precutOwnerFailure||activationRefusal)assert.ok(report.failures.some(value=>value.operation_id==='move-0-0'),'Verification failure remains a failed original move');
-  else assert.equal(report.moves.length,4);
+  else assert.equal(report.moves.length,moveOnlySource===null?4:2);
   if(cleanupTracking){
    assert.equal(cleanupCalls.length,12);
    for(const intent of plan.moves)assert.deepEqual(cleanupCalls.filter(row=>row[1]===intent.operation).map(row=>row[0]),['intent','accepted','prepared']);
@@ -243,6 +243,14 @@ test('post-receipt observer403 retains both fulfilled owners and the exact faili
  assert.deepEqual(failure.owner_receipts.map(row => row.status), ['fulfilled', 'fulfilled']);
  assert.deepEqual(failure.problem, {code:403,reason:'forbidden'});
  assert.equal(report.moves.some(row => row.operation_id === 'move-0-0'), false);
+});
+
+test('one call moved alone is written down and never passes the programme', async () => {
+ const {report} = await fixture({moveOnlySource:0});
+ assert.deepEqual(report.moves.map(row => row.operation_id), ['move-0-0','move-0-1']);
+ assert.equal(report.move_only_source, 0);
+ assert.equal(report.passed, false);
+ assert.equal('move_only_source' in (await fixture()).report, false);
 });
 
 test('fixed programme joins the original diagnostic snapshot before handing ownership to retirement',()=>fixture({statisticsAtTerminal:true,keepaliveFailure:true}));
