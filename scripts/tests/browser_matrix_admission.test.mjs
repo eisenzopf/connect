@@ -227,6 +227,20 @@ test('cycle summaries retain first actual failure and no full AV or owner refere
     assert.equal(browserMatrixCycleOutcome(incomplete).passed,false);
 });
 
+test('every cycle summary keeps why its moves failed and nothing else of its programme',()=>{
+    const failures=[{source_index:0,ordinal:0,phase:'original-owner-receipts',kind:'application',certainty:'recorded',
+        original_recorded_observation:{state:'failed',revision:4,problem_code:'refused'}}];
+    const blocked=[{source_index:0,ordinal:1,reason:'outbound-move-failed'}];
+    const summary=(programme)=>browserMatrixCycleSummary({index:3,workload_id:'original-cycle-3'},
+        {passed:false,workload_started:true,workload_complete:true,programme},{index:3,workload_id:'original-cycle-3',
+        observation_sha256:'0'.repeat(64),workload_evidence_sha256:'1'.repeat(64),join_evidence_sha256:'2'.repeat(64)});
+    const value=summary({failures,blocked_moves:blocked,moves:[],privateLargeAvData:[1]});
+    assert.deepEqual(value.failed_moves,failures);assert.deepEqual(value.blocked_moves,blocked);
+    assert.ok(!('programme' in value)&&!JSON.stringify(value).includes('privateLargeAvData'));
+    failures[0].kind='changed';assert.equal(value.failed_moves[0].kind,'application');
+    assert.ok(!('failed_moves' in summary({failures:[],blocked_moves:[]})));
+});
+
 // Real fixture helpers, public SDK-shaped status/completion and actual teardown.
 // No transport, decoder or matrix qualification is simulated by these controls.
 async function cleanupMoveFixture({ordinal=0,sourceGeneration=1,status='completed',prepared=true}={}){

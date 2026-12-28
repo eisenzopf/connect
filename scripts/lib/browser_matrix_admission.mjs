@@ -268,6 +268,9 @@ export function browserMatrixCycleSummary(cycle,result,evidence){
     return {index:cycle.index,workload_id:cycle.workload_id,passed:result.passed===true,
         workload_started:result.workload_started===true,workload_complete:result.workload_complete===true,
         ...(result.failure?{failure:structuredClone(result.failure)}:{}),
+        // Every cycle keeps why its moves failed, not only the first one.
+        ...(result.programme?.failures?.length?{failed_moves:structuredClone(result.programme.failures),
+            blocked_moves:structuredClone(result.programme.blocked_moves??[])}:{}),
         evidence:structuredClone(evidence)};
 }
 export function browserMatrixCycleOutcome(cycles){

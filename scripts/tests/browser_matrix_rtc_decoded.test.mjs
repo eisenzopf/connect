@@ -131,3 +131,12 @@ test('native decoded helper has closed matrix-only asset routes and shared RTC c
     assert.equal(imports(shared).some(value=>value.includes('rtc_decoded')||value.includes('decoded_video_frames')),false);
     assert.ok(server.includes("rtcVideoObserver:spec.browserName==='chrome'?'native-decoded-frames/1':'render-callback/1'"));
 });
+
+test('the browser programme can load every module that it imports',async()=>{
+    const programme=await readFile(new URL('../lib/browser_matrix_programme.mjs',import.meta.url),'utf8');
+    const server=await readFile(new URL('../video/browser_matrix_admission.mjs',import.meta.url),'utf8');
+    const imports=[...programme.matchAll(/^import\s.*\bfrom\s+["']([^"']+)["']/gm)].map(match=>match[1]);
+    assert.ok(imports.length);
+    for(const name of imports)
+        assert.ok(server.includes("url.pathname==='"+new URL(name,'https://fixture.invalid/_matrix/programme.mjs').pathname+"'"),name);
+});

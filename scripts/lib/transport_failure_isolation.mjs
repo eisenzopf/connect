@@ -2,6 +2,7 @@
 // A status string, copied receipt, or guessed current owner cannot qualify.
 // Unknown completion remains fatal. A definitive refusal or a proven local
 // cancellation before original submission can preserve independent observations.
+// So can a move whose failure the server recorded, once its target has joined.
 import assert from "node:assert/strict";
 const cleanup = new WeakMap(), observerFailures = new WeakMap();
 export function observationFailure(error) { return observerFailures.get(error); }
@@ -24,11 +25,14 @@ export function privateTargetCleanup(error) { return cleanup.get(error); }
 export function isolatedPrivateTargetFailure(error) {
     const value = cleanup.get(error), f = value?.facts;
     return Boolean(f && !observerFailures.has(error) && !value.cleanupError && f.transferred === false &&
-        f.logical_outcome === "not-submitted" &&
-        (f.submission_definitively_refused === true || f.submission_cancelled_before_send === true) &&
-        f.completion_observed === false && f.worker_started === false &&
+        ((f.logical_outcome === "not-submitted" && f.worker_started === false &&
+            (f.submission_definitively_refused === true || f.submission_cancelled_before_send === true)) ||
+            // The server recorded the end of this move. The old device still
+            // holds the call, and the new device's process has been joined.
+            (f.logical_outcome === "recorded-unsuccessful" && f.worker_started === true &&
+                f.target_worker_joined === true)) &&
+        f.completion_observed === false &&
         f.original_root_completed === false && f.original_source_owner_joined === false &&
-        (f.worker_started === false || (f.worker_started === true && f.target_worker_joined === true)) &&
         f.target_worker_forced === false && f.target_executable_unchanged === true &&
         f.target_config_unchanged === true);
 }
