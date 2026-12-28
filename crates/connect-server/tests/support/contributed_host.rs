@@ -153,6 +153,8 @@ pub struct Installation {
     pub person_participant: String,
     pub assistant_participant: String,
     pub endpoint: String,
+    /// The account reference the Endpoint and the settings name.
+    pub reference: String,
 }
 impl Installation {
     /// `connect init`, then identities, a conversation, a verified connector
@@ -161,20 +163,28 @@ impl Installation {
     pub async fn new(connector: &str) -> Self {
         Self::with_route_credential_life(connector, Duration::from_secs(600)).await
     }
+    /// The same, for a connector whose manifest names another account reference.
+    pub async fn with_account_reference(connector: &str, reference: &str) -> Self {
+        let installation =
+            Self::without_settings(connector, reference, Duration::from_secs(600)).await;
+        installation.add_settings(&installation.settings(connector, ""));
+        installation
+    }
     /// The same, with the route's own credential ending after `life`.
     pub async fn with_route_credential_life(connector: &str, life: Duration) -> Self {
-        let installation = Self::without_settings(connector, life).await;
+        let installation = Self::without_settings(connector, SECRET, life).await;
         installation.add_settings(&installation.settings(connector, ""));
         installation
     }
     /// The same, with the operator's line that the connector only receives.
     pub async fn receive_only(connector: &str) -> Self {
-        let installation = Self::without_settings(connector, Duration::from_secs(600)).await;
+        let installation =
+            Self::without_settings(connector, SECRET, Duration::from_secs(600)).await;
         installation.add_settings(&installation.settings(connector, "receive_only = true"));
         installation
     }
     /// Everything but the connector's settings in `server.toml`.
-    pub async fn without_settings(connector: &str, life: Duration) -> Self {
+    pub async fn without_settings(connector: &str, reference: &str, life: Duration) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("installation");
         let done = connect(&[
@@ -253,7 +263,7 @@ impl Installation {
                 transport: EndpointTransport::Connector,
                 address: format!("connector://{connector}/fixture-peer"),
                 capabilities: vec!["messaging".into()],
-                secret_ref: Some(SECRET.into()),
+                secret_ref: Some(reference.into()),
             })
             .await
             .unwrap()
@@ -295,6 +305,7 @@ impl Installation {
             conversation: room.id,
             endpoint,
             state,
+            reference: reference.into(),
         }
     }
     /// The operator's lines for one contributed connector: its account (with
@@ -308,7 +319,7 @@ operator_credential_id = "{operator}"
 
 [[provider_messages.accounts]]
 connector = "{connector}"
-secret_reference = "{SECRET}"
+secret_reference = "{reference}"
 {account_line}
 
 [[provider_messages.endpoints]]
@@ -317,7 +328,7 @@ connector = "{connector}"
 transport = "connector"
 endpoint_id = "{endpoint}"
 account_credential_id = "{operator}"
-secret_reference = "{SECRET}"
+secret_reference = "{reference}"
 
 [[provider_messages.routes]]
 id = "{ROUTE}"
@@ -330,6 +341,7 @@ incoming_to = "all"
 enabled = true
 "#,
             operator = self.operator_credential,
+            reference = self.reference,
             endpoint = self.endpoint,
             identity = self.assistant,
             credential = self.assistant_credential,
@@ -382,6 +394,36 @@ enabled = true
             )
             .await
             .unwrap()
+    }
+    /// One application operation with the operator's credential.
+    pub async fn request(&self, operation: Operation) -> Outcome {
+        self.application()
+            .await
+            .execute(ApplicationOperation::try_from(operation).unwrap())
+            .await
+            .unwrap()
+    }
+    /// The inbox of the holder of `credential`.
+    pub async fn inbox_for(&self, credential: &str) -> Vec<connect_protocol::Event> {
+        let mut config = self.operator.clone();
+        config.credential = credential.into();
+        let page = ApplicationClient::open(config)
+            .await
+            .unwrap()
+            .execute(
+                ApplicationOperation::try_from(Operation::Inbox {
+                    cursor: None,
+                    limit: 100,
+                    wait_ms: 0,
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        match page {
+            Outcome::Inbox { events, .. } => events,
+            other => panic!("inbox: {other:?}"),
+        }
     }
     /// Every delivery by `connector` in the conversation: its job and state.
     pub async fn deliveries(&self, connector: &str) -> Vec<(String, String)> {

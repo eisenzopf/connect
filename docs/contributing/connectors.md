@@ -104,18 +104,26 @@ Implement rvoip's `ConnectionAdapter` and Connect's `LiveMediaLifecycle` on the 
 
 ## 3. Register it in a server
 
-The owner of the server builds it in. For messages:
+The owner of the server builds it in. `connect serve` runs only the connectors
+compiled into it, so for messages you build a small server program that names
+yours and calls the function `connect serve` calls:
 
 ```rust,ignore
-let server = connect_server::canonical::RunningCanonicalServer::start_with_connectors(
-    config,
+connect_server::cli::serve::serve_canonical(
+    &server_toml,
+    None,
     connect_server::canonical::CanonicalConnectors {
         messages: Some(vec![my_driver]),
-        message_routes: vec![my_route],
         ..Default::default()
     },
 ).await?;
 ```
+
+Copy [`connector_host.rs`](../../crates/connect-server/examples/connector_host.rs),
+which does this for the template. The installation comes from `connect init`.
+The operator names your connector's account, Endpoint and routes under
+`[provider_messages]` in `server.toml`; the
+[connector reference](../CONNECTORS.md#current-canonical-message-hosting) shows the lines.
 
 For live media, wrap the adapter with `connector_media::LiveTransport::new` and pass
 it in `media`. The [connector reference](../CONNECTORS.md#declare-real-live-media) has that example.
