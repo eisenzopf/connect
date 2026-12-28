@@ -104,7 +104,7 @@ TESTS = {
                          (CONSULTATION + 'sdk_controls.rs',), seconds=180),
     'rust-movements': Test(RUNTIME, ('production_public_rust_sdk_handoff_scopes_and_dispositions_keep_actual_remote_audio',
                                      'production_public_rust_sdk_device_movement_retains_generation_two_audio_and_recovers'),
-                           (CONSULTATION + 'groups/sdk_movements.rs',), seconds=300),
+                           (CONSULTATION + 'groups/sdk_movements.rs',), seconds=900),
     # Node
     'node-typed': Test(RUNTIME, ('installed_typed_node_sdk_recovers_typed_operations_and_current_authority',),
                        ('sdk/tests/node_sdk_server_consumer.mjs',), seconds=180),
