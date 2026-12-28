@@ -373,6 +373,8 @@ pub enum ReadRefusal {
     SessionChange,
     /// The read's sources changed between its plan and its transaction.
     SourcesChanged,
+    /// Every metadata reader was in use by other reads.
+    ReadersInUse,
 }
 
 impl ReadRefusal {
@@ -385,6 +387,7 @@ impl ReadRefusal {
         match (error.code.as_str(), error.message.as_str()) {
             ("authority-busy", UNSETTLED) => Some(Self::SessionChange),
             ("authority-busy", CHANGED) => Some(Self::SourcesChanged),
+            ("authority-busy", READERS) => Some(Self::ReadersInUse),
             _ => None,
         }
     }

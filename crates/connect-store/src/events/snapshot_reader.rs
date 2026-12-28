@@ -99,6 +99,12 @@ impl SnapshotReader {
         }
     }
 
+    /// Resolves once a reader is returned after this call. Ask before the
+    /// try whose refusal it is to outlast, so that no return is missed.
+    pub(crate) fn returned(&self) -> event_listener::EventListener {
+        self.1.listen()
+    }
+
     pub(crate) fn take_for_handoff_cut(
         &self,
         wait: Option<&AuthorityWait>,

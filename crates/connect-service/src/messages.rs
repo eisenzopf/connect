@@ -144,6 +144,7 @@ impl Service {
         }
         let mut read_wait = crate::read_wait::ReadWait::until(limit);
         loop {
+            read_wait.before(&self.store);
             let store = self.store.clone();
             let (credential, conversation) = (credential.clone(), cid.clone());
             let (query, authority) = (query.clone(), authority.as_ref().map(|a| a.retained()));

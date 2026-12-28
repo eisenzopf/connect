@@ -307,6 +307,7 @@ impl Service {
         let mut read_wait =
             crate::read_wait::ReadWait::until(tokio::time::Instant::now() + Duration::from_secs(2));
         let (page, receipts) = loop {
+            read_wait.before(&self.store);
             let store = self.store.clone();
             let (credential, asked) = (credential.clone(), command.clone());
             let read = tokio::task::spawn_blocking(move || {

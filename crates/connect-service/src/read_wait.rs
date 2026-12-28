@@ -17,6 +17,7 @@ pub(crate) struct ReadWait {
     limit: Instant,
     planned_again: bool,
     tries: u32,
+    reader: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
 }
 
 impl ReadWait {
@@ -29,7 +30,14 @@ impl ReadWait {
             limit: deadline.min(began + std::time::Duration::from_secs(2)),
             planned_again: false,
             tries: 0,
+            reader: None,
         }
+    }
+
+    /// Call before every try: a metadata reader returned from now on is
+    /// noticed, also when it comes back before the try is refused.
+    pub(crate) fn before(&mut self, store: &connect_store::Store) {
+        self.reader = Some(Box::pin(store.snapshot_reader_returned()));
     }
 
     /// Whether to take the refused read again. Returns once the reason of
@@ -40,11 +48,22 @@ impl ReadWait {
         conversation: &str,
         error: &connect_protocol::Error,
     ) -> bool {
-        let (Some(refusal), Some(runtime)) = (ReadRefusal::of(error), runtime) else {
+        let Some(refusal) = ReadRefusal::of(error) else {
             return false;
+        };
+        let runtime = match (refusal, runtime, self.reader.take()) {
+            // Every metadata reader was in use by other reads. One that is
+            // returned is enough for the next try.
+            (ReadRefusal::ReadersInUse, _, Some(returned)) => {
+                self.tries += 1;
+                return tokio::time::timeout_at(self.limit, returned).await.is_ok();
+            }
+            (ReadRefusal::ReadersInUse, _, None) | (_, None, _) => return false,
+            (_, Some(runtime), _) => runtime,
         };
         self.tries += 1;
         let again = match refusal {
+            ReadRefusal::ReadersInUse => false,
             // The plan was made from sources that changed before the
             // transaction. A new plan is fresh. If that one is refused the
             // same way, something is still changing: wait for its notice.

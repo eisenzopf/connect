@@ -126,6 +126,16 @@ fn position(
         through,
     })
 }
+impl Store {
+    /// Resolves once a snapshot metadata reader is returned after this call.
+    /// A signed read that found every reader in use waits for this, holding
+    /// nothing of the Store, and is then taken again.
+    pub fn snapshot_reader_returned(
+        &self,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        self.snapshot_reader.returned()
+    }
+}
 #[cfg(any(test, feature = "test-positions"))]
 impl Store {
     /// The same journal position held by `credential` under its current
