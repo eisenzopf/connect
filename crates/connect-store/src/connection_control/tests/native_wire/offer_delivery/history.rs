@@ -16,7 +16,7 @@ async fn restart_after_commit_without_a_release_never_reconstitutes_a_live_offer
         .unwrap()
         .value;
     drop(row.1);
-    assert!(observed(&f, &f.keys[1]).is_empty());
+    assert_eq!(before_the_listing(&f, &f.keys[1]), "authority-busy");
     lease.publish_ready(&row.0).unwrap();
     assert_eq!(observed(&f, &f.keys[1])[0].state, "ready");
     let count = f.count("journal");
