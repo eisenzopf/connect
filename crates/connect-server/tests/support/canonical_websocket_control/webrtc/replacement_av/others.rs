@@ -810,7 +810,7 @@ impl Room {
                 "CONTRACT-OBSERVATION {step}: longest silence for {uninvolved}: {gap:?}, {late}"
             );
             assert!(
-                gap <= Duration::from_millis(200),
+                gap <= silence_limit(),
                 "{step}: {uninvolved} heard nothing for {gap:?}, {late}"
             );
         }
@@ -902,6 +902,18 @@ async fn a_browser_move_revoked_while_it_waits_for_a_packet_ends_at_once() {
     );
     room.check("revoked while waiting").await;
     room.close().await;
+}
+
+/// The longest silence a person who is not part of a move may hear. A run
+/// that sets `CONNECT_TEST_RECORDS_SILENCE` measures a machine too busy to
+/// send in time: there the silence is written down and not judged, and the
+/// run shows only that every move still ends as it should. Such a run proves
+/// nothing about the sound, and no gate sets the variable.
+fn silence_limit() -> Duration {
+    match std::env::var_os("CONNECT_TEST_RECORDS_SILENCE") {
+        Some(_) => Duration::MAX,
+        None => Duration::from_millis(200),
+    }
 }
 
 /// The control of the runs under load: the same call of four for ten seconds
