@@ -34,6 +34,12 @@ tracked at, signed by.
   not-evidence        a whole program only (*); signed by both validators.
   known-red           one test, never *; tracked at = where the repair is followed.
   ignored-by-design   one test, never *; tracked at = the dedicated log of the run in which it does run.
+  ignored-not-evidence  one test, never *, marked #[ignore] and named by no naming file; reason = why it is
+                      not run here (load, soak, carrier, provider, hardware); tracked at = file:line of the
+                      #[ignore]. On a test that is named as evidence this kind fails.
+An ignored test of a required program with no line fails. --draft-ignored prints, for the result files
+given, the ignored-not-evidence lines a reviewer could add (reason and place from the sources); it
+writes nothing and judges nothing.
 Reviewers read that file; no run writes it and this script never does.
 
 --final is for the confirming run: a known-red test FAILS; the dedicated log of an ignored-by-design
@@ -67,6 +73,7 @@ def main():
     parser.add_argument("--commit", help="the commit the results must carry; default HEAD of --repo")
     parser.add_argument("--tree", help="the tree the results must carry; default the tree of HEAD")
     parser.add_argument("--quiet", action="store_true", help="print only the failing lines")
+    parser.add_argument("--draft-ignored", action="store_true", help="print candidate ignored-not-evidence lines, then stop")
     parser.add_argument("--list-naming", action="store_true", help="print the naming files and what each names, then stop")
     args = parser.parse_args()
     if bool(args.commit) != bool(args.tree):
@@ -81,6 +88,11 @@ def main():
         return 0
     if not args.results:
         parser.error("--results is required")
+    if args.draft_ignored:
+        for line in named_evidence.draft_ignored(args.repo, named_evidence.read_results(args.results),
+                                                 named_evidence.read_exceptions(args.exceptions)):
+            print(line)
+        return 0
     commit, tree = args.commit or git("rev-parse", "HEAD"), args.tree or git("rev-parse", "HEAD^{tree}")
     made = int(git("show", "-s", "--format=%ct", commit))
     problems = []

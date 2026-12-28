@@ -25,7 +25,7 @@ TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*')
 TESTFILE = re.compile(r'crates/([a-z0-9-]+)/tests/([a-z0-9_]+)\.rs')
 DASHTEST = re.compile(r'--test[ =",\']+([a-z0-9_]+)')
 STATES = ("pass", "fail", "ignored")
-KINDS = ("known-red", "ignored-by-design", "not-evidence")
+KINDS = ("known-red", "ignored-by-design", "ignored-not-evidence", "not-evidence")
 SIGNERS = ("independent validator", "adversarial validator")
 
 
@@ -282,7 +282,12 @@ def read_exceptions(path):
     known-red: one test, never *, so a new red test in the program still fails; `tracked at` says where the
       repair is followed (a page entry or a table line). It never passes a run made with --final.
     ignored-by-design: one test, never *; `tracked at` is the path of the dedicated log of the run in which
-      the test does run. With --final that file must exist."""
+      the test does run. With --final that log must show the test passing on this commit.
+    ignored-not-evidence: one test, never *, that the source marks #[ignore] and that NO naming file names
+      (a load or soak test, one that needs a carrier, a provider or hardware); the reason says which, and
+      `tracked at` is the file and line of the #[ignore]. It passes the final run. On a test that is named
+      as evidence it fails: that test needs ignored-by-design and its log. An ignored test of a required
+      program with no line at all fails, so switching a red test off cannot turn the run green."""
     out = {}
     if not path or not os.path.exists(path):
         return out
@@ -293,6 +298,8 @@ def read_exceptions(path):
         if len(cols) != 8 or cols[3] not in KINDS or not all(c.strip() for c in cols[:7]):
             raise SystemExit(f"{path}:{number}: an exception needs crate, program, test or *, one of {KINDS}, "
                              "a reason, an owner, where it is tracked, and who signed")
+        if any("FILL IN" in c for c in cols):
+            raise SystemExit(f"{path}:{number}: a drafted line still says FILL IN")
         if (cols[3] == "not-evidence") != (cols[2] == "*"):
             raise SystemExit(f"{path}:{number}: not-evidence is for a whole program (*); {cols[3]} names one test, never *")
         if cols[3] == "not-evidence" and not all(s in cols[7].lower() for s in SIGNERS):
@@ -390,7 +397,8 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
             # A program in which no test ran never counts as passed. With an exception for every test it
             # reads "not run here", and each exception names the log of the run in which the test does run.
             state = "NO TEST RAN"
-            if tests and all(exceptions.get((crate, program, t), ("",))[0] == "ignored-by-design" for t in tests):
+            kinds = [exceptions.get((crate, program, t), ("",))[0] for t in tests]
+            if tests and "ignored-by-design" in kinds and set(kinds) <= {"ignored-by-design", "ignored-not-evidence"}:
                 state = "not run here"
         lines.append(f"PROGRAM {state}\t{crate}\t{program}\t{count['pass']} pass / {count['fail']} fail / {count['ignored']} ignored")
         if state == "NO TEST RAN":
@@ -405,6 +413,13 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
             elif got == "pass":
                 lines.append(f"EVIDENCE pass BUT EXCEPTED AS {kind}\t{crate}\t{program}\t{test}\tremove the exception")
                 failures.append(lines[-1])
+            elif got == "ignored" and kind == "ignored-not-evidence":
+                if ((crate, program), test) in named_tests:
+                    lines.append(f"EVIDENCE NOT RUN (ignored)\t{crate}\t{program}\t{test}\texcepted as ignored-not-evidence, "
+                                 f"but named in {sorted(named_tests[((crate, program), test)])[0]}: it needs ignored-by-design and its log")
+                    failures.append(lines[-1])
+                else:
+                    lines.append(f"IGNORED, not evidence\t{crate}\t{program}\t{test}\t{found[1]}")
             elif kind != wanted:
                 lines.append(f"EVIDENCE {'RED' if got == 'fail' else 'NOT RUN (ignored)'}\t{crate}\t{program}\t{test}")
                 failures.append(lines[-1])
@@ -428,6 +443,36 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
         lines.append(f"EXCEPTION UNUSED\t{key[0]}\t{key[1]}\t{key[2]}\tremove the exception")
         failures.append(lines[-1])
     return lines, failures, len(required), len(named_tests)
+
+
+IGNORE = re.compile(r'#\[ignore(?:\s*=\s*"((?:[^"\\]|\\.)*)")?\s*\](?:\s*#\[[^\]]*\])*\s*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)', re.S)
+
+
+def draft_ignored(repo, results, exceptions):
+    """Lines a reviewer may copy into the exceptions file: every ignored test of a required program that
+    has no exception and that no naming file names, with the reason and place of its #[ignore] in the
+    crate's sources. A test whose #[ignore] is not found, or found more than once, says so in the reason
+    column and must be filled in by hand. Nothing is written anywhere."""
+    named_programs, named_tests, _ = named(repo, results)
+    required = set(named_programs) | {key for key, _ in named_tests} | set(named_libs(repo))
+    known = programs(repo)
+    out = []
+    for crate, program in sorted(required & set(results)):
+        root = os.path.join(repo, os.path.dirname(os.path.dirname(known[(crate, program)])) if program != "lib"
+                            else os.path.join(repo, os.path.dirname(known[(crate, program)])))
+        places = collections.defaultdict(list)
+        for path in glob.glob(os.path.join(root, "tests" if program != "lib" else "", "**", "*.rs"), recursive=True):
+            text = _read(path)
+            for found in IGNORE.finditer(text):
+                places[found.group(2)].append((found.group(1) or "no reason in the source",
+                                               f"{os.path.relpath(path, repo)}:{text.count(chr(10), 0, found.start()) + 1}"))
+        for test, state in sorted(results[(crate, program)].items()):
+            if state != "ignored" or (crate, program, test) in exceptions or ((crate, program), test) in named_tests:
+                continue
+            hits = places.get(test.split("::")[-1], [])
+            reason, where = hits[0] if len(hits) == 1 else (f"FILL IN: {len(hits)} #[ignore] found for this name", "FILL IN")
+            out.append("\t".join((crate, program, test, "ignored-not-evidence", reason, "FILL IN: owner", where, "")))
+    return out
 
 
 def naming_report(repo, results):

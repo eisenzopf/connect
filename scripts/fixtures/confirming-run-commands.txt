@@ -29,5 +29,6 @@ node --test sdk/tests/
 
 # Last: every named evidence program and library once more by name, the gate checks that write the dedicated
 # logs of ignored tests, and the final check. Red, missing, ignored without its log, or 'not run' fails the run.
-# <task> is the Gate 6 task that carries the incoming-call check; its owner fills it in before the freeze.
-python3 scripts/run-named-evidence.py --out .local/gate-6/named-evidence --final --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by <task> --refusal-only'
+# G6-100 is a label the incoming-call check copies into its report; it decides nothing. The check has no
+# Gate 6 row of its own yet; when it has one, this line changes by a patch.
+python3 scripts/run-named-evidence.py --out .local/gate-6/named-evidence --final --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only'
