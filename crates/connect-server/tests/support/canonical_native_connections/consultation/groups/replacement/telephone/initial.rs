@@ -603,7 +603,10 @@ async fn initial_selected_signal_case(
         }
     }
     assert_eq!(peer.unique(), 1);
-    assert!(peer.methods.lock().unwrap().contains(&Method::Ack));
+    // The phone's answer is acknowledged by the call's own worker. Nothing
+    // above waits for that, so wait for it here, with a limit.
+    until(|| peer.methods.lock().unwrap().contains(&Method::Ack)).await;
+    assert_eq!(peer.unique(), 1);
     if signal == Some("received-outcome-restart") {
         received::restart::before_native_offer(&peer, &db).await;
     }
