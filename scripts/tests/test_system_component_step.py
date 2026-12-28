@@ -318,6 +318,15 @@ class EnvironmentTests(unittest.TestCase):
                 sealer.seal(Path(path), output, build=no_cargo)
 
 
+class BuildCommandTests(unittest.TestCase):
+    def test_the_programs_are_built_without_debug_information_by_the_command_itself(self):
+        sealer = load('sealer_command', 'seal-gate6-system-components.py')
+        command = sealer.command()
+        settings = [command[index + 1] for index, word in enumerate(command) if word == '--config']
+        self.assertEqual(settings, ['profile.dev.debug=0', 'profile.test.debug=0'])
+        self.assertLess(command.index('--config'), command.index('-p'))
+
+
 class FixtureReceiptTests(unittest.TestCase):
     """The decoder here is a stand-in that paints by the payload's last byte."""
 
