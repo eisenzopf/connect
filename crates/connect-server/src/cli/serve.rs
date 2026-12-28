@@ -143,6 +143,28 @@ pub async fn run(server: RunningServer) -> Result<()> {
     Ok(())
 }
 
+/// Everything `connect serve` does: load the installation's configuration,
+/// start the server and serve until an operator signal or a failure stops it.
+/// `connectors` holds the adapters the program's owner compiled in; the
+/// shipped program passes none. A host program with its own adapters calls
+/// this one function and so has the same signals, reload and clean stop.
+pub async fn serve_canonical(
+    config: &std::path::Path,
+    http_bind: Option<std::net::SocketAddr>,
+    connectors: crate::canonical::CanonicalConnectors,
+) -> Result<()> {
+    let mut config = crate::canonical::CanonicalServerConfig::load(config)?;
+    if let Some(address) = http_bind {
+        config.http_bind = Some(address);
+    }
+    // Start-up holds large futures; keep them off the caller's stack.
+    let server = Box::pin(
+        crate::canonical::RunningCanonicalServer::start_with_connectors(config, connectors),
+    )
+    .await?;
+    run_canonical(server).await
+}
+
 /// Run the signed canonical listener with owned shutdown on signals/failure.
 pub async fn run_canonical(server: crate::canonical::RunningCanonicalServer) -> Result<()> {
     let result = async {
