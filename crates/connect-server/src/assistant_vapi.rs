@@ -28,6 +28,7 @@ use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 mod coordinator;
+mod stop_report;
 pub use coordinator::{PublicVapiCoordinator, PublicVapiTarget};
 /// Host-selected application/model profile. No credentials, endpoint choices or
 /// prompts are accepted from participant/model commands.
@@ -266,6 +267,9 @@ impl AssistantVapiContextSession {
                             "Public assistant native cleanup remains unconfirmed",
                         ));
                     }
+                }
+                if let Err(error) = &result {
+                    stop_report::call_stopped(group.delivery_id(), &error.code);
                 }
                 tx.send_replace(AssistantVapiStatus::Stopped {
                     problem: result.as_ref().err().map(|e| e.code.clone()),
