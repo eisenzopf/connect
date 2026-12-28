@@ -69,6 +69,11 @@ impl<G> Held<G> {
         }
     }
 }
+impl<G> std::fmt::Debug for Held<G> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Held")
+    }
+}
 impl<G: Deref> Deref for Held<G> {
     type Target = G::Target;
     fn deref(&self) -> &Self::Target {
@@ -143,6 +148,11 @@ pub(super) struct Cell {
 pub(super) struct CellGuard<G: Deref<Target = Option<Activated>>> {
     held: Held<G>,
     seen: Arc<StdRwLock<Option<Seen>>>,
+}
+impl<G: Deref<Target = Option<Activated>>> std::fmt::Debug for CellGuard<G> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CellGuard")
+    }
 }
 impl<G: Deref<Target = Option<Activated>>> Drop for CellGuard<G> {
     fn drop(&mut self) {
