@@ -15,8 +15,11 @@ CLAUSES = ROOT / 'scripts/fixtures/gate6-incoming-calls/clauses.json'
 TESTS = ROOT / 'crates/connect-server/tests'
 PROGRAM = [TESTS / 'behaviour_inbound_calls.rs', TESTS / 'behaviour/inbound_calls.rs']
 OUTSIDE = '203.0.113.7'
-ADDRESS_HELP = ('The outside caller needs %s on the loopback interface: '
-                'apt-get install iproute2; ip addr add %s/32 dev lo' % (OUTSIDE, OUTSIDE))
+ADDRESS_HELP = ('The outside caller needs %s on the loopback interface of the Linux machine '
+                'or Linux guest the tests run in: apt-get install iproute2; '
+                'ip addr add %s/32 dev lo. Never add it on a Mac host.' % (OUTSIDE, OUTSIDE))
+LINUX_HELP = ('These tests run on Linux only (the gate\'s Linux machine or guest). '
+              'Nothing was run and no address was asked for on this system.')
 # Words of the older server's answering path and of direct storage access. A
 # test that uses one of them does not show the behaviour through the Gate 6
 # interface.
@@ -114,6 +117,29 @@ def evaluate(document, found, rehearsal_records=None):
         status = 'passed'
     return dict(status=status, harness_proof=proof, clauses=clauses, ignored_tests=ignored,
                 not_shown=[c['id'] for c in server], needs_rehearsal=waiting)
+
+
+def refusal_names(document):
+    """The tests of other programs that the check runs by name although they are marked ignored."""
+    return [name for run in document.get('also_run', []) for name in run['names']]
+
+
+def evaluate_refusal(document, found):
+    """Judge the refusal tests alone: every named test ran and passed.
+
+    A test that is still reported `ignored` did not run, and a name the log
+    does not hold did not run either; both fail. The clauses shown are those
+    whose tests are all among the named ones.
+    """
+    names = refusal_names(document)
+    tests = {name: found.get(name, 'missing') for name in names}
+    clauses = [dict(id=clause['id'], criteria=clause['criteria'], text=clause['text'],
+                    state='shown' if all(tests[name] == 'ok' for name in clause['tests']) else 'not-shown')
+               for clause in document['clauses']
+               if clause.get('tests') and all(name in tests for name in clause['tests'])]
+    passed = bool(names) and all(state == 'ok' for state in tests.values()) and bool(clauses)
+    return dict(status='passed' if passed else 'failed', tests=tests, clauses=clauses,
+                not_run=sorted(name for name, state in tests.items() if state in ('missing', 'ignored')))
 
 
 def criteria_view(report_clauses):
