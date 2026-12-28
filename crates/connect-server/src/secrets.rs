@@ -251,6 +251,8 @@ fn read_keychain(_service: &str, _account: &str, _path: Option<&Path>) -> Result
 /// Resolve one server secret. With a references file configured, absent references
 /// mean absent capability; ambient provider variables never substitute for it.
 pub fn optional(name: &str) -> Result<Option<SecretValue>> {
+    #[cfg(any(test, feature = "test-support"))]
+    asked::count(name);
     let references = std::env::var_os("CONNECT_SECRET_REFERENCES")
         .map(|path| SecretReferences::load(Path::new(&path)))
         .transpose()?;
@@ -283,6 +285,28 @@ fn optional_from_sources(
             }
         })
         .transpose()
+}
+/// Tests count how often this process asked for each secret name.
+#[cfg(any(test, feature = "test-support"))]
+mod asked {
+    use std::{collections::BTreeMap, sync::Mutex};
+    static ASKED: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+    pub(super) fn count(name: &str) {
+        if let Ok(mut asked) = ASKED.lock() {
+            *asked.entry(name.into()).or_default() += 1;
+        }
+    }
+    pub(super) fn times(name: &str) -> usize {
+        ASKED
+            .lock()
+            .map(|asked| asked.get(name).copied().unwrap_or(0))
+            .unwrap_or(usize::MAX)
+    }
+}
+/// How often this process has asked for the secret called `name`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn asked_for_test(name: &str) -> usize {
+    asked::times(name)
 }
 pub fn resolve(name: &str) -> Result<SecretValue> {
     optional(name)?.context("Required server secret is not configured")

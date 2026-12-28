@@ -108,6 +108,11 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [[test]]
+name = "connector_without_secret"
+path = "tests/connector_without_secret.rs"
+required-features = ["test-support"]
+
+[[test]]
 name = "gate6_canonical_webtransport"
 path = "tests/gate6_canonical_webtransport.rs"
 required-features = ["test-support"]

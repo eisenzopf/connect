@@ -571,6 +571,9 @@ async fn independent_incoming_replay_checks_current_expiry_and_external_binding(
 /// A connector that brings messages in and cannot send. What it receives
 /// comes from outside, so it declares the key it checks its callbacks with.
 struct ReceiveOnly;
+/// Calls of the connector's sending entry, which must stay at none.
+static RECEIVE_ONLY_SENDS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 #[async_trait::async_trait]
 impl Connector for ReceiveOnly {
     fn name(&self) -> &'static str {
@@ -599,8 +602,9 @@ impl Connector for ReceiveOnly {
         _: &connect_connector_api::DeliveryRequest,
         permit: connect_connector_api::DispatchPermit,
     ) -> Result<connect_connector_api::Completion, connect_connector_api::Failure> {
+        RECEIVE_ONLY_SENDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         permit.admit_effect()?;
-        panic!("receive-only connector must never receive an outbound provider call")
+        Err(connect_connector_api::Failure::Rejected)
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -690,10 +694,21 @@ async fn receive_only_manifest_retains_ingress_but_fails_outbound_before_claim_o
             .unwrap(),
         0
     );
+    // Today's server: the connector was never asked to send, and no context
+    // was selected for it.
+    assert_eq!(
+        RECEIVE_ONLY_SENDS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!(f.deliveries("receive-only").await.is_empty());
     drop(app);
     server.shutdown().await.unwrap();
     let server = f.start(vec![driver.clone()]).await.unwrap();
     assert!(server.store.claim_provider_job().unwrap().is_none());
+    assert_eq!(
+        RECEIVE_ONLY_SENDS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
     server.shutdown().await.unwrap();
 }
 

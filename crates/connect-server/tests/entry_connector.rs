@@ -122,3 +122,51 @@ async fn failed_result_commit_updates_health_and_preserves_uncertain_work_withou
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
     server.shutdown().await.unwrap();
 }
+
+/// The same adapter, but taking messages in from outside. Without a declared
+/// secret nothing would stand for where they come from, so it is refused.
+struct ReceivingWithoutSecret;
+#[async_trait]
+impl Connector for ReceivingWithoutSecret {
+    fn name(&self) -> &'static str {
+        CONNECTOR
+    }
+    fn manifest(&self) -> connect_connector_api::manifest::Manifest {
+        let mut manifest = connect_connector_api::manifest::Manifest::messaging(self.descriptor());
+        manifest
+            .operations
+            .insert(connect_connector_api::manifest::ConnectorOperation::MessageReceive);
+        manifest
+    }
+    async fn deliver(
+        &self,
+        _: &DeliveryRequest,
+        permit: connect_connector_api::DispatchPermit,
+    ) -> Result<Completion, Failure> {
+        permit.admit_effect()?;
+        panic!("must not dispatch");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_adapter_without_a_secret_that_receives_from_outside_is_refused_at_start() {
+    let f = Installation::new(CONNECTOR).await;
+    match f.start(vec![Arc::new(ReceivingWithoutSecret)]).await {
+        Ok(server) => {
+            server.shutdown().await.unwrap();
+            panic!("the server started")
+        }
+        Err(error) => assert!(
+            format!("{error:#}").contains("Endpoint route differs from selected account reference"),
+            "{error:#}"
+        ),
+    }
+    let db = rusqlite::Connection::open(f.state.join("state.sqlite3")).unwrap();
+    let manifests: u32 = db
+        .query_row("SELECT COUNT(*) FROM connector_manifests", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(manifests, 0);
+    // The adapter that is only called starts on the same installation.
+    let (_, adapter) = fixture().await;
+    f.start(vec![adapter]).await.unwrap().shutdown().await.unwrap();
+}
