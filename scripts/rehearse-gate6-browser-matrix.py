@@ -268,7 +268,11 @@ def main():
                         help="Diagnostic-only first actual WSS completion delivery barrier; default off")
     parser.add_argument("--trace-snapshot-lifecycle", action="store_true",
                         help="Bounded server diagnostic for exact media snapshot publication and withdrawal")
+    parser.add_argument("--move-only-source", type=int, choices=(0, 4),
+                        help="Diagnostic-only: move the devices of one call alone (0: four people, 4: two people); never qualifies")
     args = parser.parse_args()
+    if args.move_only_source is not None and args.stage == "admission":
+        parser.error("Moving one call alone requires a stage that runs the programme")
     if args.original_completion_deferral_ms is not None and not (
             args.stage == "quality" and args.resource_cycles == 1 and args.network == "local"
             and args.transport.endswith("wss-webrtc")):
@@ -359,6 +363,7 @@ def main():
             rtc_browser_audio_facts_enabled=rtc_browser_audio_facts,
             rtc_outbound_audio_facts_enabled=rtc_outbound_audio_facts,
             original_completion_deferral_ms=args.original_completion_deferral_ms,
+            move_only_source=args.move_only_source,
             replacement_terminal_trace=args.trace_replacement_terminal,
             peer_read_admission_trace=args.trace_peer_read_admission,
             snapshot_lifecycle_trace=args.trace_snapshot_lifecycle,
@@ -615,6 +620,7 @@ def main():
             transport=args.transport, signingAlgorithm=args.signing, origin=origin, stage=args.stage, resourceCycles=cycle_count, cycleWorkloads=cycle_workloads,
             originalCompletionDeferral=(dict(holdMs=args.original_completion_deferral_ms, source=0, ordinal=0)
                 if args.original_completion_deferral_ms is not None else None),
+            moveOnlySource=args.move_only_source,
             rtcSourceFrameWitness=args.rtc_source_frame_witness, rtcAudioFacts=rtc_browser_audio_facts,
             firefoxNativeSource=args.firefox_native_source, fixtureAddresses=sorted({server_ip, client_ip}),
             endpoints={"webtransport": f"https://{server_ip}:{native}/connect", "wss-webrtc": f"wss://{server_ip}:{wss}/connect"},

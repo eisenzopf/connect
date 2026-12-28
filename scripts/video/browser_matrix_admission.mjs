@@ -55,6 +55,8 @@ if(completionDeferral!==null){
     assert.equal(completionDeferral.source,0);assert.equal(completionDeferral.ordinal,0);
     assert.ok(Number.isInteger(completionDeferral.holdMs)&&completionDeferral.holdMs>=0&&completionDeferral.holdMs<=500);
 }
+const moveOnlySource=spec.moveOnlySource??null;
+assert.ok(moveOnlySource===null||([0,4].includes(moveOnlySource)&&spec.stage!=='admission'));
 const cycleCount=spec.resourceCycles??1;
 assert.ok([1,3].includes(cycleCount)&& (cycleCount===1||spec.stage==='quality'));
 assert.equal(spec.cycleWorkloads.length,cycleCount);
@@ -415,7 +417,7 @@ try{
                 try{
                     await browserMatrixProgramme({state,actors,plan,sources,journal:event=>journal(event),
                         keepalive,report:programmeReport,observer,selectedTransport:selected,cleanupMoves,retirementStatistics,callsStarted,
-                        requireFirefoxCadence:spec.rtcSourceFrameWitness===true});
+                        requireFirefoxCadence:spec.rtcSourceFrameWitness===true,moveOnlySource:spec.moveOnlySource??null});
                 }finally{retirementStatistics?.close();}
             }
             completionGate?.close();

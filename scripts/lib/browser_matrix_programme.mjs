@@ -286,7 +286,7 @@ export async function firefoxProgrammeCadence(sources,observer,deadline,{now=()=
 /** Real six-source, two-Session programme and four original device moves.
  * Independent decoded receive/capture/expiry/idle proof is still required by
  * the full cell verifier; source draws and completed moves cannot stand in. */
-export async function browserMatrixProgramme({state,actors,plan,sources,journal,keepalive,report,observer,selectedTransport,cleanupMoves,retirementStatistics,callsStarted,requireFirefoxCadence=false}) {
+export async function browserMatrixProgramme({state,actors,plan,sources,journal,keepalive,report,observer,selectedTransport,cleanupMoves,retirementStatistics,callsStarted,requireFirefoxCadence=false,moveOnlySource=null}) {
     check(plan.programmeMs===62000&&plan.moves.length===4,'Approved fixed programme and four moves required');
     const startupDeadline=performance.now()+8000;
     let decoderStartupFailure;
@@ -431,9 +431,13 @@ export async function browserMatrixProgramme({state,actors,plan,sources,journal,
     // in it is asked to move.
     try{report.calls_started=await callsStarted({withinMs:10000});}
     catch(error){report.calls_started=error.observation??null;throw error;}
+    // One call alone is a diagnostic. It cannot pass: the programme needs all
+    // four moves.
+    const moves=moveOnlySource===null?plan.moves:plan.moves.filter(move=>move.source===moveOnlySource);
+    if(moveOnlySource!==null)report.move_only_source=moveOnlySource;
     for(const offset of [15000,40000]){
         await sleep(original.originMs+offset-performance.now());
-        const outcomes=await Promise.allSettled(plan.moves.filter(move=>move.scheduledStartMs===offset).map(move));
+        const outcomes=await Promise.allSettled(moves.filter(move=>move.scheduledStartMs===offset).map(move));
         // Keep the fixed original programme and every independent observer
         // running after a failed move. Its return depends on that move and is
         // recorded as blocked above, never retried or submitted against self.
