@@ -13,6 +13,11 @@ mod queued;
 #[path = "handoff/stopped.rs"]
 pub(super) mod stopped;
 
+/// The order that gate 6 asks for, one step after the other.
+pub(super) const THEN_OWN_PHONE: &str = "handoff-ai-consulted-then-own-phone";
+/// The same, and first every way in which the phone does not take over.
+pub(super) const THEN_MISSED_PHONE: &str = "handoff-ai-consulted-then-missed-phone";
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum From {
     Agent,
@@ -84,6 +89,8 @@ pub(super) fn case(signal: Option<&str>) -> Option<(From, Way)> {
         "handoff-ai-sound-queued" => (From::Ai, Way::WhileSoundIsQueued),
         "handoff-ai-direct" => (From::Ai, Way::Direct),
         "handoff-ai-consulted" => (From::Ai, Way::AfterPrivateTalk),
+        THEN_MISSED_PHONE => (From::Ai, Way::Device(device::Case::MissesTheirPhone)),
+        THEN_OWN_PHONE => (From::Ai, Way::Device(device::Case::ToTheirPhone)),
         other => (
             From::Agent,
             match (later::case(other), device::case(other)) {
@@ -442,6 +449,7 @@ pub(super) async fn exercise(
     phone_participant: &str,
     cid: &str,
     (from, way): (From, Way),
+    own: Option<own_phone::OwnPhone>,
 ) {
     let late = if way.beside_others() {
         Some(someone_comes_late(&f, &mut agent, cid, phone_participant).await)
@@ -497,7 +505,7 @@ pub(super) async fn exercise(
 
     if let Way::Device(case) = way {
         if case.before_any_preparation() {
-            return device::exercise(f, peer, peers, &phone, cid, case).await;
+            return device::exercise(f, peer, peers, &phone, cid, case, own).await;
         }
     }
     // Before the switch. The phone never hears the person who is prepared.
@@ -559,7 +567,7 @@ pub(super) async fn exercise(
 
     if let Way::Device(case) = way {
         if !case.after_the_handoff() {
-            return device::exercise(f, peer, peers, &phone, cid, case).await;
+            return device::exercise(f, peer, peers, &phone, cid, case, own).await;
         }
     }
     let staying = if way.giver_leaves() {
@@ -671,7 +679,7 @@ pub(super) async fn exercise(
     let heard = person_speaks(&peer, &mut peers, TAKES, hears_the_new_agent, "asked-again").await;
     assert!(heard > 10, "the phone lost its new agent: {heard}");
     if let Way::Device(case) = way {
-        return device::exercise(f, peer, peers, &phone, cid, case).await;
+        return device::exercise(f, peer, peers, &phone, cid, case, own).await;
     }
     if let Way::Later(later) = way {
         later::exercise(

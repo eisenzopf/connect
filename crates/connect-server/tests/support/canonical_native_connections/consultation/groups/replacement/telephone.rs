@@ -106,9 +106,21 @@ fn submitting_move(db: &rusqlite::Connection, call: &str) -> bool {
             && root["Admit"]["authority"]["retained_connection_id"] == "codec-source"
             && dialled(dial, call))
         // Somebody moves to their own phone beside a phone the server called.
-        || matches!(movement(db, "move-to-my-phone").as_slice(), [root, dial]
-            if root.get("Admit").is_some() && dialled(dial, call))
+        || TO_THEIR_PHONE.iter().any(|operation| {
+            matches!(movement(db, operation).as_slice(), [root, dial]
+                if root.get("Admit").is_some() && dialled(dial, call))
+        })
 }
+
+/// The moves to their own phone, first the ones that come to nothing.
+const TO_THEIR_PHONE: [&str; 6] = [
+    "my-phone-wrong-key",
+    "my-phone-no-key",
+    "my-phone-voicemail",
+    "my-phone-no-answer",
+    "my-phone-cancelled",
+    "move-to-my-phone",
+];
 
 fn dialled(step: &Value, call: &str) -> bool {
     step["Dial"]["call_id"] == call && step["Dial"]["effect"].as_i64().is_some_and(|n| n > 0)
@@ -145,6 +157,8 @@ struct PeerSip {
     ledger: Arc<Mutex<Option<std::path::PathBuf>>>,
     /// The first INVITE of a phone that rings, for [`PeerSip::answer`].
     ringing: Arc<Mutex<Option<(rvoip_sip_core::prelude::Request, std::net::SocketAddr)>>>,
+    /// This call is only rung, although the phone usually answers at once.
+    unattended: Arc<std::sync::atomic::AtomicBool>,
     /// The phone was picked up as the CANCEL arrived: it sends no 487.
     picked_up: Arc<std::sync::atomic::AtomicBool>,
     /// Every ACK must find the answer of its dial in the journal.
@@ -248,6 +262,8 @@ impl PeerSip {
         let rung = ringing.clone();
         let picked_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let crossed = picked_up.clone();
+        let unattended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let nobody_there = unattended.clone();
         let acks_need_record = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let recorded_first = acks_need_record.clone();
         let task = tokio::spawn(async move {
@@ -351,7 +367,9 @@ impl PeerSip {
                                 && reject.load(std::sync::atomic::Ordering::Acquire)
                             {
                                 StatusCode::NotAcceptableHere
-                            } else if payload.is_some() {
+                            } else if payload.is_some()
+                                && !nobody_there.load(std::sync::atomic::Ordering::Acquire)
+                            {
                                 StatusCode::Ok
                             } else {
                                 StatusCode::Ringing
@@ -469,6 +487,7 @@ impl PeerSip {
             unreachable,
             ledger,
             ringing,
+            unattended,
             picked_up,
             acks_need_record,
             media,
@@ -583,6 +602,15 @@ impl PeerSip {
         })
         .await
         .unwrap_or_else(|_| panic!("missing SIP {method:?}"));
+    }
+    async fn wait_calls(&self, calls: usize) {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while self.unique() < calls {
+                self.method_seen.notified().await;
+            }
+        })
+        .await
+        .expect("the phone is called");
     }
     fn unique(&self) -> usize {
         self.calls
