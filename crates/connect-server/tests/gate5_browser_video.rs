@@ -6,7 +6,7 @@ mod browser;
 mod video;
 use std::{path::Path, time::Duration};
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires selected Playwright/Chrome; 60-second browser decoder profile"]
 async fn browser_to_browser_decodes_duplex_moving_video_and_audio_for_sixty_seconds() {
     let f = video::Fixture::new().await;

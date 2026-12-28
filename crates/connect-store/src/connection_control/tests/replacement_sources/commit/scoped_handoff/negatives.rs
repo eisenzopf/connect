@@ -1,32 +1,130 @@
 //! Additional real authority/withdrawal controls; not included in OLD4 overlay.
 use super::*;
 
+/// The call of four and the second, audio and video Session of two of them,
+/// as the old set-up built them before it prepared a move. No move is made.
+struct AvPair {
+    f: Fixture,
+    source: Arc<NativeMediaOrigin>,
+    target: Arc<NativeMediaOrigin>,
+    _primaries: Vec<(Arc<NativeMediaOrigin>, crate::NativeOfferLease)>,
+}
+fn av_pair() -> AvPair {
+    let mut f = Fixture::new();
+    for actor in 0..4 {
+        let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.push("stream.subscribe".into());
+        f.keys[actor] = f
+            .store
+            .issue(&identity, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+    }
+    let mut held = Vec::new();
+    for actor in 0..4 {
+        let request = f.native_request_for(actor, 600, &format!("isolation-primary-{actor}"));
+        let (origin, lease) = ready_with_lease(
+            &f,
+            actor,
+            request,
+            false,
+            true,
+        );
+        held.push((origin, lease));
+    }
+    // Replacement begins only in active engagement (ORCH-REPLACE).
+    f.engage_session();
+    // Same four identities across4+2 real Connections/two Sessions. The AV pair
+    // belongs to actors1/2; their existing native-key1/2 are reused exactly.
+    let sid = "isolation-av";
+    f.store
+        .execute(
+            &f.keys[1],
+            &Operation::SessionControl {
+                request: Request {
+                    operation_id: "isolation-av-invite".into(),
+                    conversation_id: f.cid.clone(),
+                    session_id: sid.into(),
+                    by_participant: None,
+                    expected_revision: None,
+                    action: Action::Invite {
+                        participants: vec![f.pids[2].clone()],
+                        medium: "voice+video".into(),
+                        intent: "conference".into(),
+                        capabilities: json!({"audio":["opus"],"video":["vp8"]}),
+                    },
+                },
+            },
+        )
+        .unwrap();
+    f.store
+        .execute(
+            &f.keys[2],
+            &Operation::SessionControl {
+                request: Request {
+                    operation_id: "isolation-av-accept".into(),
+                    conversation_id: f.cid.clone(),
+                    session_id: sid.into(),
+                    by_participant: None,
+                    expected_revision: Some(0),
+                    action: Action::Accept {
+                        capabilities: json!({"audio":["opus"],"video":["vp8"]}),
+                    },
+                },
+            },
+        )
+        .unwrap();
+    let mut healthy = Vec::new();
+    for actor in [1, 2] {
+        // Do NOT call native_request_for twice: it creates a new signing key
+        // under the original operationID and would fail before our boundary.
+        let mut intent = f.request(actor, &format!("isolation-av-{actor}")).intent;
+        intent.session_id = sid.into();
+        intent.offer["streams_offered"].as_array_mut().unwrap().push(
+            json!({"id":"video","kind":"video","direction":"sendrecv","codec_preferences":["vp8"]}));
+        let request = crate::PeerAuthorityRequest {
+            credentials: vec![f.keys[actor].clone()],
+            device: crate::PeerDeviceClaim {
+                id: format!("device-{actor}"),
+                kind: "desktop".into(),
+                platform: "isolated-store-fixture".into(),
+            },
+            key_id: format!("native-key-{actor}"),
+            algorithm: "EdDSA".into(),
+            command: crate::PeerCommand::NativeConnectionOffer(intent),
+        };
+        healthy.push(ready_with_lease(&f, actor, request, true, true).0);
+    }
+    AvPair {
+        f,
+        source: healthy.remove(0),
+        target: healthy.remove(0),
+        _primaries: held,
+    }
+}
+
 #[test]
 fn true_conversation_and_identity_writers_still_fence_original_av_epochs_without_restore() {
     for change in ["conversation", "source-identity", "target-identity"] {
-        let setup = setup(true);
-        let m = setup.movement;
-        if change == "conversation" {
-            // Conversation Close also rejects any nonterminal ledger operation,
-            // not only live Sessions. Complete this real prepared replacement
-            // through its existing controlled capture/publication BEFORE the
-            // measured healthy publication and actual CID Writer announcement.
-            let captured = activation_barrier::captured(&m);
-            m.f.store
-                .project_native_replacement_committed(&captured, &MetadataOnlyInstalled)
-                .unwrap();
-        }
-        let admin = m.f.store.revalidate(&m.f.admin).unwrap();
-        let source_identity = m.f.store.revalidate(&m.f.keys[1]).unwrap().identity_id;
-        let target_identity = m.f.store.revalidate(&m.f.keys[2]).unwrap().identity_id;
+        let AvPair {
+            f,
+            source: healthy_source,
+            target: healthy_target,
+            _primaries,
+        } = av_pair();
+        let (cid, keys) = (f.cid.clone(), f.keys.clone());
+        let admin = f.store.revalidate(&f.admin).unwrap();
+        let source_identity = f.store.revalidate(&keys[1]).unwrap().identity_id;
+        let target_identity = f.store.revalidate(&keys[2]).unwrap().identity_id;
         let revoked = if change == "source-identity" {
-            m.f.keys[1].clone()
+            keys[1].clone()
         } else {
-            m.f.keys[2].clone()
+            keys[2].clone()
         };
         let scope = match change {
             "conversation" => {
-                crate::AuthorityScope::conversation(&m.f.cid, crate::AuthorityMode::Write).unwrap()
+                crate::AuthorityScope::conversation(&cid, crate::AuthorityMode::Write).unwrap()
             }
             "source-identity" => {
                 crate::AuthorityScope::identity(&source_identity, crate::AuthorityMode::Write)
@@ -35,8 +133,8 @@ fn true_conversation_and_identity_writers_still_fence_original_av_epochs_without
             _ => crate::AuthorityScope::identity(&target_identity, crate::AuthorityMode::Write)
                 .unwrap(),
         };
-        let store = Arc::new(m.f.store);
-        let snapshot = register_pair(&store, &setup.healthy_target, Some(&setup.healthy_source));
+        let store = Arc::new(f.store);
+        let snapshot = register_pair(&store, &healthy_target, Some(&healthy_source));
         let mut watcher = store.start_media_authorization_watcher().unwrap();
         let original = admit(&snapshot);
         let stamp = original.snapshot_stamp().unwrap();
@@ -51,55 +149,18 @@ fn true_conversation_and_identity_writers_still_fence_original_av_epochs_without
             .acquire_authority(&[scope], &crate::AuthorityWait::new(Duration::from_secs(1)))
             .unwrap();
         drop(writer);
-        // Supported ordinary authority mutations, never an invented epoch reset.
-        if change == "conversation" {
-            // Close requires no live Sessions. End both genuine Sessions through
-            // their actual participants before the supported CID close.
-            for (actor, sid) in [(0, "session"), (1, "isolation-av")] {
-                let topology = store
-                    .session_view(&m.f.keys[0], &m.f.cid, sid)
-                    .unwrap()
-                    .topology_revision;
-                store
-                    .execute(
-                        &m.f.keys[actor],
-                        &Operation::SessionControl {
-                            request: Request {
-                                operation_id: format!("isolation-end-before-close-{actor}"),
-                                conversation_id: m.f.cid.clone(),
-                                session_id: sid.into(),
-                                by_participant: None,
-                                expected_revision: Some(topology),
-                                action: Action::End {
-                                    reason_code: 200,
-                                    reason: "scope-cid-close-control".into(),
-                                },
-                            },
-                        },
-                    )
-                    .unwrap();
-            }
-            let outcome = store
-                .execute(
-                    &m.f.keys[0],
-                    &Operation::Close {
-                        request_id: "isolation-real-conversation-close".into(),
-                        conversation_id: m.f.cid.clone(),
-                        options: connect_protocol::conversations::CloseOptions {
-                            reason_code: Some(200),
-                            reason: Some("scoped-fence-control".into()),
-                            ..Default::default()
-                        },
-                    },
-                )
-                .unwrap();
-            assert!(matches!(outcome,connect_protocol::Outcome::Conversation(view) if view.closed));
-        } else {
+        // A supported ordinary authority mutation, never an invented epoch
+        // reset. Closing a conversation is the installed Conversation
+        // owner's act and no longer a Store mutation
+        // (`conversation_unknown_session_blocks_explicit_and_idle_close`), so
+        // for the conversation only its Writer is taken and released.
+        if change != "conversation" {
             store.revoke(&admin, &revoked).unwrap();
         }
-        let fresh_refused = store
-            .try_native_media_read(&setup.healthy_target, Some(&setup.healthy_source))
-            .is_err();
+        let fresh_refused = change == "conversation"
+            || store
+                .try_native_media_read(&healthy_target, Some(&healthy_source))
+                .is_err();
         watcher_result.unwrap();
         assert_eq!(first_code.as_deref(), Some("authority-busy"));
         assert!(

@@ -27,23 +27,20 @@ fn concurrent_assignment_to_two_tasks_commits_exactly_one_route() {
         (one.join().unwrap(), two.join().unwrap())
     });
     assert_eq!(u8::from(result.0.is_ok()) + u8::from(result.1.is_ok()), 1);
-    let c = f.store.connection().unwrap();
-    let count: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM task_replies WHERE event_id=?1 AND task_id IS NOT NULL",
-            [&event],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 1);
-    let count: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM task_events WHERE json_extract(data_json,'$.kind')='reply'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 1);
+    // Read through each task's own inbox: the reply reached exactly one of
+    // them, once.
+    let delivered = |task: &TaskRecord| {
+        let TaskOutcome::Inbox { events, .. } =
+            f.run(&super::replies::inbox(task, None)).unwrap()
+        else {
+            panic!("inbox")
+        };
+        events
+            .iter()
+            .filter(|e| matches!(&e.data, TaskEventData::Reply(reply) if reply.event_id == event))
+            .count()
+    };
+    assert_eq!(delivered(&one) + delivered(&two), 1);
 }
 
 #[test]

@@ -237,6 +237,14 @@ pub(crate) fn replace_phone_selection(store: &Store, id: &str, selection: &serde
     plan.selection = selection.to_string();
 }
 
+/// The step before the engine is given the switch, for a test that drives a
+/// consultation through the Store's own calls and has no service above it.
+pub(crate) fn engine_is_given_the_switch(store: &Store, record: &str) {
+    let c = store.connection().unwrap();
+    let id = find_attempt(&c, record);
+    control::audience_cut(&c, record, &id).unwrap().close();
+}
+
 fn find_attempt(c: &Connection, record: &str) -> String {
     let owner = crate::authority_facts::active_owner(c).unwrap();
     let state = owner.private_executions.get().unwrap().0.read().unwrap();

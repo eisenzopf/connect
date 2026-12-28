@@ -124,13 +124,9 @@ fn fake_clock_expiry_commits_at_boundary_and_remains_expired_after_restart() {
 }
 #[test]
 fn valid_origin_and_failed_terminal_state_are_retained() {
-    let f = Fixture::new();
-    let source: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row("SELECT id FROM journal LIMIT 1", [], |r| r.get(0))
-        .unwrap();
+    // A real delivered event of this conversation is the task's origin.
+    let (f, human, _) = super::replies::setup();
+    let source = super::replies::incoming(&f, &human, "origin");
     let mut create = f.create();
     let TaskCommand::Create { definition, .. } = &mut create.command else {
         panic!("create")

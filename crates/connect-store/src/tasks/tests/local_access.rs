@@ -14,10 +14,16 @@ fn definition(f: &Fixture, task: &TaskRecord, kind: InvocationKind, id: &str) ->
         expires_at: f.now + 120,
     }
 }
+/// Registered origins and issued grants held by the installed owner.
+fn counts(f: &Fixture) -> (u64, u64) {
+    let c = f.store.connection().unwrap();
+    crate::tasks::grants::counts_for_test(&c)
+}
 #[test]
 fn local_install_replay_and_conflicting_intent_preserve_one_binding_and_secret() {
     let f = Fixture::new();
     let task = f.task();
+    let mut issued = 0;
     for (kind, id) in [
         (InvocationKind::Native, "native"),
         (InvocationKind::HostSession, "host"),
@@ -41,25 +47,14 @@ fn local_install_replay_and_conflicting_intent_preserve_one_binding_and_secret()
                 .code,
             "request-conflict"
         );
-        let count: u64 = f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM task_bindings WHERE external_id=?1",
-                [changed.binding.external_id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 0, "conflicting retry registered an unrelated origin");
+        issued += 1;
+        assert_eq!(
+            counts(&f),
+            (issued, issued),
+            "conflicting retry registered an unrelated origin or a second grant"
+        );
     }
-    let count: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM task_grants", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(counts(&f), (2, 2));
 }
 #[test]
 fn local_grants_expire_and_cannot_extend_task_operation_authority() {
@@ -90,7 +85,8 @@ fn grant_write_failure_rolls_back_registration_and_original_intent_recovers() {
     let task = f.task();
     let def = definition(&f, &task, InvocationKind::HostSession, "rollback");
     let c = f.store.connection().unwrap();
-    c.execute_batch("CREATE TRIGGER fail_local_grant BEFORE INSERT ON task_grants BEGIN SELECT RAISE(FAIL,'test'); END;").unwrap();
+    // The grant and its origin are one journal fact; make that save fail.
+    c.execute_batch("CREATE TRIGGER fail_local_grant BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=37 BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
     drop(c);
     assert_eq!(
         f.store
@@ -99,15 +95,8 @@ fn grant_write_failure_rolls_back_registration_and_original_intent_recovers() {
             .code,
         "storage-unavailable"
     );
+    assert_eq!(counts(&f), (0, 0), "a failed save left an origin or a grant");
     let c = f.store.connection().unwrap();
-    let count: u64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM task_bindings WHERE external_id='rollback'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 0);
     c.execute_batch("DROP TRIGGER fail_local_grant").unwrap();
     drop(c);
     let grant = f

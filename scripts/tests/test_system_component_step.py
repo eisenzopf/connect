@@ -230,10 +230,15 @@ class ReceiptTests(unittest.TestCase):
         return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
 
     def builder(self, built):
+        asked = []
+
         def build(arguments):
-            self.assertEqual(arguments, sealer.command())
+            asked.append(arguments)
+            self.assertEqual(arguments, sealer.command()[len(asked) - 1])
             lines = ['   Compiling noise']
             for target in sealer.TARGETS:
+                if arguments[-2:] != ['--test', target]:
+                    continue
                 program = built / (target + '-0123')
                 program.write_text(target)
                 lines.append(json.dumps({'reason': 'compiler-artifact', 'executable': str(program),
@@ -255,8 +260,9 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(receipt['source_lock_sha256'], sealer.digest(root / 'dependencies/source-lock.json'))
             self.assertEqual(receipt['cargo_lock_sha256'], sealer.digest(root / 'Cargo.lock'))
             self.assertEqual(receipt['command'], sealer.command())
-            for flag in ('--locked', '--offline', '--no-run', sealer.FEATURES):
-                self.assertIn(flag, receipt['command'])
+            for step in receipt['command']:
+                for flag in ('--locked', '--offline', sealer.FEATURES):
+                    self.assertIn(flag, step)
             self.assertEqual(set(receipt['binaries']), set(runner.TARGETS))
             for target, entry in receipt['binaries'].items():
                 copy = Path(entry['path'])
@@ -321,10 +327,22 @@ class EnvironmentTests(unittest.TestCase):
 class BuildCommandTests(unittest.TestCase):
     def test_the_programs_are_built_without_debug_information_by_the_command_itself(self):
         sealer = load('sealer_command', 'seal-gate6-system-components.py')
-        command = sealer.command()
-        settings = [command[index + 1] for index, word in enumerate(command) if word == '--config']
-        self.assertEqual(settings, ['profile.dev.debug=0', 'profile.test.debug=0'])
-        self.assertLess(command.index('--config'), command.index('-p'))
+        for command in sealer.command():
+            settings = [command[index + 1] for index, word in enumerate(command) if word == '--config']
+            self.assertEqual(settings, ['profile.dev.debug=0', 'profile.test.debug=0'])
+            self.assertLess(command.index('--config'), command.index('-p'))
+
+    def test_only_the_first_build_has_many_jobs_and_it_links_no_test_program(self):
+        sealer = load('sealer_steps', 'seal-gate6-system-components.py')
+        steps = sealer.command()
+        self.assertEqual(steps[0][-1], '--lib')
+        self.assertNotIn('--test', steps[0])
+        self.assertNotIn('--jobs', steps[0])
+        self.assertEqual([step[-4:] for step in steps[1:]],
+                         [['--jobs', '1', '--test', target] for target in sealer.TARGETS])
+        for step in steps:
+            self.assertIn('--no-run', step)
+            self.assertEqual(step[:step.index(sealer.FEATURES) + 1], steps[0][:-1])
 
 
 class FixtureReceiptTests(unittest.TestCase):

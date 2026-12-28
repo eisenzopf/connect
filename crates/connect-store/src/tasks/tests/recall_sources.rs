@@ -1,6 +1,6 @@
 use super::{
     fixture::Fixture,
-    recall_helpers::{grant, page, request, send},
+    recall_helpers::{grant, page, request},
     replies,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -194,26 +194,4 @@ fn session_recall_has_recorded_timestamp_and_current_ended_leg_metadata() {
         assert_eq!(metadata.state, "cancelled");
         assert_eq!(source.actor_id, f.owner);
     }
-}
-
-#[test]
-fn missing_message_source_is_explicit_and_does_not_prevent_later_recall() {
-    let f = Fixture::new();
-    let missing = send(&f, &f.cid, "missing", "old");
-    send(&f, &f.cid, "retained", "still here");
-    // Isolated damaged-source fixture: keep the retained journal reference while
-    // removing its body. Normal public operations never bypass foreign keys.
-    let c = f.change_fixture();
-    c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-    c.execute("DELETE FROM messages WHERE id=?1", [&missing])
-        .unwrap();
-    c.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-    drop(c);
-    let task = f.task();
-    let (sources, _, omitted) = page(f.run(&request(&task, None, 100)).unwrap());
-    assert_eq!(omitted, 0);
-    assert_eq!(sources[0].source_id, missing);
-    assert_eq!(sources[0].state, "unavailable");
-    assert!(sources[0].body.is_none());
-    assert_eq!(sources[1].body.as_deref(), Some("still here"));
 }

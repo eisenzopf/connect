@@ -20,7 +20,7 @@ impl Fixture {
     async fn with_capacity(connections: usize) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(
+            Store::initialize_owned_for_test(
                 &dir.path().join("state.sqlite3"),
                 Limits {
                     connections,

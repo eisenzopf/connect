@@ -88,7 +88,7 @@ fn normalized_video_strips_source_extensions_and_keeps_rtp_marker_and_sequence()
     assert_eq!(packet.payload.as_ref(), &[0x10, 1]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn two_authenticated_webrtc_participants_exchange_video_and_audio_through_connect() {
     let _ = tracing_subscriber::fmt().with_env_filter("warn").try_init();
     let temporary = tempfile::tempdir().unwrap();
@@ -98,6 +98,8 @@ async fn two_authenticated_webrtc_participants_exchange_video_and_audio_through_
     let app = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
     let agent = ClientConfig::load(&directory.join("agent.toml")).unwrap();
     let store = Store::open(&config.database, config.limits.clone()).unwrap();
+    // A writing process binds the installation's journal before it changes anything.
+    connect_service::Service::mount_connector_store(&store).unwrap();
     let expiry = chrono::Utc::now().timestamp() + 3_600;
     let app_key = store
         .issue(
@@ -248,7 +250,7 @@ async fn two_authenticated_webrtc_participants_exchange_video_and_audio_through_
 #[path = "gate5_support/video.rs"]
 mod accepted_video;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn shutdown_joins_incomplete_browser_av_peers_and_native_attachment_within_five_seconds() {
     use rvoip_webrtc::peer::session::{PeerRole, RvoipPeerConnection};
     let _ = tracing_subscriber::fmt()

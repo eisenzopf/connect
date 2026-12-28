@@ -1,7 +1,6 @@
 use super::{effect_helpers::*, fixture::Fixture, grants, replies};
 use crate::Scope;
 use connect_protocol::{tasks::*, Outcome};
-use rusqlite::params;
 
 #[test]
 fn real_task_question_waits_for_its_own_reply_and_resumes_after_restore() {
@@ -65,16 +64,7 @@ fn another_task_can_answer_the_verified_initiating_question_under_its_own_grant(
     else {
         panic!("question")
     };
-    let event: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT id FROM journal WHERE message_id=?1 AND recipient=?2",
-            params![message_id, identity],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let event = f.event(&message_id, &identity);
     let owner = f
         .store
         .issue(&identity, Scope::operator(), f.now + 600)
@@ -134,13 +124,17 @@ fn another_task_can_answer_the_verified_initiating_question_under_its_own_grant(
         f.run(&ask).unwrap(),
         TaskOutcome::Tool(TaskToolResult::Completed { .. })
     ));
-    let reply_task: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row("SELECT task_id FROM task_replies", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(reply_task, a.id);
+    // The answer was routed to the asking task: its own inbox holds the reply.
+    let TaskOutcome::Inbox { events, .. } = f.run(&replies::inbox(&a, None)).unwrap() else {
+        panic!("inbox")
+    };
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(&e.data, TaskEventData::Reply(_)))
+            .count(),
+        1
+    );
     assert_eq!(count(&f, "messages"), 2);
     assert_eq!(count(&f, "task_effects"), 2);
     // The ordinary send-only human credential still cannot administer either task.

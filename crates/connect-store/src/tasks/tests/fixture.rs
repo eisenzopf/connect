@@ -47,20 +47,56 @@ impl Fixture {
             now,
         }
     }
-    pub(super) fn change_fixture(&self) -> crate::installation_ownership::ConnectionGuard<'_> {
-        let scopes = {
-            let c = self.store.connection().unwrap();
-            crate::authority_admission::conversation_scopes(
-                &c,
-                &self.cid,
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()
-        };
-        let writer = self.store.try_acquire_authority(&scopes).unwrap();
-        self.store.connection_with_authority(&writer).unwrap()
+    /// The journal event that delivered `message` to `identity`, by its
+    /// name: the same name the Store gives it, with no table read.
+    pub(super) fn event(&self, message: &str, identity: &str) -> String {
+        let members = self.store.membership_snapshot(&self.key.id, &self.cid).unwrap();
+        let member = members
+            .participants
+            .iter()
+            .find(|p| p.identity_id == identity)
+            .unwrap();
+        crate::messages::journal::event_name(
+            &self.cid,
+            message,
+            &member.participant_id,
+            member.membership_epoch,
+        )
+        .unwrap()
     }
-
+    /// The holder of `credential` leaves this conversation, by the real
+    /// membership command.
+    pub(super) fn leave(&self, credential: &str) {
+        let expected_revision = self
+            .store
+            .membership_snapshot(credential, &self.cid)
+            .unwrap()
+            .revision;
+        self.store
+            .execute_membership(
+                credential,
+                connect_protocol::membership::MembershipRequest {
+                    operation_id: format!("leave-{expected_revision}"),
+                    conversation_id: self.cid.clone(),
+                    expected_revision,
+                    change: connect_protocol::membership::MembershipAction::Leave {},
+                },
+            )
+            .unwrap();
+    }
+    /// Narrow this fixture's own credential to `operations`, as its
+    /// administrator.
+    pub(super) fn narrow(&self, operations: &[&str]) {
+        let admin = self.store.revalidate(&self.key.id).unwrap();
+        self.store
+            .set_credential_operations_for_test(
+                &admin,
+                &self.owner,
+                &self.key.id,
+                &operations.iter().map(|o| (*o).to_owned()).collect::<Vec<_>>(),
+            )
+            .unwrap();
+    }
     pub(super) fn create(&self) -> TaskRequest {
         TaskRequest::new(TaskCommand::Create {
             request_id: "task-create".into(),
