@@ -1,14 +1,16 @@
 #![recursion_limit = "256"]
 //! Commands of the 0.1 server on today's installed program: each one that no
 //! longer runs says so by name and names what does the same thing today, and
-//! what it names exists.
+//! what it names exists. `connect task-access` works with today's files.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
+use connect_client::application::{ApplicationClient, ApplicationClientConfig};
+use connect_protocol::{tasks::*, Operation, Outcome};
 use connect_server::cli::retired::{CONNECTED_APP, RETIRED};
 
 #[path = "support/installed_program.rs"]
 mod installed_program;
-use installed_program::connect;
+use installed_program::{connect, Installed};
 
 fn listing(directory: &std::path::Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(directory)
@@ -150,4 +152,194 @@ async fn every_old_command_refuses_by_name_and_names_the_current_way() {
     .await;
     assert!(out.status.success());
     assert!(named.join("reviews.toml").is_file());
+}
+
+async fn task(client: &mut ApplicationClient, command: TaskCommand) -> TaskOutcome {
+    let operation = Operation::Task {
+        request: Box::new(TaskRequest::new(command)),
+    };
+    let Outcome::Task(value) = client.execute(operation.try_into().unwrap()).await.unwrap() else {
+        panic!("task")
+    };
+    *value
+}
+
+/// `connect task-access issue`, `export-native` and `revoke` with the
+/// application file of today's installation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_access_issues_exports_and_revokes_a_grant_on_todays_installation() {
+    use connect_client::{canonical::CanonicalClient, conversations::CreateRequest};
+    let mut installed = Installed::start().await;
+    let agent = installed.signed("agent").identity_id.clone();
+    let reviews = installed.signed("reviews").identity_id.clone();
+    let mut signed = CanonicalClient::open(installed.signed("reviews"))
+        .await
+        .unwrap();
+    let mut create = CreateRequest::persistent(vec![agent.clone()]);
+    create.tenant_id = Some("tnt_default".into());
+    let room = signed
+        .create_conversation("grant-room", create)
+        .await
+        .unwrap()
+        .id;
+    signed.close();
+
+    // The developer's own credential with the right to own tasks and grants.
+    let owner = connect_server::cli::credentials::with_task_management(connect_store::Scope {
+        operations: installed_program::ORDINARY
+            .iter()
+            .map(|v| (*v).to_owned())
+            .collect(),
+        ..connect_store::Scope::collaboration(vec![])
+    })
+    .operations;
+    let owner: Vec<&str> = owner.iter().map(String::as_str).collect();
+    let developer = installed
+        .credential(&reviews, "developer-key", &owner, &[&agent])
+        .await;
+    let file = installed.state.join("developer.application.toml");
+    connect_server::cli::init::private_write(
+        &file,
+        toml::to_string_pretty(&developer).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let mut app = ApplicationClient::open(developer.clone()).await.unwrap();
+    app.negotiate_tasks("connect:reviews@local", Some(&room))
+        .await
+        .unwrap();
+    let expires_at = chrono::Utc::now().timestamp() + 300;
+    let TaskOutcome::Record(record) = task(
+        &mut app,
+        TaskCommand::Create {
+            request_id: "granted-task".into(),
+            definition: TaskDefinition {
+                conversation_id: room.clone(),
+                scope: TaskScope {
+                    operations: vec![TaskPermission::Inbox, TaskPermission::History],
+                    recipients: vec![agent.clone()],
+                    sms_enrollments: vec![],
+                },
+                expires_at,
+                initiating_event_id: None,
+            },
+        },
+    )
+    .await
+    else {
+        panic!("record")
+    };
+    let request = TaskAccessRequest::new(TaskAccessCommand::Issue {
+        request_id: "grant-by-command".into(),
+        definition: GrantDefinition {
+            task_id: record.id.clone(),
+            binding: InvocationBinding {
+                kind: InvocationKind::Native,
+                adapter: "earlier-gates-command".into(),
+                external_id: "grant-by-command".into(),
+            },
+            operations: vec![TaskPermission::Inbox],
+            expires_at,
+        },
+    });
+    let input = installed.state.join("grant-request.json");
+    connect_server::cli::init::private_write(&input, &serde_json::to_vec(&request).unwrap())
+        .unwrap();
+    let grant = installed.state.join("grant.json");
+    let exported = installed.state.join("granted.application.toml");
+    let http = installed.http.to_string();
+    let issued = connect(&[
+        "task-access",
+        "issue",
+        "--config",
+        file.to_str().unwrap(),
+        "--http-address",
+        &http,
+        "--input",
+        input.to_str().unwrap(),
+        "--output",
+        grant.to_str().unwrap(),
+    ])
+    .await;
+    assert!(
+        issued.status.success(),
+        "{}",
+        String::from_utf8_lossy(&issued.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&issued.stdout).unwrap();
+    assert_eq!(report["task_id"], record.id.as_str());
+    assert_eq!(report["status"], "issued");
+    assert!(!String::from_utf8_lossy(&issued.stdout).contains(&developer.credential));
+    let out = connect(&[
+        "task-access",
+        "export-native",
+        "--config",
+        file.to_str().unwrap(),
+        "--grant-file",
+        grant.to_str().unwrap(),
+        "--output",
+        exported.to_str().unwrap(),
+    ])
+    .await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The exported file holds the grant, not the developer's credential, and
+    // reaches exactly its task.
+    let granted = ApplicationClientConfig::load(&exported).unwrap();
+    assert_ne!(granted.credential, developer.credential);
+    for written in [&exported, &grant] {
+        let bytes = std::fs::read(written).unwrap();
+        assert!(
+            !bytes
+                .windows(developer.credential.len())
+                .any(|window| window == developer.credential.as_bytes()),
+            "the developer's credential is nowhere in {}",
+            written.display()
+        );
+    }
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(&developer.credential));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(&developer.credential));
+    let mut holder = ApplicationClient::open(granted).await.unwrap();
+    assert_eq!(
+        holder.negotiate_task(&record.id).await.unwrap().id,
+        record.id
+    );
+    // A file of the 0.1 kind is refused with the name of the file it needs.
+    let old = connect(&[
+        "task-access",
+        "revoke",
+        "--config",
+        installed.state.join("reviews.toml").to_str().unwrap(),
+        "--http-address",
+        &http,
+        "--grant-id",
+        report["grant_id"].as_str().unwrap(),
+    ])
+    .await;
+    assert!(!old.status.success());
+    assert!(String::from_utf8_lossy(&old.stderr).contains("application.toml"));
+    assert_eq!(
+        holder.negotiate_task(&record.id).await.unwrap().id,
+        record.id
+    );
+    let revoked = connect(&[
+        "task-access",
+        "revoke",
+        "--config",
+        file.to_str().unwrap(),
+        "--http-address",
+        &http,
+        "--grant-id",
+        report["grant_id"].as_str().unwrap(),
+    ])
+    .await;
+    assert!(
+        revoked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&revoked.stderr)
+    );
+    assert!(holder.negotiate_task(&record.id).await.is_err());
+    installed.stop().await;
 }
