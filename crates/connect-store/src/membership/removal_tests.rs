@@ -7,7 +7,7 @@ use connect_protocol::{
 
 pub(super) const CREATOR: usize = 0;
 const MANAGER: usize = 1;
-const MEMBER: usize = 2;
+pub(super) const MEMBER: usize = 2;
 pub(super) const GUEST: usize = 3;
 pub(super) const ADMIN: usize = 4;
 

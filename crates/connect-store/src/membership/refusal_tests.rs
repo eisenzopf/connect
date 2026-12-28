@@ -1,8 +1,9 @@
 //! A membership command decided against leaves no record. Nothing is appended
 //! for it, and its operation ID is free to be decided afresh. An accepted
 //! decision keeps its one result.
-use super::removal_tests::{Fixture, ADMIN, CREATOR, GUEST};
+use super::removal_tests::{Fixture, ADMIN, CREATOR, GUEST, MEMBER};
 use super::*;
+use crate::native_handoff_pilot_for_test::{exclusive_unit_test, thread_snapshot, PilotRun};
 use connect_protocol::provisioning::IdentityKind;
 
 const WEEK: i64 = 604_800;
@@ -47,12 +48,15 @@ fn save_as_old_builds(f: &Fixture, on: bool) {
     let c = f.store.connection().unwrap();
     journal::index(&c).unwrap().save_refusals_for_test(on);
 }
-/// Refused with `code`, and nothing of it kept.
+/// Refused with `code`, and nothing of it kept. While the reason holds, the
+/// same ID gets the same answer, decided again each time.
 fn refused(f: &Fixture, request: &MembershipRequest, code: &str) {
     let before = rows(f);
-    assert_eq!(send(f, request).unwrap_err().code, code);
-    assert_eq!(rows(f), before, "{code} appended");
-    assert!(!remembered(f, &request.operation_id), "{code} remembered");
+    for _ in 0..2 {
+        assert_eq!(send(f, request).unwrap_err().code, code);
+        assert_eq!(rows(f), before, "{code} appended");
+        assert!(!remembered(f, &request.operation_id), "{code} remembered");
+    }
 }
 /// Admitted once, and from then on the same answer without another row.
 fn admitted_once(f: &Fixture, request: &MembershipRequest) -> MembershipOutcome {
@@ -219,4 +223,90 @@ fn a_journal_that_holds_saved_refusals_still_opens_and_answers_them() {
     // The same commands under new IDs are decided as they stand today.
     refused(&f, &ahead(&f, "new-early"), "conflict");
     admitted_once(&f, &f.request("new-full", add(&f, "participant")));
+}
+
+#[test]
+fn a_caller_without_the_right_learns_nothing_of_the_conversation() {
+    let f = Fixture::new();
+    let before = rows(&f);
+    // The creator would be told `conflict`. A member who may not add is
+    // told only that, whatever the conversation's state.
+    for request in [
+        ahead(&f, "not-mine"),
+        f.request("not-mine-now", add(&f, "participant")),
+    ] {
+        let answer = f.store.execute_membership(&f.keys[MEMBER], request);
+        assert_eq!(answer.unwrap_err().code, "forbidden");
+    }
+    assert_eq!(rows(&f), before);
+    let admin = f.store.revalidate(&f.keys[ADMIN]).unwrap();
+    f.store.revoke(&admin, &f.keys[CREATOR]).unwrap();
+    let before = rows(&f);
+    let answer = send(&f, &ahead(&f, "revoked")).unwrap_err().code;
+    assert!(
+        matches!(answer.as_str(), "unauthorized" | "forbidden"),
+        "{answer}"
+    );
+    assert_eq!(rows(&f), before);
+}
+
+#[test]
+fn a_refused_command_beside_an_accepted_one_under_the_same_id_keeps_nothing() {
+    let f = Fixture::new();
+    let guest = f.participant(GUEST);
+    // What one accepted role change alone appends.
+    let role = |name: &str| MembershipAction::UpdateRole {
+        participant_id: guest.clone(),
+        role: name.into(),
+    };
+    let before = rows(&f);
+    send(&f, &f.request("alone", role("observer"))).unwrap();
+    let one = rows(&f) - before;
+    for round in 0..12 {
+        let id = format!("pair-{round}");
+        let before = rows(&f);
+        let good = f.request(&id, role(["participant", "observer"][round % 2]));
+        let bad = f.request(&id, invite(&f, WEEK + 600));
+        let (refusal, accepted) = std::thread::scope(|scope| {
+            let bad = scope.spawn(|| send(&f, &bad));
+            let good = scope.spawn(|| send(&f, &good));
+            (bad.join().unwrap(), good.join().unwrap())
+        });
+        let accepted = accepted.unwrap();
+        // Decided first, it is refused for its form. Decided second, the ID
+        // already has the accepted command's inputs.
+        let code = refusal.unwrap_err().code;
+        assert!(
+            matches!(code.as_str(), "invalid-request" | "conflict"),
+            "{code}"
+        );
+        assert_eq!(rows(&f), before + one);
+        assert_eq!(send(&f, &good).unwrap(), accepted);
+        assert_eq!(send(&f, &bad).unwrap_err().code, "conflict");
+        assert_eq!(rows(&f), before + one);
+    }
+}
+
+#[test]
+fn a_refused_command_runs_fewer_statements_than_when_it_was_saved_and_writes_none() {
+    let _exclusive = exclusive_unit_test();
+    let mut f = Fixture::new();
+    f.store.limits.participants = 4;
+    let pilot = PilotRun::start();
+    f.store
+        .check_native_handoff_pilot_sql_tracing_for_test()
+        .unwrap();
+    pilot.reset_after_calibration();
+    let count = |id: &str| {
+        let request = f.request(id, add(&f, "participant"));
+        let before = thread_snapshot();
+        assert_eq!(send(&f, &request).unwrap_err().code, "capacity-exceeded");
+        thread_snapshot().since(before)
+    };
+    let now = count("counted");
+    save_as_old_builds(&f, true);
+    let then = count("counted-as-saved");
+    println!("refused command: {now:?}; when it was saved: {then:?}");
+    assert_eq!(now.dml, 0, "{now:?}");
+    assert!(now.statements < then.statements, "{now:?} {then:?}");
 }
