@@ -165,6 +165,8 @@ impl RunningServer {
                     signaling_url: format!("ws://{}", w.bind),
                 },
             }),
+            // This server's own workers dial a task's queued calls.
+            queued_calls_unperformed: false,
         };
         {
             use connect_protocol::{

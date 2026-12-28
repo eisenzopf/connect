@@ -48,13 +48,24 @@ impl ToolOutcome {
     }
 }
 
+/// A tool is offered only where something performs it: a call accepted here
+/// and dialled by nobody would wait for ever.
+fn performed(service: &Service, spec: &catalog::Spec) -> bool {
+    use connect_protocol::tasks::TaskPermission as P;
+    service.performs_queued_calls()
+        || !matches!(
+            spec.kind,
+            catalog::Kind::Operation(P::CallStart | P::SipDial)
+        )
+}
+
 pub(crate) async fn tools(service: &Service, access: &McpAccess) -> Result<Vec<Tool>> {
     match access {
         McpAccess::Task(invocation) => {
             let grant = service.task_invocation_grant(invocation.clone()).await?;
             Ok(catalog::specs()
                 .into_iter()
-                .filter(|spec| spec.visible(&grant))
+                .filter(|spec| spec.visible(&grant) && performed(service, spec))
                 .map(|spec| spec.tool())
                 .collect())
         }
@@ -85,7 +96,7 @@ pub(crate) async fn execute(
                 .map_err(|_| current())?;
             let spec = catalog::specs()
                 .into_iter()
-                .find(|spec| spec.name == name && spec.visible(&grant))
+                .find(|spec| spec.name == name && spec.visible(&grant) && performed(service, spec))
                 .ok_or_else(unavailable)?;
             arguments::validate(&spec, &arguments)?;
             correlate(&arguments, correlation);

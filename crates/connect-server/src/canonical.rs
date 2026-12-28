@@ -440,6 +440,9 @@ impl RunningCanonicalServer {
                     if let Some(messages) = messages {
                         runtime = messages.runtime(runtime)?;
                     }
+                    // No worker of this server dials a task's older kinds of
+                    // call, so they are neither offered nor accepted here.
+                    runtime.queued_calls_unperformed = true;
                     Ok((runtime, prepared))
                 },
             )
