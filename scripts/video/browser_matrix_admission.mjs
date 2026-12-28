@@ -185,6 +185,7 @@ try{
             else if(url.pathname==='/_matrix/retired-references.mjs')file=path.join(root,'scripts/lib/browser_matrix_retired_references.mjs');
             else if(url.pathname==='/_matrix/retirement-hooks.mjs')file=path.join(root,'scripts/lib/browser_matrix_retirement_hooks.mjs');
             else if(url.pathname==='/_matrix/busy_reads.mjs')file=path.join(root,'scripts/lib/busy_reads.mjs');
+            else if(url.pathname==='/_matrix/transport_failure.mjs')file=path.join(root,'scripts/lib/transport_failure.mjs');
             else if(url.pathname==='/_matrix/calls_started.mjs')file=path.join(root,'scripts/lib/calls_started.mjs');
             else if(url.pathname==='/_matrix/programme.mjs')file=path.join(root,'scripts/lib/browser_matrix_programme.mjs');
             else if(url.pathname==='/video/marker_calibration.mjs')file=path.join(root,'scripts/video/marker_calibration.mjs');

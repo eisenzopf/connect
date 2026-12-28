@@ -167,7 +167,7 @@ class CaptureCleanup(unittest.TestCase):
                     return 0
 
             report = dict(passed=True)
-            scope = dict(remote=None, host_source_capture=False, browser_owner=TrafficOwner(), network_name="original-network",
+            scope = dict(remote=None, scratch_workspace=None, host_source_capture=False, browser_owner=TrafficOwner(), network_name="original-network",
                 capture=capture, idle=SimpleNamespace(finish=lambda: dict(passed=True)),
                 args=SimpleNamespace(stage="quality", transport=transport, resource_cycles=resource_cycles), report=report,
                 stop_server=lambda: events.append("server-joined"), server=None, log_handles=[],
@@ -310,7 +310,7 @@ class CaptureCleanup(unittest.TestCase):
             executable = directory / "original-connect"
             executable.write_bytes(b"owned fixture executable")
             report["binary_sha256"] = digest(executable)
-            scope = dict(remote=None, host_source_capture=False, browser_owner=browser, linux=False,
+            scope = dict(remote=None, scratch_workspace=None, host_source_capture=False, browser_owner=browser, linux=False,
                 cidfile=directory / "absent-container", network_name="original-network",
                 capture=Capture(), idle=Idle(), server=server_owner if "server" in failed_stages else None,
                 args=SimpleNamespace(stage="quality", transport="firefox-wss-webrtc",

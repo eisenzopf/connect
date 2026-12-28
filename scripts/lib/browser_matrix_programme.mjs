@@ -1,3 +1,4 @@
+import {operationFailure} from './transport_failure.mjs';
 const check=(condition,message)=>{if(!condition)throw Error(message);};
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,Math.max(0,ms)));
 
@@ -38,7 +39,9 @@ export function browserMatrixKeepalive(actors) {
 }
 
 function failureDetails(error){return {name:error?.name??'Error',kind:error?.kind??null,certainty:error?.certainty??null,
-    problem:error?.problem?{code:error.problem.code,reason:error.problem.reason}:null};}
+    problem:error?.problem?{code:error.problem.code,reason:error.problem.reason}:null,
+    // The end that the server recorded for this operation, with its code.
+    ...operationFailure(error)};}
 function retainKeepaliveFailure(report,error){report.keepalive_failure??=failureDetails(error);report.passed=false;}
 
 /** Join the original reachability batch, retain its failure, then attempt the
@@ -418,11 +421,10 @@ export async function browserMatrixProgramme({state,actors,plan,sources,journal,
         }catch(error){
             report.failures.push({operation_id:intent.operation,source_index:route.index,ordinal:intent.ordinal,
                 phase, owner_receipts:ownerReceipts,
-                name:error.name,kind:error.kind??null,certainty:error.certainty??null,
-                problem:error.problem?{code:error.problem.code,reason:error.problem.reason}:null});
+                ...failureDetails(error)});
             await journal({kind:'move-failure',operationId:intent.operation,reference:operation?.referenceJson()??cleanupEntry?.reference??null,
                 phase, owner_receipts:ownerReceipts,
-                certainty:error.certainty??null,kindOfFailure:error.kind??error.name});throw error;
+                certainty:error.certainty??null,kindOfFailure:error.kind??error.name,...operationFailure(error)});throw error;
         }
     }
     // The media load runs. Every call must have started before the first device

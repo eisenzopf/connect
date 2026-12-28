@@ -18,15 +18,19 @@ class Wiring(unittest.TestCase):
   values=execute([declared,forwarded],{'revision':'original-source'})
   self.assertEqual(values['worker'],['--phase','worker','--stage','full','--expected-revision','original-source','--rtc-source-frame-witness'])
  def test_actual_direct_executor_selects_native_video_and_witness_for_every_firefox_quality_cell(self):
-  node=next(n for n in ast.walk(tree('scripts/run-gate6-transport-matrix.py')) if isinstance(n,ast.If)
-   and 'firefox-wss-webrtc' in ast.unparse(n.test)and '--rtc-source-frame-witness' in ast.unparse(n))
+  build=next(n for n in tree('scripts/run-gate6-transport-matrix.py').body
+   if isinstance(n,ast.FunctionDef)and n.name=='browser_fixture_arguments')
+  arguments=execute([build],{'browser_runtime_arguments':lambda cell,args:[]})['browser_fixture_arguments']
+  args=SimpleNamespace(rtc_audio_facts=False,stage='quality',browser_image=None)
   for transport in ['native-quic','chrome-webtransport','chrome-wss-webrtc','firefox-wss-webrtc']:
    for stage in ['admission','programme','quality']:
     for network in ['local','remote-profile-fixture']:
      for host in ['macos-arm64','ubuntu24-arm64']:
-      argv=['original'];execute([node],{'cell':{'server':host,'transport':transport,'network':network,'execution':{'stage':stage}},'sys':SimpleNamespace(argv=argv)})
+      cell={'id':'original','server':host,'transport':transport,'network':network,'signing':'EdDSA','execution':{'stage':stage}}
+      argv=arguments(cell,args,Path('/original'),None)
       expected=['--rtc-source-frame-witness','--firefox-native-source'] if transport=='firefox-wss-webrtc' and stage=='quality' else []
-      self.assertEqual(argv,['original']+expected)
+      self.assertEqual(argv,['--stage',stage,'--transport',transport,'--signing','EdDSA',
+       '--network',network,'--output','/original']+expected)
  def test_frame_witness_opts_into_failure_only_refusal_targets_without_audio_fact_buffers(self):
   main=next(n for n in tree('scripts/rehearse-gate6-browser-matrix.py').body if isinstance(n,ast.FunctionDef)and n.name=='main')
   branch=next(n for n in main.body if isinstance(n,ast.If)and ast.unparse(n.test)=='args.rtc_source_frame_witness'

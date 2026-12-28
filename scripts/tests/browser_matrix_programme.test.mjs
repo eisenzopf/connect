@@ -18,7 +18,8 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
  const rejectOriginalOwner = (owner) => new Promise((_, reject) => {
   const kind=precutOwnerFailure;
   const certainty=owner==='target'?'uncertain':kind==='application'?'recorded':'read-only';
-  setTimeout(() => reject(Object.assign(Error('Original owner failure'), {name:'BrowserSdkError',kind,certainty})),8000);
+  setTimeout(() => reject(Object.assign(Error('Original owner failure'), {name:'BrowserSdkError',kind,certainty,
+   ...(certainty==='recorded'?{observation:{state:'failed',revision:4,problem:{code:'refused',message:'private'}}}:{})})),8000);
  });
  const plan={programmeMs:62000,sessions:[{id:'session-a'},{id:'session-b'}],routes:Array.from({length:6},(_,index)=>({index,session:index<4?0:1,
   role:`member-${index%4+1}`,audio:`audio-${index}`,video:`video-${index}`,connection:`initial-${index}`})),moves:[]};
@@ -226,6 +227,12 @@ for(const [kind,sourceCertainty] of [['deadline','read-only'],['application','re
   assert.deepEqual(report.blocked_moves.map(row=>row.operation_id),['move-0-1']);
   assert.deepEqual(report.moves.map(row=>row.operation_id),['move-4-0','move-4-1']);
   assert.deepEqual(journals.find(row=>row.kind==='move-failure').owner_receipts,failure.owner_receipts);
+  // The code of a recorded end is kept, and none of its text.
+  const recorded=kind==='application'?{state:'failed',revision:4,problem_code:'refused'}:undefined;
+  assert.deepEqual(failure.original_recorded_observation,recorded);
+  assert.deepEqual(failure.owner_receipts[0].failure.original_recorded_observation,recorded);
+  assert.deepEqual(journals.find(row=>row.kind==='move-failure').original_recorded_observation,recorded);
+  assert.ok(!JSON.stringify(report.failures).includes('private'));
  });
 }
 
