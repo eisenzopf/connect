@@ -550,6 +550,10 @@ enum Renewed {
     AndGoesOn,
     /// Then the renewed sign-in is taken away as well.
     AndIsRevoked,
+    /// The same, and each sees the other's camera throughout.
+    WithCameras,
+    /// The same, while the other person goes on speaking.
+    WhileTheOtherSpeaks,
 }
 
 #[tokio::test]
@@ -559,6 +563,10 @@ async fn production_replacement_sound_goes_on_when_the_moved_device_renews_its_s
 #[tokio::test]
 async fn production_replacement_moved_device_is_unheard_once_its_renewed_sign_in_is_revoked() {
     moves_and_renews(Renewed::AndIsRevoked).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_replacement_sound_has_no_long_gap_while_a_sign_in_is_renewed() {
+    moves_and_renews(Renewed::WhileTheOtherSpeaks).await;
 }
 async fn moves_and_renews(then: Renewed) {
     let case = Some((false, false, false));
@@ -573,6 +581,15 @@ async fn renews_the_sign_in(
     client: &mut CanonicalClient,
     config: &mut CanonicalClientConfig,
 ) -> Result<(), String> {
+    renews_with_a_busy_store(f, client, config, Duration::ZERO).await
+}
+/// Somebody else holds the database for the first part of the renewal.
+async fn renews_with_a_busy_store(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    config: &mut CanonicalClientConfig,
+    held: Duration,
+) -> Result<(), String> {
     let store = &f.server.store;
     let old = store.authenticate(&config.credential).unwrap();
     let until = chrono::Utc::now().timestamp() + 600;
@@ -585,6 +602,15 @@ async fn renews_the_sign_in(
         &next.id,
         &format!("renews-the-sign-in-{}", next.id),
     );
+    if !held.is_zero() {
+        let writer = rusqlite::Connection::open(&f.config.database).unwrap();
+        writer.busy_timeout(Duration::from_secs(5)).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(held);
+            writer.execute_batch("ROLLBACK").unwrap();
+        });
+    }
     if let Err(error) = client.refresh_credential(next.token.clone()).await {
         return Err(format!("{error:?}"));
     }
@@ -592,6 +618,71 @@ async fn renews_the_sign_in(
     store.revoke(&admin, &old.credential_id).unwrap();
     config.credential = next.token;
     Ok(())
+}
+/// The longest silence that one person hears while they renew their sign-in
+/// and the other one speaks, from a second before it to a second after it.
+async fn gap_while_renewing(
+    f: &Fixture,
+    renews: &mut Peer,
+    config: &mut CanonicalClientConfig,
+    speaks: &mut Peer,
+    ssrc: u32,
+    reader: &mut connect_client::canonical::NativeDatagrams,
+    held: Duration,
+) -> Duration {
+    use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+    let heard = std::sync::Mutex::new(Vec::new());
+    let second = Duration::from_secs(1);
+    let listens = async {
+        loop {
+            match reader.receive().await {
+                Ok(_) => heard.lock().unwrap().push(tokio::time::Instant::now()),
+                Err(connect_client::ClientError::Timeout) => {}
+                Err(_) => return,
+            }
+        }
+    };
+    let speaking = async {
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        loop {
+            tick.tick().await;
+            speaks.sequence += 1;
+            let packet = pack_rtp_datagram(&RtpDatagram {
+                flags: 0,
+                stream_local_id: speaks.handle,
+                seq: speaks.sequence,
+                rtp: RtpMediaPayload {
+                    payload: vec![0x80; 160].into(),
+                    payload_type: 0,
+                    sequence_number: speaks.sequence as u16,
+                    timestamp: (speaks.clock.elapsed().as_micros() * 8 / 1000) as u32,
+                    ssrc,
+                },
+            })
+            .unwrap();
+            speaks.client.send_native_media_datagram(&packet).unwrap();
+        }
+    };
+    let story = async {
+        tokio::time::sleep(second).await;
+        let from = tokio::time::Instant::now();
+        renews_with_a_busy_store(f, &mut renews.client, config, held)
+            .await
+            .expect("the sign-in is renewed");
+        tokio::time::sleep(second).await;
+        from - second / 2
+    };
+    let from = tokio::select! {
+        from = story => from,
+        () = listens => panic!("the person who renews hears nothing more"),
+        () = speaking => unreachable!(),
+    };
+    let heard = heard.into_inner().unwrap();
+    let times: Vec<_> = heard.into_iter().filter(|at| *at > from).collect();
+    let end = tokio::time::Instant::now();
+    let edges = [from].into_iter().chain(times).chain([end]);
+    let edges: Vec<_> = edges.collect();
+    edges.windows(2).map(|w| w[1] - w[0]).max().unwrap()
 }
 /// One person goes on speaking for a second, if their line still takes it.
 async fn unheard(peers: &mut [Peer], speaks: usize, hears: usize) {
@@ -922,7 +1013,11 @@ async fn replacement_with_av_transfer_body(
         let cadence_running: Option<codecs::Running> = None;
         let then_renews = THEN_RENEWS.try_with(|then| *then).ok();
         let mut stayed = None;
-        let (running, source_video_handle) = if then_renews.is_some() {
+        let (running, source_video_handle) = if then_renews == Some(Renewed::WithCameras) {
+            let (running, camera, config) = av::setup_with_source().await;
+            stayed = Some(config);
+            (running, Some(camera))
+        } else if then_renews.is_some() {
             let f = Fixture::with_native_end_scope("EdDSA", 16).await;
             let (running, (), config) = codecs::setup_handoff_with_source(f).await;
             stayed = Some(config);
@@ -2367,6 +2462,63 @@ async fn replacement_with_av_transfer_body(
                 "replace-moved-target-still-current",
             )
             .await;
+            if then_renews == Some(Renewed::WhileTheOtherSpeaks) {
+                let stayed = stayed.as_mut().unwrap();
+                let (first, rest) = peers.split_at_mut(1);
+                let (one, other) = (&mut first[0], &mut rest[1]);
+                let mut readers = [&one.client, &other.client]
+                    .map(|client| client.claim_native_datagrams().unwrap());
+                for (moved, held) in [
+                    (true, 0),
+                    (false, 0),
+                    (true, 250),
+                    (false, 250),
+                    (true, 2000),
+                    (false, 2000),
+                ] {
+                    let reader = &mut readers[usize::from(moved)];
+                    let (renews, config, speaks, who) = if moved {
+                        (&mut *other, &mut target, &mut *one, 0)
+                    } else {
+                        (&mut *one, &mut *stayed, &mut *other, 2)
+                    };
+                    let (ssrc, busy) = (audio_probe_ssrc(who), Duration::from_millis(held));
+                    let gap =
+                        gap_while_renewing(&f, renews, config, speaks, ssrc, reader, busy).await;
+                    eprintln!("longest silence, moved={moved} database held {held} ms: {gap:?}");
+                    // Known gap: the sound waits for the save of the renewal.
+                    let most = busy + Duration::from_millis(500);
+                    assert!(gap < most, "{moved} {held}: {gap:?}");
+                }
+                for peer in &mut peers {
+                    peer.client.close();
+                }
+                f.server.shutdown().await.unwrap();
+                continue;
+            }
+            if then_renews == Some(Renewed::WithCameras) {
+                let cameras = av::transfer::Cameras {
+                    stayed: (
+                        source_video_handle.unwrap(),
+                        replacement_incoming_video_handle.unwrap(),
+                    ),
+                    moved: (replacement_video_handle.unwrap(), retained_video.unwrap().0),
+                };
+                av::transfer::both_see(&mut peers, cameras, 200).await;
+                renews_the_sign_in(&f, &mut peers[2].client, &mut target)
+                    .await
+                    .expect("the moved device renews its sign-in");
+                av::transfer::both_see(&mut peers, cameras, 300).await;
+                renews_the_sign_in(&f, &mut peers[0].client, stayed.as_mut().unwrap())
+                    .await
+                    .expect("the person who stayed renews their sign-in");
+                av::transfer::both_see(&mut peers, cameras, 400).await;
+                for peer in &mut peers {
+                    peer.client.close();
+                }
+                f.server.shutdown().await.unwrap();
+                continue;
+            }
             if let Some(then) = then_renews {
                 renews_the_sign_in(&f, &mut peers[2].client, &mut target)
                     .await

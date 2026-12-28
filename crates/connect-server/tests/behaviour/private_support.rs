@@ -118,6 +118,8 @@ pub(crate) struct Desk {
     pub(crate) endpoint: String,
     pub(crate) key: String,
     pub(crate) controller: connect_client::canonical::CanonicalHttpClient,
+    /// The agent's own connection, from which they ask.
+    pub(crate) from: String,
 }
 /// A consulted person's leg that the server has answered, and that the person
 /// has not. It is muted, and the consultation waits for it.
@@ -310,6 +312,7 @@ impl Desk {
             endpoint,
             key: key.id,
             controller,
+            from: PRIMARY.into(),
         };
         (desk, candidate)
     }
@@ -364,7 +367,7 @@ impl Desk {
             operation_id: operation.into(),
             conversation_id: call.cid.clone(),
             session_id: SESSION.into(),
-            connection_id: Some(PRIMARY.into()),
+            connection_id: Some(self.from.clone()),
             expected_revision: replace_support::topology_revision(call).await,
             intent: TransitionIntent::Consult {
                 retained_connid: REMOTE.into(),
@@ -537,7 +540,7 @@ impl Desk {
             (&call.f, &owner),
             &mut self.controller,
             &call.cid,
-            Some(PRIMARY),
+            Some(&self.from),
             operation,
             &[state],
             Duration::from_secs(20),

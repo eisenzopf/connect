@@ -361,7 +361,7 @@ pub(super) async fn exercise(
             let own = own.expect("the person has a phone");
             own_phone::move_to(&f, &phone, &own, &mut peers[who], cid).await;
             own_phone::talk_for_seventy_seconds(&f, &phone, &own).await;
-            the_phone_does_not_hear(&phone, &mut peers[who]).await;
+            the_phone_does_not_hear(&phone, 0, &mut peers[who]).await;
             own_phone::called_once(&[&phone, &own.phone]);
             for peer in &mut peers {
                 peer.client.close();

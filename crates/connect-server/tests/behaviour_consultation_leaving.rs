@@ -1179,3 +1179,68 @@ async fn a_consulted_person_moves_to_no_other_device() {
     let _ = call.retained.shutdown().await;
     call.f.server.shutdown().await.unwrap();
 }
+
+/// The agent goes on with another device of their own, and from there asks a
+/// colleague for a private talk. That is refused, and the call goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_who_changed_device_is_refused_a_private_talk_and_the_call_goes_on() {
+    let mut call = started().await;
+    let (mut desk, mut candidate) = Desk::new(&mut call).await;
+    let (config, endpoint) = replace_support::replacement_device(&call.f, 222);
+    let (mut mover, _) = replace_support::controller(&call.f, true).await;
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let at_caller = listen(&call.retained);
+    let at_consulted = listen(&candidate);
+    let caller = AtomicU8::new(CALLER);
+    let agent = AtomicU8::new(PUBLIC);
+    let moved = AtomicU8::new(AGAIN);
+    let story = async {
+        heard_at_least(&at_caller, PUBLIC, 25, SOON, "the agent before it").await;
+        let revision = replace_support::topology_revision(&call).await;
+        let command = replace_support::command(&call, "agent-moves", &endpoint, revision);
+        let (_, mut next) = replace_support::prepare(&call.f, &mut mover, config, &command).await;
+        replace_support::confirm(&mut next, epoch).await;
+        desk.from = next.connection.clone();
+        replace_support::wait_state(
+            (&call.f, &call.f.client.identity_id),
+            &mut mover,
+            &call.cid,
+            // The device that asked for the move.
+            Some("codec-target"),
+            "agent-moves",
+            &["completed"],
+            Duration::from_secs(20),
+        )
+        .await;
+        let at_agent = listen(&next.device);
+        tokio::select! {
+            () = async {
+                heard_at_least(&at_caller, AGAIN, 50, SOON, "the agent after the move").await;
+                heard_at_least(&at_agent, CALLER, 50, SOON, "the caller after the move").await;
+                desk.consult(&call, &mut candidate, "consult", "consulted").await;
+                let refused = desk.ended(&call, "consult", "failed").await;
+                assert_eq!(refused["problem"]["code"], "native-consultation-not-applied");
+                let (to_caller, to_agent) =
+                    (of(&at_caller, AGAIN).len(), of(&at_agent, CALLER).len());
+                heard_at_least(&at_caller, AGAIN, to_caller + 50, SOON, "the agent").await;
+                heard_at_least(&at_agent, CALLER, to_agent + 50, SOON, "the caller").await;
+            } => {}
+            () = speaker(&next.device, next.handle, &moved, epoch) => unreachable!(),
+        }
+        silent(
+            &at_consulted,
+            &[CALLER, PUBLIC, AGAIN],
+            "the consulted person",
+        );
+        let _ = next.device.shutdown().await;
+    };
+    tokio::select! {
+        () = story => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
+    }
+    let _ = candidate.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}
