@@ -190,7 +190,7 @@ pub use peer_authority::{
 mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};
 pub use peer_authority::{
-    RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership,
+    RetainedOrigin, RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership,
     RuntimeCredentialWitness, RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard,
     RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };

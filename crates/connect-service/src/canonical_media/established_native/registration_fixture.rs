@@ -221,7 +221,7 @@ fn switch_answers(
 ) -> Option<bool> {
     member
         .routes
-        .admit_installed(scope, port.transport, binding, || {
+        .admit_installed(scope, port.transport, binding, &|| None, || {
             panic!("a voice is not a camera")
         })
         .map(|answer| {

@@ -60,7 +60,11 @@ impl Owners {
             .filter(|p| p.is_committed())
             .ok_or_else(deny)?
             .current_replacement_resources(owner, &old, &audio.pending)?;
-        let retained = active(&root.retained).map_err(|_| deny())?;
+        let retained = root
+            .retained
+            .device()
+            .and_then(|kept| active(kept))
+            .map_err(|_| deny())?;
         let mut owners = BTreeMap::new();
         for owner in [new, old, retained] {
             if owners
@@ -163,7 +167,7 @@ impl Commit {
             // invalidates the generation. This is an in-memory witness.
             && root.membership.current()
             && !root.source.physical_retirement.peer_ended()
-            && !root.retained.physical_retirement.peer_ended()
+            && !root.retained.peer_ended()
             && root.edges.remote_current()
             && root.edges.local_current()
             && root
@@ -175,7 +179,10 @@ impl Commit {
             && root.credential.actor.expires_at > now.timestamp()
             && !audio.control.target.principal.is_expired()
             && !root.source.principal.is_expired()
-            && !root.retained.principal.is_expired()
+            && root
+                .retained
+                .device()
+                .is_ok_and(|kept| !kept.principal.is_expired())
     }
     pub(in crate::canonical_media) fn matches_role(
         &self,

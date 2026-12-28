@@ -162,13 +162,13 @@ impl<'a> Current<'a> {
             // invalidates the generation. This is an in-memory witness.
             && root.membership.current()
             && !root.endpoint.withdrawn()
-            && root.edges.remote_current()
+            && root.hears_kept()
             && (!root.moves_others() || root.edges.others().current())
             && self.proofs.iter().all(NativeMediaRead::current)
-            && (if observer { !root.publishes_video() } else { root.heard() })
+            && (if observer { !root.publishes_video() } else { root.mover_heard() })
             && root.video_selected()
             && !root.source.physical_retirement.peer_ended()
-            && !root.retained.physical_retirement.peer_ended()
+            && !root.retained.peer_ended()
             && root.allocated.get().is_some_and(|target| {
                 target.credentials.current()
                     && target.session.current()

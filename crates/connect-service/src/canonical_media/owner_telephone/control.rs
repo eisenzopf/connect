@@ -74,7 +74,10 @@ impl ParticipantReplacementLease for Invocation {
             .map_err(|_| deny())?;
         let role = owner.role_of(&id).ok_or_else(deny)?;
         let old = active(&pair.source).map_err(|_| deny())?;
-        active(&pair.retained).map_err(|_| deny())?;
+        pair.retained
+            .device()
+            .and_then(|kept| active(kept))
+            .map_err(|_| deny())?;
         if self.phase != scope.phase
             || role.as_ref() != ctx.role
             || self.target.member.participant() != old.member.participant()

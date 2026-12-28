@@ -451,7 +451,7 @@ async fn initial_selected_signal_case(
     let handoff = handoff::case(signal);
     let named = match handoff {
         Some((_, handoff::Way::ToALaterGuest)) => vec![],
-        Some((_, handoff::Way::BesideOthers)) => vec![
+        Some((_, way)) if way.beside_others() => vec![
             ("phone-handoff-listener", IdentityKind::Human),
             ("phone-handoff-person", IdentityKind::Human),
         ],
@@ -696,6 +696,28 @@ async fn initial_selected_signal_case(
         None
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
+    #[cfg(feature = "test-support")]
+    if let Some(then) = native_cut::Then::case(signal) {
+        use futures_util::FutureExt;
+        use std::panic::AssertUnwindSafe;
+        let [mut person] = native;
+        let outcome = AssertUnwindSafe(native_cut::beside_a_phone(
+            &f,
+            &peer,
+            &mut person,
+            &room.id,
+            then,
+        ))
+        .catch_unwind()
+        .await;
+        person.client.close();
+        let drain = tokio::time::timeout(Duration::from_secs(30), f.server.shutdown()).await;
+        if let Err(failure) = outcome {
+            std::panic::resume_unwind(failure);
+        }
+        drain.expect("the server drains").unwrap();
+        return;
+    }
     #[cfg(feature = "test-support")]
     if let Some(retained) = retained {
         use futures_util::FutureExt;

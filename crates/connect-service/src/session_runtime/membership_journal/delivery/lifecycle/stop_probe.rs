@@ -47,7 +47,7 @@ impl crate::Service {
             .delivery
             .clone();
         let sibling = plan.source.origin.clone();
-        let remote = plan.retained.origin.clone();
+        let remote = plan.retained.origin.device().unwrap().clone();
         assert_eq!(remote.participant_id(), participant);
         assert_ne!(sibling.participant_id(), participant);
         assert_eq!(sibling.session_id(), remote.session_id());

@@ -156,10 +156,10 @@ impl Ready {
             {
                 return Err(Error::forbidden());
             }
-            if root.retained.origin.session_offer_live().is_some() {
+            let kept = root.retained.device().map_err(|_| Error::forbidden())?;
+            if kept.origin.session_offer_live().is_some() {
                 let gates = crate::canonical_runtime::changed_gates(commit, id)?;
-                root.retained
-                    .origin
+                kept.origin
                     .observe_replacement_receiver(before, after, &gates)?;
             }
             confirmed = true;

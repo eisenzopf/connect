@@ -41,7 +41,10 @@ impl TelephoneMove {
             context.source_generation,
         )?;
         let retained = from(
-            &self.pair.retained,
+            self.pair
+                .retained
+                .device()
+                .map_err(|_| Error::forbidden())?,
             &context.retained_connection_id,
             &context.retained_runtime_connection_id,
             context.retained_generation,

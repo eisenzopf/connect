@@ -211,7 +211,9 @@ impl NativeMove {
             _ => return false,
         };
         self.private.is_none()
-            && self.sip.is_none()
+            // Beside a called phone only sound comes along, and only native.
+            && (self.sip.is_none()
+                || (self.retained.is_phone() && native && self.video.is_none()))
             && (self.provisional.is_none() || (native && self.video.is_none()))
     }
 
@@ -339,7 +341,8 @@ impl NativeMove {
                 carried = false;
             }
             selected.insert(pair);
-            if carried {
+            // The Session has no route of a called phone to keep or to drop.
+            if carried && !(self.retained.is_phone() && other.as_str() == retained.as_str()) {
                 live.insert(Edge {
                     source: from,
                     receiver: to,
@@ -665,9 +668,11 @@ impl NativeMove {
             .iter()
             .filter(|(id, _)| {
                 *id != &self.candidate
-                    && ![&self.source, &self.retained]
-                        .iter()
-                        .any(|c| c.origin.runtime_connection_id() == id.as_str())
+                    && ![
+                        self.source.origin.runtime_connection_id(),
+                        self.retained.origin.runtime_connection_id(),
+                    ]
+                    .contains(&id.as_str())
             })
             .map(|(id, revision)| (id.clone(), *revision))
             .collect()

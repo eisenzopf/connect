@@ -55,7 +55,7 @@ pub(super) fn controller(f: &Fixture, command: &TransitionCommand) -> crate::Run
     let metadata = f.store.credential_metadata(&f.keys[0]).unwrap();
     crate::RuntimeController {
         source: f.offers[0].origin().clone(),
-        retained: f.offers[1].origin().clone(),
+        retained: f.offers[1].origin().clone().into(),
         target: f.store.endpoint_directory().unwrap().verified(id).unwrap(),
         candidate: None,
         tenant: metadata.tenant_id,

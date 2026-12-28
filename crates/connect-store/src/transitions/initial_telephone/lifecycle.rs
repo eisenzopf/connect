@@ -13,6 +13,43 @@ impl std::fmt::Debug for InitialTelephoneSignaling {
     }
 }
 impl InitialTelephoneSignaling {
+    /// A called phone of this Store, without any SIP and without a row.
+    #[cfg(test)]
+    pub(crate) fn controlled(
+        store: &Store,
+        connection: &str,
+        core: &str,
+        source: InitialTelephoneSource,
+    ) -> Self {
+        let origin = InitialTelephoneOrigin {
+            owner: Arc::downgrade(&store.require_runtime_owner().unwrap()),
+            runtime: store.runtime_epoch().into(),
+            credential: "controlled".into(),
+            record: source.parent.record_id().into(),
+            operation: "controlled-call".into(),
+            connection: connection.into(),
+            policy: InitialTelephonePolicy {
+                endpoint_id: source.endpoint_id.clone(),
+                endpoint_credential_id: "controlled-endpoint".into(),
+                route_credential_id: "controlled-route".into(),
+                route_reference: "controlled-trunk".into(),
+                sip_authority: "127.0.0.1:5099".into(),
+                timeout_seconds: 30,
+                release_unanswered: false,
+            },
+            source,
+            expires_at: crate::now() + 600,
+            ring_limit: 30,
+        };
+        Self {
+            attempt: Arc::new(InitialTelephoneAttempt {
+                origin,
+                attempt: "controlled-attempt".into(),
+            }),
+            core: core.into(),
+            call_id: "controlled-call-id".into(),
+        }
+    }
     pub fn origin(&self) -> &InitialTelephoneOrigin {
         &self.attempt.origin
     }

@@ -1346,6 +1346,13 @@ impl Connection {
             .is_some_and(|s| s.is_ordinary() || s.post_cut_video)
     }
 
+    /// This device can be the partner of a phone with installed routes: it was
+    /// admitted as an ordinary device, or somebody moved to it. The Store
+    /// still decides about each pair.
+    pub(super) fn may_pair_with_installed_sip(&self) -> bool {
+        self.has_ordinary_established_rtp() || self.origin.runtime_successor_current() == Some(true)
+    }
+
     pub(crate) fn has_ordinary_established_rtp(&self) -> bool {
         self.established_quic
             .as_ref()
