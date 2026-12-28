@@ -90,6 +90,13 @@ Contracts and guides
   replays that one result. A caller must not rely on a refusal being repeated." and "A membership
   command is admitted when its decision is accepted; a decision that refuses it (conflict, closed
   Conversation, invalid request, no room) is a refusal before admission."
+- A data send that the Store's admission refuses for its media profile (`unsupported-media-profile`,
+  `crates/connect-store/src/peer_authority/native_data.rs`) reaches the client as 403
+  `auth/forbidden`, because admission has four answers only (`contracts/connect-uctp.md`, "Installed
+  Store policy admission"; `store_error` in `crates/connect-service/src/peer_authority.rs`). The
+  contract does not say that an unsupported profile at admission is a permission denial, and its
+  handler list answers a missing feature with 501. Either one sentence in the contract that says so,
+  or the refusal shown as 501 `unsupported/unsupported_feature`; with a test of the answer.
 
 Measurements
 - Database statements of a first call out to a phone with its hang-up, by the method used for a move
@@ -124,6 +131,25 @@ Calls that come in
 - A private talk and a takeover with a caller who called in: tested; a red one is a fault to repair.
 - A call lasting over an hour, with its session checks.
 - The real carrier call repeated on the frozen head.
+
+Store unit tests ported off the old device-move set-up (28 December)
+- Binding a snapshot to its original source checks expiry three times
+  (`peer_authority/connection_media.rs`, `bound_to_original_source_with`). The test
+  `unary_snapshot_refuses_expired_original_without_renewing_live_publication` turns red only when
+  all three are removed. One test with an original that expires before the fresh snapshot does.
+- A lifetime snapshot refuses a foreign origin by lineage, device, credential and key
+  (`lifetime_snapshot.rs`, `observe_original_generation`). A signing key belongs to one device and
+  that cannot change (`peer_signing_keys`: `key_id` is the primary key, the owner is immutable), so
+  with an unchanged credential the device clause is redundant by construction. After a credential
+  was renewed the key is not compared: one test with a renewed credential from another device,
+  which only lineage and device refuse.
+- Retiring an established connection (`settle_native_offer_cleanup_with_wait`) waits while the same
+  person holds a snapshot proof for another conversation. Name the line that wakes the wait when
+  that proof is released, and either say why a proof for another conversation holds this
+  retirement or narrow the scope it takes.
+- "A fresh media read is refused after the conversation is closed" was asserted by a Store test
+  through a Store close, which the Store no longer performs. Name the current test of the
+  Conversation owner that proves it, or write one.
 
 ## Before the release
 
@@ -192,6 +218,9 @@ Calls that come in
   second review.
 - The load test run again for ceilings (the owner said yes on 27 December).
 - A review of the crate structure (the owner asked for it after the migration).
+- Comments such as `/*completed replacements only*/` and `/*rows of operation ?1*/` remain in
+  about ten Store queries. Nothing reads them since the memory in front of SQLite was removed
+  (`authority_facts.rs`). Remove the comments.
 
 ## Recommendations and information for the owner
 

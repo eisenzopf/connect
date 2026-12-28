@@ -288,6 +288,41 @@ impl Tx<'_> {
         let _ = self.sql.execute_batch("ROLLBACK");
     }
 
+    /// Test fault: the journal file has no room from this statement on, as
+    /// on a full disk. The writer's own connection may not grow the file by
+    /// one more page, so SQLite refuses the next statement that needs a new
+    /// page. A change that fits pages the file already has still succeeds.
+    /// Returns the limit that was in force, for `fault_file_has_room`.
+    #[cfg(feature = "fault-injection")]
+    pub fn fault_file_is_full(&mut self) -> Result<i64> {
+        let before = self
+            .sql
+            .query_row("PRAGMA max_page_count", [], |row| row.get::<_, i64>(0))
+            .map_err(crate::check::storage)?;
+        let pages = self
+            .sql
+            .query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))
+            .map_err(crate::check::storage)?;
+        self.fault_file_has_room(pages)?;
+        Ok(before)
+    }
+
+    /// Test fault: let the journal file grow to `pages` pages again.
+    #[cfg(feature = "fault-injection")]
+    pub fn fault_file_has_room(&mut self, pages: i64) -> Result<()> {
+        let now = self
+            .sql
+            .query_row(&format!("PRAGMA max_page_count={pages}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(crate::check::storage)?;
+        if now == pages {
+            Ok(())
+        } else {
+            Err(Error::Storage)
+        }
+    }
+
     /// Subprocess fault after the movement batch has been inserted but
     /// before COMMIT. A refused append never reaches this guard.
     #[cfg(feature = "fault-injection")]
