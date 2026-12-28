@@ -217,3 +217,170 @@ async fn a_revocation_is_not_held_up_by_a_read_that_waits() {
     .await;
     scene.close(call).await;
 }
+
+/// One live subscription of a reader: asked, and asked again from where it
+/// stands, as a client renews it.
+struct Subscribed {
+    client: CanonicalClient,
+    cid: String,
+    cursor: Option<String>,
+}
+
+impl Subscribed {
+    /// Ask for the subscription, or for its renewal. The answer and the
+    /// time it took.
+    async fn ask(&mut self) -> (Result<(), String>, Duration) {
+        let mut query = json!({"live":true,"lease_seconds":30,"limit":10});
+        if let Some(cursor) = &self.cursor {
+            query["after"] = json!(cursor);
+        }
+        let from = Instant::now();
+        let query = serde_json::from_value(query).unwrap();
+        let answer = self.client.subscribe_conversation(&self.cid, query).await;
+        let took = from.elapsed();
+        match answer {
+            Ok(batch) => {
+                let details = batch.ack().unwrap().details.clone().unwrap();
+                assert_eq!(details["resync_required"], false, "{details}");
+                self.cursor = Some(details["cursor"].as_str().unwrap().to_owned());
+                (Ok(()), took)
+            }
+            Err(error) => (Err(format!("{error:?}")), took),
+        }
+    }
+}
+
+/// A Session change of the call that lasts `time`, begun before this
+/// returns.
+async fn change_for(call: &Call, time: Duration) -> tokio::task::JoinHandle<()> {
+    let (service, cid) = (call.f.server.service.clone(), call.cid.clone());
+    let change = tokio::spawn(async move {
+        service
+            .hold_session_change_for_test(&cid, time)
+            .await
+            .unwrap();
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    change
+}
+
+/// A subscription asked for, and renewed, while the call is being changed
+/// for a tenth of a second is served once the change is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_subscription_is_started_and_renewed_beside_a_short_change() {
+    const CHANGE: Duration = Duration::from_millis(100);
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        let mut reader = Subscribed {
+            client: readers(&call).await.pop().unwrap(),
+            cid: call.cid.clone(),
+            cursor: None,
+        };
+        for (talk, what) in ["the first page", "a renewal", "a second renewal"]
+            .into_iter()
+            .enumerate()
+        {
+            if talk != 0 {
+                // A renewal with nothing new to read does not look at the
+                // Session. A private talk leaves events after the cursor.
+                let leg = s.consult(&call, &format!("consult-{talk}")).await;
+                s.private(&leg, 0xA0 + talk as u8, "in the private talk")
+                    .await;
+                s.desk
+                    .give_back(&call, &leg, &format!("return-{talk}"))
+                    .await;
+                s.public(AGAIN, "back").await;
+            }
+            let change = change_for(&call, CHANGE).await;
+            let (answer, took) = reader.ask().await;
+            eprintln!("{what} beside a change of {CHANGE:?}: {answer:?} after {took:?}");
+            assert_eq!(answer, Ok(()), "{what}");
+            assert!(
+                took > Duration::from_millis(50),
+                "{what} did not meet the change: {took:?}"
+            );
+            change.await.unwrap();
+        }
+        s.public(AGAIN, "after").await;
+    })
+    .await;
+    scene.close(call).await;
+}
+
+/// A renewal waits for the end of a change where it is admitted, with
+/// nothing held, for two seconds at most. One that meets a longer change is
+/// refused once, then, and as busy. The subscription is as it was: a renewal
+/// after the change, still inside the lease, is served from the same place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_refused_by_a_long_change_leaves_the_subscription_as_it_was() {
+    const CHANGE: Duration = Duration::from_millis(2_600);
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        let mut reader = Subscribed {
+            client: readers(&call).await.pop().unwrap(),
+            cid: call.cid.clone(),
+            cursor: None,
+        };
+        assert_eq!(reader.ask().await.0, Ok(()), "the first page");
+        let stood_at = reader.cursor.clone();
+        // A renewal with nothing new to read does not look at the Session.
+        // A private talk leaves events of the Session after the cursor.
+        let leg = s.consult(&call, "consult-renewal").await;
+        s.private(&leg, 0xA0, "in the private talk").await;
+        s.desk.give_back(&call, &leg, "return-renewal").await;
+        s.public(AGAIN, "back").await;
+
+        let change = change_for(&call, CHANGE).await;
+        let (answer, took) = reader.ask().await;
+        eprintln!("a renewal beside a change of {CHANGE:?}: {answer:?} after {took:?}");
+        let said = answer.expect_err("a renewal was served during the change");
+        assert!(said.contains("authority-busy"), "{said}");
+        assert!(
+            took > Duration::from_millis(1_900) && took < Duration::from_millis(2_400),
+            "refused after {took:?}"
+        );
+        change.await.unwrap();
+
+        assert_eq!(reader.cursor, stood_at);
+        let (answer, took) = reader.ask().await;
+        eprintln!("the next renewal: {answer:?} after {took:?}");
+        assert_eq!(answer, Ok(()), "the renewal after the change");
+        s.public(AGAIN, "after").await;
+    })
+    .await;
+    scene.close(call).await;
+}
+
+/// A read that meets a change of 300 ms is answered when the change ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_beside_a_change_is_answered_when_the_change_ends() {
+    const CHANGE: Duration = Duration::from_millis(300);
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        let mut reader = readers(&call).await.pop().unwrap();
+        let change = change_for(&call, CHANGE).await;
+        let from = Instant::now();
+        let answer = read(&mut reader, &call.cid).await;
+        let took = from.elapsed();
+        eprintln!("a read beside a change of {CHANGE:?}: {answer:?} after {took:?}");
+        assert_eq!(answer, Ok(()));
+        assert!(
+            took >= Duration::from_millis(200),
+            "answered after {took:?}"
+        );
+        assert!(took < Duration::from_millis(600), "answered after {took:?}");
+        change.await.unwrap();
+        s.public(AGAIN, "after").await;
+    })
+    .await;
+    scene.close(call).await;
+}

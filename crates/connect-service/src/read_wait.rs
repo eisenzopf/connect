@@ -22,7 +22,6 @@ pub(crate) struct ReadWait {
     began: Instant,
     limit: Instant,
     plans: u8,
-    beside_lease: bool,
     tries: u32,
     reader: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
 }
@@ -36,7 +35,6 @@ impl ReadWait {
             began,
             limit: deadline.min(began + std::time::Duration::from_secs(2)),
             plans: 0,
-            beside_lease: false,
             tries: 0,
             reader: None,
         }
@@ -47,15 +45,16 @@ impl ReadWait {
     /// on every member the read may see. A revocation or a removal needs
     /// those exclusively, so this wait is short: a quarter of a second in
     /// all, and never past the end of the lease. Sources that changed are
-    /// not waited for at all, because the next try would use the same
-    /// admission.
+    /// planned again like any other read's: a save that was under way or
+    /// crossed the page has passed by then. Where the admission itself no
+    /// longer covers the page, the few new plans are refused at once and
+    /// the caller answers that refusal.
     pub(crate) fn beside_lease(lease_ends: Instant) -> Self {
         let began = Instant::now();
         Self {
             began,
             limit: lease_ends.min(began + BESIDE_LEASE),
             plans: 0,
-            beside_lease: true,
             tries: 0,
             reader: None,
         }
@@ -103,7 +102,6 @@ impl ReadWait {
         self.tries += 1;
         let again = match refusal {
             ReadRefusal::ReadersInUse => false,
-            ReadRefusal::SourcesChanged if self.beside_lease => false,
             // The plan was made from sources that changed before the
             // transaction, and a new plan is fresh. While the conversation
             // is being changed the next plan waits for the end of that.

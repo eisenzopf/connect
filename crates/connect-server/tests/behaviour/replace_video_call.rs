@@ -937,3 +937,68 @@ async fn readers_of_one_quiet_conversation_never_refuse_each_other() {
         "refused of 400 alone, of 1,600 together"
     );
 }
+
+/// Everybody in a call of four hangs up their own device at the same moment,
+/// after the first person's device has moved. Each end is a change of the
+/// same Session, and none is refused because of the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn everybody_in_a_call_of_four_hangs_up_at_the_same_moment() {
+    const ROUNDS: usize = 4;
+    let mut refused = Vec::new();
+    for round in 0..ROUNDS {
+        let mut room = Room::open(4, &RING, &RING).await;
+        room.move_to("video-next", 3, Asks::Http).await;
+        let Room {
+            people,
+            retired,
+            signed,
+            host,
+            cid,
+            ..
+        } = room;
+        let gate = std::sync::Arc::new(tokio::sync::Barrier::new(people.len()));
+        let mut ends = Vec::new();
+        for mut person in people {
+            let (cid, gate) = (cid.clone(), gate.clone());
+            ends.push(tokio::spawn(async move {
+                let connection = person.party.connection.clone();
+                let scope = CommandScope {
+                    connection_id: Some(connection.clone()),
+                    operation_id: Some(format!("{connection}-hangs-up")),
+                    ..source_scope(&cid)
+                };
+                gate.wait().await;
+                person
+                    .party
+                    .client
+                    .send_value(
+                        "connection.end",
+                        json!({"reason_code":1000,"reason":"finished"}),
+                        scope,
+                    )
+                    .await
+                    .unwrap();
+                let reply = receive_control(&mut person.party.client).await.unwrap();
+                let answer = (reply.kind() == "error").then(|| reply.original().to_string());
+                (person, answer)
+            }));
+        }
+        for end in ends {
+            let (person, answer) = end.await.unwrap();
+            if let Some(answer) = answer {
+                refused.push(format!(
+                    "round {round} {}: {answer}",
+                    person.party.connection
+                ));
+            }
+            let _ = person.party.client.shutdown().await;
+        }
+        for person in retired {
+            let _ = person.party.client.shutdown().await;
+        }
+        let _ = signed.shutdown().await;
+        host.finish().await;
+    }
+    eprintln!("ends refused: {} of {}", refused.len(), ROUNDS * 4);
+    assert!(refused.is_empty(), "{refused:#?}");
+}
