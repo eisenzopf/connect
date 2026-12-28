@@ -119,7 +119,7 @@ pub(super) fn stream_handle(frame: &Envelope, id: &str) -> u16 {
     u16::try_from(matching[0]["stream_local_id"].as_u64().unwrap()).unwrap()
 }
 
-async fn control(
+pub(super) async fn control(
     client: &mut CanonicalClient,
     cid: &str,
     connection: &str,

@@ -890,6 +890,8 @@ impl Routes {
 }
 
 #[cfg(test)]
+mod deciding_tests;
+#[cfg(test)]
 mod ending_tests {
     use super::*;
     use tokio_util::sync::CancellationToken;

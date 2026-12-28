@@ -7,6 +7,8 @@ use native_cut::ChangeOfDevice;
 pub(in super::super) enum Case {
     /// Two others are connected: one hears the phone, one came late.
     BesideOthers,
+    /// The agent watches the camera of somebody else in the call.
+    WatchesSomebody,
     /// The phone is on hold while the agent talks to somebody in private.
     DuringAPrivateTalk,
     /// The agent asks for a private talk while the new device gets ready.
@@ -39,6 +41,7 @@ pub(in super::super) enum Case {
 pub(super) fn case(signal: &str) -> Option<Case> {
     Some(match signal {
         "device-beside-others" => Case::BesideOthers,
+        WATCHES_SOMEBODY => Case::WatchesSomebody,
         "device-during-a-private-talk" => Case::DuringAPrivateTalk,
         "device-private-talk-meanwhile" => Case::PrivateTalkMeanwhile,
         "device-route-account-meanwhile" => Case::RouteAccountMeanwhile,
@@ -59,6 +62,11 @@ pub(super) fn case(signal: &str) -> Option<Case> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_agent_of_a_phone_caller_changes_device_beside_others() {
     run("device-beside-others").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_agent_of_a_phone_caller_who_watches_somebody_keeps_their_device_and_the_picture(
+) {
+    run(WATCHES_SOMEBODY).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_agent_of_a_phone_caller_on_hold_cannot_change_device_beside_it() {
@@ -220,6 +228,72 @@ async fn is_removed_and_added_again(f: &Fixture, owner: &mut Peer, gone: Peer, c
     .await
 }
 
+/// A picture cannot come along beside a phone, so the move is refused, and the
+/// old device keeps its sound and the picture.
+async fn keeps_the_picture(
+    f: &Fixture,
+    phone: &PeerSip,
+    peers: &mut [Peer],
+    phone_connection: &str,
+    cid: &str,
+) {
+    const SHOWS: usize = 2;
+    const CAMERA: &str = "listener-camera";
+    // The listener shows themselves on a line of its own.
+    let config = peers[SHOWS].config.clone().unwrap();
+    let mut shows = CanonicalClient::open(config.clone()).await.unwrap();
+    let (line, offer) = ("listener-camera-line", "offer-listener-camera");
+    let streams = json!([
+        {"id":CAMERA,"kind":"video","direction":"sendonly","codec_preferences":["vp8"]}
+    ]);
+    let answer = negotiate_av(&mut shows, cid, offer, line, streams).await;
+    wait_native_operation(f, &config.credential, cid, offer).await;
+    let camera = av::stream_handle(&answer, CAMERA);
+    let id = peers[GIVES].id.clone();
+    let revision = stream_revision(f, &id);
+    let watch = json!({"subscriptions":[{"strm_id":"telephone-audio"},{"strm_id":CAMERA}]});
+    // Notices about the keys from before are still waiting to be read.
+    keys::received_until_now(&mut peers[GIVES], cid).await;
+    let agent = &mut peers[GIVES].client;
+    let operation = "agent-watches-the-listener";
+    let (_, offer) = av::control(
+        agent,
+        cid,
+        &id,
+        operation,
+        revision,
+        "stream.subscribe",
+        watch,
+    )
+    .await;
+    let picture = av::stream_handle(&offer.expect("a receiver is offered"), CAMERA);
+    assert_vp8_routes_from(&shows, &mut peers[GIVES].client, camera, picture, 10).await;
+
+    let mut change = ChangeOfDevice::new(
+        f,
+        &peers[GIVES],
+        phone_connection,
+        cid,
+        "loses-the-picture",
+        471,
+    )
+    .await;
+    match change.ask().await {
+        Err(error) => assert!(error.contains("forbidden"), "{error}"),
+        Ok(()) => {
+            let (mut next, readiness) = change.prepare(f, &peers[GIVES], audio_probe_ssrc(3)).await;
+            let failed = change.does_not_switch(f, &mut next, readiness, peers).await;
+            assert!(failed.result.is_none(), "{failed:?}");
+            println!("the move ended: {:?} {:?}", failed.state, failed.problem);
+            next.client.close();
+        }
+    }
+    assert_vp8_routes_from(&shows, &mut peers[GIVES].client, camera, picture, 50).await;
+    av::drain_exercised_video(&mut peers[GIVES], picture).await;
+    shows.close();
+    both_hear(phone, peers, GIVES, &[]).await;
+}
+
 /// The phone and this person hear each other.
 async fn both_hear(phone: &PeerSip, peers: &mut [Peer], who: usize, others: &[usize]) {
     stopped::forget_what_arrived(phone, peers).await;
@@ -348,6 +422,9 @@ pub(super) async fn exercise(
             assert!(heard > 10, "the phone lost its agent: {heard}");
             let after = others_heard(&phone, &mut peers, who).await;
             assert_eq!(before, after, "the change gave or took somebody's voice");
+        }
+        Case::WatchesSomebody => {
+            keeps_the_picture(&f, &phone, &mut peers, phone_connection, cid).await;
         }
         Case::MissesTheirPhone => {
             let own = own.expect("the person has a phone");

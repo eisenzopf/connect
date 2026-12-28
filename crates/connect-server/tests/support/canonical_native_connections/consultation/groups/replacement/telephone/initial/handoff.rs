@@ -69,11 +69,15 @@ impl Way {
                 | Self::Device(
                     device::Case::BesideOthers
                         | device::Case::RouteAccountAfterwards
+                        | device::Case::WatchesSomebody
                         | device::Case::ByALatecomer
                 )
         )
     }
 }
+
+/// The call may have pictures too.
+pub(super) const WATCHES_SOMEBODY: &str = "device-watches-somebody";
 
 /// The cases of the shared phone fixture, by the name of their signal.
 pub(super) fn case(signal: Option<&str>) -> Option<(From, Way)> {
@@ -254,9 +258,10 @@ pub(super) async fn the_phone_does_not_hear(phone: &PeerSip, payload: u8, old: &
     assert_eq!(heard, 0, "the phone still hears the device that was left");
 }
 
+/// Each person accepts everything that the call was offered with.
 async fn accept(f: &Fixture, peer: &mut Peer, cid: &str) {
-    let capabilities = json!({"audio":["g.711-mu"]});
-    original_receiver::accept_later(f, peer, cid, capabilities).await;
+    let offered = session_now(f).capabilities_offer.unwrap();
+    original_receiver::accept_later(f, peer, cid, offered).await;
 }
 
 /// Ask to hear the phone, and say whether that is allowed.
