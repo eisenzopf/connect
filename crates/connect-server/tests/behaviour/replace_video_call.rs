@@ -6,7 +6,10 @@ use super::*;
 #[path = "replace_video_changes.rs"]
 mod changes;
 use connect_client::{
-    canonical::{CanonicalHttpClient, NativeDecodedVideoReadiness, NativeReplacementReady},
+    canonical::{
+        CanonicalHttpClient, NativeDecodedVideoReadiness, NativeReplacementReady,
+        NativeVideoDatagrams,
+    },
     session_control::{Action, Request},
     NativeVideoPacket, VideoFrameAssembler,
 };
@@ -15,12 +18,16 @@ use connect_protocol::{
     transitions::TransitionIntent,
 };
 use rvoip_uctp::{
-    substrate::{pack, MediaDatagram},
+    substrate::{
+        observe_rtp_datagram, observe_video_epoch_datagram, pack, MediaDatagram,
+        VIDEO_FEEDBACK_PROFILE,
+    },
     v2::Envelope,
 };
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -46,6 +53,8 @@ type Edges = BTreeSet<(usize, usize)>;
 enum Asks {
     Http,
     Signed,
+    /// The repository's Node SDK, in a process of its own.
+    Node,
 }
 
 fn can() -> Value {
@@ -77,6 +86,8 @@ struct Got {
 
 struct Person {
     party: Party,
+    /// The SDK's own reader for pictures, of a device with video feedback.
+    video: Option<NativeVideoDatagrams>,
     voice: String,
     camera: String,
     camera_handle: u16,
@@ -124,7 +135,7 @@ impl Person {
                         self.show();
                     }
                 },
-                received = self.party.client.receive_native_media_datagram() => {
+                received = read(&mut self.party.client, &mut self.video) => {
                     let Ok(bytes) = received else {
                         // A device that lost the call hears nothing more.
                         tokio::time::sleep(AUDIO_FRAME_PERIOD).await;
@@ -135,6 +146,18 @@ impl Person {
             }
         }
         got
+    }
+}
+
+/// The next packet that the device may use. With video feedback the SDK gives a
+/// picture out only behind the server's signed notice of where it begins.
+async fn read(
+    client: &mut CanonicalClient,
+    video: &mut Option<NativeVideoDatagrams>,
+) -> connect_client::Result<Vec<u8>> {
+    match video {
+        Some(video) => video.receive().await.map(|packet| packet.bytes),
+        None => client.receive_native_media_datagram().await,
     }
 }
 
@@ -150,15 +173,16 @@ impl Got {
             }
             return;
         }
-        let Ok(packet) = rvoip_uctp::substrate::observe_rtp_datagram(bytes) else {
+        let tagged = observe_video_epoch_datagram(bytes).map(|p| (p.stream_local_id, p.rtp));
+        let plain = || observe_rtp_datagram(bytes).map(|p| (p.stream_local_id, p.rtp));
+        let Ok((stream, rtp)) = tagged.or_else(|_| plain()) else {
             return;
         };
-        let raw = packet.rtp.packet().serialize().unwrap().to_vec();
+        let raw = rtp.packet().serialize().unwrap().to_vec();
         let video = NativeVideoPacket::parse(raw).unwrap();
         if video.payload_type != 96 {
             return;
         }
-        let stream = packet.stream_local_id;
         if let Ok(Some(frame)) = assemblers.entry(stream).or_default().push(&video) {
             assert_eq!(frame.encoded.as_slice(), PICTURE);
             assert!(frame.keyframe);
@@ -181,6 +205,8 @@ struct Room {
     signed: CanonicalClient,
     /// Devices that held the call before.
     retired: Vec<Person>,
+    /// The next device uses video feedback, as the browser and Node SDKs do.
+    feedback: bool,
 }
 
 impl Room {
@@ -229,6 +255,7 @@ impl Room {
             let answer = offer_media(&mut client, (&cid, SESSION), &operation, name, offer).await;
             wait_completed(&host, &config.credential, &cid, &operation).await;
             people.push(Person {
+                video: None,
                 party: Party::new(
                     client,
                     name,
@@ -263,6 +290,7 @@ impl Room {
             mover,
             signed,
             retired: Vec::new(),
+            feedback: false,
         };
         for to in 0..count {
             room.select(to, 1).await;
@@ -439,9 +467,16 @@ impl Room {
     async fn check(&mut self, when: &str) {
         let count = self.people.len();
         for from in 0..count + self.retired.len() {
-            // What was on its way is not counted.
-            self.together(&BTreeSet::new(), Duration::from_millis(150), false)
-                .await;
+            // What was on its way is not counted. A busy computer can be late
+            // with it, so everybody must have been quiet once.
+            for _ in 0..10 {
+                let left = self
+                    .together(&BTreeSet::new(), Duration::from_millis(150), false)
+                    .await;
+                if (left.iter()).all(|got| got.sound == 0 && got.pictures.is_empty()) {
+                    break;
+                }
+            }
             let got = self
                 .together(&BTreeSet::from([from]), Duration::from_millis(900), false)
                 .await;
@@ -499,6 +534,8 @@ impl Room {
         command.connection_id = Some(self.people[MOVER].party.connection.clone());
         let next = Next {
             client: CanonicalClient::open(config.clone()).await.unwrap(),
+            feedback: self.feedback,
+            video: None,
             credential: config.credential,
             voice: format!("{step}-voice"),
             camera: format!("{step}-camera"),
@@ -549,10 +586,25 @@ impl Room {
         let (mut next, command) = self.begin(step, retained).await;
         let people = self.people.iter_mut().chain(self.retired.iter_mut());
         let (controller, signed) = (&mut self.controller, &mut self.signed);
+        let mut node = matches!(asks, Asks::Node).then(|| {
+            let name = format!("{step}-node");
+            let (config, _) = self.host.device(&self.mover, &name, REPLACE_OPS);
+            let config = connect_client::sdk::ClientConfig {
+                application: Some(self.host.http_config(&config.credential)),
+                control: config,
+                tenant_id: TENANT.to_owned().try_into().unwrap(),
+                native_video_feedback: false,
+            };
+            NodeSdk::start(&self.host.temp.path().join(name), &config, &command)
+        });
         let work = async {
             match asks {
                 Asks::Http => controller.http.transition(command.clone()).await.map(drop),
                 Asks::Signed => signed.transition(command.clone()).await.map(drop),
+                Asks::Node => {
+                    node.as_mut().unwrap().phase("accepted").await;
+                    Ok(())
+                }
             }
             .unwrap_or_else(|error| panic!("{step} refused: {error:?}"));
             let prepared = wait_preparing(controller, &command).await;
@@ -563,10 +615,20 @@ impl Room {
                 () = next.keep_talking(Duration::from_secs(20)) => panic!("{step} never ended"),
             };
             next.keep_talking(Duration::from_millis(400)).await;
+            if let Some(node) = node.as_mut() {
+                let told = node.phase("completed").await;
+                assert_eq!(
+                    told["connection"].as_str(),
+                    next.scope.as_ref().unwrap().connection_id.as_deref()
+                );
+            }
             done
         };
         let (done, mut got) = while_talking(people, work).await;
         assert_eq!(state_of(&done), "completed", "{step}: {done:?}");
+        if let Some(node) = node {
+            node.finish().await;
+        }
         got.truncate(self.people.len());
         let old = std::mem::replace(&mut self.people[MOVER], next.person(&self.sight));
         self.people[MOVER].participant = old.participant.clone();
@@ -580,6 +642,61 @@ impl Room {
         }
         let _ = self.signed.shutdown().await;
         self.host.finish().await;
+    }
+}
+
+/// The Node SDK, which asks for one move and waits for its result.
+struct NodeSdk {
+    process: tokio::process::Child,
+    lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+}
+
+impl NodeSdk {
+    fn start(
+        directory: &Path,
+        config: &connect_client::sdk::ClientConfig,
+        command: &TransitionCommand,
+    ) -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let write = |name: &str, bytes: &[u8]| {
+            let path = directory.join(name);
+            connect_server::cli::init::private_write(&path, bytes).unwrap();
+            path
+        };
+        std::fs::create_dir(directory).unwrap();
+        let config = write("client.toml", toml::to_string(config).unwrap().as_bytes());
+        let spec = json!({
+            "sdk": root.join("../../sdk/typescript/dist/index.js"),
+            "executable": env!("CARGO_BIN_EXE_connect"),
+            "config": config,
+            "command": command,
+        });
+        let spec = write("spec.json", spec.to_string().as_bytes());
+        let mut process = tokio::process::Command::new("node")
+            .arg(root.join("tests/fixtures/node-video-move.mjs"))
+            .arg(spec)
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = tokio::io::BufReader::new(process.stdout.take().unwrap());
+        Self {
+            process,
+            lines: tokio::io::AsyncBufReadExt::lines(output),
+        }
+    }
+
+    async fn phase(&mut self, expected: &str) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(20), self.lines.next_line());
+        let line = line.await.expect(expected).unwrap().expect(expected);
+        let phase: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(phase["phase"], expected);
+        phase
+    }
+
+    async fn finish(mut self) {
+        let end = tokio::time::timeout(Duration::from_secs(20), self.process.wait());
+        assert!(end.await.expect("the Node SDK closes").unwrap().success());
     }
 }
 
@@ -601,6 +718,8 @@ async fn while_talking<T>(
 /// The new device, from its first offer until it holds the call.
 struct Next {
     client: CanonicalClient,
+    feedback: bool,
+    video: Option<NativeVideoDatagrams>,
     credential: String,
     voice: String,
     camera: String,
@@ -623,7 +742,11 @@ impl Next {
         for (_, incoming, _) in &self.incoming {
             streams.push(json!({"id":incoming,"kind":"video","direction":"recvonly","codec_preferences":["vp8"]}));
         }
-        json!({"substrate":"quic","capabilities":can(),"streams_offered":streams})
+        let mut can = can();
+        if self.feedback {
+            can["video_feedback"] = json!(VIDEO_FEEDBACK_PROFILE);
+        }
+        json!({"substrate":"quic","capabilities":can,"streams_offered":streams})
     }
 
     /// The documented steps of a target: allocate, begin media, decode the
@@ -679,6 +802,9 @@ impl Next {
             .answer_connection_offer(&callback, reply, &scope)
             .await
             .unwrap();
+        if self.feedback {
+            self.video = Some(self.client.claim_native_video_datagrams().unwrap());
+        }
         self.scope = Some(scope);
         let readiness = self.client.native_replacement_readiness().unwrap();
         assert_eq!(readiness.video().is_some(), watches);
@@ -694,7 +820,7 @@ impl Next {
             );
             tokio::select! {
                 _ = tick.tick() => self.send(),
-                received = self.client.receive_native_media_datagram() => {
+                received = read(&mut self.client, &mut self.video) => {
                     let bytes = received.unwrap();
                     if let Some((_, payload, _)) = pcmu_payload(&bytes) {
                         assert!(!audible(&payload), "the call is heard before the move");
@@ -739,6 +865,7 @@ impl Next {
         party.clock = self.clock;
         Person {
             party,
+            video: self.video,
             voice: self.voice,
             camera: self.camera,
             camera_handle: self.handles[1],
@@ -868,6 +995,32 @@ async fn a_video_call_of_two_moves_as_before() {
     let mut room = Room::open(2, &both, &both).await;
     room.move_to("video-next", 1, Asks::Signed).await;
     room.check("after the move").await;
+    room.close().await;
+}
+
+/// A device whose SDK decodes a picture only behind the server's signed notice
+/// of where it begins, as the browser and Node SDKs do. It has to show a
+/// decoded picture before the switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_device_is_told_where_its_picture_begins_in_a_call_of_two() {
+    let both = [(0, 1), (1, 0)];
+    let mut room = Room::open(2, &both, &both).await;
+    room.feedback = true;
+    for (step, asks) in [("video-next", Asks::Signed), ("video-last", Asks::Http)] {
+        room.move_to(step, 1, asks).await;
+        room.check(step).await;
+    }
+    room.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_device_is_told_where_its_picture_begins_in_a_call_of_four() {
+    let mut room = Room::open(4, &RING, &RING).await;
+    room.feedback = true;
+    for (step, asks) in [("video-next", Asks::Signed), ("video-last", Asks::Http)] {
+        room.move_to(step, 3, asks).await;
+        room.check(step).await;
+    }
     room.close().await;
 }
 
@@ -1001,4 +1154,17 @@ async fn everybody_in_a_call_of_four_hangs_up_at_the_same_moment() {
     }
     eprintln!("ends refused: {} of {}", refused.len(), ROUNDS * 4);
     assert!(refused.is_empty(), "{refused:#?}");
+}
+
+/// The same call of four, moved and moved back by the Node SDK. The new device
+/// reads its picture with the reader that the Node SDK's media process uses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_node_sdk_moves_a_video_call_of_four_twice() {
+    let mut room = Room::open(4, &RING, &RING).await;
+    room.feedback = true;
+    for step in ["video-next", "video-last"] {
+        room.move_to(step, 3, Asks::Node).await;
+        room.check(step).await;
+    }
+    room.close().await;
 }

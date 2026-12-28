@@ -35,14 +35,37 @@ impl Lifecycle {
         }
     }
 
-    pub(in crate::canonical_media) fn begin_movement(&self) {
+    pub(in crate::canonical_media) fn start_moving(&self, root: &Arc<NativeMove>) -> Result<()> {
+        match self {
+            Self::Native(n) => n.start_moving(root),
+            // A browser peer connection has its own picture mapping.
+            Self::WebRtc(_) => Ok(()),
+        }
+    }
+    #[cfg(feature = "test-support")]
+    pub(in crate::canonical_media) fn registration_for_test(
+        &self,
+    ) -> Option<std::sync::Weak<dyn std::any::Any + Send + Sync>> {
+        match self {
+            Self::Native(n) => Some(n.registration_for_test()),
+            Self::WebRtc(_) => None,
+        }
+    }
+    pub(in crate::canonical_media) fn stop_moving(&self) {
         if let Self::Native(n) = self {
-            n.begin_movement()
+            n.stop_moving()
+        }
+    }
+    /// The Session saved the switch: the device may speak for itself.
+    pub(in crate::canonical_media) fn announce(&self) -> Result<()> {
+        match self {
+            Self::Native(n) => n.announce(),
+            Self::WebRtc(_) => Ok(()),
         }
     }
     pub(in crate::canonical_media) fn activate(&self, entry: Arc<Connection>) -> Result<()> {
         match self {
-            Self::Native(n) => n.activate(entry),
+            Self::Native(n) => n.adopt(entry),
             Self::WebRtc(source) => {
                 let origin = &entry.origin;
                 if source.retirement.closing.is_cancelled()

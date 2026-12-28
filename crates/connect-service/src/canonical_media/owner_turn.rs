@@ -298,7 +298,6 @@ impl Prepared {
                 };
                 let current = Current::capture(&held, binding, &bank, &pair, &proofs)?;
                 let authority = held.current(&scope)?;
-                started.lifecycle.begin_movement();
                 Ok::<_, ParticipantControlError>(runtime.core.try_commit_prepared_managed_cut(
                     entering.take().ok_or(ParticipantControlError::Authority)?,
                     FinalControlGrant::Replacement {

@@ -1,5 +1,6 @@
 //! Signed epoch metadata through the original captured registration.
 use super::*;
+use crate::canonical_media::owner_move::NativeMove;
 use crate::canonical_replacement::TargetPolicy;
 use std::sync::{
     atomic::{AtomicU8, Ordering},
@@ -8,9 +9,13 @@ use std::sync::{
 const PREPARATION: u8 = 0;
 const MOVING: u8 = 1;
 const ORDINARY: u8 = 2;
+/// The move ended without a switch.
+const ENDED: u8 = 3;
 struct State {
     entry: OnceLock<Arc<Connection>>,
     target: OnceLock<crate::back_reference::BackRef<TargetPolicy>>,
+    /// The move of the live Session that prepares this device.
+    moving: OnceLock<crate::back_reference::BackRef<NativeMove>>,
     phase: Arc<AtomicU8>,
 }
 pub(crate) struct PreparedReplacementLifecycle {
@@ -44,6 +49,38 @@ fn domain_error(error: connect_protocol::Error) -> DispatchError {
     }
 }
 impl ReplacementPolicy {
+    /// Before the switch the new device learns only which picture it is shown.
+    fn authorize_moving(
+        &self,
+        moving: &crate::back_reference::BackRef<NativeMove>,
+        scope: &NativeLifecycleScope,
+        observation: &rvoip_uctp::v2::native_lifecycle::VideoEpochObservation,
+    ) -> Result<AuthorityLease, DispatchError> {
+        let root = moving.upgrade().ok_or(DispatchError::Closed)?;
+        // From the switch on the installed device speaks for itself. Its
+        // activation follows, and it announces every stream then.
+        if root.committed() {
+            return Err(DispatchError::StorageUnavailable);
+        }
+        let (owner, shown, until) = root
+            .private_receiver_epoch(scope, observation)
+            .map_err(phase_media_error)?;
+        let phase = self.state.phase.clone();
+        let physical = self.physical.clone();
+        let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
+        let stop = runtime.stop.clone();
+        let second = tokio::time::Instant::now() + Duration::from_secs(1);
+        Ok(AuthorityLease::checking(
+            owner,
+            until.min(second),
+            move || {
+                phase.load(Ordering::Acquire) == PREPARATION
+                    && shown.current()
+                    && !physical.is_cancelled()
+                    && !stop.is_cancelled()
+            },
+        ))
+    }
     fn authorize_body<'a>(
         &'a self,
         scope: &'a NativeLifecycleScope,
@@ -55,6 +92,9 @@ impl ReplacementPolicy {
                 return Err(DispatchError::Closed);
             }
             let phase = self.state.phase.load(Ordering::Acquire);
+            if phase == ENDED {
+                return Err(DispatchError::Closed);
+            }
             if phase == ORDINARY {
                 let entry = self
                     .state
@@ -70,9 +110,16 @@ impl ReplacementPolicy {
                 .authorize(scope, event)
                 .await;
             }
+            // Adopted, but not announced yet: ask again after the switch is saved.
+            if self.state.entry.get().is_some() {
+                return Err(DispatchError::StorageUnavailable);
+            }
             let NativeLifecycleEvent::StreamEpoch { observation } = event else {
                 return Err(DispatchError::StorageUnavailable);
             };
+            if let Some(moving) = self.state.moving.get() {
+                return self.authorize_moving(moving, scope, observation);
+            }
             let target = self
                 .state
                 .target
@@ -171,6 +218,7 @@ impl Runtime {
         let state = Arc::new(State {
             entry: OnceLock::new(),
             target: OnceLock::new(),
+            moving: OnceLock::new(),
             phase: Arc::new(AtomicU8::new(PREPARATION)),
         });
         let registration = self
@@ -194,6 +242,11 @@ impl Runtime {
         })
     }
 }
+impl Drop for PreparedReplacementLifecycle {
+    fn drop(&mut self) {
+        self.stop_moving();
+    }
+}
 impl PreparedReplacementLifecycle {
     fn register(&self) -> connect_protocol::Result<()> {
         let physical = self
@@ -205,6 +258,9 @@ impl PreparedReplacementLifecycle {
             .registered
             .lock()
             .map_err(|_| connect_protocol::Error::storage())?;
+        if self.state.phase.load(Ordering::Acquire) == ENDED {
+            return Err(connect_protocol::Error::forbidden());
+        }
         if !*registered {
             physical
                 .lifecycle
@@ -227,6 +283,41 @@ impl PreparedReplacementLifecycle {
         }
         self.register()
     }
+    /// The live Session shows this device a private picture. Its client needs
+    /// the notice of where that picture begins before it can decode it.
+    pub(crate) fn start_moving(&self, root: &Arc<NativeMove>) -> connect_protocol::Result<()> {
+        let moving = self
+            .state
+            .moving
+            .get_or_init(|| Arc::downgrade(root).into());
+        if !moving.is(root) {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        self.register()
+    }
+    /// Who still holds the registration of this device's notices.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn registration_for_test(&self) -> std::sync::Weak<dyn std::any::Any + Send + Sync> {
+        let registration: Arc<dyn std::any::Any + Send + Sync> = self.registration.clone();
+        Arc::downgrade(&registration)
+    }
+    /// The move ended before its switch: from now on this device gets no notice.
+    pub(crate) fn stop_moving(&self) {
+        if self.state.moving.get().is_none()
+            || self
+                .state
+                .phase
+                .compare_exchange(PREPARATION, ENDED, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return;
+        }
+        // Behind a registration that is being made at this moment.
+        let _registered = self.registered.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(physical) = self.physical.upgrade() {
+            physical.lifecycle.remove(&self.id);
+        }
+    }
     pub(crate) fn begin_movement(&self) {
         if self
             .state
@@ -237,7 +328,17 @@ impl PreparedReplacementLifecycle {
             self.registration.policy_changed();
         }
     }
-    pub(crate) fn activate(&self, entry: Arc<Connection>) -> connect_protocol::Result<()> {
+    /// The installed successor this device now is. The Session has not saved
+    /// that fact yet, so no right can be proved for it and it stays silent
+    /// until [`Self::announce`].
+    pub(crate) fn adopt(&self, entry: Arc<Connection>) -> connect_protocol::Result<()> {
+        if self
+            .physical
+            .upgrade()
+            .is_none_or(|p| p.lifetime.is_cancelled())
+        {
+            return Err(connect_protocol::Error::forbidden());
+        }
         if entry.origin.runtime_connection_id() != self.id.as_str() {
             return Err(connect_protocol::Error::forbidden());
         }
@@ -251,9 +352,57 @@ impl PreparedReplacementLifecycle {
                 .set(entry)
                 .map_err(|_| connect_protocol::Error::forbidden())?;
         }
-        if self.state.phase.swap(ORDINARY, Ordering::AcqRel) != ORDINARY {
+        Ok(())
+    }
+    /// The Session now names the adopted device as the current one.
+    pub(crate) fn announce(&self) -> connect_protocol::Result<()> {
+        if self.state.entry.get().is_none() {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        // A device that ended since it was adopted stays silent.
+        let before = self
+            .state
+            .phase
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |phase| {
+                (phase != ENDED).then_some(ORDINARY)
+            })
+            .map_err(|_| connect_protocol::Error::forbidden())?;
+        if before != ORDINARY {
             self.registration.policy_changed();
         }
         self.register()
+    }
+    pub(crate) fn activate(&self, entry: Arc<Connection>) -> connect_protocol::Result<()> {
+        self.adopt(entry)?;
+        self.announce()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rvoip_uctp::v2::native_lifecycle::LifecycleSelection;
+
+    /// Until the switch a device is told of nothing but the pictures it gets:
+    /// not of its own camera, and not that its connection is ready.
+    #[test]
+    fn a_device_being_moved_asks_for_no_notice_of_its_own_camera() {
+        let state = Arc::new(State {
+            entry: OnceLock::new(),
+            target: OnceLock::new(),
+            moving: OnceLock::new(),
+            phase: Arc::new(AtomicU8::new(PREPARATION)),
+        });
+        let policy = ReplacementPolicy {
+            runtime: Default::default(),
+            state: state.clone(),
+            physical: CancellationToken::new(),
+        };
+        state.moving.set(Default::default()).ok().unwrap();
+        assert!(policy.selection() == LifecycleSelection::ReceiverEpochs);
+        state.phase.store(ENDED, Ordering::Release);
+        assert!(policy.selection() == LifecycleSelection::ReceiverEpochs);
+        state.phase.store(ORDINARY, Ordering::Release);
+        assert!(policy.selection() == LifecycleSelection::Ordinary);
     }
 }
