@@ -201,6 +201,9 @@ class NamedEvidence(unittest.TestCase):
             self.assertEqual(found.group(2) or "", runner.FEATURES.get(found.group(1), ""), line)
             self.assertIn("--locked --offline --no-fail-fast", line)
         self.assertRegex(commands[-1], r'^python3 scripts/run-named-evidence\.py .*--final\b')
+        whole = (SCRIPTS / "fixtures" / "confirming-run-commands.txt").read_text()
+        self.assertNotRegex(whole, r'(?i)known failures? *=|list of known failures\n')
+        self.assertIn("It knows no list of known failures.", whole)
 
     def test_a_list_of_known_failures_is_not_a_naming_file(self):
         self.assertIn("docs/developer/store-library-failures-8d768b72d.csv", named_evidence.NOT_NAMING)
