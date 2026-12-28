@@ -16,7 +16,7 @@ const actors = Object.fromEntries(["owner", "assistant", "organizer"].map(role =
 const snake = value => Object.fromEntries(Object.entries(value).map(([key, item]) => [key.replace(/[A-Z]/g, c => "_" + c.toLowerCase()), item]));
 
 function service() {
-    const state = { records: new Map(), calls: [], hold: new Set(), refuse: new Set(),
+    const state = { records: new Map(), calls: [], hold: new Set(), refuse: new Set(), retired: [],
         devices: { assistant: "agent-device", organizer: "caller-device" } };
     state.finish = id => { state.hold.delete(id); const value = state.records.get(id); value.snapshot = { ...value.snapshot, state: "completed", revision: value.snapshot.revision + 1 }; };
     state.createClient = actor => {
@@ -44,11 +44,13 @@ function service() {
                 { kind: "consultation", retained_connection_id: sdk.retain }),
             handoff: (sdk, options) => submit("session.handoff", { ...scope, connectionId: sdk.via }, sdk, options, {},
                 { kind: "handoff", retained_connection_id: sdk.retain, source_participant: sdk.from, target_participant: sdk.to, candidate: sdk.candidate, role: sdk.role, outgoing: sdk.outgoing }),
-            connections: { answerConsultation: (sdk, options) => submit("connection.offer", { ...scope, connectionId: sdk.connectionId }, sdk, options, { id: sdk.connectionId }) } };
+            connections: { answerConsultation: (sdk, options) => submit("connection.offer", { ...scope, connectionId: sdk.connectionId }, sdk, options, { id: sdk.connectionId }),
+                byId: connectionId => ({ refresh: async () => ({ id: connectionId, state: "active" }), end: (sdk, options) => {
+                    state.retired.push(connectionId); return submit("connection.end", { ...scope, connectionId }, sdk, options, { id: connectionId }); } }) } };
         const items = () => [{ kind: "session", data: { id: "call", state: "active", media: ["audio"] } }, ...Object.keys(actors).flatMap(name => [
             { kind: "session_participant", data: { session_id: "call", participant_id: "p-" + name, membership_epoch: 1, state: "present" } },
-            ...(state.devices[name] ? [{ kind: "connection", data: { connection_id: state.devices[name], session_id: "call", participant_id: "p-" + name, state: "active" } }] : [])])];
-        return { operationKinds: Object.fromEntries(["session_consult", "session_consult_return", "session_handoff", "connection_offer", "operation_cancel", "session_invite"].map(name => [name, { name }])),
+            ...(state.devices[name] ? [{ kind: "connection", data: { connection_id: state.devices[name], session_id: "call", participant_id: "p-" + name, state: state.retired.includes(state.devices[name]) ? "retired" : "active" } }] : [])])];
+        return { operationKinds: Object.fromEntries(["session_consult", "session_consult_return", "session_handoff", "connection_offer", "connection_end", "operation_cancel", "session_invite"].map(name => [name, { name }])),
             operations: { restore: operation }, close: async () => {}, capabilities: { refresh: async () => ({ selectedTransport: "quic", features: [] }) },
             raw: { read: async envelope => envelope.type === "message.history" ? [{ value: { type: "ack", payload: {} } }] :
                 [{ value: { type: "conversation.snapshot", payload: { items: items(), has_more: false, revision: 1, cursor: "c" } } }] },
@@ -107,6 +109,31 @@ test("the owner can decline before joining and give the call back afterwards", (
     state.finish(second);
     await gateway.askAssistant("owner", "back", { type: "session.consult.return", ...ids, operationId: second });
     assert.equal((await talk(gateway)).step, "returned");
+}));
+test("a person whose page is gone leaves the private talk, and can be asked again", () => open(async (gateway, state) => {
+    await gateway.leave("owner"); assert.equal(state.calls.length, 0);
+    state.hold.add("session.consult");
+    const operationId = (await gateway.askAssistant("owner", "ask", ask)).operation.operationId;
+    // Not joined yet: the call goes on without the owner, so nothing has to end.
+    await gateway.leave("owner"); assert.equal(state.calls.length, 1);
+    await gateway.command("owner", "join", { type: "consultation.join", ...ids, operationId }); state.finish(operationId);
+    const device = state.devices.owner = state.calls.at(-1).sdk.connectionId; assert.equal((await talk(gateway)).step, "private");
+    await gateway.leave("organizer"); assert.equal(state.retired.length, 0);
+    await gateway.leave("owner"); assert.deepEqual(state.retired, [device]);
+    assert.deepEqual([state.calls.at(-1).role, state.calls.at(-1).command], ["owner", "connection.end"]);
+    // Connect ended the talk, although neither a return nor a takeover is on record.
+    assert.equal((await talk(gateway)).step, "ended");
+    const calls = state.calls.length; await gateway.leave("owner"); assert.equal(state.calls.length, calls);
+    const second = (await gateway.askAssistant("owner", "ask-again", ask)).operation.operationId;
+    assert.notEqual(second, operationId); assert.equal((await talk(gateway)).step, "asked");
+}));
+test("nobody leaves a call that they have taken over", () => open(async (gateway, state) => {
+    state.hold.add("session.consult");
+    const operationId = (await gateway.askAssistant("owner", "ask", ask)).operation.operationId;
+    await gateway.command("owner", "join", { type: "consultation.join", ...ids, operationId }); state.devices.owner = state.calls.at(-1).sdk.connectionId;
+    state.finish(operationId); assert.equal((await talk(gateway)).step, "private");
+    await gateway.askAssistant("owner", "yes", { type: "session.handoff", ...ids, operationId, outgoing: "leave", consent: true });
+    await gateway.leave("owner"); assert.deepEqual(state.retired, []); assert.equal((await talk(gateway)).step, "handed-over");
 }));
 test("another person cannot join, ask for the assistant or use a call without sound", () => open(async (gateway, state) => {
     state.hold.add("session.consult");

@@ -79,6 +79,13 @@ What the page tells apart:
 | Private, returned, handed over | the original consultation and handoff operations |
 | Interrupted | no device in a call that Connect still keeps open |
 
+The owner's device in a call lives in the app's process, so Connect cannot see that a page
+was closed. A visible page asks the app something every few seconds. When nothing has come
+from the owner's page for 15 seconds in the middle of a private talk, the app ends the
+owner's device. Connect then ends the talk and gives the caller back to the assistant, and
+the owner can ask for a private talk again. Hiding the page counts as leaving, because a
+hidden page already stops its sound. Any other call stays as it is.
+
 A delivered text is not a reply, and an uncertain call is not repeated by itself. After a
 restart the assistant ends a call that has lost its sound and tells the owner once. A
 quotation in a new message comes from what its writer can read at that moment.

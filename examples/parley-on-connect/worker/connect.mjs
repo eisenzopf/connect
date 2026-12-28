@@ -1,5 +1,6 @@
 // Public NodeClient adapter. No HTTP/store/Core/provider fallback exists here.
 import { digest } from "./policy.mjs";
+import { steady } from "../app/steady.mjs";
 const fail = code => { const error = Error(code); error.code = code; throw error; };
 const kinds = Object.freeze({ "message.send": "message_send", "session.invite": "session_invite",
     "session.end": "session_end", "session.consult": "session_consult",
@@ -24,18 +25,22 @@ export class ConnectWorkerGateway {
         { ...this.#options(), ...(signal ? { signal } : {}) }); }
     async readEvent(reference) {
         if (reference.conversationId !== this.#cid) fail("different-event-scope");
-        const stream = this.events(reference.previousCursor, AbortSignal.timeout(this.#timeout));
-        try {
-            await stream.ready();
-            for (let count = 0; count < 256; count++) {
-                const next = await stream.next();
-                if (next.done) return null;
-                if (next.value.eventId === reference.eventId) {
-                    return next.value;
+        const signal = AbortSignal.timeout(this.#timeout);
+        // A refused reader stays refused, so a repeated replay opens its own.
+        return steady(async () => {
+            const stream = this.events(reference.previousCursor, signal);
+            try {
+                await stream.ready();
+                for (let count = 0; count < 256; count++) {
+                    const next = await stream.next();
+                    if (next.done) return null;
+                    if (next.value.eventId === reference.eventId) {
+                        return next.value;
+                    }
                 }
-            }
-            fail("event-replay-budget-exhausted");
-        } finally { await stream.close(); }
+                fail("event-replay-budget-exhausted");
+            } finally { await stream.close(); }
+        }, signal);
     }
     /** Only pure handle/reference validation; operations.restore performs no IO. */
     prepare(intent) {

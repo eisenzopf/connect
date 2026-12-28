@@ -146,12 +146,12 @@ export class SimulatedAssistant {
         const own = room.participants.find(person => person.identityId === this.#identityId && person.active);
         if (!owner || !own) fail("invalid-app-request");
         const others = new Set(room.participants.filter(person => person.active && ![own.id, owner.id].includes(person.id)).map(person => person.id));
-        const line = { phone: false, dial: null }, gone = () => this.#allRetired(conversationId, sessionId, others);
+        const line = { dial: null }, gone = () => this.#allRetired(conversationId, sessionId, others);
         // A telephone is dialled by Connect, which reports that as an operation
         // of its own in this call. "failed" is an answer. "unknown" is none.
         const dialled = event => {
             if (event?.source?.kind !== "operation-ledger" || !event.operationId || event.operationId.startsWith("assistant_") || event.connectionId) return;
-            line.phone = true; if (["failed", "unknown"].includes(event.data.data.state)) line.dial = event.data.data.state;
+            if (["failed", "unknown"].includes(event.data.data.state)) line.dial = event.data.data.state;
         };
         const state = await this.#until(conversationId, sessionId, async event => {
             dialled(event);
@@ -165,11 +165,11 @@ export class SimulatedAssistant {
                 expectedTopologyRevision: (await session.refresh(this.#options())).topologyRevision }, { ...this.#options(), operationId: stepId(sessionId, "give-up") })));
             await this.#tell(conversation, sessionId, owner, unansweredText(line.dial)); return;
         }
-        const hungUp = async event => {
-            dialled(event);
+        const hungUp = async heard => {
             // Without the owner nobody is left to talk to. With the owner in the
-            // call it is theirs to end, also while they speak in private.
-            if (!line.phone || !await gone() || await this.#present(conversationId, sessionId, owner.id)) return false;
+            // call it is theirs to end, also while they speak in private. A
+            // device that was heard through its stream may still come back.
+            if (heard?.stream || !await gone() || await this.#present(conversationId, sessionId, owner.id)) return false;
             await this.#settle(await session.end({ reasonCode: 200, reason: "The other person hung up",
                 expectedTopologyRevision: (await session.refresh(this.#options())).topologyRevision }, { ...this.#options(), operationId: stepId(sessionId, "hung-up") }));
             return line.hungUp = true;
@@ -243,37 +243,49 @@ export class SimulatedAssistant {
     /** Conversation facts say when somebody can be heard and when the call is over. */
     async #follow(conversationId, sessionId, people, connection, once, ended = () => false, signal) {
         const session = this.#reader.conversations.byId(conversationId).sessions.byId(sessionId);
-        let listening = false, called = !once;
+        let heard = null, called = !once;
         const listen = async () => {
             const source = await this.#otherAudio(conversationId, sessionId, people);
-            if (!source) return false;
+            if (!source) return null;
             const current = await connection.refresh(this.#options());
             await this.#settle(await connection.streams.subscribe({ selectors: { first: source, rest: [] },
                 expectedStreamRevision: current.streamRevision }, { ...this.#options(), operationId: stepId(sessionId, "listen") }));
-            return true;
+            return source;
         };
-        await this.#until(conversationId, sessionId, async event => {
-            if (ENDED.has((await session.refresh(this.#options())).state) || await ended(event)) return true;
-            listening ||= await listen();
+        await this.#until(conversationId, sessionId, async () => {
+            if (ENDED.has((await session.refresh(this.#options())).state) || await ended(heard)) return true;
+            heard ??= await listen();
             called ||= await once();
             return false;
         }, signal);
     }
     /** Look once, then again after every fact about this call, until look answers. */
     async #until(conversationId, sessionId, look, signal = this.#stop.signal) {
-        const events = this.#reader.conversations.byId(conversationId).events({}, { timeoutMs: WAIT_MS, signal });
+        const conversation = this.#reader.conversations.byId(conversationId);
+        let events, after;
+        // Connect refuses a reader for good, also when it is only busy. Its
+        // successor goes on behind the last fact that was read.
+        const read = step => this.#steady(async () => {
+            events ??= conversation.events(after === undefined ? {} : { after }, { timeoutMs: WAIT_MS, signal });
+            try { return await step(events); }
+            catch (error) {
+                if (error?.problem?.code === 503) { const refused = events; events = undefined; await refused.close().catch(() => {}); }
+                throw error;
+            }
+        });
         try {
             // The baseline is taken before the first look, so nothing falls between.
-            await this.#steady(() => events.ready());
+            after = await read(reader => reader.ready());
             for (let next;;) {
                 const answer = await this.#steady(() => look(next?.value)); if (answer) return answer;
                 do {
-                    try { next = await this.#steady(() => events.next()); }
+                    try { next = await read(reader => reader.next()); }
                     catch (error) { if (error?.kind !== "deadline" || signal.aborted) throw error; }
                     if (next?.done) fail("app-stopped");
+                    after = next?.value.cursor ?? after;
                 } while (next?.value.sessionId !== sessionId);
             }
-        } finally { await events.close().catch(() => {}); }
+        } finally { await events?.close().catch(() => {}); }
     }
     /** What Connect shows the assistant about one call, read again each time. */
     async #items(conversationId, sessionId, kind) {

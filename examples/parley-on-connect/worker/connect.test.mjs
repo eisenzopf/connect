@@ -104,3 +104,12 @@ test("an opaque replay cursor may be resealed while the authorized event ID rema
     assert.deepEqual(await gateway.readEvent({ eventId: "event-1", conversationId: "room", previousCursor: "original-bootstrap", cursor: "original-sealed-token" }), fresh);
     assert.equal(closed, true);
 });
+test("a replay whose reader Connect refused as busy starts again with a reader of its own", async () => {
+    const fact = { eventId: "event-1", conversationId: "room", cursor: "c", data: {} }, after = []; let closed = 0;
+    const client = { conversations: { byId: () => ({ events: input => { const refused = after.push(input.after) === 1; return {
+        ready: async () => "c", next: async () => { if (refused) throw Object.assign(Error("busy"), { problem: { code: 503 } }); return { done: false, value: fact }; },
+        close: async () => { closed++; } }; } }) } };
+    const gateway = new ConnectWorkerGateway({ client, conversationId: "room" });
+    assert.deepEqual(await gateway.readEvent({ eventId: "event-1", conversationId: "room", previousCursor: "before", cursor: "c" }), fact);
+    assert.deepEqual(after, ["before", "before"]); assert.equal(closed, 2);
+});
