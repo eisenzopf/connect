@@ -187,6 +187,35 @@ class HostTests(unittest.TestCase):
             self.assertFalse((root / 'scratch/original.log').exists())
 
 
+class CasesLogTests(unittest.TestCase):
+    def test_the_log_proves_exactly_the_cases_that_ran_and_passed(self):
+        from lib import named_evidence
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            git = lambda *arguments: subprocess.run(['git', *arguments], cwd=root, check=True, capture_output=True)
+            git('init', '-q')
+            git('config', 'user.email', 'test@example.invalid')
+            git('config', 'user.name', 'test')
+            (root / 'file').write_text('x\n')
+            git('add', '-A')
+            git('commit', '-q', '-m', 'candidate')
+            commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=root, text=True).strip()
+            case = lambda name, passed: {'test': name, 'passed': passed, 'archive_log_sha256': 'd' * 64}
+            summary = {'scratch': '/tmp/s', 'targets': {'gate6_canonical_webtransport': {
+                'resolved': [{'test': name, 'ignored': True} for name in ('a::green', 'a::red', 'a::never')],
+                'cases': [case('a::green', True), case('a::red', False)]}}}
+            log = runner.write_cases_log(root, commit, summary)
+            self.assertEqual(log, root / runner.CASES_LOG)
+            text = log.read_text()
+            self.assertIsNone(named_evidence.dedicated_log_shows(text, 'a::green', commit, tree))
+            self.assertIn('failing line', named_evidence.dedicated_log_shows(text, 'a::red', commit, tree))
+            self.assertIn('passing line', named_evidence.dedicated_log_shows(text, 'a::never', commit, tree))
+            self.assertIn('commit and tree', named_evidence.dedicated_log_shows(text, 'a::green', 'b' * 40, tree))
+            # A name that only ends like a green one proves nothing.
+            self.assertIn('passing line', named_evidence.dedicated_log_shows(text, 'green', commit, tree))
+
+
 class ReceiptTests(unittest.TestCase):
     def checkout(self, root):
         git = lambda *arguments: subprocess.run(['git', *arguments], cwd=root, check=True, capture_output=True)
