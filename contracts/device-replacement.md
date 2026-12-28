@@ -1227,4 +1227,4 @@ The people who watch the camera of the person who moves hear and see the new
 device from the switch on. Saving the move does not hold either back: a save
 that waits delays neither the sound nor the picture. Between the last picture
 of the old camera and the first of the new one a viewer keeps the last picture
-it decoded; with an ordinary move this lasts less than a tenth of a second.
+it decoded. No bound is promised for that time.
