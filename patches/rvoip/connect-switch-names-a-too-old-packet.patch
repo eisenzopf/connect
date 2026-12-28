@@ -1,24 +1,40 @@
 diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
 --- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
 +++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
-@@ -246,6 +246,10 @@
+@@ -246,6 +246,11 @@
  impl StillUnpublishedManagedCut {
      pub fn into_prepared(self) -> PreparedManagedCut { self.prepared }
      pub fn reason(&self) -> &StreamControlError { &self.reason }
-+    /// Whether the only thing in the way was that the new device's packet had
++    /// Whether this turn was refused only because the new device's packet had
 +    /// grown too old. Nothing will be released then. The next packet decides:
-+    /// await `PreparedManagedCut::wait_for_current_warm_claim`.
++    /// await `PreparedManagedCut::wait_for_current_warm_claim`. A turn that a
++    /// held lock refused answers false, whatever an earlier turn found.
 +    pub fn packet_too_old(&self) -> bool { self.prepared.audience.packet_too_old() }
  }
  
  /// Captured true post-publication work only. No current authority or NEW final
+@@ -470,6 +475,8 @@
+     /// result and owns the SAME model/adoption/attempt token. All local final
+     /// controls and all Core guards drop before it can reach a caller await.
+     pub fn try_commit_prepared_managed_cut(self:&Arc<Self>,mut prepared:PreparedManagedCut,grant:FinalControlGrant<'_>)->ManagedCutAttempt {
++        // Whether the packet is too old is found anew by each turn.
++        prepared.audience.begin_final_turn();
+         let record=prepared.model.record().to_owned();
+         let identity=Arc::ptr_eq(self,prepared.model.owner());
+         let scene=prepared.model.scene();
 diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
 --- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
-@@ -1201,6 +1201,10 @@
+@@ -1201,6 +1201,16 @@
          Ok(())
      }
  
++    pub(crate) fn begin_final_turn(&self) {
++        if let Some(owner) = &self.successor_ingress {
++            owner.begin_final_turn();
++        }
++    }
++
 +    pub(crate) fn packet_too_old(&self) -> bool {
 +        self.successor_ingress.as_ref().is_some_and(super::successor_ingress::Owner::packet_too_old)
 +    }
@@ -46,7 +62,7 @@ diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.r
              phase_watch,
              claimed: tokio::sync::Notify::new(),
              released: std::sync::OnceLock::new(),
-@@ -179,6 +182,12 @@
+@@ -179,6 +182,31 @@
          self.0.warm.is_some()
      }
  
@@ -56,15 +72,189 @@ diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.r
 +        self.0.too_old.load(Ordering::Acquire)
 +    }
 +
++    /// A final turn begins. What an earlier turn found says nothing about this
++    /// one, which may be refused by a held lock instead.
++    pub(super) fn begin_final_turn(&self) {
++        self.0.too_old.store(false, Ordering::Release);
++    }
++
++    fn claimed_packet(&self) -> ControlResult<Option<Arc<warm::ReadyInput>>> {
++        self.0.warm.as_ref().map(|warm| {
++            // An expired original can race the final turn. Nothing has been
++            // published yet. Return the same cut to its owner for a fresh
++            // warm claim, without extending either original deadline.
++            if self.0.phase.load(Ordering::Acquire) != HELD {
++                return Err(StreamControlError::Backpressure);
++            }
++            warm.ready.get().filter(|ready| ready.current()).cloned()
++                .ok_or(StreamControlError::Backpressure)
++        }).transpose().inspect_err(|_| self.0.too_old.store(true, Ordering::Release))
++    }
++
      /// Reacquire fresh input for the same prepared cut after its earlier packet
      /// expired while control work was pending. No final guards are held here.
      pub(super) async fn wait_for_current_warm_claim(&mut self) -> ControlResult<()> {
-@@ -350,7 +359,7 @@
-             }
-             warm.ready.get().filter(|ready| ready.current()).cloned()
-                 .ok_or(StreamControlError::Backpressure)
+@@ -284,6 +312,31 @@
+             None,
+         )
+     }
++    /// An armed cut of a warm source whose packet has not arrived, or has
++    /// grown too old, as a final turn under load meets it.
++    #[cfg(test)]
++    pub(super) fn arm_without_packet_for_test(
++        controller: &Arc<StreamController>,
++        port: &Arc<Port>,
++        deadline: tokio::time::Instant,
++        cancellation: &CancellationToken,
++    ) -> ControlResult<Self> {
++        Self::arm_exact(
++            controller,
++            port,
++            &controller.credential_snapshot(),
++            controller.current_scene_stamp()?,
++            deadline,
++            cancellation,
++            Some(warm::WarmCut::without_packet_for_test(port)),
++            None,
++        )
++    }
++    /// What `prepare_release` asks of the claimed packet, without the cut.
++    #[cfg(test)]
++    pub(super) fn final_turn_asks_for_packet_for_test(&self) -> ControlResult<()> {
++        self.claimed_packet().map(drop)
++    }
+     #[cfg(test)]
+     pub(super) fn release_for_test(
+         &self,
+@@ -341,16 +394,7 @@
+         )>,
+     ) -> ControlResult<Arc<Provenance>> {
+         let port = self.0.port.upgrade().ok_or(StreamControlError::NotReady)?;
+-        let warm = self.0.warm.as_ref().map(|warm| {
+-            // An expired original can race the final turn. Nothing has been
+-            // published yet. Return the same cut to its owner for a fresh
+-            // warm claim, without extending either original deadline.
+-            if self.0.phase.load(Ordering::Acquire) != HELD {
+-                return Err(StreamControlError::Backpressure);
+-            }
+-            warm.ready.get().filter(|ready| ready.current()).cloned()
+-                .ok_or(StreamControlError::Backpressure)
 -        }).transpose()?;
-+        }).transpose().inspect_err(|_| self.0.too_old.store(true, Ordering::Release))?;
++        let warm = self.claimed_packet()?;
          let deadline = warm.as_ref().map_or(self.0.deadline, |ready| self.0.deadline.min(ready.deadline()));
          let phase_watch = self.0.phase_watch.as_ref().filter(|watch| {
              targets.len() == 1 && watch.recipient == targets[0].0.connection
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+@@ -90,6 +90,24 @@
+         }))
+     }
+ 
++    #[cfg(test)]
++    pub(super) fn without_packet_for_test(port: &Arc<Port>) -> Self {
++        Self {
++            probe: Weak::new(),
++            format: port.binding.negotiated.format.clone(),
++            payload_type: 111,
++            mix_rate: 48000,
++            history: crate::staged_streams::metadata_release::ReleaseMutex::new(History {
++                last: None,
++                first_received: None,
++                deadline: None,
++                warm_clock_samples: 0,
++                decoder: None,
++            }),
++            ready: std::sync::OnceLock::new(),
++        }
++    }
++
+     pub(super) fn observe(
+         &self,
+         controller: &Arc<StreamController>,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -278,6 +278,7 @@
+         let role=authority(&ready);let held=command(&ready);let cancel=CancellationToken::new();
+         let returned=match room.orch.try_commit_prepared_managed_cut(prepared,witness.grant(&role,&held,&cancel)) {ManagedCutAttempt::StillUnpublished(returned)=>returned,_=>panic!("real held model must return unpublished")};
+         assert!(matches!(returned.reason(),StreamControlError::MetadataBusy));
++        assert!(!returned.packet_too_old(),"a held lock was told as a too old packet");
+         let prepared=returned.into_prepared();
+         assert_eq!(prepared.started_attempt_for_test(),Some((ready.grant.intent.operation_id.as_str(),"actual-attempt","actual-effect")));
+         assert!(!ready.root.is_committed());assert_eq!(room.route.allocations.load(Ordering::Acquire),allocations);
+@@ -342,6 +343,7 @@
+             }
+         };
+         assert!(matches!(returned.reason(), StreamControlError::Backpressure));
++        assert!(!returned.packet_too_old(), "a send in flight was told as a too old packet");
+         let prepared = returned.into_prepared();
+         assert_eq!(prepared.started_attempt_for_test(), Some((
+             ready.grant.intent.operation_id.as_str(), "actual-attempt", "actual-effect",
+@@ -882,6 +884,7 @@
+             _=>panic!("actual selected external PortState must retain the original unpublished cut"),
+         };
+         assert!(matches!(returned.reason(),StreamControlError::MetadataBusy));
++        assert!(!returned.packet_too_old(),"a held lock was told as a too old packet");
+         let prepared=returned.into_prepared();
+         assert_eq!(prepared.started_attempt_for_test(),Some((ready.grant.intent.operation_id.as_str(),"actual-attempt","actual-effect")));
+         assert_eq!(room.orch.participant_revision(&room.session).unwrap(),revision);assert!(!ready.root.is_committed());
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs
+@@ -545,3 +545,55 @@
+     );
+     assert!(input.try_recv().is_err());
+ }
++
++#[tokio::test]
++async fn a_final_turn_names_a_too_old_packet_and_the_next_turn_forgets_it() {
++    use std::future::Future;
++    use std::task::{Context, Poll, Waker};
++
++    let r = ready_for_transport(Transport::WebRtc).await;
++    let port = r.f.aa.port(Medium::Audio);
++    let cancel = CancellationToken::new();
++    let close = tokio::time::Instant::now() + Duration::from_millis(60);
++    let mut owner = Owner::arm_without_packet_for_test(&r.f.a, &port.0, close, &cancel).unwrap();
++    assert!(!owner.packet_too_old(), "nothing was asked yet");
++
++    // The turn that finds no current packet says so, and stays unpublished.
++    assert!(matches!(
++        owner.final_turn_asks_for_packet_for_test(),
++        Err(StreamControlError::Backpressure)
++    ));
++    assert!(owner.packet_too_old());
++
++    // The next turn starts without the earlier finding. A lock that refuses
++    // it before the packet is asked for must not be told as a too old packet.
++    owner.begin_final_turn();
++    assert!(!owner.packet_too_old());
++    assert!(matches!(
++        owner.final_turn_asks_for_packet_for_test(),
++        Err(StreamControlError::Backpressure)
++    ));
++    assert!(owner.packet_too_old());
++
++    // The wait for the next packet ends at the cut's own deadline.
++    assert!(matches!(
++        owner.wait_for_current_warm_claim().await,
++        Err(StreamControlError::Deadline)
++    ));
++    drop(owner);
++
++    // It ends at once when the cut is cancelled.
++    let cancel = CancellationToken::new();
++    let mut owner = Owner::arm_without_packet_for_test(&r.f.a, &port.0, deadline(), &cancel).unwrap();
++    {
++        let mut wait = std::pin::pin!(owner.wait_for_current_warm_claim());
++        let mut cx = Context::from_waker(Waker::noop());
++        assert!(wait.as_mut().poll(&mut cx).is_pending());
++        cancel.cancel();
++        assert!(matches!(
++            wait.as_mut().poll(&mut cx),
++            Poll::Ready(Err(StreamControlError::Cancelled))
++        ));
++    }
++    assert!(!owner.packet_too_old(), "a cancelled wait is no too old packet");
++}

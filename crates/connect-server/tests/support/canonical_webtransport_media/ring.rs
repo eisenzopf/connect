@@ -804,6 +804,22 @@ async fn move_to(calls: &mut [&mut Room], step: &str) {
     coming.finish(calls, decoded).await;
 }
 
+/// Somebody else writes to the database of the call for the time `time`.
+/// Returns when it has begun, and says when it ends.
+async fn hold_database(call: &Room, time: Duration) -> Instant {
+    let path = call.f.server.store.path().to_owned();
+    let (holds, held) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let database = rusqlite::Connection::open(path).unwrap();
+        database.busy_timeout(Duration::from_secs(2)).unwrap();
+        database.execute_batch("BEGIN IMMEDIATE").unwrap();
+        holds.send(Instant::now() + time).unwrap();
+        std::thread::sleep(time);
+        database.execute_batch("ROLLBACK").unwrap();
+    });
+    held.await.unwrap()
+}
+
 impl Coming {
     /// Up to the point where the private media of the new device begins. The
     /// database is held for the time `held` from there on.
@@ -836,17 +852,7 @@ impl Coming {
             waiting.push(part.send(call, &mut peer, payload).await);
         }
         if let Some(time) = held {
-            let path = calls[0].f.server.store.path().to_owned();
-            let (holds, held) = tokio::sync::oneshot::channel();
-            std::thread::spawn(move || {
-                let database = rusqlite::Connection::open(path).unwrap();
-                database.busy_timeout(Duration::from_secs(2)).unwrap();
-                database.execute_batch("BEGIN IMMEDIATE").unwrap();
-                holds.send(()).unwrap();
-                std::thread::sleep(time);
-                database.execute_batch("ROLLBACK").unwrap();
-            });
-            held.await.unwrap();
+            hold_database(calls[0], time).await;
         }
         let mut confirmed = 0;
         while confirmed < moves.len() {
@@ -1364,6 +1370,78 @@ async fn a_held_database_only_delays_the_first_notice_of_a_webtransport_move() {
     let mut coming = Coming::begin(calls, "next", Some(Duration::from_secs(2))).await;
     let decoded = coming.decode(calls).await;
     coming.finish(calls, decoded).await;
+    check(calls, "next").await;
+    room.close().await;
+}
+
+/// Somebody else writes to the database for three seconds from just before
+/// the switch, so the result of the move is saved late. The moved device holds
+/// the call from the switch on: it hears and sees the person it watches while
+/// the save still waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_webtransport_device_sees_the_call_while_the_result_of_its_move_is_not_saved() {
+    sees_the_call_unsaved(false).await;
+}
+
+/// The result of the move cannot be saved at all for a while, so nobody
+/// learns whether it was. The moved device sees and hears the call meanwhile,
+/// and the move completes once a save gets through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_webtransport_device_sees_the_call_while_nobody_knows_whether_its_move_is_saved() {
+    sees_the_call_unsaved(true).await;
+}
+
+async fn sees_the_call_unsaved(refused: bool) {
+    let mut room = Room::open(4, true).await;
+    let faults = room.f.server.service.switch_faults_for_test().unwrap();
+    let calls = &mut [&mut room];
+    let hold = faults.hold_next_busy_cut();
+    let mut coming = Coming::begin(calls, "next", None).await;
+    let decoded = coming.decode(calls).await;
+    coming.ready(calls, decoded).await;
+    tokio::time::timeout(Duration::from_secs(5), hold.at_cut())
+        .await
+        .expect("a first try to switch");
+    let held = Duration::from_secs(3);
+    let free = match refused {
+        true => {
+            faults.hold_outcomes(true);
+            Instant::now() + held
+        }
+        false => hold_database(calls[0], held).await,
+    };
+    *coming.got.lock().unwrap() = Got::default();
+    hold.try_the_cut();
+    // The switch is done when the new device hears the person before it.
+    let watched = calls[0].sender(calls[0].size - 1);
+    let (tried, until) = (Instant::now(), Instant::now() + Duration::from_secs(2));
+    while !coming.got.lock().unwrap().sound.contains_key(&watched) {
+        assert!(Instant::now() < until, "the new device hears nobody");
+        // A try that met a lock in use is tried again at its release.
+        if let Ok(()) = tokio::time::timeout(Duration::from_millis(1), hold.found_busy()).await {
+            hold.release();
+        }
+        hear_out(&mut coming.peer, Duration::from_millis(10)).await;
+    }
+    let heard = tried.elapsed();
+    // A camera sends 25 pictures a second.
+    hear_out(&mut coming.peer, Duration::from_millis(600)).await;
+    let got = coming.got.lock().unwrap().clone();
+    let sight = coming.sight.as_ref().map(|s| s.lock().unwrap().summary());
+    assert!(Instant::now() < free, "the save was no longer held");
+    assert!(
+        got.pictures.get(&watched).is_some_and(|seen| *seen >= 5),
+        "the moved device sees nothing while the save waits: {got:?} {sight:?}"
+    );
+    eprintln!(
+        "CONTRACT-OBSERVATION unsaved, refused {refused}: the moved device heard after {heard:?} and saw {} pictures in 600 ms",
+        got.pictures[&watched]
+    );
+    if refused {
+        tokio::time::sleep_until(free.into()).await;
+        faults.hold_outcomes(false);
+    }
+    coming.complete(calls).await;
     check(calls, "next").await;
     room.close().await;
 }
