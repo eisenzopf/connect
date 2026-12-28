@@ -28,6 +28,20 @@ test("media diagnostics admit only fixed operation phases and omit arbitrary con
     assert.equal(Object.hasOwn(unknown, "phase"), false);
 });
 
+test("a refused request keeps Connect's own closed reason and nothing else of the answer", () => {
+    const refused = (problem, more) => appDiagnostic(Object.assign(Error("private body"), { name: "NodeSdkError", kind: "application", problem, ...more }), { phase: "media-control-supervision" });
+    const busy = refused({ code: 503, category: "unavailable", reason: "authority-busy", message: "private text", detail: { id: "conn_private" } });
+    assert.deepEqual([busy.status, busy.category, busy.reason], [503, "unavailable", "authority-busy"]);
+    assert.ok(!JSON.stringify(busy).includes("private"));
+    for (const bad of ["Private Words", "conn_" + "a".repeat(70), "two words", "", 7, null, undefined, { reason: "x" }, "a\nb"]) {
+        const value = refused({ code: 503, category: bad, reason: bad });
+        assert.deepEqual([value.status, value.category, value.reason], [503, null, null], JSON.stringify(bad));
+    }
+    const other = refused({ code: 200, category: "unavailable", reason: "authority-busy" });
+    assert.deepEqual([Object.hasOwn(other, "status"), Object.hasOwn(other, "category"), Object.hasOwn(other, "reason")], [false, false, false]);
+    assert.equal(Object.hasOwn(appDiagnostic(Error("x"), {}), "reason"), false);
+});
+
 test("media read timing admits only bounded integers in a known phase without copying error properties", () => {
     const error = Object.assign(Error("private body"), { elapsedMs: "private-token" });
     const value = appDiagnostic(error, { phase: "media-control-supervision", elapsedMs: 2001,

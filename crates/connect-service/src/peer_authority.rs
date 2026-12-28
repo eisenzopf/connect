@@ -78,7 +78,7 @@ mod invitations;
 mod lifetime;
 pub(crate) mod operation_delivery;
 mod replacement;
-mod unavailable;
+pub(crate) mod unavailable;
 pub(crate) use unavailable::observe as observe_unavailable;
 mod native_data;
 pub(crate) use native_data::{bind as bind_native_data, invocation as native_data_invocation};

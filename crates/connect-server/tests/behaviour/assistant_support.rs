@@ -192,12 +192,7 @@ async fn socket(s: Provider, call: usize, mut ws: WebSocket) {
 }
 
 pub(super) async fn start_provider() -> (Provider, tokio::task::JoinHandle<()>) {
-    if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_test_writer()
-            .try_init();
-    }
+    logs::install();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let p = Provider {
         base: format!("http://{}", listener.local_addr().unwrap()),
@@ -247,6 +242,40 @@ async fn admin(f: &Fixture) -> ApplicationClient {
 /// peer and a verified provider endpoint, and route its voice. Does not
 /// invite it.
 pub(super) async fn add_assistant(r: &mut Room, scope: Scope) -> Assistant {
+    let a = add_unrouted_assistant(r, scope).await;
+    route_assistant(r, &a);
+    a
+}
+
+/// The operator's act that gives this conversation its assistant.
+pub(super) fn route_assistant(r: &Room, a: &Assistant) {
+    // Operator voice route: the CLI's `voice route` call, no client API yet.
+    let operator =
+        r.f.server
+            .store
+            .authenticate(&r.f.admin)
+            .unwrap()
+            .credential_id;
+    r.f.server
+        .store
+        .configure_voice_route(
+            &operator,
+            &VoiceRoute {
+                id: "assistant-voice".into(),
+                conversation_id: r.cid.clone(),
+                identity_id: a.identity.clone(),
+                assistant_id: ASSISTANT_ID.into(),
+                phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
+                destinations: vec!["+15555550100".into()],
+                enabled: true,
+            },
+        )
+        .unwrap();
+}
+
+/// As `add_assistant`, but no operator has given this conversation the
+/// assistant: it is a member with a peer and a verified provider endpoint.
+pub(super) async fn add_unrouted_assistant(r: &mut Room, scope: Scope) -> Assistant {
     let mut admin = admin(&r.f).await;
     let ProvisioningOutcome::Identity { identity_id, .. } = admin
         .provision(ProvisioningCommand::Identity {
@@ -309,28 +338,6 @@ pub(super) async fn add_assistant(r: &mut Room, scope: Scope) -> Assistant {
             evidence_ref: "designated-local-fixture".into(),
         })
         .await
-        .unwrap();
-    // Operator voice route: the CLI's `voice route` call, no client API yet.
-    let operator =
-        r.f.server
-            .store
-            .authenticate(&r.f.admin)
-            .unwrap()
-            .credential_id;
-    r.f.server
-        .store
-        .configure_voice_route(
-            &operator,
-            &VoiceRoute {
-                id: "assistant-voice".into(),
-                conversation_id: r.cid.clone(),
-                identity_id: identity_id.clone(),
-                assistant_id: ASSISTANT_ID.into(),
-                phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
-                destinations: vec!["+15555550100".into()],
-                enabled: true,
-            },
-        )
         .unwrap();
     let (provider, provider_task) = start_provider().await;
     Assistant {
@@ -626,4 +633,95 @@ pub(super) async fn assert_receipts(
     let all = receipts(f, credential, cid).await;
     assert!(done(&all), "{what}: receipts {all:?}");
     all
+}
+
+/// The server's log lines about hosted assistants, as fields. The tests of one
+/// program share one subscriber, so a test reads the lines of its own
+/// conversation.
+pub(super) mod logs {
+    use std::{
+        collections::BTreeMap,
+        sync::{Mutex, Once},
+    };
+    use tracing_subscriber::{filter, layer::SubscriberExt, util::SubscriberInitExt, Layer};
+
+    const TARGET: &str = "connect_server::assistant_vapi";
+    pub type Line = BTreeMap<String, String>;
+    static LINES: Mutex<Vec<Line>> = Mutex::new(Vec::new());
+    static INSTALLED: Once = Once::new();
+
+    struct Fields<'a>(&'a mut Line);
+    impl tracing::field::Visit for Fields<'_> {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().into(), value.into());
+        }
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name().into(), format!("{value:?}"));
+        }
+    }
+    struct Capture;
+    impl<S: tracing::Subscriber> Layer<S> for Capture {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if !default_setting(event.metadata()) {
+                return;
+            }
+            let mut line = Line::new();
+            line.insert("level".into(), event.metadata().level().to_string());
+            event.record(&mut Fields(&mut line));
+            LINES.lock().unwrap().push(line);
+        }
+    }
+
+    /// What the server's default setting (`connect_server=info`) prints
+    /// about hosted assistants.
+    fn default_setting(meta: &tracing::Metadata<'_>) -> bool {
+        meta.target() == TARGET && *meta.level() <= tracing::Level::INFO
+    }
+
+    /// Capture what the server's default setting prints about hosted
+    /// assistants, and print those lines and what RUST_LOG asks for. One
+    /// filter decides for both layers, so that neither can hide a line from
+    /// the other.
+    pub fn install() {
+        INSTALLED.call_once(|| {
+            let asked = std::env::var("RUST_LOG")
+                .ok()
+                .and_then(|text| text.parse::<filter::Targets>().ok());
+            let printed = asked
+                .is_some()
+                .then(|| tracing_subscriber::fmt::layer().with_test_writer());
+            let wanted = filter::filter_fn(move |meta| {
+                default_setting(meta)
+                    || asked
+                        .as_ref()
+                        .is_some_and(|asked| asked.would_enable(meta.target(), meta.level()))
+            });
+            tracing_subscriber::registry()
+                .with(wanted)
+                .with(Capture)
+                .with(printed)
+                .try_init()
+                .expect("the assistant tests install the only log subscriber");
+        });
+    }
+
+    /// The lines that name this conversation, in the order they were written.
+    pub fn of(conversation: &str) -> Vec<Line> {
+        LINES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.get("conversation").map(String::as_str) == Some(conversation))
+            .cloned()
+            .collect()
+    }
+
+    /// Every captured line, of every conversation and delivery.
+    pub fn all() -> Vec<Line> {
+        LINES.lock().unwrap().clone()
+    }
 }
