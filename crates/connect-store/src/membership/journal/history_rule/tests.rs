@@ -134,7 +134,8 @@ fn exact_grant_and_revoke_recover_and_retry_without_a_second_append() {
     assert!(!visible(&store));
     assert_eq!(apply(&store, &revoke, (0, 0)).unwrap(), withdrawn);
     let repeat = request("repeat-revoke", revision + 1, revoke.change.clone());
-    assert_eq!(apply(&store, &repeat, (1, 0)).unwrap_err().code, "conflict");
+    // Already revoked: refused each time, with nothing appended.
+    assert_eq!(apply(&store, &repeat, (0, 0)).unwrap_err().code, "conflict");
     assert_eq!(apply(&store, &repeat, (0, 0)).unwrap_err().code, "conflict");
     assert_eq!(
         store.membership_snapshot(&key, &room.id).unwrap().revision,
