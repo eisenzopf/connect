@@ -234,6 +234,31 @@ impl NativeMove {
             .collect()
     }
 
+    /// A phone takes over from one device beside one person, and nobody else
+    /// comes along. Asked before the phone is called, and again at the switch,
+    /// because somebody may begin to listen or to speak while it rings.
+    pub(super) fn phone_moves_alone(&self, runtime: &Runtime) -> Result<()> {
+        use connect_protocol::provisioning::EndpointTransport;
+        if self.endpoint.transport != EndpointTransport::Telephone {
+            return Ok(());
+        }
+        let [old, retained, _] = self.ends()?;
+        let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        // Pictures count too, although the command maps none for a phone.
+        let others = owner
+            .read(self.slot, |s| {
+                touching(s, &old, &retained, true).next().is_some()
+            })
+            .map_err(|_| Error::forbidden())?;
+        if others {
+            return Err(Error::new(
+                "unsupported-operation",
+                "A phone cannot take over while somebody else hears or sees this person, or is heard or seen by them",
+            ));
+        }
+        Ok(())
+    }
+
     fn ends(&self) -> Result<[Attachment; 3]> {
         let id = |id: &str| Attachment::new(id).map_err(|_| Error::forbidden());
         Ok([

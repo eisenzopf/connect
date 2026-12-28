@@ -193,9 +193,10 @@ permits the retained person. The two phones may use different G.711 codecs.
 Sound passes between two phones only as the result of such a move. Two phones
 that were invited to the same call do not hear each other. The digits that
 confirm the new phone never reach the retained one, and a key pressed on one of
-the two phones is refused, never passed to the other. While somebody else is in
-the call as well, the move to a phone is refused at the switch and the call
-stays as it was. The new phone cannot itself be moved on from.
+the two phones is refused, never passed to the other. While somebody else in the
+call hears or sees the moving person, or is heard or seen by them, the move to a
+phone is refused before that phone is called, and at the switch if this begins
+while it rings. The call stays as it was. The new phone cannot itself be moved on from.
 
 A phone to which a call was moved cannot be retained.
 
@@ -691,7 +692,11 @@ permission and both physical peers retain independent recipient ceilings.
 Authority to own a route never supplies `stream.subscribe` implicitly. A move
 always needs decoded audio on its target. A native target without its own
 `stream.subscribe` is therefore refused at its signed replacement offer, and a
-telephone account without it is refused before any dial. Core
+telephone account without it is refused before any dial. A move to a phone is
+also refused before any dial, as `unsupported_feature`, while somebody else
+in the call hears or sees the moving person, or is heard or seen by them. The
+same check runs again at the switch, since that can begin while the phone rings.
+Core
 rechecks actual private duplex stamps and configured confirmation at publication.
 
 The runtime captures the actual managed participant observation and new target
