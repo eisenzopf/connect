@@ -106,7 +106,8 @@ class RtcAudioFactsFixture(unittest.TestCase):
         self.assertEqual(keyword.value.id, 'rtc_browser_audio_facts')
         base_log = ('warn,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,'
                     'rvoip_core::audio_summary=debug,connect_service::packet_refusal=debug,'
-                    'connect_service::runtime_retention=debug,quinn_proto::datagram_queue=debug')
+                    'connect_service::runtime_retention=debug,connect_service::session_runtime::replacement=debug,'
+                    'quinn_proto::datagram_queue=debug')
         private_targets = ('rvoip_webrtc_stack::audio_facts=debug', 'rvoip_webrtc::audio_facts=debug',
                            'rvoip_webrtc::canonical::media=debug')
         for requested in (False, True):
