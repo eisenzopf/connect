@@ -62,7 +62,10 @@ function controls(page, output) {
             const last = window.__heard.filter(entry => entry.at > Date.now() - ms);
             return last.length > ms / 100 && names.every(name => last.filter(entry => entry.names.includes(name)).length > last.length * 0.8) &&
                 last.every(entry => entry.names.every(name => names.includes(name))); }, [[...names].sort(), ms], { timeout: 20000 }); return Date.now(); },
-        heardSince: async from => (await page.evaluate(from => [...new Set(window.__heard.filter(entry => entry.at >= from).flatMap(entry => entry.names))], from)).sort() };
+        heardSince: async from => (await page.evaluate(from => [...new Set(window.__heard.filter(entry => entry.at >= from).flatMap(entry => entry.names))], from)).sort(),
+        /** The longest time since `from` in which this page did not play a voice. */
+        without: (name, from) => page.evaluate(([name, from]) => [...window.__heard.filter(entry => entry.at >= from && entry.names.includes(name)).map(entry => entry.at), Date.now()]
+            .reduce(({ gap, last }, at) => ({ gap: Math.max(gap, at - last), last: at }), { gap: 0, last: from }).gap, [name, from]) };
 }
 /** Run `story` and write its report. A failure keeps the page and what was heard. */
 export async function rehearse(format, story) {
