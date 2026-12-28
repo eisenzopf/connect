@@ -94,6 +94,7 @@ impl Dialog {
                 slot: root.slot,
                 attachment,
                 public: format!("conn_{}", uuid::Uuid::new_v4().simple()),
+                session_id: root.source.origin.session_id().into(),
                 record: handle.intent().operation_id.clone(),
                 credential: permit.leg.account.witness.clone(),
                 session: Arc::downgrade(session).into(),

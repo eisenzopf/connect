@@ -632,6 +632,110 @@ async fn someone_who_hung_up_the_phone_joins_again_and_everyone_hears_everyone()
     host.finish().await;
 }
 
+/// What the journal has saved since `floor`, as text.
+fn saved_since(host: &Host, floor: i64) -> Vec<(i64, String)> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let db = rusqlite::Connection::open_with_flags(&host.config.database, flags).unwrap();
+    let mut facts = db
+        .prepare("SELECT seq, body FROM durable_journal_facts WHERE seq>?1 ORDER BY seq")
+        .unwrap();
+    let rows = facts
+        .query_map([floor], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })
+        .unwrap();
+    rows.map(|row| {
+        let (seq, body) = row.unwrap();
+        (seq, String::from_utf8_lossy(&body).into_owned())
+    })
+    .collect()
+}
+
+/// The saved facts of one kind since `floor`, once `enough` of them are there
+/// or the time is over.
+async fn saved_of(
+    host: &Host,
+    floor: i64,
+    kind: &str,
+    enough: usize,
+    within: Duration,
+) -> Vec<String> {
+    let kind = format!("\"kind\":\"{kind}\"");
+    let until = Instant::now() + within;
+    loop {
+        let found: Vec<_> = saved_since(host, floor)
+            .into_iter()
+            .filter_map(|(_, body)| body.contains(&kind).then_some(body))
+            .collect();
+        if found.len() >= enough || Instant::now() >= until {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The owner's phone hangs up while the other person stays. That the owner
+/// left is saved at once, with its cause, and only once. The other person
+/// stays in a call that goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_phone_that_hangs_up_is_recorded_as_left_while_the_call_goes_on() {
+    let moved = Moved::new().await;
+    let floor = saved_since(&moved.host, 0).last().map_or(0, |fact| fact.0);
+    moved.route.phone.hang_up().await;
+    let within = Duration::from_secs(5);
+    let left = saved_of(&moved.host, floor, "session_participant_left", 1, within).await;
+    observe("left after the phone hung up", format!("{}", left.len()));
+    assert_eq!(left.len(), 1, "saved that the owner left: {left:?}");
+    assert!(left[0].contains("disconnected"), "the cause: {}", left[0]);
+    // Nothing more follows, and the call has not ended.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let later = Duration::ZERO;
+    let left = saved_of(&moved.host, floor, "session_participant_left", 2, later).await;
+    assert_eq!(left.len(), 1, "saved twice: {left:?}");
+    let ended = saved_of(&moved.host, floor, "session_ended", 1, later).await;
+    assert!(ended.is_empty(), "the call ended: {ended:?}");
+    moved.finish().await;
+}
+
+/// The other person leaves first, then the owner's phone hangs up. Nobody is
+/// connected any more, so the call ends when the time to come back is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_ends_after_the_moved_phone_is_the_last_to_hang_up() {
+    let mut moved = Moved::new().await;
+    let floor = saved_since(&moved.host, 0).last().map_or(0, |fact| fact.0);
+    let _ = moved.call.remote.client.shutdown().await;
+    let within = Duration::from_secs(10);
+    let left = saved_of(&moved.host, floor, "session_participant_left", 1, within).await;
+    assert_eq!(left.len(), 1, "the other person left: {left:?}");
+    moved.route.phone.hang_up().await;
+    let hung_up = Instant::now();
+    // The time to come back is 30 seconds here.
+    let within = Duration::from_secs(45);
+    let ended = saved_of(&moved.host, floor, "session_ended", 1, within).await;
+    observe(
+        "ended after the last hang-up",
+        format!("{:?}", hung_up.elapsed()),
+    );
+    assert_eq!(ended.len(), 1, "the call never ended");
+    assert!(ended[0].contains("reconnect-grace-expired"), "{}", ended[0]);
+    assert!(
+        hung_up.elapsed() > Duration::from_secs(20),
+        "ended too early"
+    );
+    let left = saved_of(
+        &moved.host,
+        floor,
+        "session_participant_left",
+        2,
+        Duration::ZERO,
+    )
+    .await;
+    assert_eq!(left.len(), 2, "both left: {left:?}");
+    let _ = moved.person.client.shutdown().await;
+    let _ = moved.call.old.client.shutdown().await;
+    moved.host.finish().await;
+}
+
 /// Being taken out of the call is not the same as hanging up. The server hangs
 /// up the owner's phone. The owner may not join again on any device, and the
 /// person who stayed hears neither the phone nor the device from before the move.

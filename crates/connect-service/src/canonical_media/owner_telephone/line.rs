@@ -24,6 +24,8 @@ pub(crate) struct Line {
     pub(super) issued: u64,
     pub(super) active: OnceLock<u64>,
     pub(super) public: String,
+    /// The Session this line was moved into.
+    pub(super) session_id: String,
     pub(super) record: String,
     pub(super) credential: RuntimeCredentialWitness,
     pub(super) session: BackRef<SessionRuntime>,
@@ -213,21 +215,28 @@ impl Line {
     pub(crate) async fn end(&self) -> bool {
         self.retire();
         if let (Some(owner), Some(&active)) = (self.session.upgrade(), self.active.get()) {
-            if owner
+            let gone = owner
                 .project_disconnect(self.slot, &self.attachment, active)
-                .is_err()
-            {
+                .is_ok()
                 // Publication can lose its route between Core's physical
                 // cut and insertion of its public projection.
-                let _ = owner.turn(self.slot, |s| {
+                || owner.turn(self.slot, |s| {
                     if s.attachment(&self.attachment)
                         .is_none_or(|a| a.generation != active)
                         || owner.public_of(&self.attachment).is_some()
                     {
-                        return ((), Vec::new());
+                        return (false, Vec::new());
                     }
-                    ((), s.detach(&self.attachment))
-                });
+                    (true, s.detach(&self.attachment))
+                })
+                .is_ok_and(|gone| gone);
+            // Whoever records that a person left, and ends a call that nobody
+            // is connected to, learns of it here, as for a device. Only the
+            // call that took this line out tells them, so they hear it once.
+            if let (true, Some(writer)) = (gone, owner.membership.get()) {
+                writer
+                    .delivery
+                    .disconnected(&self.session_id, &self.attachment, active);
             }
         }
         if let Some(host) = self.host.upgrade() {
