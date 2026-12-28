@@ -34,6 +34,7 @@ class RefusalTests(unittest.TestCase):
     def test_each_judging_runner_stops_before_it_does_anything(self):
         runners = (['scripts/run-gate6-transport-matrix.py'],
                    ['scripts/verify-gate6-final-system-components.py'],
+                   ['scripts/run-named-evidence.py'],
                    ['scripts/check-named-evidence-ran.py', '--final', '--results', '/nonexistent'])
         for arguments in runners:
             with self.subTest(arguments[0]):

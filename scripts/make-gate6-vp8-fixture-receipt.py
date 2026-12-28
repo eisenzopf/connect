@@ -56,6 +56,20 @@ def decoded_mean(ffmpeg, payload, scratch):
     return [sum(raw[channel::3]) / (width * height) for channel in range(3)]
 
 
+def is_colour(channel, mean):
+    """The rule of the server tests that decode these files (private_marker.rs).
+
+    Red and blue are bright. Green is the dim green of the pinned file,
+    (0, 128, 1): a bright green file is refused there, so it is refused here.
+    """
+    red, green, blue = mean
+    if channel == 0:
+        return red > 200 and green < 40 and blue < 40
+    if channel == 1:
+        return red <= 4 and abs(green - 128) <= 4 and abs(blue - 1) <= 4
+    return blue > 200 and red < 40 and green < 40
+
+
 def check(directory, ffmpeg):
     """The receipt's content, or ValueError naming the file that is not what its name says."""
     manifest = {}
@@ -63,14 +77,14 @@ def check(directory, ffmpeg):
         for name, channel in COLOURS.items():
             file = directory / name
             try:
-                mean = decoded_mean(ffmpeg, file.read_bytes(), Path(scratch))
+                # One read: what is judged is what the receipt names.
+                payload = file.read_bytes()
+                mean = [int(value) for value in decoded_mean(ffmpeg, payload, Path(scratch))]
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 raise ValueError(f'{name}: {error}') from error
-            others = [value for index, value in enumerate(mean) if index != channel]
-            # ffmpeg's own green is half bright (0, 128, 0).
-            if mean[channel] < 100 or max(others) > 60:
-                raise ValueError(f'{name}: decodes to another colour, mean {[round(v) for v in mean]}')
-            manifest[name] = {'sha256': digest(file), 'bytes': file.stat().st_size}
+            if not is_colour(channel, mean):
+                raise ValueError(f'{name}: decodes to another colour than the tests accept, mean {mean}')
+            manifest[name] = {'sha256': hashlib.sha256(payload).hexdigest(), 'bytes': len(payload)}
     return manifest
 
 
