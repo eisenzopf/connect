@@ -217,7 +217,7 @@ fn listen(
     };
     if let Some(sight) = sight.clone() {
         let got = got.clone();
-        peer.on_epoch = Some(Box::new(move |frame| {
+        peer.on_epochs(Box::new(move |frame| {
             let p = &frame["payload"];
             let number = |name: &str| p[name].as_u64().unwrap();
             assert_eq!(p["profile"], VIDEO_FEEDBACK_PROFILE);
