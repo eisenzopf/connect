@@ -123,13 +123,74 @@ class NamedEvidence(unittest.TestCase):
         runner = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runner)
         listed = ["m::fails", "m::passes", "m::skipped", "m::never_finished"]
-        text = runner.result_file("connect-server", "gate9_sample_program", COMMIT, TREE, listed, states, "cargo test -- x")
+        import hashlib
+        libtest = "failed m::fails\nok m::passes\nignored: needs a browser m::skipped\n"
+        digest = hashlib.sha256(libtest.encode()).hexdigest()
+        text = runner.result_file("connect-server", "gate9_sample_program", COMMIT, TREE, listed, states, "cargo test -- x", digest)
         out = Path(tempfile.mkdtemp())
         (out / "connect-server--gate9_sample_program.tsv").write_text(text)
         problems = []
         read = named_evidence.read_results([str(out)], COMMIT, TREE, None, problems)
         self.assertEqual(problems, [])
         self.assertEqual(read[PROGRAM], {"m::fails": "fail", "m::passes": "pass", "m::skipped": "ignored", "m::never_finished": "fail"})
+
+        # The final run reads libtest's own file beside the result file.
+        def final():
+            problems = []
+            named_evidence.read_results([str(out)], COMMIT, TREE, None, problems, with_logs=True)
+            return [line.split("\t")[0] for line in problems]
+
+        self.assertEqual(final(), ["RESULT WITHOUT LIBTEST'S OWN FILE"])
+        (out / "logs").mkdir()
+        (out / "logs" / "connect-server--gate9_sample_program.libtest.log").write_text(libtest)
+        self.assertEqual(final(), [])
+        for hand in ("m::fails\tfail", "m::never_finished\tfail"):  # a red test turned green by hand
+            (out / "connect-server--gate9_sample_program.tsv").write_text(text.replace(hand, hand[:-4] + "pass"))
+            self.assertEqual(final(), ["RESULT DIFFERS FROM LIBTEST'S OWN FILE"])
+        (out / "connect-server--gate9_sample_program.tsv").write_text(text)
+        (out / "logs" / "connect-server--gate9_sample_program.libtest.log").write_text(libtest.replace("failed m::fails", "ok m::fails"))
+        self.assertEqual(final(), ["RESULT DOES NOT CARRY THE DIGEST OF LIBTEST'S OWN FILE"])
+
+    def test_a_named_unit_test_makes_its_crates_library_required_even_with_a_short_name(self):
+        root, read = self.tree('RUN = "cargo test -p connect-server --lib tests::short_one"', None)
+        (root / "crates" / "connect-server" / "src").mkdir()
+        (root / "crates" / "connect-server" / "src" / "lib.rs").write_text(
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn short_one() {}\n    #[test]\n    fn unnamed() { panic!() }\n}\n")
+        self.assertEqual(set(named_evidence.named_libs(str(root))), {("connect-server", "lib")})
+        lines, failures, _, _ = named_evidence.judge(str(root), read, {}, exact=self.exact)
+        self.assertEqual([line for line in failures if "\tlib\t" in line],
+                         ["PROGRAM MISSING\tconnect-server\tlib\tno result file; its unit test short_one is named in scripts/check-sample.py"])
+        out = root / "results"
+        (out / "connect-server--lib.tsv").write_text("# connect-server--lib\ntests::short_one\tfail\ntests::unnamed\tpass\n")
+        _, failures, _, _ = named_evidence.judge(str(root), named_evidence.read_results([str(out)]), {}, exact=self.exact)
+        self.assertEqual(failures, ["EVIDENCE RED\tconnect-server\tlib\ttests::short_one"])
+        # A crate whose unit tests nobody names is not required.
+        (root / "scripts" / "check-sample.py").write_text("RUN = 1\n")
+        self.assertEqual(named_evidence.named_libs(str(root)), {})
+
+    def test_the_runner_builds_each_crate_with_every_feature_a_bound_test_command_asks_for(self):
+        import importlib.util
+        import json
+        import re
+        spec = importlib.util.spec_from_file_location("run_named_evidence", SCRIPTS / "run-named-evidence.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        repo = SCRIPTS.parent
+        ledger = json.loads((repo / "docs/developer/connect-orchestration-state-machine-plan.json").read_text())
+        asked = {}
+        for requirement in ledger["verification"]["requirements"]:
+            for case in requirement["test_cases"]:
+                found = re.search(r'^cargo test .*?-p (connect-[a-z-]+)(?: --features ([a-z,-]+))?', (case["binding"] or {}).get("command", ""))
+                if found:
+                    asked.setdefault(found.group(1), set()).update(filter(None, (found.group(2) or "").split(",")))
+        self.assertGreater(len(asked), 5)
+        for crate, features in sorted(asked.items()):
+            self.assertLessEqual(features, set(runner.FEATURES.get(crate, "").split(",")) - {""}, crate)
+        for crate, features in runner.FEATURES.items():
+            declared = (repo / "crates" / crate / "Cargo.toml").read_text().split("[features]", 1)[1]
+            for feature in features.split(","):
+                self.assertRegex(declared, rf'(?m)^{feature}\s*=', f"{crate} has no feature {feature}")
+        self.assertEqual(runner.command("connect-store", "lib", 1)[6:10], ["connect-store", "--features", "test-support", "--lib"])
 
     def test_an_exception_that_no_longer_fits_fails(self):
         _, failures, _, _ = self.judge(NAMED, f"{LONG}\tpass\nother_case\tpass\n", red())

@@ -4,6 +4,7 @@ Reads only. A checker that confirms a test is named does not confirm that it ran
 """
 import collections
 import glob
+import hashlib
 import importlib.util
 import json
 import os
@@ -57,7 +58,7 @@ def naming_files(repo):
     return seen
 
 
-def read_results(directories, commit=None, tree=None, not_before=None, problems=None):
+def read_results(directories, commit=None, tree=None, not_before=None, problems=None, with_logs=False):
     """(crate, program) -> {test: state}. One file per program, written by the runner from the binary's own
     listing. First line:
 
@@ -66,7 +67,12 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
     then one line per listed test, "name<TAB>state" or "state<TAB>name", state pass, fail or ignored.
     With `commit` given the header is enforced: a file for another commit or tree, one whose count of test
     lines differs from `listed`, one without a crate or a command, or one written before the commit was
-    made (`not_before`, seconds) is reported in `problems` and not read."""
+    made (`not_before`, seconds) is reported in `problems` and not read.
+
+    `with_logs` (the final run) also wants, beside each result file, logs/<crate>--<program>.libtest.log:
+    the file libtest itself wrote. The header carries its sha256 ("results <64 hex>"), and every listed
+    test must have in it the state the result file gives (a test it does not hold must read fail). So a
+    state changed by hand in a result file is refused."""
     out = {}
     for directory in directories:
         for path in sorted(glob.glob(os.path.join(directory, "**", "*.tsv"), recursive=True)):
@@ -102,6 +108,19 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
                     wrong = "RESULT WITHOUT ITS COMMAND"
                 elif not_before is not None and os.path.getmtime(path) < not_before:
                     wrong = "RESULT OLDER THAN THE COMMIT"
+                if not wrong and with_logs:
+                    log = os.path.join(os.path.dirname(path), "logs", os.path.basename(path)[:-4] + ".libtest.log")
+                    carried = re.search(r'\bresults ([0-9a-f]{64})\b', head)
+                    if not os.path.isfile(log):
+                        wrong = "RESULT WITHOUT LIBTEST'S OWN FILE"
+                    else:
+                        with open(log, "rb") as handle:
+                            data = handle.read()
+                        ran_states = read_run_log(data.decode(errors="replace"))
+                        if not carried or carried.group(1) != hashlib.sha256(data).hexdigest():
+                            wrong = "RESULT DOES NOT CARRY THE DIGEST OF LIBTEST'S OWN FILE"
+                        elif any(state != ran_states.get(test, "fail") for test, state in tests.items()):
+                            wrong = "RESULT DIFFERS FROM LIBTEST'S OWN FILE"
                 if wrong:
                     problems.append(f"{wrong}\t{crate}\t{program}\t{where}")
                     continue
@@ -188,6 +207,32 @@ def named(repo, results):
             elif "::" not in token and len(token) >= 25 and token.count("_") >= 3 and token in source_tests:
                 unresolved[("test in the sources that no result file lists", token)].add(rel)
     return named_programs, named_tests, unresolved
+
+
+UNIT_TEST = re.compile(r'#\[(?:tokio::)?test[^\]]*\](?:\s*#\[[^\]]*\])*\s*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)', re.S)
+
+
+def named_libs(repo):
+    """(crate, "lib") for each crate with a unit test that a naming file names. A unit test is named when
+    the last part of a name in a naming file is a test function under the crate's src/, and the name is a
+    path (has "::") or is at least ten characters with an underscore. Without this a crate's library is
+    required only once a result file lists its tests, so a library nobody ran would go unjudged."""
+    tails = collections.defaultdict(set)
+    for path in naming_files(repo):
+        for token in TOKEN.findall(TESTFILE.sub(" ", _read(os.path.join(repo, path)))):
+            if "::" in token or (len(token) >= 10 and "_" in token):
+                tails[token.split("::")[-1]].add(path)
+    out = {}
+    for (crate, program), source in programs(repo).items():
+        if program != "lib":
+            continue
+        root = os.path.join(repo, os.path.dirname(source))
+        for path in glob.glob(os.path.join(root, "**", "*.rs"), recursive=True):
+            hit = sorted(set(UNIT_TEST.findall(_read(path))) & set(tails))
+            if hit:
+                out[(crate, "lib")] = (hit[0], sorted(tails[hit[0]])[0])
+                break
+    return out
 
 
 def selector_hits(tests, selector):
@@ -290,7 +335,8 @@ def dedicated_log_shows(text, test, commit, tree):
 def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_root=None, commit=None, tree=None):
     """Lines to print and the failures among them."""
     named_programs, named_tests, unresolved = named(repo, results)
-    required = set(named_programs) | {key for key, _ in named_tests}
+    libraries = named_libs(repo)
+    required = set(named_programs) | {key for key, _ in named_tests} | set(libraries)
     lines, failures, used = list(problems), list(problems), set()
     by_name = collections.defaultdict(list)
     for key in programs(repo):
@@ -329,7 +375,10 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
                     failures.append(lines[-1])
             continue
         if tests is None:
-            lines.append(f"PROGRAM MISSING\t{crate}\t{program}\tno result file")
+            why = "no result file"
+            if (crate, program) in libraries and (crate, program) not in named_programs:
+                why += "; its unit test {} is named in {}".format(*libraries[(crate, program)])
+            lines.append(f"PROGRAM MISSING\t{crate}\t{program}\t{why}")
             failures.append(lines[-1])
             continue
         count = collections.Counter(tests.values())

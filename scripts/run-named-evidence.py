@@ -7,14 +7,20 @@ For each named program (scripts/lib/named_evidence.py finds them; a program set 
 the exceptions file is left out) this builds the program, takes the binary's own listing of its tests,
 runs it once with libtest's --logfile, and writes DIR/<crate>--<program>.tsv:
 
-    # crate--program commit <40 hex> tree <40 hex> listed <N> command <the command that ran>
+    # crate--program commit <40 hex> tree <40 hex> listed <N> results <sha256> command <the command>
     name<TAB>pass|fail|ignored        one line per listed test
 
 A listed test without a line in libtest's file (the program crashed or ran out of time) is written as
-fail. Nothing is taken from the printed output, which the tests' own output can split.
+fail. Nothing is taken from the printed output, which the tests' own output can split. libtest's file
+is kept as DIR/logs/<crate>--<program>.libtest.log and its sha256 goes into the first line; the final
+check compares every state with it. (The pinned toolchain prints that --logfile is deprecated; it works.
+Should a later toolchain drop it, every test reads fail and the run is red, never green.)
 
-The run refuses to start when a tracked file differs from the commit, and fails when the commit changed
-while it ran. Each --before-final command (for example a gate check that writes the dedicated log of an
+A crate's unit tests are program "lib": each crate with a named unit test gets one --lib run. A rerun
+replaces the program's result file and its three logs (build, run, libtest's file) under DIR/logs; nothing is appended.
+
+The run refuses to start when a file differs from the commit or is untracked and not ignored (keep DIR
+under an ignored folder such as .local/), and fails when that changed while it ran. Each --before-final command (for example a gate check that writes the dedicated log of an
 ignored test) runs after the programs; any exit but 0 fails the run, "not run" included. With --final
 the run ends with scripts/check-named-evidence-ran.py --final on DIR and exits with its result.
 
@@ -23,23 +29,27 @@ then made once over all the directories:  check-named-evidence-ran.py --final --
 --list prints the commands and runs nothing.
 """
 import argparse
+import hashlib
 import json
 import os
 import shlex
 import subprocess
 import sys
-import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lib import named_evidence  # noqa: E402
 
-# The features of the confirming run, per crate. A crate not listed is built without features.
+# The features each crate's tests are built with. A crate not listed is built without features. For
+# every crate this holds each feature that a test command bound in the orchestration ledger asks for
+# (scripts/tests/test_named_evidence.py compares), so that no bound test is compiled out.
 FEATURES = {
-    "connect-server": "test-support,fault-injection",
-    "connect-store": "test-support",
+    "connect-client": "test-support",
     "connect-durable": "test-support",
-    "connect-service": "test-support",
+    "connect-orchestration": "docs-validation",
+    "connect-server": "test-support,fault-injection",
+    "connect-service": "test-support,fault-injection",
+    "connect-store": "test-support",
 }
 # Programs that need more than the default main-thread stack.
 ENVIRONMENT = {("connect-server", "gate6_canonical_runtime"): {"RUST_MIN_STACK": "67108864"}}
@@ -47,14 +57,15 @@ ENVIRONMENT = {("connect-server", "gate6_canonical_runtime"): {"RUST_MIN_STACK":
 
 def command(crate, program, threads):
     features = ["--features", FEATURES[crate]] if crate in FEATURES else []
-    return ["cargo", "test", "--locked", "--offline", "--no-fail-fast", "-p", crate, *features, "--test", program,
+    target = ["--lib"] if program == "lib" else ["--test", program]
+    return ["cargo", "test", "--locked", "--offline", "--no-fail-fast", "-p", crate, *features, *target,
             "--", f"--test-threads={threads}"]
 
 
-def result_file(crate, program, commit, tree, listed, states, ran):
+def result_file(crate, program, commit, tree, listed, states, ran, digest):
     """The text of one result file. `states` is what libtest's file said; a listed test it does not
     hold did not finish and is a failure."""
-    lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} command {ran}"]
+    lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} results {digest} command {ran}"]
     lines += [f"{name}\t{states.get(name, 'fail')}" for name in listed]
     return "\n".join(lines) + "\n"
 
@@ -78,7 +89,7 @@ def main():
     exceptions = named_evidence.read_exceptions(args.exceptions)
     present = set(named_evidence.programs(args.repo))
     named_programs, named_tests, _ = named_evidence.named(args.repo, {})
-    wanted = sorted(key for key in (set(named_programs) | {key for key, _ in named_tests}) & present
+    wanted = sorted(key for key in (set(named_programs) | {key for key, _ in named_tests} | set(named_evidence.named_libs(args.repo))) & present
                     if exceptions.get(key + ("*",), ("",))[0] != "not-evidence")
     if args.only:
         unknown = set(args.only) - {f"{crate}--{program}" for crate, program in wanted}
@@ -91,11 +102,12 @@ def main():
         return 0
     if not args.out:
         parser.error("--out is required")
-    changed = git("status", "--porcelain", "--untracked-files=no")
+    changed = git("status", "--porcelain")
     if changed:
-        print(f"REFUSED: {len(changed.splitlines())} tracked files differ from the commit; results would belong to no commit")
+        print(f"REFUSED: {len(changed.splitlines())} files differ from the commit or are untracked and not ignored; results would belong to no commit")
         return 1
     commit, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+    args.out = os.path.abspath(args.out)  # cargo runs a test binary in its crate's folder
     os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
     bad = 0
     for crate, program in wanted:
@@ -112,7 +124,9 @@ def main():
             except ValueError:
                 continue
             if message.get("reason") == "compiler-artifact" and message.get("executable") \
-                    and message["target"]["name"] == program and "test" in message["target"]["kind"]:
+                    and message.get("profile", {}).get("test") and (
+                        "lib" in message["target"]["kind"] if program == "lib"
+                        else message["target"]["name"] == program and "test" in message["target"]["kind"]):
                 binary = message["executable"]
         if built.returncode or not binary:
             print(f"NOT BUILT\t{name}\tno result file is written; the check reads the program as missing")
@@ -121,18 +135,23 @@ def main():
         listing = subprocess.run([binary, "--list", "--format=terse", "--include-ignored"], cwd=args.repo, env=env,
                                  capture_output=True, text=True, check=True).stdout
         listed = [line[:-len(": test")] for line in listing.splitlines() if line.endswith(": test")]
-        with tempfile.TemporaryDirectory() as scratch:
-            results = os.path.join(scratch, "libtest.log")
-            with open(os.path.join(args.out, "logs", name + ".log"), "w") as log:
-                log.write(f"# {name} commit {commit} tree {tree}\n")
-                log.flush()
-                try:
-                    code = subprocess.run(run + ["--logfile", results], cwd=args.repo, env=env, stdout=log,
-                                          stderr=subprocess.STDOUT, timeout=args.time_limit).returncode
-                except subprocess.TimeoutExpired:
-                    code = "time limit"
-            states = named_evidence.read_run_log(named_evidence._read(results)) if os.path.isfile(results) else {}
-        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run))
+        results = os.path.join(args.out, "logs", name + ".libtest.log")
+        if os.path.exists(results):
+            os.remove(results)
+        with open(os.path.join(args.out, "logs", name + ".log"), "w") as log:
+            log.write(f"# {name} commit {commit} tree {tree}\n")
+            log.flush()
+            try:
+                code = subprocess.run(run + ["--logfile", results], cwd=args.repo, env=env, stdout=log,
+                                      stderr=subprocess.STDOUT, timeout=args.time_limit).returncode
+            except subprocess.TimeoutExpired:
+                code = "time limit"
+        if not os.path.isfile(results):
+            open(results, "w").close()
+        with open(results, "rb") as handle:
+            data = handle.read()
+        states = named_evidence.read_run_log(data.decode(errors="replace"))
+        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run), hashlib.sha256(data).hexdigest())
         with open(os.path.join(args.out, name + ".tsv"), "w") as handle:
             handle.write(text)
         counts = {state: sum(1 for test in listed if states.get(test, "fail") == state) for state in named_evidence.STATES}
@@ -142,8 +161,8 @@ def main():
         code = subprocess.run(extra, shell=True, cwd=args.repo).returncode
         print(f"BEFORE THE FINAL CHECK\texit {code}\t{extra}", flush=True)
         bad += code != 0
-    if (git("rev-parse", "HEAD"), git("status", "--porcelain", "--untracked-files=no")) != (commit, ""):
-        print("FAIL: the commit or a tracked file changed while the programs ran")
+    if (git("rev-parse", "HEAD"), git("status", "--porcelain")) != (commit, ""):
+        print("FAIL: the commit or a file that is not ignored changed while the programs ran")
         return 1
     if args.final:
         check = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "check-named-evidence-ran.py"), "--repo", args.repo,

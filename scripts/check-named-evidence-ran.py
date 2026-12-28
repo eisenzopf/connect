@@ -38,8 +38,9 @@ Reviewers read that file; no run writes it and this script never does.
 
 --final is for the confirming run: a known-red test FAILS; the dedicated log of an ignored-by-design
 test (under --log-root, default the checkout) must name this commit and tree in full and hold that
-test's own passing line; and, when the commit is taken from the checkout, no tracked file may differ
-from it. scripts/run-named-evidence.py writes the result files and ends with this call. Without --final the last lines count the
+test's own passing line; and, when the commit is taken from the checkout, no file may differ from it or
+be untracked and not ignored; and each result file must agree with the file libtest itself wrote
+(logs/<crate>--<program>.libtest.log beside it), whose sha256 its first line carries. scripts/run-named-evidence.py writes the result files and ends with this call. Without --final the last lines count the
 exceptions by kind, so that a green result can never be read as "no red evidence".
 
 This script runs no test and builds nothing.
@@ -84,10 +85,10 @@ def main():
     made = int(git("show", "-s", "--format=%ct", commit))
     problems = []
     if args.final and not args.commit:
-        changed = git("status", "--porcelain", "--untracked-files=no")
+        changed = git("status", "--porcelain")
         if changed:
-            problems.append(f"TREE NOT CLEAN\t{len(changed.splitlines())} tracked files differ from {commit}\tthe final run reads a committed tree only")
-    results = named_evidence.read_results(args.results, commit, tree, made, problems)
+            problems.append(f"TREE NOT CLEAN\t{len(changed.splitlines())} files differ from {commit} or are untracked and not ignored\tthe final run reads a committed tree only")
+    results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final)
     exceptions = named_evidence.read_exceptions(args.exceptions)
     lines, failures, programs, tests = named_evidence.judge(
         args.repo, results, exceptions, problems=problems, final=args.final, log_root=args.log_root,
