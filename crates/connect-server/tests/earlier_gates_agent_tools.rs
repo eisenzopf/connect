@@ -492,6 +492,102 @@ async fn a_revoked_key_is_refused_at_discovery_replay_and_new_work_and_the_peer_
     let _ = client.cancel().await;
 }
 
+/// A key that is still valid loses a right after it used it: its identity is
+/// removed from the conversation. The next read and the next message are
+/// refused, on the connection that worked and on a new one; the key itself
+/// still lists its tools.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_living_key_removed_from_a_conversation_is_refused_there_on_its_open_connection() {
+    let home = Home::start().await;
+    let key = home.agent_key().await;
+    let mut manager = AGENT.to_vec();
+    manager.push("conversation.participant.remove");
+    let peer = home
+        .key(&home.reviews, "manager-key", &manager, &[&home.agent], 3600)
+        .await;
+    let owner = home.client(&peer).await;
+    let client = home.client(&key).await;
+    let cid = create(&owner, "removal-room", &[&home.agent]).await;
+    say(&owner, &cid, "before-removal", "Said while both were in.").await;
+    // The agent's key works here: it reads and it writes.
+    let read = json!({"conversation_id":cid,"limit":10});
+    context(mcp::call(&client, "connect_context_view", read.clone()).await);
+    say(&client, &cid, "agent-before-removal", "The agent was in.").await;
+    let seen = canonical(
+        mcp::call(
+            &owner,
+            "connect_conversation_get",
+            json!({"conversation_id":cid,"payload":{}}),
+        )
+        .await,
+    );
+    let member = member_of(&seen, &home.agent).unwrap_or_else(|| panic!("{seen}"));
+    let revision = revision_of(&seen).unwrap_or_else(|| panic!("{seen}"));
+    let removed = mcp::call(
+        &owner,
+        "connect_conversation_participant_remove",
+        json!({"operation_id":"remove-the-agent","conversation_id":cid,
+            "expected_revision":revision,
+            "payload":{"participant_id":member,"reason":"left the review"}}),
+    )
+    .await;
+    assert_ne!(removed.is_error, Some(true), "{removed:?} after {seen}");
+    for door in [&client, &home.client(&key).await] {
+        // The key itself lives on.
+        assert!(!door.list_all_tools().await.unwrap().is_empty());
+        for refused in [
+            mcp::call(door, "connect_context_view", read.clone()).await,
+            mcp::call(
+                door,
+                "connect_message_send",
+                send_input(&cid, "after-removal", "Must not be written."),
+            )
+            .await,
+        ] {
+            assert_eq!(refused.is_error, Some(true), "{refused:?}");
+            let told = refused.structured_content.clone().unwrap_or_default();
+            assert!(
+                matches!(told["status"].as_u64(), Some(403 | 404))
+                    || matches!(told["code"].as_str(), Some("forbidden" | "not-found")),
+                "{refused:?}"
+            );
+        }
+    }
+    let kept: Vec<String> = told(&owner, &cid).await.into_iter().map(|m| m.1).collect();
+    assert_eq!(kept, ["Said while both were in.", "The agent was in."]);
+    // Elsewhere the key goes on working.
+    let other = create(&client, "another-room", &[&home.reviews]).await;
+    say(&client, &other, "elsewhere", "Still allowed here.").await;
+}
+
+/// The participant ID a conversation's answer gives for an identity.
+fn member_of(value: &Value, identity: &str) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            if map.get("identity_id").and_then(Value::as_str) == Some(identity) {
+                if let Some(id) = map.get("participant_id").and_then(Value::as_str) {
+                    return Some(id.to_owned());
+                }
+            }
+            map.values().find_map(|v| member_of(v, identity))
+        }
+        Value::Array(items) => items.iter().find_map(|v| member_of(v, identity)),
+        _ => None,
+    }
+}
+
+/// The conversation's revision in its answer.
+fn revision_of(value: &Value) -> Option<u64> {
+    match value {
+        Value::Object(map) => map
+            .get("revision")
+            .and_then(Value::as_u64)
+            .or_else(|| map.values().find_map(revision_of)),
+        Value::Array(items) => items.iter().find_map(revision_of),
+        _ => None,
+    }
+}
+
 /// The connection that worked before is refused now: listing, and a call.
 async fn refused_on_its_open_connection(client: &mcp::Client, cid: &str) {
     assert!(client.list_all_tools().await.is_err());
