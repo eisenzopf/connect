@@ -1,6 +1,7 @@
 //! The agent who got the call asks a colleague in private. The handoff before
 //! that knows nothing of the colleague, so their open talk alone decides who
-//! gets the key tones of the two.
+//! gets the key tones of the two, from the step before the media engine is
+//! given the switch. Until then the call goes on as it was.
 use super::*;
 use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
 
@@ -87,11 +88,35 @@ async fn key_tones_in_a_talk_after_a_handoff_stay_between_its_two_people() {
             }
         }
     };
-    nobody_else("prepared");
+    // The call goes on until the media engine is given the switch: the agent
+    // still talks to the caller, so a tone keyed now goes where the sound
+    // goes. The asked colleague's new connection is in no call yet and
+    // exchanges tones with nobody outside the talk.
+    let still_public = |moment: &str| {
+        for (from, to) in [
+            (agent, caller),
+            (caller, agent),
+            (agent, observer),
+            (caller, observer),
+        ] {
+            assert!(tones_pass(from, to), "{moment}: the public call goes on");
+        }
+        for outside in [caller, observer, colleague] {
+            assert!(!tones_pass(&asked, outside), "{moment}: a tone leaks");
+            assert!(!tones_pass(outside, &asked), "{moment}: one intrudes");
+        }
+    };
+    still_public("prepared");
     let read = f.store.native_consultation_attempt_read(&lease).unwrap();
     let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
     drop(read);
-    nobody_else("started");
+    still_public("started");
+    // What the service does before the engine gets anything to publish.
+    crate::transitions::private_execution::fixture::engine_is_given_the_switch(
+        &f.store,
+        talk.record_id(),
+    );
+    nobody_else("once the engine has the switch");
     let observed = json!({"operation_id":talk.record_id(),"audience_revision":2,
         "receiver_revisions":{a:3,r:3,o:3,c:3,x:3},"restored":false,"departed_connections":[],
         "participant_handoff":null,"participant_replacement":null});
