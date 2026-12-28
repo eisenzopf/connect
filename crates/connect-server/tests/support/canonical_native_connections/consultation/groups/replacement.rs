@@ -854,6 +854,8 @@ enum ActivationAudit {
     LifecycleRegistryBusy,
     #[cfg(feature = "test-support")]
     RetainedWriter,
+    #[cfg(feature = "test-support")]
+    CameraWaitsRevoked,
 }
 impl ActivationAudit {
     fn data_observer(self) -> bool {
@@ -2367,6 +2369,23 @@ async fn replacement_with_av_transfer_body(
                 )
                 .await;
             } else if av {
+                #[cfg(feature = "test-support")]
+                if matches!(activation_audit, ActivationAudit::CameraWaitsRevoked) {
+                    av::revoked_while_the_camera_waits(
+                        &f,
+                        &mut peers,
+                        &cid,
+                        candidate,
+                        &target.credential,
+                        done.result.as_ref().unwrap(),
+                    )
+                    .await;
+                    for peer in peers {
+                        let _ = peer.client.shutdown().await;
+                    }
+                    f.server.shutdown().await.unwrap();
+                    return;
+                }
                 av::after_commit(
                     &f,
                     &mut peers,

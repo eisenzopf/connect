@@ -24,6 +24,106 @@ async fn production_replacement_av_retains_resources_and_opens_video_only_after_
     .await;
 }
 
+/// The moved device switches on its camera while another change holds its
+/// connection, so the command waits for that change. Its person is revoked
+/// meanwhile, and neither waits for the other.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_replacement_camera_that_waits_for_a_lock_ends_at_a_revocation() {
+    exercise_replacement_with_av_control(
+        true,
+        true,
+        false,
+        true,
+        false,
+        None,
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::CameraWaitsRevoked,
+    )
+    .await;
+}
+
+/// See [`production_replacement_camera_that_waits_for_a_lock_ends_at_a_revocation`].
+#[cfg(feature = "test-support")]
+pub(super) async fn revoked_while_the_camera_waits(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    candidate: &str,
+    credential: &str,
+    receipt: &Value,
+) {
+    let streams = confirmed_streams(f, cid, candidate, receipt);
+    assert_eq!(streams, vec!["replacement-camera", "replacement-voice"]);
+    let service = f.server.service.clone();
+    let held = service
+        .hold_media_transition_for_test("native-session", candidate)
+        .unwrap();
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some("native-session".into()),
+        connection_id: Some(candidate.into()),
+        operation_id: Some("av-open-waiting-camera".into()),
+        expected_revision: Some(stream_revision(f, candidate)),
+    };
+    let input = json!({"action":"unmute","streams":["replacement-camera"]});
+    let moved = &mut peers[2].client;
+    moved
+        .send_value("connection.update", input, scope)
+        .await
+        .unwrap();
+    // The command waits for the held change and answers nothing final.
+    let waited = tokio::time::timeout(Duration::from_millis(400), async {
+        loop {
+            let frame = moved.receive_control().await.unwrap();
+            let text = frame.original().to_string();
+            assert!(
+                frame.kind() != "error" && !text.contains("source_muted"),
+                "the unmute did not wait for the held change: {text}"
+            );
+        }
+    })
+    .await;
+    assert!(waited.is_err());
+    let store = f.server.store.clone();
+    let admin = store.authenticate(&f.admin).unwrap();
+    let key = store.authenticate(credential).unwrap().credential_id;
+    let from = tokio::time::Instant::now();
+    let revoked = tokio::task::spawn_blocking(move || store.revoke(&admin, &key));
+    tokio::time::timeout(Duration::from_secs(1), revoked)
+        .await
+        .expect("the revocation waited for the command that waits")
+        .unwrap()
+        .unwrap();
+    // The command ends with the person's right: the device is told a refusal
+    // or its connection ends, and the camera was never switched on.
+    let ended = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match moved.receive_control().await {
+                Err(_) => break "closed".to_owned(),
+                Ok(frame) if frame.kind() == "error" => break frame.original().to_string(),
+                Ok(frame) => {
+                    let text = frame.original().to_string();
+                    assert!(
+                        !text.contains("\"source_muted\":false"),
+                        "a revoked person's camera was switched on: {text}"
+                    );
+                }
+            }
+        }
+    })
+    .await
+    .expect("the waiting command outlived the revocation");
+    eprintln!(
+        "CONTRACT-OBSERVATION camera wait ended {:?} after the revocation: {ended}",
+        from.elapsed()
+    );
+    drop(held);
+}
+
 pub(super) async fn setup() -> (codecs::Running, u16) {
     let (running, camera, _) = setup_with_source().await;
     (running, camera)
