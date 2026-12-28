@@ -136,7 +136,7 @@ def refresh_reports(root, revision, workers, reports, read_report, *, focused_ce
 def component_verdict(merged, components, focused_cell):
     """A full run qualifies only with its system component tests green."""
     merged["system_components"] = dict(
-        status=components["status"], reason=components.get("reason"),
+        status=components["status"], reason=components.get("reason"), host=components.get("host"),
         receipt_sha256=components.get("receipt_sha256"), summary_sha256=components.get("summary_sha256"),
         cases=components.get("cases", []))
     if focused_cell is None and not system_component_step.verdict(components, merged):

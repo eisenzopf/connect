@@ -374,6 +374,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix='final-system-components-', dir=private))
     scratch = Path(tempfile.mkdtemp(prefix='g6058-final-system-components-', dir=scratch_parent(platform.system())))
     summary = {'source': sources, 'source_lock_sha256': lock, 'inventory_sha256': digest(inventory),
+               'host': [platform.system(), platform.machine()],
                'runner_sha256': digest(Path(__file__).resolve()),
                'owner_sha256': digest(Path(__file__).resolve().parent / 'lib/native_matrix_process.py'),
                'fixture_digests': inputs, 'resolve_only': options.resolve_only, 'excluded': excluded,
