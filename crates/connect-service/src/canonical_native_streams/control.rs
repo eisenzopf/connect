@@ -71,6 +71,35 @@ pub(super) fn query(id: &str) -> PeerOperationClaim {
     }
 }
 
+/// How often one control's acceptance is handed in again after the writer
+/// gave its group back. Every time another acceptance was refused and left
+/// the queue, so more than a few in a row do not happen.
+const LOST_GROUPS: u8 = 8;
+
+/// For tests: the next acceptances of a control that are answered as if the
+/// writer had given their group back.
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+pub(crate) struct LostGroups(std::sync::atomic::AtomicUsize);
+
+#[cfg(feature = "test-support")]
+impl LostGroups {
+    pub(crate) fn arm(&self, count: usize) {
+        self.0.store(count, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn left(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn take(&self) -> bool {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        self.0
+            .fetch_update(AcqRel, Acquire, |left| left.checked_sub(1))
+            .is_ok()
+    }
+}
+
 fn rejected(error: durable::Error) -> Error {
     match error {
         durable::Error::Gone => Error::new("gone", "The original operation result expired"),
@@ -387,19 +416,54 @@ impl Runtime {
         };
         let request = Admission::control(&prepared)?;
         let mut capacity = service.reserve_control(request.original()?, tenant)?;
-        let reservation = match request
-            .clone()
-            .acceptance(&self.durable, store.clone())
-            .wait()
-            .await
-        {
-            Err(error) => {
-                if matches!(error, durable::Error::Gone | durable::Error::Conflict(_)) {
-                    initiator.check(self, &prepared)?;
+        let mut lost = 0;
+        let reservation = loop {
+            #[cfg(feature = "test-support")]
+            let asked = if self.lost_control_groups.take() {
+                Err(durable::Error::Busy)
+            } else {
+                request
+                    .clone()
+                    .acceptance(&self.durable, store.clone())
+                    .wait()
+                    .await
+            };
+            #[cfg(not(feature = "test-support"))]
+            let asked = request
+                .clone()
+                .acceptance(&self.durable, store.clone())
+                .wait()
+                .await;
+            match asked {
+                // The writer saves acceptances that arrive together as one
+                // group, and gives the whole group back when it refuses one
+                // of them. It answers the others busy only after proving
+                // that nothing of the group was saved. Nothing was wrong
+                // with this one, so it is handed in again under the same
+                // operation ID, as long as its right is still good. The
+                // writer's answer is what is waited for, and each one that
+                // was refused has left the queue, so this ends.
+                Err(durable::Error::Busy)
+                    if lost < LOST_GROUPS
+                        && !stop.is_cancelled()
+                        && chrono::Utc::now().timestamp() < prepared.expires_at()
+                        && initiator.check(self, &prepared).is_ok() =>
+                {
+                    lost += 1;
+                    tracing::debug!(
+                        target: "connect_service::control_acceptance",
+                        lost,
+                        "A control's acceptance is handed in again after its group was given back"
+                    );
                 }
-                return Err(rejected(error));
+                Err(error) => {
+                    if matches!(error, durable::Error::Gone | durable::Error::Conflict(_)) {
+                        initiator.check(self, &prepared)?;
+                    }
+                    return Err(rejected(error));
+                }
+                Ok(done) => break done.value,
             }
-            Ok(done) => done.value,
         };
         let open = match reservation {
             Reservation::Replay(row) => {

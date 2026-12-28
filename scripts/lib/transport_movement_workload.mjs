@@ -144,25 +144,18 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
         const sid = workload.routes[sourceIndex].sessionIndex;
         let refusedReads = 0;
         for (;;) {
-            try {
-                // The final handle was created by this exact controller.
-                // Read fresh metadata; never borrow another credential's view.
-                const snapshot = await connectionSnapshots(controllers[sid], conversationId,
-                    [{ id: owner.connection.id, sessionId: sessions[sid].id }],
-                    { timeoutMs: retirementRemaining(), signal: stop.signal });
-                retirementRemaining();
-                refusedReads += snapshot.refusedReads;
-                const retired = snapshot.connections[0];
-                assert.equal(retired.id, owner.connection.id);
-                if (retired.state === "retired" && retired.generation > generation) {
-                    return { end, sha256, receipt: { index: sourceIndex, ...end, admitted_generation: generation,
-                        retired_generation: retired.generation, refused_reads: refusedReads, retirement_observed_ms: now() - workload.startedAt - 62000 } };
-                }
-            } catch (failure) {
-                const busy = failure.problem?.code === 503 && failure.problem?.reason === "storage-unavailable";
-                // A deadline during an active SDK read fences that helper.
-                // Only a signed storage refusal permits another read on it.
-                if (!busy) throw failure;
+            // The final handle was created by this exact controller.
+            // Read fresh metadata; never borrow another credential's view.
+            const snapshot = await connectionSnapshots(controllers[sid], conversationId,
+                [{ id: owner.connection.id, sessionId: sessions[sid].id }],
+                { timeoutMs: retirementRemaining(), signal: stop.signal });
+            retirementRemaining();
+            refusedReads += snapshot.refusedReads;
+            const retired = snapshot.connections[0];
+            assert.equal(retired.id, owner.connection.id);
+            if (retired.state === "retired" && retired.generation > generation) {
+                return { end, sha256, receipt: { index: sourceIndex, ...end, admitted_generation: generation,
+                    retired_generation: retired.generation, refused_reads: refusedReads, retirement_observed_ms: now() - workload.startedAt - 62000 } };
             }
             await sleep(Math.min(50, retirementRemaining()), undefined, { signal: stop.signal });
         }

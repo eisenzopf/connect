@@ -157,7 +157,11 @@ class WireEvidence(unittest.TestCase):
         for wrong in ("cancel", "read"):
             with self.assertRaisesRegex(ValueError, "TX-026"):
                 self.tx.check_contact_ownership({"ruleFlows": {**flows, key: wrong}}, chart, audit)
-        audit["transactions"]["admin"]["refs"].remove("contracts/connect-operations.md:186")
+        # The paragraph moves whenever the contract grows. Find it by its
+        # heading, as the checker does, and demand exactly one.
+        contract = (self.tx.ROOT / "contracts/connect-operations.md").read_text().splitlines()
+        [line] = [n for n, text in enumerate(contract, 1) if text.startswith("**One atomic append.**")]
+        audit["transactions"]["admin"]["refs"].remove(f"contracts/connect-operations.md:{line}")
         with self.assertRaisesRegex(ValueError, "C009-009"):
             self.tx.check_contact_ownership({"ruleFlows": flows}, chart, audit)
 

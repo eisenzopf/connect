@@ -209,6 +209,10 @@ async fn admit(
     // Initial SIP fixtures use "call" and a narrower codec set than the older
     // all-native conference fixture; enrollment must not renegotiate either.
     let session = session_now(f);
+    let medium = match session.media.iter().any(|kind| kind == "video") {
+        true => "voice+video",
+        false => "voice",
+    };
     let intent = session.intent.expect("invited Session has an intent");
     let invitation_capabilities = session
         .capabilities_offer
@@ -224,7 +228,7 @@ async fn admit(
         expected_revision: Some(revision(f)),
         action: Action::Invite {
             participants: vec![participant.participant_id.clone()],
-            medium: "voice".into(),
+            medium: medium.into(),
             intent,
             capabilities: invitation_capabilities.clone(),
         },

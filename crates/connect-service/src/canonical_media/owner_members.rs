@@ -122,8 +122,8 @@ impl NativeMove {
 
     /// The moved device or the person it is talking to.
     pub(super) fn incumbent(&self, id: &ConnectionId) -> ControlResult<&Arc<Connection>> {
-        [&self.source, &self.retained]
-            .into_iter()
+        std::iter::once(&self.source)
+            .chain(self.retained.device().ok())
             .find(|c| c.origin.runtime_connection_id() == id.as_str())
             .ok_or(StreamControlError::Authority)
     }
@@ -184,6 +184,18 @@ impl NativeMove {
         if let Some(sip) = &self.sip {
             let phone = sip.phone.owner.connection.connection();
             if from == phone || to == phone {
+                let other = if from == phone { to } else { from };
+                if self.retained.is_phone()
+                    && medium == Medium::Audio
+                    && other != &self.candidate
+                    && self.incumbent(other).is_err()
+                {
+                    let entry = self.member(runtime, other)?;
+                    return sip
+                        .joined_to(&entry, from == phone)
+                        .then_some(())
+                        .ok_or(StreamControlError::Authority);
+                }
                 return (sip.current()
                     && retained_audio_selection(
                         medium,
@@ -233,13 +245,15 @@ impl NativeMove {
                 } else if from == new || to == new {
                     // The new device takes over what the replaced one had with
                     // this person. A choice without a stream admits nothing.
-                    if medium != Medium::Audio || !self.moves_others() {
+                    let moved = medium == Medium::Audio
+                        || (medium == Medium::Video && self.video.is_some());
+                    if !moved || !self.moves_others() {
                         return false;
                     }
                     let others = self.edges.others();
                     let was = |id: &Attachment| if id == &new { &old } else { id }.clone();
-                    others.chose(&from, &to)
-                        || (others.holds(s, &was(&from), &was(&to))
+                    others.chose(&from, &to, &track)
+                        || (others.holds(s, &was(&from), &was(&to), &track)
                             && s.permits_replacement_receive(&self.original, &from, &to, &track))
                 } else {
                     s.directed_witness(&from, &to, &track)

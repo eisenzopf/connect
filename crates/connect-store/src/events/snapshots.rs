@@ -477,7 +477,7 @@ pub(super) fn read_sources(
                 .upgrade()
                 .is_some_and(|media| media.snapshot_ready(cid))
             {
-                return Err(admission::changed());
+                return Err(admission::unsettled());
             }
         }
     }

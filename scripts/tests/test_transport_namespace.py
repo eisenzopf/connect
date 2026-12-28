@@ -1,4 +1,5 @@
 """Privilege/account isolation guards; no root or network mutation is executed."""
+import ast
 import os
 from pathlib import Path
 import sys
@@ -9,6 +10,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.transport_namespace import NativeNamespace, owned_vm_guard
 from lib.transport_fixture import FixtureError
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class NamespaceBoundary(unittest.TestCase):
@@ -135,6 +138,25 @@ class NamespaceBoundary(unittest.TestCase):
                     self.assertIn("--property=NoNewPrivileges=yes", command)
                     self.assertNotIn("CONNECT_SDK_HELPER_TIMING", " ".join(command))
                     self.assertFalse(any("secret" in value or "API_KEY" in value for value in command))
+
+    def test_the_full_native_profile_is_forwarded_as_the_producer_builds_it(self):
+        self.owner.created = True
+        source = (ROOT / "scripts/check-transport-fixtures.py").read_text()
+        full = {"data_workload", "native_replacement_commit_trace", "native_authority_summary", "media_workload"}
+        producer = next(node for node in ast.parse(source).body
+                        if isinstance(node, ast.FunctionDef) and node.name == "main")
+        selected = "info,connect_service::canonical_native=debug,connect_service::canonical_native_data=debug,rvoip_uctp::native_subscription_preflight=debug,rvoip_core::native_catalog=debug"
+        for node in ast.walk(producer):
+            if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id in full:
+                for step in node.body:
+                    if isinstance(step, ast.AugAssign) and ast.unparse(step.target) == "server_env['RUST_LOG']":
+                        selected += ast.literal_eval(step.value)
+        refused = ",connect_service::session_runtime::replacement=debug"
+        self.assertEqual(selected.count(refused), 1)
+        command = self.owner.server_command("/owned/connect", "/private/server.toml", dict(self.env, RUST_LOG=selected))
+        self.assertIn("--setenv=RUST_LOG=" + selected, command)
+        with self.assertRaises(AssertionError):
+            self.owner.server_command("/owned/connect", "/private/server.toml", dict(self.env, RUST_LOG=selected + refused))
 
     def test_datagram_summary_does_not_admit_duplicate_or_unbounded_trace_profiles(self):
         self.owner.created = True

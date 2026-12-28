@@ -23,9 +23,15 @@ pub(super) struct Routes(Published<Slots>);
 struct Slots {
     active: Option<Arc<Program>>,
     prepared: Option<Arc<Program>>,
+    /// Only on a device that joined a called phone.
+    beside_phone: Option<Arc<beside_phone::BesidePhone>>,
 }
 
 impl Slots {
+    fn beside_phone(&self) -> Option<&Arc<beside_phone::BesidePhone>> {
+        self.beside_phone.as_ref().filter(|p| p.published())
+    }
+
     fn visible(&self) -> Option<&Arc<Program>> {
         self.prepared
             .as_ref()
@@ -58,6 +64,9 @@ struct Program {
     replaced: Option<ConnectionId>,
     /// When this programme has nothing left to decide.
     ending: Option<Ending>,
+    /// What the retained person never chose to receive from the moving device.
+    /// Their own later choice is a matter of their ordinary route.
+    unchosen: Vec<Medium>,
     /// The other people who came along with the new device.
     others: Vec<Arc<Carried>>,
     sip: Option<super::sip_installed::RetainedProgramme>,
@@ -68,6 +77,22 @@ struct Program {
     outgoing: Vec<SelectedRtpPort>,
     epoch: Tracks,
     send: OnceLock<Tracks>,
+    signed: Option<Signed>,
+}
+
+/// The two sign-ins that a public move between devices joined.
+#[derive(Clone)]
+struct Signed {
+    replaced: ConnectionId,
+    renewed: [Arc<std::sync::atomic::AtomicBool>; 2],
+    saved: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Signed {
+    fn over(&self) -> bool {
+        self.saved.load(Ordering::Acquire)
+            && self.renewed.iter().any(|by| by.load(Ordering::Acquire))
+    }
 }
 
 /// One direction between the new device and somebody other than the retained
@@ -292,10 +317,25 @@ impl Ending {
     }
 }
 
+fn carried(
+    others: &[Arc<Carried>],
+    scope: &MediaScope<'_>,
+    source: &MediaSource,
+    transport: Transport,
+    binding: &ReadyMediaBinding,
+) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+    let other = others
+        .iter()
+        .find(|other| other.admits(scope, source, transport, binding))?;
+    Some(Ok(Arc::new(CarriedLease(other.clone()))))
+}
+
 impl Program {
-    /// Only the other device's own end counts here. A lost right, an expiry
-    /// or a changed role is a refusal, and a private pair waits for its
-    /// return. The ordinary route decides anew for whoever joins next.
+    /// Only the other device's own end counts here, for whatever reason it left
+    /// (`PhysicalRetirement::ended`). While it is still there, a lost right, an
+    /// expiry or a changed role is a refusal. A private pair waits for its
+    /// return. The ordinary route decides anew for whoever joins next, and
+    /// `from_the_past` keeps the ended and the replaced device out.
     fn ended(&self) -> bool {
         let private = self.epoch.audio.private.is_some();
         self.ending
@@ -311,18 +351,66 @@ impl Program {
                 || source.connection == *self.peer.connection.connection())
     }
 
-    fn carried(
-        &self,
+    /// The new device's own sound or picture, when the retained person never
+    /// chose to receive it. Each person who came along holds their own
+    /// direction. One that is current is enough to send, and which of them
+    /// receives is still decided for each by itself. `None` says that the
+    /// retained person's programme decides.
+    fn to_others(
+        self: &Arc<Self>,
         scope: &MediaScope<'_>,
-        source: &MediaSource,
         transport: Transport,
         binding: &ReadyMediaBinding,
-    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        let other = self
+    ) -> Option<Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>>> {
+        let medium = binding.negotiated.requested.medium;
+        if !matches!(scope.purpose, MediaPurpose::Publish)
+            || self
+                .send
+                .get()
+                .is_some_and(|send| send.for_port(medium).is_ok())
+        {
+            return None;
+        }
+        let mut own = self
             .others
             .iter()
-            .find(|other| other.admits(scope, source, transport, binding))?;
-        Some(Ok(Arc::new(CarriedLease(other.clone()))))
+            .filter(|other| {
+                &other.edge.source.connection == self.owner.connection.connection()
+                    && other.edge.source.binding.negotiated.requested.medium == medium
+            })
+            .peekable();
+        let saved = own.peek()?.saved.load(Ordering::Acquire);
+        if saved {
+            // As for the receivers: the ordinary route decides from here on.
+            return Some(None);
+        }
+        let granted = own.find(|other| {
+            other.edge.source.matches(transport, binding)
+                && scope.connection == self.owner.connection.connection()
+                && scope.conversation == self.owner.member.conversation()
+                && scope.session == self.owner.presence.session()
+                && same_credential(scope.principal, &self.principal)
+                && other.epoch.current()
+        });
+        Some(Some(
+            granted
+                .map(|other| {
+                    Arc::new(Lease {
+                        program: self.clone(),
+                        epoch: other.epoch.clone(),
+                    }) as Arc<dyn MediaAuthorityLease + Sync>
+                })
+                .ok_or(StreamControlError::Authority),
+        ))
+    }
+
+    /// This programme names the exact sign-ins of the switch. Once the move is
+    /// saved and one of them has been renewed, it can never decide again, and
+    /// the ordinary route does with all its own checks. It only says that the
+    /// server itself installed the renewal. A lost permission, a private talk
+    /// or a move that is not saved never leads there.
+    fn given_over(&self) -> Option<&Signed> {
+        self.signed.as_ref().filter(|signed| signed.over())
     }
 
     fn unmapped_native_video(&self, scope: &MediaScope<'_>, transport: Transport) -> bool {
@@ -367,6 +455,35 @@ impl Program {
             }
             MediaPurpose::Control => false,
         }
+    }
+
+    /// The switch has no audio left for this purpose. A changed role or a new
+    /// choice ended the direction it selected, or the mover only listened and
+    /// got none. A direction never comes back, so once the move is saved the
+    /// ordinary route decides, with every check that an ordinary route makes.
+    fn audio_ended(&self, scope: &MediaScope<'_>, medium: Medium) -> bool {
+        let Successor::Native {
+            origin,
+            private_membership: None,
+            ..
+        } = &self.epoch.audio.successor
+        else {
+            return false;
+        };
+        if medium != Medium::Audio || self.sip.is_some() || self.epoch.audio.private.is_some() {
+            return false;
+        }
+        let ended =
+            |tracks: &Tracks| matches!(tracks.audio.granted.get(), Some(edge) if !edge.current());
+        let ended = match scope.purpose {
+            MediaPurpose::Publish => self.send.get().is_none_or(ended),
+            MediaPurpose::Receive { source } => {
+                source.connection == *self.peer.connection.connection()
+                    && (self.incoming.is_empty() || ended(&self.epoch))
+            }
+            MediaPurpose::Control => false,
+        };
+        ended && origin.successor_stream_revision().is_some()
     }
 
     fn admit(
@@ -515,15 +632,16 @@ impl Routes {
         scope: &MediaScope<'_>,
         transport: Transport,
         binding: &ReadyMediaBinding,
+        ordinary: Ordinary<'_>,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        self.0
-            .snapshot()
-            .ok()?
-            .visible()
-            .filter(|program| !program.ended())?
-            .sip
-            .as_ref()?
-            .admit(scope, transport, binding)
+        let slots = self.0.snapshot().ok()?;
+        slots
+            .beside_phone()
+            .and_then(|p| p.with_phone(scope, transport, binding, ordinary))
+            .or_else(|| {
+                let program = slots.visible().filter(|program| !program.ended())?;
+                program.sip.as_ref()?.admit(scope, transport, binding)
+            })
     }
 
     pub(super) fn admit(
@@ -532,7 +650,8 @@ impl Routes {
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        self.admit_installed(scope, transport, binding, || {
+        let none = &|| None;
+        self.admit_installed(scope, transport, binding, none, || {
             Err(StreamControlError::Authority)
         })
     }
@@ -542,11 +661,20 @@ impl Routes {
         scope: &MediaScope<'_>,
         transport: Transport,
         binding: &ReadyMediaBinding,
+        ordinary: Ordinary<'_>,
         camera: impl FnOnce() -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>>,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         match self.0.snapshot() {
             Ok(slots) => {
-                let program = slots.visible()?;
+                if let Some(result) = slots
+                    .beside_phone()
+                    .and_then(|p| p.with_phone(scope, transport, binding, ordinary))
+                {
+                    return Some(result);
+                }
+                let Some(program) = slots.visible() else {
+                    return slots.beside_phone()?.admit(scope, transport, binding);
+                };
                 if program.ended() {
                     return program
                         .from_the_past(scope)
@@ -582,19 +710,46 @@ impl Routes {
                 if let (Some(replaced), MediaPurpose::Receive { source }) =
                     (&program.replaced, &scope.purpose)
                 {
-                    if source.connection != *program.peer.connection.connection()
-                        && source.connection != *replaced
+                    // It stays out, whoever would decide about the others.
+                    if source.connection == *replaced {
+                        return Some(Err(StreamControlError::Authority));
+                    }
+                    if program
+                        .unchosen
+                        .contains(&binding.negotiated.requested.medium)
                     {
+                        return None;
+                    }
+                    if source.connection != *program.peer.connection.connection() {
                         // The switch joined these two, or it had nothing to do
                         // with them and their ordinary route decides.
-                        return program.carried(scope, source, transport, binding);
+                        return carried(&program.others, scope, source, transport, binding);
                     }
+                }
+                if let Some(decided) = program.to_others(scope, transport, binding) {
+                    return decided;
+                }
+                if program.audio_ended(scope, binding.negotiated.requested.medium) {
+                    return None;
+                }
+                // Whatever is left concerns the two people of the switch.
+                if let Some(signed) = program.given_over() {
+                    return match &scope.purpose {
+                        MediaPurpose::Receive { source }
+                            if source.connection == signed.replaced =>
+                        {
+                            Some(Err(StreamControlError::Authority))
+                        }
+                        _ if binding.negotiated.requested.medium == Medium::Video => Some(camera()),
+                        _ => None,
+                    };
                 }
                 Some(program.admit(scope, transport, binding))
             }
             Err(_) => Some(Err(StreamControlError::Authority)),
         }
     }
+
     /// For somebody who hears the device that owns this programme. No answer
     /// means that their ordinary route decides, never that they are refused.
     pub(super) fn admit_other(
@@ -604,12 +759,13 @@ impl Routes {
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        self.0
-            .snapshot()
-            .ok()?
-            .visible()
-            .filter(|program| !program.ended())?
-            .carried(scope, source, transport, binding)
+        let slots = self.0.snapshot().ok()?;
+        let others = match slots.visible() {
+            Some(program) if program.ended() => return None,
+            Some(program) => program.others.as_slice(),
+            None => slots.beside_phone()?.others(),
+        };
+        carried(others, scope, source, transport, binding)
     }
 
     fn prepare(&self, program: Arc<Program>) -> ControlResult<()> {
@@ -640,6 +796,8 @@ impl Routes {
 }
 
 /// A staged pair is invisible to both peers until the one Core release.
+mod beside_phone;
+use beside_phone::Ordinary;
 mod pair;
 pub(super) mod renewal;
 pub(super) use pair::Pair;
@@ -732,6 +890,8 @@ impl Routes {
 }
 
 #[cfg(test)]
+mod deciding_tests;
+#[cfg(test)]
 mod ending_tests {
     use super::*;
     use tokio_util::sync::CancellationToken;
@@ -769,5 +929,33 @@ mod ending_tests {
             ending.saved.store(false, Ordering::Release);
             assert!(!ending.over(false), "the move is not saved yet");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renewed_sign_in_ends_the_programme_only_once_the_move_is_saved() {
+        for who in 0..2 {
+            let signed = Signed {
+                replaced: ConnectionId::from_string("replaced"),
+                renewed: Default::default(),
+                saved: Default::default(),
+            };
+            assert!(!signed.over());
+            signed.renewed[who].store(true, Ordering::Release);
+            assert!(!signed.over(), "the move is not saved");
+            signed.saved.store(true, Ordering::Release);
+            assert!(signed.over());
+        }
+        // A saved move alone changes nothing either.
+        let signed = Signed {
+            replaced: ConnectionId::from_string("replaced"),
+            renewed: Default::default(),
+            saved: Arc::new(true.into()),
+        };
+        assert!(!signed.over());
     }
 }

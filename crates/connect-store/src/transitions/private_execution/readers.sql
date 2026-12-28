@@ -102,6 +102,19 @@ CREATE TEMP VIEW issued_consultation_effects AS
         connect_private_execution_v1(record_id,'started'),NULL
  FROM private_execution_operations WHERE command_type IN ('session.consult','session.consult.return')
  AND connect_private_execution_v1(record_id,'effect_id') IS NOT NULL;
+-- The one answer to "is this private talk over, and the call public again":
+-- somebody's confirmed return, or the server's own recorded end.
+CREATE TEMP VIEW restored_consultations AS
+ SELECT r.consultation_record_id AS operation_record_id,r.runtime_epoch,o.updated_at AS restored_at
+ FROM issued_native_returns r
+ JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed'
+ JOIN private_execution_operations o ON o.record_id=r.operation_record_id
+ WHERE r.applied_json IS NOT NULL
+ UNION ALL
+ SELECT record_id,connect_private_execution_v1(record_id,'runtime_epoch'),
+        connect_private_execution_v1(record_id,'ended_at')
+ FROM private_execution_roots WHERE command_type='session.consult'
+ AND connect_private_execution_v1(record_id,'ended_at') IS NOT NULL;
 CREATE TEMP VIEW unsettled_transition_operations AS
  SELECT operation_record_id FROM main.unsettled_transition_operations
  UNION ALL SELECT record_id FROM private_execution_roots
@@ -115,5 +128,5 @@ CREATE TEMP VIEW native_private_content_floors AS
  JOIN private_execution_operations o ON o.record_id=l.operation_record_id JOIN issued_consultation_effects e ON e.id=n.effect_id
  WHERE o.state IN ('preparing','ready','committing','completed','unknown','interrupted')
  AND e.state IN ('prepared','submitting','confirmed','unknown')
- AND NOT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects f ON f.id=r.effect_id WHERE r.consultation_record_id=l.operation_record_id AND r.applied_json IS NOT NULL AND f.state='confirmed')
+ AND NOT EXISTS(SELECT 1 FROM restored_consultations r WHERE r.operation_record_id=l.operation_record_id)
  AND NOT EXISTS(SELECT 1 FROM native_private_lifetimes v WHERE v.operation_record_id=l.operation_record_id AND v.restored_at IS NOT NULL);

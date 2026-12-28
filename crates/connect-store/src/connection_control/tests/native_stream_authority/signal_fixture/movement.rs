@@ -61,7 +61,7 @@ impl Pair {
         let metadata = f.store.credential_metadata(&f.keys[0]).unwrap();
         let controller = RuntimeController {
             source: self.origins[0].clone(),
-            retained: self.origins[1].clone(),
+            retained: self.origins[1].clone().into(),
             target: f
                 .store
                 .endpoint_directory()
@@ -286,7 +286,8 @@ fn replacement_preparation_refuses_swapped_foreign_and_revoked_physical_origins_
         let foreign = Pair::accepted();
         match denied {
             "swapped" => {
-                std::mem::swap(&mut controller.source, &mut controller.retained);
+                let retained = controller.retained.device().unwrap().clone();
+                controller.retained = std::mem::replace(&mut controller.source, retained).into();
                 assert_eq!(admitted(&controller).unwrap_err().code, "forbidden");
             }
             "foreign" => {

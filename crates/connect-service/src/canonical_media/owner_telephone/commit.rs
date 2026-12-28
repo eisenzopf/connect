@@ -47,11 +47,7 @@ impl Owners {
                 )
             })
             .ok_or_else(deny)?;
-        if role.as_ref() != context.role
-            || context.role == "observer"
-            || root.video.is_some()
-            || plan.media().private_predecessor().is_some()
-        {
+        if role.as_ref() != context.role || context.role == "observer" || root.video.is_some() {
             return Err(deny());
         }
         let new = audio
@@ -60,7 +56,7 @@ impl Owners {
             .filter(|p| p.is_committed())
             .ok_or_else(deny)?
             .current_replacement_resources(owner, &old, &audio.pending)?;
-        let retained = active(&root.retained).map_err(|_| deny())?;
+        let retained = root.kept_owner().map_err(|_| deny())?;
         let mut owners = BTreeMap::new();
         for owner in [new, old, retained] {
             if owners
@@ -84,7 +80,13 @@ impl Owners {
         let mut hears = BTreeSet::new();
         for to in owners.keys() {
             for from in owners.keys().filter(|from| *from != to) {
-                if !others.contains_key(from) && !others.contains_key(to) {
+                // A called phone listens to the person, not to one device of
+                // theirs. Core therefore also asks about the old device, which
+                // loses its right to speak to the phone in this same cut.
+                let old = root.retained.is_phone()
+                    && from.as_str() == root.source.origin.runtime_connection_id()
+                    && root.phone(to).is_some();
+                if !others.contains_key(from) && !others.contains_key(to) && !old {
                     continue; // The moving pair answers in Held::route.
                 }
                 if root.hears(&runtime, from, to, Medium::Audio).is_ok() {
@@ -132,6 +134,9 @@ impl Owners {
         if id == &self.root.candidate {
             return Ok(&self.audio.control.target.principal);
         }
+        if self.root.phone(id).is_some() {
+            return self.root.kept_principal();
+        }
         Ok(&self.entry(id)?.principal)
     }
 }
@@ -163,9 +168,9 @@ impl Commit {
             // invalidates the generation. This is an in-memory witness.
             && root.membership.current()
             && !root.source.physical_retirement.peer_ended()
-            && !root.retained.physical_retirement.peer_ended()
-            && root.edges.remote_current()
-            && root.edges.local_current()
+            && !root.retained.peer_ended()
+            && root.hears_kept()
+            && root.mover_heard()
             && root
                 .prepared
                 .get()
@@ -175,7 +180,7 @@ impl Commit {
             && root.credential.actor.expires_at > now.timestamp()
             && !audio.control.target.principal.is_expired()
             && !root.source.principal.is_expired()
-            && !root.retained.principal.is_expired()
+            && root.kept_principal().is_ok_and(|kept| !kept.is_expired())
     }
     pub(in crate::canonical_media) fn matches_role(
         &self,
@@ -234,14 +239,18 @@ impl Commit {
             return Err(StreamControlError::Authority);
         }
         let root = &self.bound.root;
-        MediaControl::new(
-            Box::new(Held {
-                commit: self.clone(),
-                owner,
-            }),
-            root.cancel.clone(),
-            root.deadline,
-        )
+        let held = Held {
+            commit: self.clone(),
+            owner,
+        };
+        #[cfg(feature = "test-support")]
+        if scope.connection == &root.candidate {
+            let kept = ConnectionId::from_string(root.retained.origin.runtime_connection_id());
+            if let Some(phone) = root.phone(&kept) {
+                phone.check_limits(|source| held.control_receive(source).is_ok());
+            }
+        }
+        MediaControl::new(Box::new(held), root.cancel.clone(), root.deadline)
     }
 }
 impl ParticipantReplacementLease for Commit {
@@ -321,6 +330,10 @@ impl MediaAuthorityLease for Held {
             {
                 return Err(StreamControlError::Authority);
             }
+        } else if let Some(phone) = b.root.phone(&source.connection) {
+            if !phone.source(source) {
+                return Err(StreamControlError::Authority);
+            }
         } else {
             let entry = b.entry(&source.connection)?;
             source_descriptor_matches(source, entry, &entry.original_view, &owner)?;
@@ -348,7 +361,8 @@ impl MediaAuthorityLease for Held {
         {
             return Err(StreamControlError::Authority);
         }
-        if source.connection != b.root.candidate {
+        // A phone's route account and the person on it are deliberately two.
+        if source.connection != b.root.candidate && b.root.phone(&source.connection).is_none() {
             owner
                 .member
                 .revalidate_principal(&source.principal, chrono::Utc::now())

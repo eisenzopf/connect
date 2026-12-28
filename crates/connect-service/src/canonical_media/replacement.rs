@@ -666,6 +666,7 @@ impl super::Policy {
             preparation: Default::default(),
             owner_view: Default::default(),
             owner_attachment: Default::default(),
+            renewed: Default::default(),
             routes: Default::default(),
         });
         entry

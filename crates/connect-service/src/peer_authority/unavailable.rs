@@ -41,6 +41,14 @@ pub(crate) fn observe(
         "Native subscription catalog is busy" => "subscription-catalog",
         "Subscription source metadata is busy" => "subscription-source-metadata",
         "Original lifetime snapshot is refreshing" => "lifetime-snapshot-refresh",
+        "A Session change is being published; retry the same cursor under fresh authority" => {
+            "session-change"
+        }
+        "Snapshot metadata readers are already in use" => "snapshot-readers",
+        "Read sources changed; retry the same cursor under fresh authority" => {
+            "read-sources-changed"
+        }
+        "Control writer is busy" => "control-group-returned",
         _ => "unclassified-private-message",
     };
     tracing::debug!(target: "connect_service::canonical_replacement::control_unavailable_origin", boundary, command, stage, code, leaf,

@@ -65,7 +65,7 @@ pub(super) async fn arrive(peers: &mut [Peer], cid: &str) -> Vec<Vec<String>> {
 
 /// Read up to the answer to a question asked now. A read that is given up
 /// half-way would end the connection.
-async fn received_until_now(peer: &mut Peer, cid: &str) -> Vec<String> {
+pub(super) async fn received_until_now(peer: &mut Peer, cid: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let scope = CommandScope {
         conversation_id: Some(cid.into()),

@@ -23,6 +23,43 @@ async fn production_native_video_transfer_activates_both_directions_without_post
     .await;
 }
 
+/// Both people renew their sign-in after the move, one after the other. Each
+/// still sees the other's camera, with nothing selected again.
+#[tokio::test]
+async fn production_replacement_cameras_go_on_when_both_people_renew_their_sign_in() {
+    let moves = exercise_replacement_with_av_transfer(
+        true,
+        true,
+        false,
+        true,
+        false,
+        None,
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::None,
+        true,
+    );
+    THEN_RENEWS.scope(Renewed::WithCameras, moves).await;
+}
+
+/// The two cameras of the moved call: who sends and who receives.
+#[derive(Clone, Copy)]
+pub(in super::super) struct Cameras {
+    pub stayed: (u16, u16),
+    pub moved: (u16, u16),
+}
+
+/// Actual pictures in both directions, on the handles of the move.
+pub(in super::super) async fn both_see(peers: &mut [Peer], cameras: Cameras, sequence: u16) {
+    let (stayed, rest) = peers.split_at_mut(1);
+    let (stayed, moved) = (&mut stayed[0].client, &mut rest[1].client);
+    let ((from, to), (back, at)) = (cameras.stayed, cameras.moved);
+    assert_vp8_routes_from(moved, stayed, back, at, sequence).await;
+    assert_vp8_routes_from(stayed, moved, from, to, sequence).await;
+}
+
 pub(in super::super) fn intent() -> ReplacementVideo {
     ReplacementVideo {
         publications: vec![ReplacementVideoStream {
@@ -142,6 +179,10 @@ pub(in super::super) async fn after_commit(
         ],
         revisions
     );
+    if THEN_RENEWS.try_with(|_| ()).is_ok() {
+        drain_exercised_video(&mut peers[0], retained_receiver).await;
+        return drain_exercised_video(&mut peers[2], replacement_receiver).await;
+    }
     // Afterwards restore the shared fixture's audio-only probes and drain only
     // the two already identified video hops. This cannot establish activation.
     control(

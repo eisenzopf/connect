@@ -415,6 +415,7 @@ mod tests {
         ));
         assert!(matches!(d.active_member("id2"), Err(Refusal::StaleEpoch)));
         d.withdrawing.fetch_sub(1, MemoryOrder::AcqRel);
+        d.receipts.tally().changed();
         assert!(!pending().unwrap());
         assert!(matches!(
             w.views.snapshot(&d, 101),

@@ -34,6 +34,12 @@ async fn a_call_with_a_quiet_camera_and_data_stream_starts_and_moves() {
     let mut third = Party::new(client, THIRD, handle, 0x7175_6901);
     // Asserts that the Session starts from everybody's audio.
     activate_call_with(&mut call, Some(&mut third)).await;
+    // The device with the quiet streams is told that its connection is ready.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while third.client.receive().await.unwrap().kind() != "connection.ready" {}
+    })
+    .await
+    .expect("the quiet device was never told that it is ready");
 
     let (reader, _) = host.device(&host.owner.identity_id, "quiet-reader", &[]);
     let new = device(&host, "quiet-new", &["stream.subscribe"]);

@@ -4,6 +4,7 @@
 // so that such a call is named as what it is and not as a refused move.
 // Runs in Node and in the browser page, on the public SDK of either.
 import {settledRead} from "./busy_reads.mjs";
+import {refusalProblem} from "./transport_failure.mjs";
 
 /** Remember, for each person, where their Conversation's events stand now.
  * `people` holds {role, conversation, sessions}: the person's own SDK
@@ -51,19 +52,16 @@ export async function watchCallStarts(people, {timeoutMs = 5000} = {}) {
             for (const id of states.keys()) {
                 const session = person.conversation.sessions.byId(id);
                 try {
-                    // The state is read at least once, also after the deadline,
-                    // because the message names it.
-                    do {
-                        states.set(id, (await settledRead(person.role + " reads " + id,
-                            limit => session.refresh({timeoutMs: limit}), {timeoutMs, refused, now, pause})).state);
-                        if (states.get(id) === "active" || left() <= 0) break;
-                        await pause(Math.min(100, left()));
-                    } while (true);
+                    // One read for each call, once the events have told of the
+                    // starts or the time is over. The gate must not load the
+                    // server with reads of its own while it waits.
+                    states.set(id, (await settledRead(person.role + " reads " + id,
+                        limit => session.refresh({timeoutMs: limit}), {timeoutMs, refused, now, pause})).state);
                 } catch (error) { failure ??= error; }
             }
             return person.sessions.map(id => ({role: person.role, session_id: id, state: states.get(id),
                 told_after_ms: told.get(id) ?? null,
-                failure: failure && {name: failure.name, kind: failure.kind ?? null, reason: failure.problem?.reason ?? null}}));
+                failure: failure && {name: failure.name, kind: failure.kind ?? null, reason: refusalProblem(failure)?.reason ?? null}}));
         }));
         const observation = {calls: calls.flat(), waited_ms: now() - began, refused_reads: refused};
         const unread = observation.calls.filter(call => call.failure && call.failure.name !== "CallStartDeadline");

@@ -43,15 +43,19 @@ struct Observation {
     target: ConnectionState,
     runtime: ConnectionId,
     generation: u64,
+    /// The device's stay in the call when it was published.
+    stay: u64,
     identity: Arc<str>,
     origin: Origin,
     claimed_candidate: bool,
 }
 
 impl Observation {
+    /// The same physical device of the same member still serves. A changed
+    /// right to speak advances its generation, never its stay.
     fn attached(&self, s: &Session) -> bool {
         s.attachment(&self.runtime).is_some_and(|a| {
-            a.generation == self.generation
+            a.stay == self.stay
                 && a.membership_epoch == self.target.membership_epoch
                 && a.participant.as_str() == self.target.participant_id
                 && matches!(a.state, connect_session_runtime::AttachmentState::Active)
@@ -176,6 +180,22 @@ impl Publications {
             }
             if series.pending.is_empty() && series.closed {
                 published.sessions.remove(sid);
+            }
+        }
+    }
+
+    /// One device goes on with a new sign-in. Its row now follows the origin of
+    /// that sign-in, so a list still shows a moved device as present.
+    fn signed_in_anew(&self, old: &Arc<NativeMediaOrigin>, next: &Arc<NativeMediaOrigin>) {
+        let mut published = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(series) = published.sessions.get_mut(old.session_id()) else {
+            return;
+        };
+        for cut in &mut series.cuts {
+            if let Origin::Native(origin, _) = &mut cut.origin {
+                if std::ptr::eq(origin.as_ptr(), Arc::as_ptr(old)) {
+                    *origin = Arc::downgrade(next);
+                }
             }
         }
     }
@@ -371,6 +391,14 @@ impl SessionRuntime {
         self.publications.telephones(self, sid)
     }
 
+    pub(crate) fn signed_in_anew(
+        &self,
+        old: &Arc<NativeMediaOrigin>,
+        next: &Arc<NativeMediaOrigin>,
+    ) {
+        self.publications.signed_in_anew(old, next);
+    }
+
     /// Record a historical admission and retirement without publishing a
     /// public owner, stream reader or successor activation capability.
     #[allow(clippy::too_many_arguments)]
@@ -438,6 +466,7 @@ impl SessionRuntime {
                 },
                 runtime: runtime.clone(),
                 generation: a.generation,
+                stay: a.stay,
                 identity: v.actor.identity_id.as_str().into(),
                 origin: Origin::Retired,
                 claimed_candidate: origin.runtime_claimed_candidate(),
@@ -527,6 +556,7 @@ impl SessionRuntime {
                 target,
                 runtime: bound.runtime,
                 generation: a.generation,
+                stay: a.stay,
                 identity: bound.identity,
                 origin: Origin::Native(Arc::downgrade(&origin), retained),
                 claimed_candidate: origin.runtime_claimed_candidate(),

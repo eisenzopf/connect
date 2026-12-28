@@ -55,6 +55,8 @@ if(completionDeferral!==null){
     assert.equal(completionDeferral.source,0);assert.equal(completionDeferral.ordinal,0);
     assert.ok(Number.isInteger(completionDeferral.holdMs)&&completionDeferral.holdMs>=0&&completionDeferral.holdMs<=500);
 }
+const moveOnlySource=spec.moveOnlySource??null;
+assert.ok(moveOnlySource===null||([0,4].includes(moveOnlySource)&&spec.stage!=='admission'));
 const cycleCount=spec.resourceCycles??1;
 assert.ok([1,3].includes(cycleCount)&& (cycleCount===1||spec.stage==='quality'));
 assert.equal(spec.cycleWorkloads.length,cycleCount);
@@ -185,6 +187,7 @@ try{
             else if(url.pathname==='/_matrix/retired-references.mjs')file=path.join(root,'scripts/lib/browser_matrix_retired_references.mjs');
             else if(url.pathname==='/_matrix/retirement-hooks.mjs')file=path.join(root,'scripts/lib/browser_matrix_retirement_hooks.mjs');
             else if(url.pathname==='/_matrix/busy_reads.mjs')file=path.join(root,'scripts/lib/busy_reads.mjs');
+            else if(url.pathname==='/_matrix/transport_failure.mjs')file=path.join(root,'scripts/lib/transport_failure.mjs');
             else if(url.pathname==='/_matrix/calls_started.mjs')file=path.join(root,'scripts/lib/calls_started.mjs');
             else if(url.pathname==='/_matrix/programme.mjs')file=path.join(root,'scripts/lib/browser_matrix_programme.mjs');
             else if(url.pathname==='/video/marker_calibration.mjs')file=path.join(root,'scripts/video/marker_calibration.mjs');
@@ -310,6 +313,7 @@ try{
         const {browserMatrixRetirementHooks,finishBrowserMatrixRetirement}=await import('/_matrix/retirement-hooks.mjs');
         const {browserMatrixPlan,browserMatrixAdmission,retireBrowserMatrixAdmission,browserMatrixCycleSummary,browserMatrixCycleOutcome}=await import('/_matrix/admission.mjs');
         const {browserMatrixSources}=await import('/_matrix/sources.mjs');
+        const {refusalProblem}=await import('/_matrix/transport_failure.mjs');
         const {installOriginalCompletionGate}=spec.originalCompletionDeferral
             ?await import('/_matrix/completion-gate.mjs'):{};
         const completionGate=spec.originalCompletionDeferral?installOriginalCompletionGate(spec.originalCompletionDeferral):null;
@@ -414,7 +418,7 @@ try{
                 try{
                     await browserMatrixProgramme({state,actors,plan,sources,journal:event=>journal(event),
                         keepalive,report:programmeReport,observer,selectedTransport:selected,cleanupMoves,retirementStatistics,callsStarted,
-                        requireFirefoxCadence:spec.rtcSourceFrameWitness===true});
+                        requireFirefoxCadence:spec.rtcSourceFrameWitness===true,moveOnlySource:spec.moveOnlySource??null});
                 }finally{retirementStatistics?.close();}
             }
             completionGate?.close();
@@ -532,8 +536,7 @@ try{
                 admission:state.report,actual_connections:retiredReferences.counts().actual_connections,failure:{stage:window.matrixPhase,
                 name:error.name,kind:error.kind??null,certainty:error.certainty??null,
                 ...(error.retirementPhase?{retirement_phase:error.retirementPhase}:{}),
-                problem:typeof error.problem?.reason==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(error.problem.reason)
-                    ?{code:error.problem.code,reason:error.problem.reason}:null},source_startup:sources?.observation(),
+                problem:refusalProblem(error)},source_startup:sources?.observation(),
                 ...(completionGate?{original_completion_counter:completionGate.report(),counter_only:true}:{}),
                 programme:programmeReport,...(programmeReport.decoded_media?{decoded_media:programmeReport.decoded_media}:{}),
                 keepalive:keepalive?.observation(),selection,current_authority:currentAuthority,

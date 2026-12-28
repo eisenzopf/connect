@@ -589,13 +589,17 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
         const submissionRefused = beforePhysicalTarget && originalFailure?.certainty === "refused";
         const submissionCancelled = beforePhysicalTarget && originalFailure?.kind === "cancelled" &&
             originalFailure.certainty === "not-submitted";
+        const recordedUnsuccessful = phase === "original-completion" && !report.original_root_completed &&
+            originalFailure?.kind === "application" && originalFailure.certainty === "recorded" &&
+            ["failed", "cancelled"].includes(originalFailure.observation?.state);
         if (originalFailure) recordPrivateTargetCleanup(originalFailure, {
             format: "connect/original-private-target-cleanup/1", transferred,
             completion_observed: report.original_root_completed,
             submission_definitively_refused: submissionRefused,
             submission_cancelled_before_send: submissionCancelled,
             logical_outcome: report.original_root_completed ? "completed-observed" :
-                submissionRefused || submissionCancelled ? "not-submitted" : "unknown",
+                submissionRefused || submissionCancelled ? "not-submitted" :
+                    recordedUnsuccessful ? "recorded-unsuccessful" : "unknown",
             worker_started: Boolean(worker), target_worker_joined: report.target_worker_joined,
             standby_process_started: Boolean(preparedTarget), standby_process_pid: preparedTarget?.worker.pid ?? null,
             standby_process_joined: report.target_standby_joined === true || report.target_worker_joined,

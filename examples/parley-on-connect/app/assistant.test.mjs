@@ -8,7 +8,7 @@ const until = async (ready, message) => { for (let i = 0; i < 400; i++) { if (re
 function parked(signal) { return new Promise((_, reject) => { const stop = () => reject(Object.assign(Error(), { kind: "cancelled" }));
     if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true }); }); }
 function fixture({ from = "p-owner", medium = "voice", selected = ["m-1"] } = {}) {
-    const calls = [], sent = [], errors = [], state = { session: "inviting", ownerSound: false, wake: null, invitations: 1 };
+    const calls = [], sent = [], errors = [], state = { session: "inviting", ownerSound: false, wake: null, invitations: 1, readers: [], facts: 0 };
     const done = (name, value) => (input, options) => { calls.push({ name, input, operationId: options.operationId });
         return Promise.resolve({ wait: async () => ({ value }) }); };
     const media = { refresh: async () => ({ streams: [{ id: "a", medium: "audio", streamLocalId: 1, codec: { name: "g.711-mu", params: { payload_type: 0 } } }] }),
@@ -23,8 +23,16 @@ function fixture({ from = "p-owner", medium = "voice", selected = ["m-1"] } = {}
         { id: "p-assistant", identityId: "i-assistant", active: true }, { id: "p-organizer", identityId: "i-organizer", active: true }] }),
         history: async () => ({ messages: [{ messageId: "m-1", payload: { content_type: "text/plain" } }, { messageId: "m-2", payload: { content_type: "text/plain" } }] }),
         send: done("send", {}), sessions: { byId: () => session },
-        events: (_, options) => ({ ready: async () => "cursor", close: async () => {}, next: () => Promise.race([parked(options.signal),
-            new Promise(done => { state.wake = event => done({ value: { sessionId: "s-1", ...event } }); })]) }) };
+        // Like the SDK's: once refused, a reader gives that answer for ever.
+        events: ({ after }, options) => {
+            let refused; const position = after ?? "cursor-0", reader = { after, closed: false }; state.readers.push(reader);
+            const fact = () => new Promise((done, no) => {
+                state.wake = event => done({ value: { sessionId: "s-1", cursor: "cursor-" + ++state.facts, ...event } });
+                state.busy = () => no(refused = Object.assign(Error("busy"), { kind: "application", certainty: "read-only", problem: { code: 503 } }));
+            });
+            return { ready: async () => position, close: async () => { reader.closed = true; },
+                next: () => refused ? Promise.reject(refused) : Promise.race([parked(options.signal), fact()]) };
+        } };
     const createClient = () => ({ close: async () => calls.push({ name: "close" }), conversations: { byId: () => conversation },
         raw: { read: async envelope => envelope.type === "conversation.list" ? [{ value: { type: "ack", payload: { details: { page: { conversations: state.rooms ?? [], next_cursor: null } } } } }] : [{ value: { type: "conversation.snapshot", payload: { items: state.items ?? (state.ownerJoined ? [
             { kind: "connection", data: { session_id: "s-1", participant_id: "p-owner", connection_id: "k", state: "ready" } }] : []) } } }] },
@@ -53,6 +61,20 @@ test("one owner call is answered, heard and reported once with stable original I
         assert.ok(f.sent[0].bytes.subarray(12).some(byte => Math.abs(decode(byte)) > 500)); assert.deepEqual(f.errors, []);
     } finally { await f.assistant.close(); }
     assert.equal(f.calls.filter(call => call.name === "close").length, 2);
+});
+test("a refused journal reader is replaced behind the last fact and the call goes on", async () => {
+    const f = fixture(); f.assistant.start();
+    try {
+        await until(() => f.state.wake && f.sent.length > 3, "assistant speaking");
+        const waiting = f.state.wake; f.state.ownerJoined = true; f.state.wake();
+        await until(() => f.calls.some(call => call.name === "listen") && f.state.wake !== waiting, "listening, and waiting for the next fact");
+        f.state.busy(); await until(() => f.state.readers.length === 2, "a successor");
+        assert.deepEqual(f.state.readers, [{ after: undefined, closed: true }, { after: "cursor-1", closed: false }]);
+        const spoken = f.sent.length; await until(() => f.sent.length > spoken + 3, "still speaking");
+        assert.ok(!f.calls.some(call => call.name === "send"), "the call is not over");
+        f.state.session = "ended"; f.state.wake(); await until(() => f.calls.some(call => call.name === "send"), "outcome");
+        assert.deepEqual(f.errors, []); assert.equal(f.state.readers.at(-1).closed, true);
+    } finally { await f.assistant.close(); }
 });
 test("calls from other people and calls that need a camera are declined visibly", async () => {
     for (const changed of [{ from: "p-organizer" }, { medium: "voice+video" }]) {
@@ -89,10 +111,11 @@ test("a phone that did not take the call and one that never answered are told ap
     assert.notEqual(unansweredText("failed"), unansweredText("unknown"));
 });
 test("a phone that hangs up ends the call only while the owner is not in it", async () => {
-    for (const following of [false, true]) {
+    // The last one answered before the assistant could read that it was dialled.
+    for (const [following, dialled] of [[false, true], [true, true], [false, false]]) {
         const f = fixture(); f.state.items = [line("preparing")]; f.assistant.attend("c-1", "s-1");
         try {
-            await until(() => f.state.wake, "waiting"); f.state.items = [line("ready")]; f.state.session = "accepted"; f.state.wake(dial("preparing"));
+            await until(() => f.state.wake, "waiting"); f.state.items = [line("ready")]; f.state.session = "accepted"; f.state.wake(...(dialled ? [dial("preparing")] : []));
             await until(() => f.calls.some(call => call.name === "listen"), "listening");
             await new Promise(done => setTimeout(done, 30));
             f.state.items = [line("retired"), ...(following ? [{ kind: "session_participant", data: { session_id: "s-1", participant_id: "p-owner", state: "present" } }] : [])];
@@ -103,6 +126,17 @@ test("a phone that hangs up ends the call only while the owner is not in it", as
         } finally { await f.assistant.close(); }
         assert.deepEqual(f.errors, []);
     }
+});
+test("a device that goes away has not hung up, because it may come back", async () => {
+    const stream = { kind: "stream", data: { session_id: "s-1", connection_id: "phone", stream_id: "voice", medium: "audio", state: "active" } };
+    const f = fixture(); f.state.items = [line("ready"), stream]; f.state.session = "accepted"; f.assistant.attend("c-1", "s-1");
+    try {
+        await until(() => f.calls.some(call => call.name === "listen"), "listening");
+        assert.deepEqual(f.calls.find(call => call.name === "listen").input.selectors.first, { stream: "voice" });
+        await new Promise(done => setTimeout(done, 30)); f.state.items = [line("retired")]; f.state.wake();
+        await new Promise(done => setTimeout(done, 60)); assert.ok(!f.calls.some(call => ["hung-up", "send"].includes(call.name)));
+    } finally { await f.assistant.close(); }
+    assert.deepEqual(f.errors, []);
 });
 test("after a restart a call without sound is ended and told once, and calls that others carry on stay", async () => {
     const room = [{ kind: "session", data: { session_id: "s-1", id: "s-1", state: "active" } }, { kind: "session_participant", data: { session_id: "s-1", participant_id: "p-assistant", state: "present" } }];

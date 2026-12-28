@@ -19,6 +19,9 @@
     "signed_device_move_counts_store_and_durable_statements_through_terminal_reply"
   ],
   "behaviour_replace_mac": [
+    "replace_native::a_move_whose_ready_word_meets_an_unreachable_database_switches_once_later",
+    "replace_native::a_move_whose_switch_meets_a_busy_database_switches_once_when_it_is_free",
+    "replace_native::a_move_whose_switch_outwaits_the_journal_keeps_the_old_sound_and_ends",
     "replace_native::replace_native_success_switches_device_without_a_gap_beyond_the_bound",
     "replace_native::replace_native_target_lost_after_the_switch_keeps_the_completed_outcome",
     "replace_native::replace_native_target_lost_before_the_switch_keeps_the_old_device"

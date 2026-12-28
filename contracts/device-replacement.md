@@ -162,10 +162,65 @@ The destination is the original provisioned endpoint, or the endpoint frozen
 with the asserted candidate at admission. It must belong to the same participant
 identity, use a current unrevoked Device, remain verified, support audio and
 differ from the original endpoint. Connection/endpoint ownership is immutable.
-Caller extension fields cannot replace its provisioned address. Source and
-retained IDs resolve to the current installation's original confirmed native
-lifetimes; metadata does not assert actual engine liveness or candidate IO.
+Caller extension fields cannot replace its provisioned address. The
+source ID resolves to the current installation's original confirmed native
+lifetime. The retained ID resolves to such a lifetime, or to a phone that this
+server called. Metadata does not assert actual engine liveness or candidate IO.
 Debug views redact source and destination details.
+
+For a retained phone these conditions replace the retained peer's signed
+connection:
+
+- The phone's own route account and endpoint credential are current for the
+  whole move, and both permit the moving person as recipient.
+- The moving person is already entitled to that phone's call: named in its
+  original invitation, or by the latest completed handoff. Both current audio
+  directions name the two people, their roles and membership epochs. A phone's
+  permission to send, which names no listener, is never enough alone.
+- The phone is live, not on hold, and in no private consultation, whether begun,
+  applied or unknown.
+- These are read at admission, before anything is allocated, and again at the
+  switch. Losing one ends the move. Losing one afterwards ends the sound in both
+  directions, by event.
+- The phone is never called again, re-invited or muted by the move. The earlier
+  device stops being heard on it in the same step in which the new one starts.
+- Anybody else is refused as for a connection that does not exist.
+
+The target may be the moving person's own phone. Its route account then takes
+the place of the new device's credential: it is current for the whole move and
+permits both people as recipients. The moving person's own credential still
+permits the retained person. The two phones may use different G.711 codecs.
+Sound passes between two phones only as the result of such a move. Two phones
+that were invited to the same call do not hear each other. The digits that
+confirm the new phone never reach the retained one, and a key pressed on one of
+the two phones is refused, never passed to the other. While somebody else in the
+call hears or sees the moving person, or is heard or seen by them, the move to a
+phone is refused before that phone is called, and at the switch if this begins
+while it rings. The call stays as it was. The new phone cannot itself be moved on from.
+
+A phone to which a call was moved cannot be retained.
+
+After such a move the person may change device again, renew their sign-in, or
+hand the call over, each under its own conditions. A private consultation asked
+for from a device that its person moved to ends as
+`native-consultation-not-applied`, beside a phone as beside any other device,
+and the call goes on as it was. From the
+recorded move on, the ordinary route decides both directions with the phone, so
+a later sign-in needs no new move. If the phone hangs up while the new device
+gets ready, the move ends at once and does not wait for the preparation limit.
+Losing the phone afterwards leaves everybody else in the call as they were.
+
+**Known gap:** when somebody renews their sign-in after such a change between two
+devices, these two do not hear each other until the renewal is saved. With a free
+database that takes 20 to 80 milliseconds. While something else holds the
+database it takes as long as that lasts: measured 0.4 seconds for a hold of 0.25
+seconds, and 2.1 seconds for one of 2 seconds. A renewal that cannot be saved in
+its time ends that person's connection. The repair prepares the route for the
+new sign-in before the media core takes it.
+
+**Known gap:** after a move to one's own phone beside a called one, a person who
+becomes a listener is no longer heard, and still hears. Made a speaker again,
+that person stays unheard for the rest of the call.
 
 `try_native_replacement_preparation_read` additionally resolves the exact opaque
 source and retained `NativeMediaOrigin` values and independently current signed
@@ -649,7 +704,11 @@ permission and both physical peers retain independent recipient ceilings.
 Authority to own a route never supplies `stream.subscribe` implicitly. A move
 always needs decoded audio on its target. A native target without its own
 `stream.subscribe` is therefore refused at its signed replacement offer, and a
-telephone account without it is refused before any dial. Core
+telephone account without it is refused before any dial. A move to a phone is
+also refused before any dial, as `unsupported_feature`, while somebody else
+in the call hears or sees the moving person, or is heard or seen by them. The
+same check runs again at the switch, since that can begin while the phone rings.
+Core
 rechecks actual private duplex stamps and configured confirmation at publication.
 
 The runtime captures the actual managed participant observation and new target

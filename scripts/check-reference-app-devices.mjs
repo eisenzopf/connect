@@ -93,7 +93,7 @@ await rehearse("connect/reference-app-devices/1", async ({ start, person, check 
     await press("Use my microphone"); await owner.plays(["assistant"]);
     await owner.page.locator("#takeover-agreed").check(); await press("Take over, assistant leaves"); await says("#takeover-status", "You are now speaking with Booker", 30000); await settled();
     await owner.plays(["booker"]); await guest.plays(["owner"]); check("the-owner-took-over-from-the-assistant");
-await says("#connections", "A call that you took over cannot continue on your phone"); assert.equal(await owner.page.getByRole("button", { name: "Continue on my phone" }).count(), 0);
+await says("#connections", "Connect does not show you the other person's device"); assert.equal(await owner.page.getByRole("button", { name: "Continue on my phone" }).count(), 0);
     await shot("077-after-takeover"); check("a-taken-over-call-offers-no-change-to-the-phone");
     await press("End session"); await settled();
 

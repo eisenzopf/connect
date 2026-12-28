@@ -1620,3 +1620,51 @@ mod replacement_candidate;
 
 #[path = "replacement_stop.rs"]
 mod replacement_stop;
+
+/// Both people hang up their own device at the same moment. Each end is a
+/// change of the same Session, and neither is refused because of the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_people_who_hang_up_at_the_same_moment_are_both_answered() {
+    const ROUNDS: usize = 6;
+    let mut refused = Vec::new();
+    for round in 0..ROUNDS {
+        let host = Host::start("EdDSA").await;
+        let mut call = establish_call(&host).await;
+        assert!(hears(&mut call.remote, &mut call.old).await, "before");
+        let cid = call.cid.clone();
+        let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let ends = [call.old, call.remote].map(|mut party| {
+            let (cid, gate) = (cid.clone(), gate.clone());
+            tokio::spawn(async move {
+                let scope = connect_client::canonical::CommandScope {
+                    connection_id: Some(party.connection.clone()),
+                    operation_id: Some(format!("{}-hangs-up", party.connection)),
+                    ..source_scope(&cid)
+                };
+                gate.wait().await;
+                party
+                    .client
+                    .send_value(
+                        "connection.end",
+                        serde_json::json!({"reason_code":1000,"reason":"finished"}),
+                        scope,
+                    )
+                    .await
+                    .unwrap();
+                let reply = receive_control(&mut party.client).await.unwrap();
+                let answer = (reply.kind() == "error").then(|| reply.original().to_string());
+                (party, answer)
+            })
+        });
+        for end in ends {
+            let (party, answer) = end.await.unwrap();
+            if let Some(answer) = answer {
+                refused.push(format!("round {round} {}: {answer}", party.connection));
+            }
+            let _ = party.client.shutdown().await;
+        }
+        host.finish().await;
+    }
+    eprintln!("ends refused: {} of {}", refused.len(), ROUNDS * 2);
+    assert!(refused.is_empty(), "{refused:#?}");
+}

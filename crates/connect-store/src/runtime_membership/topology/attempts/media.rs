@@ -64,6 +64,9 @@ pub(crate) fn original(
 
 /// A verified original SIP receive observation advances the same receiver
 /// chain used by handoff and return. It never fabricates native descriptors.
+/// A change of device beside the phone moves its routes without a journaled
+/// change of its own, so only a replay may find a later start. The running
+/// process has followed each of those changes and goes on exactly from the last.
 pub(crate) fn sip_receive(
     index: &Index,
     id: &str,
@@ -71,12 +74,15 @@ pub(crate) fn sip_receive(
     base: u64,
     previous: u64,
     next: u64,
+    replay: bool,
 ) -> Result<Arc<Projection>> {
     if base == 0
         || previous.checked_add(1) != Some(next)
         || next > 9_007_199_254_740_991
         || index.get(id).map_or(base != previous, |old| {
-            !old.covers(1, epoch, base) || old.revision != previous
+            !old.covers(1, epoch, base)
+                || old.revision > previous
+                || (!replay && old.revision != previous)
         })
     {
         return Err(Error::storage());
@@ -91,6 +97,56 @@ pub(crate) fn sip_receive(
         descriptor: None,
         gates: Vec::new(),
     }))
+}
+
+/// Somebody beside a called phone went on with another device. Core moved the
+/// phone's routes, and the next journaled change starts from there.
+pub(crate) fn sip_moved(
+    index: &Index,
+    id: &str,
+    epoch: &str,
+    before: u64,
+    after: u64,
+) -> Result<Option<Arc<Projection>>> {
+    let old = index
+        .get(id)
+        .filter(|p| p.generation == 1 && p.epoch == epoch && p.revision == before)
+        .ok_or_else(Error::forbidden)?;
+    if before == after {
+        return Ok(None);
+    }
+    if before.checked_add(1) != Some(after) || after > 9_007_199_254_740_991 {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(Arc::new(Projection {
+        connection: id.into(),
+        epoch: epoch.into(),
+        generation: 1,
+        base: old.base,
+        revision: after,
+        routed_from: Some(old.routed_from.unwrap_or(before)),
+        descriptor: None,
+        gates: Vec::new(),
+    })))
+}
+
+impl Store {
+    /// Core switched the person beside this called phone to another device.
+    /// This is a fact of the running process. It grants nothing.
+    pub fn observe_phone_beside_move(
+        &self,
+        phone: &crate::InitialTelephoneMediaOrigin,
+        before: u64,
+        after: u64,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let mut index = directory(&owner)?.write().map_err(err)?;
+        let id = phone.connection_id();
+        if let Some(next) = sip_moved(&index, id, self.runtime_epoch(), before, after)? {
+            index.insert(id.to_owned(), next);
+        }
+        Ok(())
+    }
 }
 pub(crate) fn directory(owner: &InstallationOwnership) -> Result<&RwLock<Index>> {
     Ok(&ledger(owner)?.media)
@@ -642,5 +698,36 @@ mod tests {
         assert!(start.before_change(6, None).is_err());
         assert!(start.before_change(6, Some(5)).is_err());
         assert!(current.before_change(7, Some(6)).is_err());
+    }
+
+    #[test]
+    fn a_phone_beside_a_change_of_device_keeps_one_chain_live_and_on_replay() {
+        let mut live = Index::new();
+        let first = sip_receive(&live, "phone", "boot", 2, 2, 3, false).unwrap();
+        live.insert("phone".into(), first.clone());
+        let mut replay = Index::new();
+        replay.insert("phone".into(), first);
+        assert!(sip_moved(&live, "phone", "other", 3, 4).is_err());
+        assert!(sip_moved(&live, "phone", "boot", 2, 3).is_err());
+        assert!(sip_moved(&live, "phone", "boot", 3, 5).is_err());
+        assert!(sip_moved(&live, "nobody", "boot", 3, 4).is_err());
+        assert!(sip_moved(&live, "phone", "boot", 3, 3).unwrap().is_none());
+        for (before, after) in [(3, 4), (4, 5)] {
+            let next = sip_moved(&live, "phone", "boot", before, after).unwrap();
+            live.insert("phone".into(), next.unwrap());
+        }
+        let moved = &live["phone"];
+        assert_eq!((moved.routed_from, moved.revision), (Some(3), 5));
+        // The next journaled change names where the moves began.
+        assert!(sip_receive(&replay, "phone", "boot", 2, 5, 6, false).is_err());
+        for (index, replayed) in [(&live, false), (&replay, true)] {
+            let change = index["phone"].before_change(5, moved.routed_from);
+            assert!(change.unwrap().is_none());
+            let heard = sip_receive(index, "phone", "boot", 2, 5, 6, replayed).unwrap();
+            assert_eq!((heard.revision, heard.routed_from), (6, None));
+        }
+        for replayed in [false, true] {
+            assert!(sip_receive(&live, "phone", "boot", 2, 4, 5, replayed).is_err());
+        }
     }
 }

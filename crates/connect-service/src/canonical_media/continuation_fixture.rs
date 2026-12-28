@@ -521,6 +521,7 @@ impl Policy {
         pauses
             .contains_key(&key)
             .then(|| pair.sip_readers(root, record))
+            .flatten()
     }
 
     pub(super) async fn await_sip_cut_for_test(
@@ -534,6 +535,14 @@ impl Policy {
             let pause = pauses.get(&key).expect("armed SIP cut");
             assert!(pause.sip.set(readers).is_ok());
         }
+        let _ = self
+            .await_replacement_projection_for_test(&key, false, root.deadline, &root.cancel)
+            .await;
+    }
+
+    /// The same stop beside a called phone, which has no such readers.
+    pub(super) async fn await_cut_beside_phone_for_test(&self, root: &owner_move::NativeMove) {
+        let key = format!("sip-cut:{}", root.operation);
         let _ = self
             .await_replacement_projection_for_test(&key, false, root.deadline, &root.cancel)
             .await;

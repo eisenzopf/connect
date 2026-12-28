@@ -4484,6 +4484,18 @@
       "path": "patches/rvoip/connect-replacement-route-end-result.patch",
       "sha256": "3f48e72bc769b26ff32c90ddb53cd604d4872cbd96991fd30beeb3b6f93d5313",
       "source": "When a transfer to a phone is withdrawn, Core ends the phone's route by itself, and the route leaves the adapter before its cleanup has finished and reported. An end that came second found no route and learnt nothing about the phone. The replacement's own context now keeps a reader of that route's one cleanup result and offers it, whoever began the cleanup, also after the route has gone. It holds nothing of the route alive and waits only for a cleanup that has begun."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-moved-source-keeps-its-sink.patch",
+      "sha256": "69c9abb74501b54879e631f31c5ee93031a9c3ba60bddc595e6864f5f8eb1335",
+      "source": "A receiver keeps its own sink, under its own name, when the source it chose moves to another device. Ending the source by its present name therefore ended nothing, and choosing it by that name added a second sink. Both now find the sink that the source feeds. The sink's own name still ends it, unless somebody else's source has that name by now."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-listener-takes-no-calls.patch",
+      "sha256": "c2ec312e2425659c84e631b61089584d13f6c1a5f8e518571831cdddce209845",
+      "source": "The canonical telephone listener takes no calls until an incoming route claims them. A listener can be told so: the first INVITE of a new call is refused once with 403 in the gate that holds the address rule. Requests inside calls this side dialled are untouched."
     }
   ]
 }

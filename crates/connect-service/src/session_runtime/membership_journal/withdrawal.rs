@@ -387,6 +387,7 @@ impl Writer {
         }
         propagation.complete = true;
         directory.withdrawing.fetch_sub(1, MemoryOrder::AcqRel);
+        directory.receipts.tally().changed();
         drop(_ordered);
         for (slot, change) in confirmed {
             dispatch(slot, change);

@@ -8,7 +8,7 @@ import { request, Agent } from "node:http";
 import { startAppServer } from "./server.mjs";
 const root = fileURLToPath(new URL("../../../.local/gate-6/reference-app/", import.meta.url));
 await mkdir(root, { recursive: true, mode: 0o700 });
-async function fixture(t) {
+async function fixture(t, options = {}) {
     const directory = await mkdtemp(join(root, "http-")), sdk = join(directory, "sdk"); await mkdir(sdk);
     await writeFile(join(sdk, "browser.js"), "export const browserCaptureSupport=()=>({microphone:true,camera:true});");
     const calls = [], roles = [{ role: "owner", label: "Owner" }, { role: "organizer", label: "Organizer" }];
@@ -19,7 +19,7 @@ async function fixture(t) {
         reconnect: async role => ({ transport: "quic" }), lookupKey: () => null,
         view: async role => ({ conversation: { id: "conversation-1", closed: false }, participants: [], messages: [], sessions: [], connections: [], historyCursor: null }),
         close: async () => calls.push({ type: "close" }) };
-    const server = await startAppServer({ gateway, sdkDirectory: sdk, roles }); t.after(() => server.close());
+    const server = await startAppServer({ gateway, sdkDirectory: sdk, roles, ...options }); t.after(() => server.close());
     const page = await fetch(server.origin); const cookie = page.headers.get("set-cookie").split(";")[0];
     const html = await page.text();
     const api = async (path, value = {}, overrides = {}) => fetch(server.origin + "/api/" + path, { method: "POST",
@@ -232,4 +232,12 @@ test("abandoned HTTP open retires only the lease returned by that original reque
     await new Promise(done => setTimeout(done, 25)); release();
     const result = await Promise.race([closed, new Promise((_, reject) => { const timer = setTimeout(() => reject(Error("original-close-not-observed")), 2000); timer.unref(); })]);
     assert.deepEqual(result, { role: "owner", input: { leaseId: "original-http-lease" } });
+});
+
+test("a page that asks nothing any more has been left, once, and one that asks has not", async t => {
+    const f = await fixture(t, { awayMs: 300 }), left = []; f.gateway.leave = async role => { left.push(role); };
+    for (let count = 0; count < 6; count++) { assert.equal((await f.api("state")).status, 200); await new Promise(done => setTimeout(done, 100)); }
+    assert.deepEqual(left, []);
+    await new Promise(done => setTimeout(done, 700)); assert.deepEqual(left, ["owner"]);
+    await f.api("state"); await new Promise(done => setTimeout(done, 700)); assert.deepEqual(left, ["owner", "owner"]);
 });

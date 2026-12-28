@@ -101,7 +101,7 @@ for(const name of fixtures)test(name+' actual audio callback refunds only a prov
     const context={pcmIdentity:strictPcmIdentity,pcmLedger:ledger,progress,byConnection:new Map([[owner,0]]),bindingById:new Map([[owner,0]]),
         active:native?true:new Map([[0,owner]]),prepared:{connection:{id:owner}},toneIndex:1,expected:[1],sourceHz:[440,660,880,1100],
         check:(ok,message)=>assert.ok(ok,message),invalid:()=>{},pcmFailures:[],audioFailures:[],failures:[],renderTimes:new Map(),pcmBoundary:()=>({}),
-        spec:{expectedAudioHz:660}};
+        spec:{expectedAudioHz:660},measuring:true,lostAudio:{blocks:0,samples:0,longest_samples:0,silent_samples:0}};
     const entry=vm.runInNewContext(`(()=>{let audioSamples=0,lastAudio=0,minAudioExplainedEnergy=Infinity;
         ${powerDeclaration}const audio=({${method}}).audio;return {audio,counter:()=>audioSamples,last:()=>lastAudio};})()`,context);
     const clock={profile:'connect/rtc-decoded-pcm-clock/1',owner,epoch_id:1},samples=Float32Array.from({length:960},(_,i)=>i===959?0:.15*Math.sin(2*Math.PI*660*(i-959)/48000)),

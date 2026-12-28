@@ -1179,6 +1179,42 @@ pub(crate) async fn prepare(
 /// Decode the isolated PCMU probe and return its largest outer sequence
 /// for comparison with the original's signed activation floor.
 pub(crate) async fn confirm(prepared: &mut Prepared, epoch: Instant) -> u32 {
+    let (ready, highest) = decode_until_ready(prepared, epoch).await;
+    // No public wake signals the release of a busy authority reader. Keep
+    // one last submission at the previous retry horizon, using the identical
+    // readiness proof. Transport uncertainty must never trigger a retry.
+    let retry_at = Instant::now() + Duration::from_millis(350);
+    match prepared
+        .device
+        .confirm_native_replacement_ready(&ready)
+        .await
+    {
+        Ok(_) => {}
+        Err(ClientError::Application(problem))
+            if matches!(
+                problem.code.as_str(),
+                "authority-busy" | "storage-unavailable"
+            ) =>
+        {
+            tokio::time::sleep_until(retry_at).await;
+            prepared
+                .device
+                .confirm_native_replacement_ready(&ready)
+                .await
+                .unwrap();
+        }
+        Err(error) => panic!("decoded readiness refused: {error:?}"),
+    }
+    highest
+}
+
+/// The first half of `confirm`: decode the isolated probe until the new
+/// device can say it is ready, and return what it would say. Nothing is sent
+/// to the server about readiness here.
+pub(crate) async fn decode_until_ready(
+    prepared: &mut Prepared,
+    epoch: Instant,
+) -> (connect_client::canonical::NativeReplacementReady, u32) {
     let until = Instant::now() + Duration::from_secs(10);
     let input = prepared.decoder.encoded_silence().unwrap();
     let mut clock = AudioClock::new(epoch);
@@ -1240,30 +1276,8 @@ pub(crate) async fn confirm(prepared: &mut Prepared, epoch: Instant) -> u32 {
         .readiness
         .with_decoded(prepared.decoder.samples(), None)
         .unwrap();
-    // No public wake signals the release of a busy authority reader. Keep
-    // one last submission at the previous retry horizon, using the identical
-    // readiness proof. Transport uncertainty must never trigger a retry.
-    let retry_at = Instant::now() + Duration::from_millis(350);
-    match prepared
-        .device
-        .confirm_native_replacement_ready(&ready)
-        .await
-    {
-        Ok(_) => {}
-        Err(ClientError::Application(problem))
-            if matches!(
-                problem.code.as_str(),
-                "authority-busy" | "storage-unavailable"
-            ) =>
-        {
-            tokio::time::sleep_until(retry_at).await;
-            prepared
-                .device
-                .confirm_native_replacement_ready(&ready)
-                .await
-                .unwrap();
-        }
-        Err(error) => panic!("decoded readiness refused: {error:?}"),
-    }
-    highest.expect("readiness without decoded private audio")
+    (
+        ready,
+        highest.expect("readiness without decoded private audio"),
+    )
 }

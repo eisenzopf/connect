@@ -3,11 +3,11 @@
 // and a report. No model, carrier or provider is used.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, stat, writeFile, mkdtemp } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 /** Everybody has a tone of their own, so what a page plays says whom it lets in. */
 const TONES = { owner: 300, assistant: 500, booker: 700, organizer: 900 };
@@ -62,7 +62,10 @@ function controls(page, output) {
             const last = window.__heard.filter(entry => entry.at > Date.now() - ms);
             return last.length > ms / 100 && names.every(name => last.filter(entry => entry.names.includes(name)).length > last.length * 0.8) &&
                 last.every(entry => entry.names.every(name => names.includes(name))); }, [[...names].sort(), ms], { timeout: 20000 }); return Date.now(); },
-        heardSince: async from => (await page.evaluate(from => [...new Set(window.__heard.filter(entry => entry.at >= from).flatMap(entry => entry.names))], from)).sort() };
+        heardSince: async from => (await page.evaluate(from => [...new Set(window.__heard.filter(entry => entry.at >= from).flatMap(entry => entry.names))], from)).sort(),
+        /** The longest time since `from` in which this page did not play a voice. */
+        without: (name, from) => page.evaluate(([name, from]) => [...window.__heard.filter(entry => entry.at >= from && entry.names.includes(name)).map(entry => entry.at), Date.now()]
+            .reduce(({ gap, last }, at) => ({ gap: Math.max(gap, at - last), last: at }), { gap: 0, last: from }).gap, [name, from]) };
 }
 /** Run `story` and write its report. A failure keeps the page and what was heard. */
 export async function rehearse(format, story) {
@@ -81,13 +84,23 @@ export async function rehearse(format, story) {
         binary_sha256: createHash("sha256").update(await readFile(connect)).digest("hex"), task_complete: false,
         scope: "Local rehearsal with simulated people. It qualifies no provider, carrier, remote host or matrix configuration." };
     let stage = "start", diagnostics = "", browser; const pages = {}, failures = [], stopped = [], apps = new Set();
+    // Every failure line the app wrote, with the moment it arrived, so that a scene can say which ones it expects.
+    const appLines = []; let unread = "";
+    const reads = bytes => {
+        diagnostics = (diagnostics + bytes).slice(-16384); unread += bytes;
+        for (let end; (end = unread.indexOf("\n")) >= 0; unread = unread.slice(end + 1)) {
+            const line = unread.slice(0, end); if (!line.startsWith("PARLEY_APP_FAILURE ")) continue;
+            let said; try { said = JSON.parse(line.slice(19)); } catch { said = { unreadable: line.slice(0, 200) }; }
+            appLines.push({ at: Date.now(), stage, said });
+        }
+    };
     const check = (name, facts) => { stage = name; report.checks.push({ name, ...(facts ? { facts } : {}) }); process.stdout.write(JSON.stringify({ check: name, ...(facts ?? {}) }) + "\n"); };
     /** The app as one command starts it. The same state directory survives a restart. */
     async function start(...flags) {
         const child = spawn(process.execPath, [join(work, "app/run.mjs"), "--state", join(work, ".local/parley"), "--connect", connect, "--server-log", "bounded", ...flags],
             { cwd: work, env: Object.fromEntries(["PATH", "HOME", "LANG"].filter(key => process.env[key]).map(key => [key, process.env[key]])), detached: true, stdio: ["ignore", "pipe", "pipe"] });
         const finished = new Promise(done => child.once("close", (code, signal) => done({ code, signal })));
-        child.stderr.on("data", bytes => { diagnostics = (diagnostics + bytes).slice(-16384); });
+        child.stderr.on("data", reads);
         const printed = await new Promise((done, reject) => {
             let text = ""; child.stdout.on("data", bytes => { text += bytes; if (/ app: http:\S+\n/.test(text)) done(text); });
             void finished.then(() => reject(Error("The app stopped during setup")));
@@ -99,6 +112,24 @@ export async function rehearse(format, story) {
         app.kill = () => { apps.delete(app); process.kill(-child.pid, "SIGKILL"); return finished; };
         /** The server stops answering, as one does whose machine hangs. */
         app.hang = () => process.kill(Number(execFileSync("pgrep", ["-g", String(child.pid), "-f", " serve --config "], { encoding: "utf8" }).trim().split("\n").at(-1)), "SIGSTOP");
+        /** Ask Connect itself, with the own credential of one person of the app. */
+        const asks = async (actor, question) => {
+            const { NodeClient } = await import(pathToFileURL(join(consumer, "node_modules/@rudeless/connect/dist/index.js")));
+            const state = join(work, ".local/parley"), config = JSON.parse(await readFile(join(state, "app.json"), "utf8")).actors[actor].config;
+            const client = new NodeClient({ config: join(state, config), executable: join(state, "runtime/connect") });
+            const read = async (cid, type, payload) => (await client.raw.read({ v: 2, id: "rehearsal_" + randomUUID(), ts: new Date().toISOString(), type, payload, cid }, { timeoutMs: 5000 })).map(frame => frame.value);
+            try { return await question(read); } finally { await client.close({ timeoutMs: 5000 }); }
+        };
+        /** Every current record of a conversation that this person may see. */
+        app.shows = (actor, cid) => asks(actor, async read => {
+            for (let items = [], page; ;) {
+                const snapshot = (await read(cid, "conversation.get", page ? { page } : {})).find(frame => frame.type === "conversation.snapshot").payload;
+                items.push(...snapshot.items); if (!snapshot.has_more) return items; page = snapshot.next_page;
+            }
+        });
+        /** Connect's own record of one operation, for the person who asked for it. */
+        app.operation = (actor, cid, operationId) => asks(actor, async read =>
+            (await read(cid, "operation.get", { operation_id: operationId })).find(frame => frame.type === "operation.updated").payload);
         apps.add(app); return app;
     }
     /** A browser of their own for one person, with that person's tone. */
@@ -110,7 +141,7 @@ export async function rehearse(format, story) {
     }
     try {
         browser = await chromium.launch({ args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
-        await story({ start, person, check });
+        await story({ start, person, check, appLines: () => appLines.map(line => ({ ...line })) });
         assert.deepEqual(failures, []); report.passed = true;
     } catch (error) {
         report.failure = { stage, message: String(error?.message ?? error).slice(0, 2000) };
@@ -128,9 +159,9 @@ export async function rehearse(format, story) {
         // The app stops a server whose log reaches 32 MiB, so a report shows how near a run came.
         report.server_logs = [];
         for (const name of names) { await cp(join(logs, name), join(output, name)); report.server_logs.push({ name, bytes: (await stat(join(output, name))).size }); }
-        report.stopped = stopped; report.app_diagnostics = diagnostics;
-        // That run is neither a pass nor a fault of Connect.
-        if (diagnostics.includes('"code":"app-log-capacity"')) { report.log_limit = "log limit reached"; report.passed = false; process.stderr.write("log limit reached\n"); }
+        report.stopped = stopped; report.app_diagnostics = diagnostics; report.app_lines = appLines;
+        // That run is not a pass. Read the log before it is repeated: something may write without end.
+        if (diagnostics.includes('"code":"app-log-capacity"')) { report.log_limit = "log limit reached: read the log before this is run again"; report.passed = false; process.stderr.write(report.log_limit + "\n"); }
         if (stopped.some(result => result.code !== 0)) report.passed = false;
         if (!report.passed) process.exitCode = 1;
         report.state = work.slice(root.length); await writeFile(join(output, "report.json"), JSON.stringify(report, null, 2) + "\n");

@@ -121,6 +121,18 @@ impl InitialTelephoneSignaling {
     }
 }
 impl InitialTelephoneMediaOrigin {
+    #[cfg(test)]
+    pub(crate) fn controlled(signal: InitialTelephoneSignaling) -> Arc<Self> {
+        Arc::new(Self {
+            signal: Arc::new(signal),
+            codec: "pcmu".into(),
+            observation: "{}".into(),
+        })
+    }
+    /// This server process called the phone and still owns its call.
+    pub(crate) fn require_runtime(&self, store: &Store) -> Result<()> {
+        self.signal.origin().lifetime(store)
+    }
     pub fn source(&self) -> &InitialTelephoneSource {
         self.signal.origin().source()
     }

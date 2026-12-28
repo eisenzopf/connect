@@ -79,6 +79,13 @@ What the page tells apart:
 | Private, returned, handed over | the original consultation and handoff operations |
 | Interrupted | no device in a call that Connect still keeps open |
 
+The owner's device in a call lives in the app's process, so Connect cannot see that a page
+was closed. A visible page asks the app something every few seconds. When nothing has come
+from the owner's page for 15 seconds in the middle of a private talk, the app ends the
+owner's device. Connect then ends the talk and gives the caller back to the assistant, and
+the owner can ask for a private talk again. Hiding the page counts as leaving, because a
+hidden page already stops its sound. Any other call stays as it is.
+
 A delivered text is not a reply, and an uncertain call is not repeated by itself. After a
 restart the assistant ends a call that has lost its sound and tells the owner once. A
 quotation in a new message comes from what its writer can read at that moment.
@@ -93,9 +100,13 @@ That is a new device in the call, so the other person presses "Listen to Owner" 
 microphone" once more to hear it. A call with anybody else in it, the assistant included,
 stays in the browser: Connect moves only a call between two to a phone. Connect lets only a device end
 its own connection, so the page cannot hang up the phone, and the Node SDK cannot be the
-target of a device change. A call that the owner took over from the assistant stays in the
-browser: a change must name the other person's device, and Connect shows none to somebody
-who joined the running call.
+target of a device change.
+
+A change must name the other person's device. After the owner took a call over from the
+assistant, Connect shows the owner the phone of a caller whom it called, and no device of
+somebody who was in the call with a browser before the owner joined. The second kind of
+call stays in the browser. The first kind continues on the owner's phone: the caller's
+phone is not dialled again and keeps its connection and its call.
 
 The app's rehearsals drive these stages in Chromium against a real server. Their comments
 show the arguments:
@@ -105,6 +116,7 @@ show the arguments:
 | `scripts/check-reference-app-stages.mjs` | messages, the assistant's calls, private talk and takeover |
 | `scripts/check-reference-app-contacts.mjs` | text messages and the organizer's telephone |
 | `scripts/check-reference-app-devices.mjs` | the owner's change to a phone and back |
+| `scripts/check-reference-app-journey-move.mjs` | takeover of a caller on a telephone, then the owner's change to their own phone |
 | `scripts/check-reference-app-continuity.mjs` | follow-up, lost answers and restarts |
 
 For an explicit developer CPU diagnostic, append `--cpu-profile bounded`. Only

@@ -212,9 +212,7 @@ impl Movement {
 /// Receipt writers (withdrawal, close) await the Durable writer while holding
 /// receipts, so waiting here would invert receipts -> Durable writer. Only try:
 /// a held cut is temporary contention, commits nothing and may be retried.
-fn movement_permit(
-    dir: &Arc<Directory>,
-) -> connect_protocol::Result<tokio::sync::OwnedRwLockReadGuard<()>> {
+fn movement_permit(dir: &Arc<Directory>) -> connect_protocol::Result<super::counted::ReceiptsRead> {
     dir.receipts
         .clone()
         .try_read_owned()
@@ -255,7 +253,7 @@ impl Writer {
         &self,
         dir: Arc<Directory>,
         effect: ConfirmedTopology,
-        permit: tokio::sync::OwnedRwLockReadGuard<()>,
+        permit: super::counted::ReceiptsRead,
         current: impl Fn() -> bool + Send + 'static,
     ) -> connect_protocol::Result<connect_store::MovementPublication> {
         let generation = dir.generation.load(MemoryOrder::Acquire);
@@ -377,6 +375,7 @@ impl Writer {
                 Ok(None) => (None, MembershipWrite::RolledBack),
                 Err(error) => {
                     dir.propagation_failed.store(true, MemoryOrder::Release);
+                    dir.receipts.tally().changed();
                     let _ = owner.finish_membership(&stamp, tick(clock), MembershipWrite::Unknown);
                     loss.silence(false);
                     return Err(error);
@@ -406,6 +405,7 @@ impl Writer {
             })();
             if result.is_err() {
                 dir.propagation_failed.store(true, MemoryOrder::Release);
+                dir.receipts.tally().changed();
                 if let Some(projected) = unshown {
                     loss.silence(projected);
                 }

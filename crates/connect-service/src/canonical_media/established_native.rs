@@ -1346,6 +1346,13 @@ impl Connection {
             .is_some_and(|s| s.is_ordinary() || s.post_cut_video)
     }
 
+    /// This device can be the partner of a phone with installed routes: it was
+    /// admitted as an ordinary device, or somebody moved to it. The Store
+    /// still decides about each pair.
+    pub(super) fn may_pair_with_installed_sip(&self) -> bool {
+        self.has_ordinary_established_rtp() || self.origin.runtime_successor_current() == Some(true)
+    }
+
     pub(crate) fn has_ordinary_established_rtp(&self) -> bool {
         self.established_quic
             .as_ref()
@@ -1446,9 +1453,9 @@ impl Policy {
         };
         let medium = binding.negotiated.requested.medium;
         let established = target.established_quic.as_ref()?;
-        // Such an entry keeps only a camera here. Audio between it and somebody
-        // outside its programme belongs to their ordinary route.
-        let audio_route = medium == Medium::Audio && camera_owner.is_none() && source.is_some();
+        // Such an entry keeps only a camera here. Audio that its programme does
+        // not decide belongs to the ordinary route.
+        let audio_route = medium == Medium::Audio && camera_owner.is_none();
         if established.post_cut_video && audio_route {
             return None;
         }
