@@ -176,6 +176,23 @@ test("browser terminal ends both original Sessions before client closure without
     }
 });
 
+test("an accepted end that did not complete keeps the code that the server recorded for it",async()=>{
+    const plan=browserMatrixPlan(),session=plan.sessions[0];
+    const recorded=(code)=>Object.assign(Error('private text'),{name:'BrowserSdkError',kind:'application',certainty:'recorded',
+        observation:{state:'failed',revision:3,problem:{code,message:'private text'}}});
+    const ended=(id,revision,end,code)=>({id,refresh:async()=>revision,end:async()=>({
+        referenceJson:()=>({operation_id:end}),wait:async()=>{throw recorded(code);}})});
+    const connection=ended(plan.routes[0].connection,{streamRevision:1},plan.routes[0].end,'conflict');
+    const actors={owner:{client:{close:async()=>{}}}};
+    const result=await retireBrowserMatrixAdmission({state:{connections:[connection],
+        sessions:[ended(session.id,{topologyRevision:1},session.end,'unavailable')]},actors,plan,journal:async()=>{},now:()=>0});
+    assert.equal(result.passed,false);
+    const expected=code=>({state:'failed',revision:3,problem_code:code});
+    assert.equal(result.originalConnectionEnds[0].failure.stage,'original-end-wait');
+    assert.deepEqual(result.originalConnectionEnds[0].failure.original_recorded_observation,expected('conflict'));
+    assert.deepEqual(result.originalSessionEnds[0].failure.original_recorded_observation,expected('unavailable'));
+    assert.ok(!JSON.stringify(result).includes('private text'));
+});
 
 test('reference ownership joins the original cleanup callback and preserves a missed teardown deadline',async()=>{
     const {browserMatrixRetiredReferences}=await import('../lib/browser_matrix_retired_references.mjs');
