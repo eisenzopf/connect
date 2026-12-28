@@ -15,6 +15,9 @@ pub struct DiscoveryRuntime {
     pub providers: Vec<String>,
     pub vapi_audio: bool,
     pub browser: Option<BrowserRoute>,
+    /// No worker of this process performs a task's `call_start` or `sip_dial`.
+    /// Such a request is refused by name, so that no effect waits for nobody.
+    pub queued_calls_unperformed: bool,
 }
 /// Legacy audio defaults to one configured credential. Selected AV is restricted
 /// to the configured pair and their currently authorized accepted Session.

@@ -64,31 +64,26 @@ fn operation(value: Value) -> Operation {
 
 #[tokio::test]
 async fn identity_application_dispatch_refuses_retired_mutations_keeps_tasks_and_rechecks_auth() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(
-        connect_store::Store::initialize(
-            &directory.path().join("identity.sqlite3"),
-            Default::default(),
-        )
-        .unwrap(),
-    );
-    let owner = store.create_identity("owner").unwrap();
-    let peer = store.create_identity("peer").unwrap();
+    // On the server that `connect serve` starts: a bare Store has no Session
+    // owner and records nothing, so it cannot show what the server does.
+    let f = Fixture::with_configured_mcp("EdDSA", &[]).await;
+    let store = f.server.store.clone();
+    let service = f.server.service.clone();
     let credential = store
         .issue(
-            &owner.id,
+            &f.client.identity_id,
             Scope::operator(),
             chrono::Utc::now().timestamp() + 600,
         )
         .unwrap();
-    let service = connect_service::Service::new(store.clone());
+    let peer = f.peer.identity_id.clone();
     let access = service
         .authenticate_identity(credential.token.clone())
         .await
         .unwrap();
     let create = operation(
         json!({"op":"create","request_id":"ordinary-create", "request":{
-        "policy":"persistent","initial_participants":[{"identity_id":peer.id,"role":"participant"}]}}),
+        "policy":"persistent","initial_participants":[{"identity_id":peer,"role":"participant"}]}}),
     );
     assert_eq!(
         service
@@ -99,11 +94,27 @@ async fn identity_application_dispatch_refuses_retired_mutations_keeps_tasks_and
             .code,
         "unsupported-command"
     );
-    // A valid retired create did not reserve its logical ID or create a room.
-    let room = store.execute(&credential.id, &create).unwrap();
-    let Outcome::Conversation(room) = room else {
-        panic!("conversation")
-    };
+    // The current way to make a room. The refused create reserved nothing.
+    let identity = client(f.server.mcp_address.unwrap(), &credential.token).await;
+    let created = success(
+        call(
+            &identity,
+            "connect_conversation_create",
+            json!({"operation_id":"ordinary-create","payload":{"tenant_id":"tnt_default",
+            "policy":"persistent","initial_participants":[{"identity_id":peer,"role":"participant"}]}}),
+        )
+        .await,
+    );
+    identity.cancel().await.unwrap();
+    let room = created["data"]["envelopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == "ack")
+        .unwrap()["payload"]["details"]["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let catalog: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../contracts/application-http-dispatch.json"
@@ -121,7 +132,7 @@ async fn identity_application_dispatch_refuses_retired_mutations_keeps_tasks_and
     }
     assert_eq!(retired, 27);
     let send = operation(
-        json!({"op":"send","conversation_id":room.id,"request_id":"task-message",
+        json!({"op":"send","conversation_id":room,"request_id":"task-message",
         "message":connect_protocol::messages::MessageDraft::text_all("task remains authorized")}),
     );
     assert_eq!(
@@ -135,7 +146,7 @@ async fn identity_application_dispatch_refuses_retired_mutations_keeps_tasks_and
     );
     let task = service.execute_identity(access.clone(), operation(json!({"op":"task","request":{
         "task_profile":"connect-task/1","command":{"action":"create","request_id":"tracked-work","definition":{
-        "conversation_id":room.id,"scope":{"operations":["send","history"],"recipients":[peer.id]},
+        "conversation_id":room,"scope":{"operations":["send","history"],"recipients":[peer]},
         "expires_at":chrono::Utc::now().timestamp()+300}}}}))).await.unwrap();
     let Outcome::Task(task) = task else {
         panic!("task")
@@ -159,18 +170,24 @@ async fn identity_application_dispatch_refuses_retired_mutations_keeps_tasks_and
         serde_json::to_value(first).unwrap(),
         serde_json::to_value(replay).unwrap()
     );
-    let Outcome::History { messages, .. } = store
-        .execute(
-            &credential.id,
-            &operation(json!({
-        "op":"history","conversation_id":room.id,"after":null,"limit":100})),
+    let history = service
+        .execute_identity(
+            access.clone(),
+            operation(
+                json!({"op":"task","request":{"task_profile":"connect-task/1","command":{
+            "action":"invoke","request_id":"task-history","task_id":task.id,"step_id":"read-back",
+            "operation":{"op":"history","conversation_id":room,"after":null,"limit":100}}}}),
+            ),
         )
-        .unwrap()
-    else {
-        panic!("history")
-    };
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].body, "task remains authorized");
+        .await
+        .unwrap();
+    let history = serde_json::to_value(history).unwrap().to_string();
+    assert_eq!(
+        history.matches("task remains authorized").count(),
+        1,
+        "{history}"
+    );
+    let directory = tempfile::tempdir().unwrap();
     let other = connect_service::Service::new(Arc::new(
         connect_store::Store::initialize(
             &directory.path().join("other.sqlite3"),
@@ -187,8 +204,13 @@ async fn identity_application_dispatch_refuses_retired_mutations_keeps_tasks_and
             .code,
         "forbidden"
     );
-    let administrator = store.authenticate(&credential.token).unwrap();
-    store.revoke(&administrator, &credential.id).unwrap();
+    let administrator = store.authenticate(&f.admin).unwrap();
+    let revoked = credential.id.clone();
+    let revoking = store.clone();
+    tokio::task::spawn_blocking(move || revoking.revoke(&administrator, &revoked))
+        .await
+        .unwrap()
+        .unwrap();
     for request in [create, invoke, Operation::Health {}] {
         assert_eq!(
             service
@@ -200,4 +222,5 @@ async fn identity_application_dispatch_refuses_retired_mutations_keeps_tasks_and
             "unauthorized"
         );
     }
+    f.server.shutdown().await.unwrap();
 }

@@ -20,6 +20,7 @@ pub mod presence;
 pub mod provider_chat;
 pub mod provisioning;
 pub mod request;
+pub mod retired;
 pub mod task_access;
 pub mod task_diagnostics;
 

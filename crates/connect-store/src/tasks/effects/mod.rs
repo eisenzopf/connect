@@ -15,7 +15,7 @@ use super::{authority, lifecycle, storage};
 use crate::{Actor, DiscoveryRuntime, Store};
 use connect_protocol::{
     tasks::{TaskCommand, TaskOutcome, TaskRecord, TaskRequest, TaskState, TaskToolResult},
-    Error, Result,
+    Error, Operation, Result,
 };
 use rusqlite::Connection;
 
@@ -87,6 +87,19 @@ pub(super) fn invoke(
     else {
         return Err(Error::forbidden());
     };
+    // Refused before any read or record: an accepted effect would wait for a
+    // worker that this process does not run.
+    if runtime.queued_calls_unperformed
+        && matches!(
+            **operation,
+            Operation::CallStart { .. } | Operation::SipDial { .. }
+        )
+    {
+        return Err(Error::new(
+            "unsupported-command",
+            "This server performs no call of this kind; invite the participant to a session instead",
+        ));
+    }
     authority::operation(c, actor, task, operation)?;
     dispatch::authorize_reply(c, actor, task, reply_to.as_deref())?;
     if operation.request_id().is_none() {

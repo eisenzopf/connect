@@ -1,5 +1,8 @@
 # Native audio/video participant
 
+> **This example belongs to the 0.1 server.** `connect-video` uses the 0.1 client, which the current server refuses.
+> Native video on the current server: [Rust SDK](../../docs/developer/rust-sdk.md) and `examples/rust-sdk-journey`.
+
 `connect-video` uses the public Rust `ConnectClient` over authenticated UCTP/QUIC.
 It publishes separate PCMU audio and VP8 video streams in an accepted durable
 Session. The server forwards encoded VP8; FFmpeg capture/encoding and ffplay
