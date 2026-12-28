@@ -147,6 +147,7 @@ impl Prepared {
             preparation: Default::default(),
             owner_view: Default::default(),
             owner_attachment: Default::default(),
+            renewed: Default::default(),
         });
         entry.physical_retirement.bind(&physical.lifetime);
         let view = root.source.owner_view.get().ok_or_else(Error::forbidden)?;

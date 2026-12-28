@@ -71,6 +71,22 @@ struct Program {
     outgoing: Vec<SelectedRtpPort>,
     epoch: Tracks,
     send: OnceLock<Tracks>,
+    signed: Option<Signed>,
+}
+
+/// The two sign-ins that a public move between devices joined.
+#[derive(Clone)]
+struct Signed {
+    replaced: ConnectionId,
+    renewed: [Arc<std::sync::atomic::AtomicBool>; 2],
+    saved: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Signed {
+    fn over(&self) -> bool {
+        self.saved.load(Ordering::Acquire)
+            && self.renewed.iter().any(|by| by.load(Ordering::Acquire))
+    }
 }
 
 /// One direction between the new device and somebody other than the retained
@@ -383,6 +399,15 @@ impl Program {
         ))
     }
 
+    /// This programme names the exact sign-ins of the switch. Once the move is
+    /// saved and one of them has been renewed, it can never decide again, and
+    /// the ordinary route does with all its own checks. It only says that the
+    /// server itself installed the renewal. A lost permission, a private talk
+    /// or a move that is not saved never leads there.
+    fn given_over(&self) -> Option<&Signed> {
+        self.signed.as_ref().filter(|signed| signed.over())
+    }
+
     fn unmapped_native_video(&self, scope: &MediaScope<'_>, transport: Transport) -> bool {
         let Some(send) = self.send.get() else {
             return false;
@@ -669,15 +694,17 @@ impl Routes {
                 if let (Some(replaced), MediaPurpose::Receive { source }) =
                     (&program.replaced, &scope.purpose)
                 {
+                    // It stays out, whoever would decide about the others.
+                    if source.connection == *replaced {
+                        return Some(Err(StreamControlError::Authority));
+                    }
                     if program
                         .unchosen
                         .contains(&binding.negotiated.requested.medium)
                     {
                         return None;
                     }
-                    if source.connection != *program.peer.connection.connection()
-                        && source.connection != *replaced
-                    {
+                    if source.connection != *program.peer.connection.connection() {
                         // The switch joined these two, or it had nothing to do
                         // with them and their ordinary route decides.
                         return program.carried(scope, source, transport, binding);
@@ -689,11 +716,24 @@ impl Routes {
                 if program.audio_ended(scope, binding.negotiated.requested.medium) {
                     return None;
                 }
+                // Whatever is left concerns the two people of the switch.
+                if let Some(signed) = program.given_over() {
+                    return match &scope.purpose {
+                        MediaPurpose::Receive { source }
+                            if source.connection == signed.replaced =>
+                        {
+                            Some(Err(StreamControlError::Authority))
+                        }
+                        _ if binding.negotiated.requested.medium == Medium::Video => Some(camera()),
+                        _ => None,
+                    };
+                }
                 Some(program.admit(scope, transport, binding))
             }
             Err(_) => Some(Err(StreamControlError::Authority)),
         }
     }
+
     /// For somebody who hears the device that owns this programme. No answer
     /// means that their ordinary route decides, never that they are refused.
     pub(super) fn admit_other(
@@ -868,5 +908,33 @@ mod ending_tests {
             ending.saved.store(false, Ordering::Release);
             assert!(!ending.over(false), "the move is not saved yet");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renewed_sign_in_ends_the_programme_only_once_the_move_is_saved() {
+        for who in 0..2 {
+            let signed = Signed {
+                replaced: ConnectionId::from_string("replaced"),
+                renewed: Default::default(),
+                saved: Default::default(),
+            };
+            assert!(!signed.over());
+            signed.renewed[who].store(true, Ordering::Release);
+            assert!(!signed.over(), "the move is not saved");
+            signed.saved.store(true, Ordering::Release);
+            assert!(signed.over());
+        }
+        // A saved move alone changes nothing either.
+        let signed = Signed {
+            replaced: ConnectionId::from_string("replaced"),
+            renewed: Default::default(),
+            saved: Arc::new(true.into()),
+        };
+        assert!(!signed.over());
     }
 }

@@ -129,6 +129,8 @@ pub(crate) struct Connection {
     snapshots: Published<native_snapshots::Routes>,
     established_quic: Option<established_native::NativeQuicBindings>,
     private_audio_retired: Arc<AtomicBool>,
+    /// Set for good once this person's renewed sign-in has taken over here.
+    renewed: Arc<AtomicBool>,
     pub(crate) physical_retirement: Arc<PhysicalRetirement>,
     lifetime: Published<Option<connect_store::NativeConnectionLifetimeSnapshot>>,
     negotiated_remote: Published<EndpointMediaCapabilities>,
@@ -948,6 +950,7 @@ impl Policy {
             owner_view: Default::default(),
             routes: Default::default(),
             owner_attachment: Default::default(),
+            renewed: Default::default(),
         });
         // Really hold this Connection's own route map through its first
         // registration, which then reports the contention itself.

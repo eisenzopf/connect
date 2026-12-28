@@ -540,6 +540,97 @@ async fn production_replacement_actual_movement_keeps_generation_two_audio_after
 ) {
     exercise_replacement_mode(true, true, false, true, false).await;
 }
+tokio::task_local! {
+    /// The moved device renews its sign-in, and the earlier one is revoked.
+    static THEN_RENEWS: Renewed;
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Renewed {
+    /// Then the person who stayed does the same.
+    AndGoesOn,
+    /// Then the renewed sign-in is taken away as well.
+    AndIsRevoked,
+}
+
+#[tokio::test]
+async fn production_replacement_sound_goes_on_when_the_moved_device_renews_its_sign_in() {
+    moves_and_renews(Renewed::AndGoesOn).await;
+}
+#[tokio::test]
+async fn production_replacement_moved_device_is_unheard_once_its_renewed_sign_in_is_revoked() {
+    moves_and_renews(Renewed::AndIsRevoked).await;
+}
+async fn moves_and_renews(then: Renewed) {
+    let case = Some((false, false, false));
+    let moves =
+        exercise_replacement_with_control(true, true, false, true, false, None, false, case, false);
+    THEN_RENEWS.scope(then, moves).await;
+}
+
+/// The same person and device go on with a new credential, and the old one ends.
+async fn renews_the_sign_in(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    config: &mut CanonicalClientConfig,
+) -> Result<(), String> {
+    let store = &f.server.store;
+    let old = store.authenticate(&config.credential).unwrap();
+    let until = chrono::Utc::now().timestamp() + 600;
+    let next = store
+        .issue(&old.identity_id, old.scope.clone(), until)
+        .unwrap();
+    crate::canonical_native_connections::dtmf::bind_fixture_successor(
+        f,
+        config,
+        &next.id,
+        &format!("renews-the-sign-in-{}", next.id),
+    );
+    if let Err(error) = client.refresh_credential(next.token.clone()).await {
+        return Err(format!("{error:?}"));
+    }
+    let admin = store.authenticate(&f.admin).unwrap();
+    store.revoke(&admin, &old.credential_id).unwrap();
+    config.credential = next.token;
+    Ok(())
+}
+/// One person goes on speaking for a second, if their line still takes it.
+async fn unheard(peers: &mut [Peer], speaks: usize, hears: usize) {
+    use rvoip_uctp::substrate::{
+        pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
+    };
+    let old = Duration::from_millis(200);
+    while tokio::time::timeout(old, peers[hears].client.receive_native_media_datagram())
+        .await
+        .is_ok_and(|packet| packet.is_ok())
+    {}
+    for _ in 0..50 {
+        let peer = &mut peers[speaks];
+        peer.sequence += 1;
+        let packet = pack_rtp_datagram(&RtpDatagram {
+            flags: 0,
+            stream_local_id: peer.handle,
+            seq: peer.sequence,
+            rtp: RtpMediaPayload {
+                payload: vec![0x80; 160].into(),
+                payload_type: 0,
+                sequence_number: peer.sequence as u16,
+                timestamp: (peer.clock.elapsed().as_micros() * 8 / 1000) as u32,
+                ssrc: audio_probe_ssrc(speaks),
+            },
+        })
+        .unwrap();
+        let _ = peer.client.send_native_media_datagram(&packet);
+        let wait = Duration::from_millis(20);
+        let heard = peers[hears].client.receive_native_media_datagram();
+        if let Ok(Ok(packet)) = tokio::time::timeout(wait, heard).await {
+            let packet = unpack_rtp_datagram(&packet).unwrap();
+            assert!(
+                packet.rtp.payload.iter().all(|b| matches!(*b, 0xff | 0x7f)),
+                "a revoked person is heard"
+            );
+        }
+    }
+}
 async fn exercise_replacement_phase(allocate: bool, start_media: bool, reject_answer: bool) {
     exercise_replacement_mode(allocate, start_media, reject_answer, false, false).await;
 }
@@ -829,7 +920,14 @@ async fn replacement_with_av_transfer_body(
         };
         #[cfg(not(feature = "test-support"))]
         let cadence_running: Option<codecs::Running> = None;
-        let (running, source_video_handle) = if let Some(running) = data_running {
+        let then_renews = THEN_RENEWS.try_with(|then| *then).ok();
+        let mut stayed = None;
+        let (running, source_video_handle) = if then_renews.is_some() {
+            let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+            let (running, (), config) = codecs::setup_handoff_with_source(f).await;
+            stayed = Some(config);
+            (running, None)
+        } else if let Some(running) = data_running {
             (running, None)
         } else if let Some(running) = cadence_running {
             (running, None)
@@ -911,7 +1009,7 @@ async fn replacement_with_av_transfer_body(
         };
         #[cfg(not(feature = "test-support"))]
         let target_expiry = chrono::Utc::now().timestamp() + 600;
-        let target = crate::canonical_native_connections::identities::party_with_scope_until(
+        let mut target = crate::canonical_native_connections::identities::party_with_scope_until(
             &f,
             &f.client.identity_id,
             281,
@@ -2269,6 +2367,38 @@ async fn replacement_with_av_transfer_body(
                 "replace-moved-target-still-current",
             )
             .await;
+            if let Some(then) = then_renews {
+                renews_the_sign_in(&f, &mut peers[2].client, &mut target)
+                    .await
+                    .expect("the moved device renews its sign-in");
+                probe(&mut peers, 0, &[2], "replace-moved-hears-after-renewal").await;
+                probe(&mut peers, 2, &[0], "replace-moved-is-heard-after-renewal").await;
+                if then == Renewed::AndIsRevoked {
+                    let renewed = f.server.store.authenticate(&target.credential).unwrap();
+                    f.server
+                        .store
+                        .revoke(&admin, &renewed.credential_id)
+                        .unwrap();
+                    unheard(&mut peers, 2, 0).await;
+                    for peer in &mut peers {
+                        peer.client.close();
+                    }
+                    f.server.shutdown().await.unwrap();
+                    continue;
+                }
+                let stayed = stayed.as_mut().unwrap();
+                renews_the_sign_in(&f, &mut peers[0].client, stayed)
+                    .await
+                    .expect("the person who stayed renews their sign-in");
+                probe(
+                    &mut peers,
+                    0,
+                    &[2],
+                    "replace-retained-is-heard-after-renewal",
+                )
+                .await;
+                probe(&mut peers, 2, &[0], "replace-retained-hears-after-renewal").await;
+            }
             assert_eq!(
                 status(&f, &key.id, &command.operation_id).await.state,
                 OperationState::Completed
