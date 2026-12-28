@@ -144,6 +144,21 @@ impl Ready {
             if confirmed {
                 return Err(Error::forbidden());
             }
+            if let Some(phone) = root.sip.as_ref().filter(|_| root.retained.is_phone()) {
+                // Core confirms the untouched controller of the kept phone.
+                let (before, after) = phone
+                    .observe_audience(commit)
+                    .filter(|_| phone.names(id))
+                    .ok_or_else(Error::forbidden)?;
+                if publication.retained_before != Some(before)
+                    || media.receiver_revisions.get(id) != Some(&after)
+                {
+                    return Err(Error::forbidden());
+                }
+                phone.follow(&runtime.media.store, (before, after));
+                confirmed = true;
+                continue;
+            }
             let controller = runtime.connection_media_controller(id)?;
             let (before, after) = commit
                 .revisions_for(&controller)
@@ -166,7 +181,7 @@ impl Ready {
         }
         let physical = line.current()
             && route.adapter.is_connection_live(&root.candidate)
-            && runtime.native_connection_live(&movement.retained);
+            && root.retained.live(&runtime);
         if leg.after_cut(confirmed, physical) != AfterCut::Establish {
             return Err(Error::forbidden());
         }

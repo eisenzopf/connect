@@ -349,6 +349,12 @@ consultation can begin while the new device gets ready. A device that waited for
 direct handoff can't be exchanged, with or without a phone. One that was asked in
 private first can.
 
+They may also go on with their own phone. Connect calls it, waits for the digits
+that confirm it, and joins the two phones in one step. The caller's phone is not
+called again and hears no digits. The two phones may use different G.711 codecs.
+Refused, with the call left as it was: a phone account that does not name both
+people, somebody else in the call, and another change of device from that phone.
+
 ### When a prepared handoff can no longer switch
 
 A Rust Session-owned handoff that is reserved but has not switched ends at once

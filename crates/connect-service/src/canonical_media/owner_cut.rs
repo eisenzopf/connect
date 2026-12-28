@@ -203,10 +203,7 @@ impl NativeMove {
                         kept,
                     )?;
                 }
-                let original =
-                    runtime.committed_handoff_handle(self.source.origin.session_id(), parent)?;
-                plan.with_public_handoff(&original)
-                    .map_err(|_| Error::forbidden())?
+                self.after_handoff(&runtime, plan.clone(), parent)?
             }
             (Some(pair), Some(parent))
                 if pair.grant.consultation() == parent
@@ -263,6 +260,19 @@ impl NativeMove {
             token,
             issued,
         })
+    }
+
+    /// Move on from the exact public handoff that gave this pair the call.
+    pub(super) fn after_handoff(
+        &self,
+        runtime: &Runtime,
+        plan: ManagedAudioDeviceReplacementPlan,
+        handoff: &str,
+    ) -> Result<ManagedAudioDeviceReplacementPlan> {
+        let session = self.source.origin.session_id();
+        let original = runtime.committed_handoff_handle(session, handoff)?;
+        plan.with_public_handoff(&original)
+            .map_err(|_| Error::forbidden())
     }
 
     pub(super) async fn when_available<T>(

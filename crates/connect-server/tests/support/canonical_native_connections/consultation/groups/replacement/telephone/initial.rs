@@ -19,6 +19,9 @@ mod membership;
 mod native_cut;
 #[path = "initial/original_receiver.rs"]
 mod original_receiver;
+#[cfg(feature = "test-support")]
+#[path = "initial/own_phone.rs"]
+mod own_phone;
 #[path = "initial/private_candidate.rs"]
 mod private_candidate;
 #[path = "initial/received.rs"]
@@ -405,13 +408,7 @@ async fn initial_selected_signal_case(
     http_first: bool,
     signal: Option<&str>,
 ) {
-    let ConfiguredInitial {
-        f,
-        peer,
-        phone_credential,
-        target_reference,
-        ..
-    } = configured_initial_profile(
+    let configured = configured_initial_profile(
         algorithm,
         Some(0),
         30,
@@ -420,6 +417,15 @@ async fn initial_selected_signal_case(
         signal != Some("missing-receive"),
     )
     .await;
+    #[cfg(feature = "test-support")]
+    let (configured, own_phone) = own_phone::provide(configured, signal).await;
+    let ConfiguredInitial {
+        f,
+        peer,
+        phone_credential,
+        target_reference,
+        ..
+    } = configured;
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut room_input =
         connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
@@ -491,6 +497,12 @@ async fn initial_selected_signal_case(
         participants.push(receiver.participant.clone());
         receivers.push(receiver);
     }
+    // A phone with another codec can only join a call that offered it.
+    let codecs = if signal == Some(own_phone::PCMA) {
+        vec!["g.711-mu", "g.711-a"]
+    } else {
+        vec!["g.711-mu"]
+    };
     let request = connect_protocol::session_control::Request {
         operation_id: "public-initial-invite".into(),
         conversation_id: room.id.clone(),
@@ -501,7 +513,7 @@ async fn initial_selected_signal_case(
             participants,
             medium: "voice".into(),
             intent: "call".into(),
-            capabilities: json!({"audio":["g.711-mu"]}),
+            capabilities: json!({"audio": codecs}),
         },
     };
     let mut http = if reference_kind != "participant" {
@@ -696,6 +708,12 @@ async fn initial_selected_signal_case(
         None
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
+    #[cfg(feature = "test-support")]
+    if let Some(own_phone) = own_phone {
+        let [person] = native;
+        own_phone::exercise(f, peer, own_phone, person, &room.id, &target).await;
+        return;
+    }
     #[cfg(feature = "test-support")]
     if let Some(then) = native_cut::Then::case(signal) {
         use futures_util::FutureExt;

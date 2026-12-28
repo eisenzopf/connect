@@ -174,14 +174,15 @@ impl NativeMove {
                 kept,
                 private_audio,
             )?,
-            // Only a device of the mover's own can join a called phone.
-            Err(_) if !private_audio => return Err(Error::forbidden()),
+            // A device of the mover's own or their own phone can take over
+            // beside a called phone. Its account already lists the person kept.
+            Err(_) if !private_audio && telephone.is_none() => return Err(Error::forbidden()),
             Err(_) => None,
         };
         if let Some(pair) = &private {
             authority.private_consultation = Some(pair.grant.consultation().to_owned());
         }
-        let sip = if private_audio && private.is_none() {
+        let sip = if (private_audio || retained.is_phone()) && private.is_none() {
             runtime
                 .media
                 .retained_sip(&source)

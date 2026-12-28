@@ -234,6 +234,23 @@ impl owner_move::NativeMove {
         }
     }
 
+    /// The kept person's own current owner, whichever line they are on.
+    pub(super) fn kept_owner(&self) -> ControlResult<MediaOwner> {
+        match (self.retained.device(), &self.sip) {
+            (Ok(kept), _) => owner_members::active(kept),
+            (Err(_), Some(phone)) => phone.control_owner(),
+            (Err(denied), None) => Err(denied),
+        }
+    }
+
+    pub(super) fn kept_principal(&self) -> ControlResult<&AuthenticatedPrincipal> {
+        match (self.retained.device(), &self.sip) {
+            (Ok(kept), _) => Ok(&kept.principal),
+            (Err(_), Some(phone)) => Ok(&phone.phone.principal),
+            (Err(denied), None) => Err(denied),
+        }
+    }
+
     pub(crate) fn project_incumbents(
         &self,
         source: &OwnerConnection,

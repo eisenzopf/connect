@@ -518,7 +518,8 @@ pub(super) struct ChangeOfDevice {
     key: String,
     controller: CanonicalHttpClient,
     command: TransitionCommand,
-    target: CanonicalClientConfig,
+    /// Unless the new line is a phone.
+    target: Option<CanonicalClientConfig>,
     pub(super) root: Option<connect_client::canonical::payloads::OperationUpdated>,
     prepared: Option<OperationRecord>,
 }
@@ -533,14 +534,42 @@ impl ChangeOfDevice {
         device: usize,
     ) -> Self {
         let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.push("stream.subscribe".into());
+        let target = party_with_scope(f, &old.identity, device, vec!["audio".into()], scope);
+        let endpoint = endpoint_of(f, &target.device_id);
+        Self::to(f, old, kept, cid, operation, endpoint, Some(target)).await
+    }
+
+    /// The new line is a phone of their own, which the server calls.
+    pub(super) async fn to_phone(
+        f: &Fixture,
+        old: &Peer,
+        kept: &str,
+        cid: &str,
+        operation: &str,
+        endpoint: &str,
+    ) -> Self {
+        Self::to(f, old, kept, cid, operation, endpoint.into(), None).await
+    }
+
+    async fn to(
+        f: &Fixture,
+        old: &Peer,
+        kept: &str,
+        cid: &str,
+        operation: &str,
+        endpoint: String,
+        target: Option<CanonicalClientConfig>,
+    ) -> Self {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
         scope.operations.push("connection.replace".into());
+        if target.is_none() {
+            scope.operations.push("sip_dial".into());
+        }
         let until = chrono::Utc::now().timestamp() + 600;
         let key = f.server.store.issue(&old.identity, scope, until).unwrap();
         let mut config = canonical_http_config(f);
         config.credential = key.token;
-        let mut scope = Scope::collaboration(vec!["*".into()]);
-        scope.operations.push("stream.subscribe".into());
-        let target = party_with_scope(f, &old.identity, device, vec!["audio".into()], scope);
         Self {
             key: key.id,
             controller: CanonicalHttpClient::open(config).await.unwrap(),
@@ -551,7 +580,7 @@ impl ChangeOfDevice {
                 connection_id: Some(old.id.clone()),
                 expected_revision: revision(f),
                 intent: TransitionIntent::Replace {
-                    endpoint_id: Some(endpoint_of(f, &target.device_id)),
+                    endpoint_id: Some(endpoint),
                     candidate_connid: None,
                     retained_connid: kept.into(),
                     video: None,
@@ -604,7 +633,7 @@ impl ChangeOfDevice {
         let (peer, mut readiness) = prepare_device(
             &db,
             old,
-            self.target.clone(),
+            self.target.clone().expect("a device"),
             &self.command,
             self.root.as_ref().unwrap(),
             &prepared,

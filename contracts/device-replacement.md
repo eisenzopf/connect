@@ -186,6 +186,17 @@ connection:
   device stops being heard on it in the same step in which the new one starts.
 - Anybody else is refused as for a connection that does not exist.
 
+The target may be the moving person's own phone. Its route account then takes
+the place of the new device's credential: it is current for the whole move and
+permits both people as recipients. The moving person's own credential still
+permits the retained person. The two phones may use different G.711 codecs.
+Sound passes between two phones only as the result of such a move. Two phones
+that were invited to the same call do not hear each other. The digits that
+confirm the new phone never reach the retained one, and a key pressed on one of
+the two phones is refused, never passed to the other. While somebody else is in
+the call as well, the move to a phone is refused at the switch and the call
+stays as it was. The new phone cannot itself be moved on from.
+
 A phone to which a call was moved cannot be retained.
 
 After such a move the person may change device again, renew their sign-in, or
