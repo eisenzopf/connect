@@ -5,21 +5,21 @@ use connect_protocol::{
     conversations::CreateRequest, provisioning::IdentityKind, Operation, Outcome,
 };
 
-const CREATOR: usize = 0;
+pub(super) const CREATOR: usize = 0;
 const MANAGER: usize = 1;
-const MEMBER: usize = 2;
-const GUEST: usize = 3;
-const ADMIN: usize = 4;
+pub(super) const MEMBER: usize = 2;
+pub(super) const GUEST: usize = 3;
+pub(super) const ADMIN: usize = 4;
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    store: Store,
-    cid: String,
-    who: Vec<String>,
-    keys: Vec<String>,
+    pub(super) store: Store,
+    pub(super) cid: String,
+    pub(super) who: Vec<String>,
+    pub(super) keys: Vec<String>,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("removal.sqlite3");
         let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
@@ -62,7 +62,7 @@ impl Fixture {
         self.store
             .execute_membership(&self.keys[by], self.request(id, change))
     }
-    fn request(&self, id: &str, change: MembershipAction) -> MembershipRequest {
+    pub(super) fn request(&self, id: &str, change: MembershipAction) -> MembershipRequest {
         let c = self.store.connection().unwrap();
         MembershipRequest {
             operation_id: id.into(),
@@ -71,7 +71,14 @@ impl Fixture {
             change,
         }
     }
-    fn participant(&self, who: usize) -> String {
+    /// As an operator restarts the server, with the limits set meanwhile.
+    pub(super) fn reopen(self) -> Self {
+        Self {
+            store: self.store.reopened_for_test(),
+            ..self
+        }
+    }
+    pub(super) fn participant(&self, who: usize) -> String {
         let c = self.store.connection().unwrap();
         audience::member(&c, &self.who[who], &self.cid, false)
             .unwrap()
@@ -83,7 +90,7 @@ impl Fixture {
             .unwrap()
             .active
     }
-    fn remove(&self, by: usize, who: usize, id: &str) -> Result<MembershipOutcome> {
+    pub(super) fn remove(&self, by: usize, who: usize, id: &str) -> Result<MembershipOutcome> {
         let participant_id = self.participant(who);
         self.run(
             by,

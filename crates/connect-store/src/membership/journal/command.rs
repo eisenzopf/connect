@@ -436,6 +436,16 @@ fn decide(
     Ok((answer, delta, addresses))
 }
 
+/// The answers of a member who may ask, to a change the conversation's state
+/// does not allow. Journals written before these stopped being saved hold them
+/// as decisions with an empty change, and replay keeps reading those.
+fn decided_against(e: &Error) -> bool {
+    matches!(
+        e.code.as_str(),
+        "conflict" | "conversation-closed" | "invalid-request" | "capacity-exceeded"
+    )
+}
+
 pub(crate) fn stage(
     c: &Connection,
     store: &Store,
@@ -470,13 +480,19 @@ pub(crate) fn stage(
             }
             (Ok(answer), delta, addresses)
         }
-        Err(e)
-            if matches!(
-                e.code.as_str(),
-                "conflict" | "conversation-closed" | "invalid-request" | "capacity-exceeded"
-            ) =>
-        {
+        #[cfg(test)]
+        Err(e) if decided_against(&e) && index.saves_refusals_for_test() => {
             (Err(e), Delta::default(), Vec::new())
+        }
+        // Decided against, so not admitted: no decision is sealed and nothing
+        // is appended. Sent again under the same operation ID, the command is
+        // decided afresh. The caller still checks its authority before it
+        // tells this answer.
+        Err(e) if decided_against(&e) => {
+            return Ok(OperationCommit {
+                outcome: Err(e),
+                new_receipt: false,
+            })
         }
         Err(e) => return Err(e),
     };

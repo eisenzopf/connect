@@ -8,6 +8,7 @@ mod mutations;
 pub(crate) mod namespace;
 mod reads;
 pub(crate) mod receipts;
+pub(crate) mod refusals;
 pub(crate) mod resources;
 use crate::{Actor, Store};
 use connect_protocol::{Error, Operation, Outcome, Result};

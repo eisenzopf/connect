@@ -163,6 +163,16 @@ impl Index {
         self.0.read().unwrap().rooms[cid].invites[id].state.clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn save_refusals_for_test(&self, on: bool) {
+        self.0.write().unwrap().saved_refusals = on;
+    }
+
+    #[cfg(test)]
+    pub(super) fn saves_refusals_for_test(&self) -> bool {
+        self.0.read().unwrap().saved_refusals
+    }
+
     /// Fixtures whose caller must not be the creator, who always manages.
     #[cfg(test)]
     pub(crate) fn set_creator_for_test(&self, cid: &str, creator: &str) {

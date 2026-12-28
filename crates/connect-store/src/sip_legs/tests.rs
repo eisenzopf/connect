@@ -7,6 +7,8 @@ use crate::{append_budget::measure, Scope};
 use connect_protocol::transitions::CallCustody;
 use connect_protocol::{conversations::CreateRequest, Limits, Operation, Outcome};
 
+mod refused_dials;
+
 struct Fixture {
     _dir: tempfile::TempDir,
     store: Store,

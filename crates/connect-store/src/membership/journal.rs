@@ -55,6 +55,9 @@ struct State {
     /// Journal handoffs as builds did before notices named invitations.
     #[cfg(test)]
     unnamed_cancellations: bool,
+    /// Save a refused command as builds did before refusals left no record.
+    #[cfg(test)]
+    saved_refusals: bool,
     // Address order is also the high-water mark of a list cursor. Failed
     // reservations may leave a gap, but a published address is never reused.
     address_high: i64,

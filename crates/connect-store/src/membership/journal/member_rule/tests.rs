@@ -108,7 +108,8 @@ fn mounted_member_changes_recover_exact_epochs_with_only_journal_writes() {
     };
     let stale = request("stale", room.revision, role.clone());
     assert_eq!(
-        measure(&store, "member-stale", (1, 0), || store
+        // Refused for its revision: nothing is appended.
+        measure(&store, "member-stale", (0, 0), || store
             .execute_membership(&key, stale.clone()))
         .unwrap_err()
         .code,

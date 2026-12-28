@@ -21,6 +21,8 @@ use std::{
 };
 mod commands;
 #[cfg(test)]
+mod refused_dials;
+#[cfg(test)]
 mod tests;
 #[path = "jobs.rs"]
 mod worker;
