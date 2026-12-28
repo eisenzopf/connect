@@ -42,6 +42,13 @@ function failureDetails(error){return {name:error?.name??'Error',kind:error?.kin
     problem:refusalProblem(error),
     // The end that the server recorded for this operation, with its code.
     ...operationFailure(error)};}
+/** Whom the person of `route` hears and sees: the one before them in their call,
+ * as the admission selected it. A device move names this person as the one who
+ * stays, because the new device takes over what they send. */
+export function heardBy(plan,route){
+    const peers=plan.routes.filter(other=>other.session===route.session),at=peers.findIndex(other=>other.index===route.index);
+    return peers[(at+peers.length-1)%peers.length];
+}
 function retainKeepaliveFailure(report,error){report.keepalive_failure??=failureDetails(error);report.passed=false;}
 
 /** Join the original reachability batch, retain its failure, then attempt the
@@ -329,11 +336,10 @@ export async function browserMatrixProgramme({state,actors,plan,sources,journal,
             const sid=plan.sessions[route.session].id,cid=state.conversation.id;
             const completionGate=globalThis.connectOriginalCompletionGate;
             if(completionGate&&intent.source===0&&intent.ordinal===0)completionGate.arm({intent,cid,sid,
-                old:before.connection.id,retained:current[plan.routes.filter(other=>other.session===route.session)
-                    .find(other=>other.index!==route.index).index].connection.id,until:cutoff});
+                old:before.connection.id,retained:current[heardBy(plan,route).index].connection.id,until:cutoff});
             const sourceSession=actors[before.role].client.conversations.byId(cid).sessions.byId(sid);
             const targetSession=target.client.conversations.byId(cid).sessions.byId(sid);
-            const peers=plan.routes.filter(other=>other.session===route.session),retained=peers.find(other=>other.index!==route.index);
+            const retained=heardBy(plan,route);
             check(typeof target.endpointId==='string'&&target.endpointId.length,'Actual provisioned target Endpoint required');
             const snapshot=await sourceSession.refresh(options());
             phase = 'source-connection-refresh';
