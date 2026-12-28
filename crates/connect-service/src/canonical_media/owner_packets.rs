@@ -91,10 +91,6 @@ impl NativeMove {
         let video = self.video.as_ref().ok_or_else(deny)?;
         let (session, connection) = (&start.target.session.session, &start.target.connection);
         let (owner, wire, binding) = (&grant.owner, &scope.media, observation.binding());
-        let receives = |stream| {
-            let mut receivers = video.private().receivers.into_iter();
-            receivers.any(|mapping| mapping.replacement == stream)
-        };
         if observation.epoch().publisher
             || wire.connection != *start.pending.binding().connection()
             || wire.session != *start.pending.appearance().session()
@@ -110,7 +106,7 @@ impl NativeMove {
             || !same_credential(&scope.principal, &start.principal)
             || binding.negotiated.requested.medium != Medium::Video
             || binding.connection_generation != start.pending.generation()
-            || !receives(binding.negotiated.requested.logical_id.clone())
+            || !video.shows(&binding.negotiated.requested.logical_id)
         {
             return Err(deny());
         }

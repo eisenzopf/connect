@@ -85,6 +85,9 @@ struct Http3Peer {
     context: SignatureVerificationContext,
     /// Gets every verified notice of where a picture begins.
     on_epoch: Option<Box<dyn Fn(&Value) + Send + Sync>>,
+    /// The notices that came before anybody asked for them. A device keeps
+    /// what it is told from the first frame on.
+    early_epochs: Vec<Value>,
 }
 impl Drop for Http3Peer {
     fn drop(&mut self) {
@@ -221,7 +224,16 @@ impl Http3Peer {
             verifier: Sig9421Verifier::new(Arc::new(resolver)),
             context,
             on_epoch: None,
+            early_epochs: Vec::new(),
         }
+    }
+    /// From now on `notice` gets every notice of where a picture begins,
+    /// first of all those that came before.
+    fn on_epochs(&mut self, notice: Box<dyn Fn(&Value) + Send + Sync>) {
+        for early in std::mem::take(&mut self.early_epochs) {
+            notice(&early);
+        }
+        self.on_epoch = Some(notice);
     }
     async fn open_config(f: &Fixture, config: &CanonicalClientConfig) -> Self {
         Self::open_mode(f, config, true).await
@@ -312,8 +324,11 @@ impl Http3Peer {
         // Only now is the frame taken. A caller that stops waiting earlier, as
         // one with a short time limit does, finds it whole the next time.
         self.buffered.drain(..bytes.len() + 4);
-        if let Some(notice) = self.on_epoch.as_ref().filter(|_| frame.kind() == "stream.epoch") {
-            notice(frame.original());
+        if frame.kind() == "stream.epoch" {
+            match &self.on_epoch {
+                Some(notice) => notice(frame.original()),
+                None => self.early_epochs.push(frame.original().clone()),
+            }
         }
         Some(frame)
     }

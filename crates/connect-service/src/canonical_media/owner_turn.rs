@@ -251,12 +251,27 @@ impl Prepared {
             attempt_id: &attempt.id,
             effect_id: &attempt.idempotency_key,
         };
+        // Tries that Core refused only because the new device's packet had
+        // grown too old. Each waits for one further packet, and the move's own
+        // deadline and its cancellation, awaited first below, end them all.
+        let mut too_old_rounds = 0_u32;
         loop {
-            tokio::select! {
-                _ = root.cancel.cancelled() => return Err(Error::forbidden()),
-                _ = cancel.cancelled() => return Err(Error::forbidden()),
-                _ = tokio::time::sleep_until(until) => return Err(Error::forbidden()),
-                result = token.wait_for_current_warm_claim() => result.map_err(|_| Error::forbidden())?,
+            let claim = tokio::select! {
+                _ = root.cancel.cancelled() => Err("cancelled"),
+                _ = cancel.cancelled() => Err("cancelled"),
+                _ = tokio::time::sleep_until(until) => Err("deadline"),
+                result = token.wait_for_current_warm_claim() => result.map_err(|_| "packet"),
+            };
+            if let Err(ended) = claim {
+                if too_old_rounds > 0 {
+                    tracing::warn!(
+                        stage = "core",
+                        rounds = too_old_rounds,
+                        ended,
+                        "Replacement cut ended while it waited for a packet that is not too old"
+                    );
+                }
+                return Err(Error::forbidden());
             }
             #[cfg(feature = "test-support")]
             runtime.media.switch_faults.before_cut().await;
@@ -344,6 +359,12 @@ impl Prepared {
                     token = same.into_prepared();
                     drop(pair);
                     if too_old {
+                        too_old_rounds += 1;
+                        tracing::debug!(
+                            stage = "core",
+                            round = too_old_rounds,
+                            "Replacement cut waits for the next packet: the claimed one grew too old"
+                        );
                         #[cfg(feature = "test-support")]
                         runtime.media.switch_faults.found_too_old().await;
                         continue;

@@ -4494,7 +4494,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-switch-names-a-too-old-packet.patch",
-      "sha256": "297b3894384f817752b9b239b4e2511e3f424f0338fe2a5b7d729a41a002a002",
+      "sha256": "f43e2a7a97a1abf94c36f366b23c2c6cd4f3328565acca8afcf3f2a9c5cd8eab",
       "source": "A device switch that comes after the new device's claimed packet has grown too old is refused as Backpressure, like a switch that met a held lock. Nothing is released then, so a caller that waits for a release waits for nothing. The refusal now says that only the packet was too old, and the caller awaits the next one."
     }
   ]
