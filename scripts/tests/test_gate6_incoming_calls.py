@@ -128,6 +128,49 @@ class Judging(unittest.TestCase):
             self.assertEqual(ic.older_path_uses([path]), ['x.rs:2 uses RunningServer::'])
 
 
+class Refusal(unittest.TestCase):
+    def setUp(self):
+        self.document = ic.load_clauses()
+        self.names = ic.refusal_names(self.document)
+
+    def lines(self, state, **other):
+        return ''.join('test %s ... %s\n' % (name, other.get(name, state)) for name in self.names)
+
+    def test_two_tests_are_named_and_they_exist_marked_ignored_in_their_program(self):
+        self.assertEqual(len(self.names), 2)
+        source = (ROOT / 'crates/connect-server/tests/behaviour/telephone.rs').read_text()
+        for name in self.names:
+            position = source.index('async fn %s(' % name.rsplit('::', 1)[1])
+            self.assertIn('#[ignore', source[position - 200:position])
+
+    def test_both_passed_is_a_pass_and_shows_the_refusal_clause(self):
+        report = ic.evaluate_refusal(self.document, ic.results(self.lines('ok')))
+        self.assertEqual(report['status'], 'passed')
+        self.assertEqual([(c['id'], c['state']) for c in report['clauses']], [('IC-13', 'shown')])
+
+    def test_a_test_that_stayed_ignored_failed_or_is_absent_fails(self):
+        for log in (self.lines('ignored'), self.lines('ok', **{self.names[1]: 'FAILED'}),
+                    'test %s ... ok\n' % self.names[0], ''):
+            report = ic.evaluate_refusal(self.document, ic.results(log))
+            self.assertEqual(report['status'], 'failed', log)
+        self.assertEqual(ic.evaluate_refusal(self.document, ic.results(self.lines('ignored')))['not_run'],
+                         sorted(self.names))
+
+    def test_the_dedicated_log_names_its_commit_and_holds_each_tests_own_passing_line(self):
+        text = ic.refusal_log_text('c0ffee', 'beef', [['cargo', 'test']], self.lines('ok'))
+        self.assertTrue(text.startswith('# gate6-incoming-calls refusal tests commit c0ffee tree beef\n# command cargo test\n'))
+        self.assertTrue(ic.refusal_log_shows(text, self.document, 'c0ffee'))
+        self.assertFalse(ic.refusal_log_shows(text, self.document, 'another'))
+        for output in (self.lines('ignored'), self.lines('ok', **{self.names[0]: 'FAILED'}),
+                       'test %s ... ok\n' % self.names[1]):
+            self.assertFalse(ic.refusal_log_shows(ic.refusal_log_text('c0ffee', 'beef', [], output), self.document, 'c0ffee'))
+
+    def test_the_command_names_the_tests_exactly_and_asks_for_the_ignored_ones(self):
+        source = (ROOT / 'scripts/check-gate6-incoming-calls.py').read_text()
+        self.assertIn("['--ignored', '--exact'] if run['ignored']", source)
+        self.assertTrue(all(run['ignored'] for run in self.document['also_run']))
+
+
 class Requalified(unittest.TestCase):
     def report(self, document, **changes):
         report = ic.evaluate(document, ic.results(log(document)))

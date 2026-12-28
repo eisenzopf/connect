@@ -36,6 +36,10 @@ def main():
     parser.add_argument('--rehearsal-record', action='append', default=[], metavar='CLAUSE=FILE', help='Record of a real call, for one rehearsal clause')
     parser.add_argument('--output', type=Path, help='Write the report here')
     parser.add_argument('--list', action='store_true', help='Print the clauses and stop')
+    parser.add_argument('--refusal-only', action='store_true',
+                        help='Run and judge only the refusal tests that their own program marks ignored '
+                             '(they need the outside caller\'s address). Works before the incoming-call '
+                             'program is in the tree.')
     args = parser.parse_args()
     document = ic.load_clauses()
     if args.list:
@@ -50,7 +54,10 @@ def main():
         text = '\n'.join(path.read_text(errors='replace') for path in args.log)
         private_log = [str(path) for path in args.log]
     else:
-        if not ic.program_present():
+        if platform.system() != 'Linux':
+            print(json.dumps(dict(status='not-run', reason=ic.LINUX_HELP)))
+            return 2
+        if not args.refusal_only and not ic.program_present():
             print(json.dumps(dict(status='failed', carried_by=args.carried_by,
                                   reason='The test program behaviour_inbound_calls is not in this tree.')))
             return 1
@@ -59,7 +66,8 @@ def main():
             return 2
         directory = ROOT / '.local/gate-6/incoming-calls' / datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
         directory.mkdir(parents=True)
-        runs = [dict(document['test_program'], names=[], ignored=False)] + document.get('also_run', [])
+        runs = ([] if args.refusal_only else [dict(document['test_program'], names=[], ignored=False)]) \
+            + document.get('also_run', [])
         command, exit_code, text = [], [], ''
         for number, run in enumerate(runs):
             # A program's ignored tests run only when they are named.
@@ -73,6 +81,27 @@ def main():
             text += log.read_text(errors='replace') + '\n'
         private_log = str(directory.relative_to(ROOT))
     found = ic.results(text)
+    if args.refusal_only:
+        report = ic.evaluate_refusal(document, found)
+        if command:
+            # A live run replaces the dedicated log, passed or not, so that an
+            # older pass can never stand for this commit.
+            tree = subprocess.run(['git', 'rev-parse', 'HEAD^{tree}'], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+            dedicated = ROOT / ic.REFUSAL_LOG
+            dedicated.write_text(ic.refusal_log_text(commit, tree, command, text))
+            report['dedicated_log'] = dict(path=ic.REFUSAL_LOG, sha256=ic.digest(dedicated), tree=tree)
+        report.update(
+            check='gate6-incoming-calls-refusal', carried_by=args.carried_by,
+            created_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            commit=commit, ran_on=dict(system=platform.system(), machine=platform.machine()),
+            command=command, exit_code=exit_code, private_log=private_log,
+            scope='Only the refusal of calls no route claims, by the tests their program marks ignored. '
+                  'It shows nothing about a call that is answered.')
+        if args.output:
+            args.output.write_text(json.dumps(report, indent=2) + '\n')
+        print(json.dumps(dict(status=report['status'], carried_by=args.carried_by,
+                              tests=report['tests'], not_run=report['not_run'])))
+        return 0 if report['status'] == 'passed' else 1
     record = {}
     rehearsals = {clause['id'] for clause in document['clauses'] if clause.get('rehearsal')}
     for entry in args.rehearsal_record:
