@@ -3,7 +3,7 @@
 use super::*;
 use crate::connection_control::tests::consultation_returns;
 use crate::transitions::private_execution;
-use crate::NativeConsultationReturnOrigin;
+use crate::{AuthorityMode, AuthorityScope, NativeConsultationReturnOrigin};
 
 mod legacy;
 mod mounted;
@@ -725,5 +725,75 @@ async fn a_moved_consultation_is_heard_only_while_the_new_device_may_listen() {
         for (to, from) in [(&target, outside), (outside, &target)] {
             assert!(store.try_native_media_read(to, Some(from)).is_err());
         }
+    }
+}
+
+/// The agent took a new device during the private talk. Then the server ended the
+/// talk and gave the call back: it is the new device that has the caller again.
+#[tokio::test]
+async fn a_moved_agent_has_the_caller_again_after_the_server_ended_the_talk() {
+    let (m, parent) = mounted::signed_scene().await;
+    let (m, target) = complete(m, &parent).await;
+    let store = &m.f.store;
+    let (consultant, others) = (&m.sources[1], &m.sources[2..]);
+    let hears = |to: &Arc<NativeMediaOrigin>, from: &Arc<NativeMediaOrigin>| {
+        store.try_native_media_read(to, Some(from)).is_ok()
+    };
+    store.withdraw_consulted_connection(&parent).unwrap();
+    let origin = store
+        .consultation_end_origin(&parent, crate::now() + 10)
+        .unwrap()
+        .unwrap();
+    let mut present = others.to_vec();
+    present.push(target.clone());
+    let core = |origin: &Arc<NativeMediaOrigin>| origin.runtime_connection_id().to_owned();
+    // The device move changed what everybody receives by one revision. The caller
+    // had one more, from the start of the talk.
+    let own = target.successor_stream_revision().unwrap();
+    let revisions = [(&others[0], 3), (&others[1], 2), (&target, own)]
+        .map(|(origin, revision)| (core(origin), json!(revision)))
+        .into_iter()
+        .collect::<serde_json::Map<_, _>>();
+    let plan = json!({"operation_id":origin.record_id(),"consultation_record_id":parent,
+        "restore":true,"known_departed_connections":[core(consultant)],"audience_revision":1,
+        "private_connections":[core(&target),core(consultant)],"activate_muted":null,
+        "receivers":{},"expected_receiver_revisions":revisions});
+    let read = store
+        .try_native_return_read(&origin, &present, &[])
+        .unwrap();
+    let (attempt, read) = store.admit_consultation_end(read, plan.clone()).unwrap();
+    drop(read);
+    let mut observed = consultation_returns::observation(&plan);
+    observed["departed_connections"] = plan["known_departed_connections"].clone();
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    for outside in others {
+        assert!(!hears(&target, outside) && !hears(outside, &target));
+    }
+    store.record_consultation_ended(&receipt).unwrap();
+    for outside in others {
+        assert!(hears(&target, outside) && hears(outside, &target));
+        assert!(!hears(consultant, outside) && !hears(outside, consultant));
+    }
+    assert!(!hears(&target, consultant) && !hears(consultant, &target));
+    // Nothing of the talk is left that the next device move had to carry along.
+    let caller = &others[0];
+    for (old, other) in [(&target, caller), (caller, &target)] {
+        let read = store.try_native_media_read(other, None).unwrap();
+        let room = AuthorityScope::conversation(&m.f.cid, AuthorityMode::Read).unwrap();
+        let held = store.try_acquire_authority(&[room]).unwrap();
+        let c = store.connection().unwrap();
+        let [old, other] = [old, other].map(|origin| origin.connection_id());
+        let carried = replacement_lineage::capture(
+            store,
+            &c,
+            old,
+            other,
+            read.target(),
+            &json!({}),
+            0,
+            &held,
+        );
+        assert!(carried.unwrap().is_none());
     }
 }
