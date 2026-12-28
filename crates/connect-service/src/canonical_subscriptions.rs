@@ -302,16 +302,38 @@ impl Service {
                 "Live subscriptions require the native event stream",
             ));
         }
-        let store = self.store.clone();
-        let (page, receipts) = tokio::task::spawn_blocking(move || {
-            let actor = store.revalidate(&credential)?;
-            let receipts = actor.permits("send") || actor.permits("history");
-            let page =
-                store.conversation_events(&credential, &command.conversation_id, command.query)?;
-            Ok::<_, Error>((page, receipts))
-        })
-        .await
-        .map_err(|_| Error::storage())??;
+        // Nothing of a refused page is kept, so it may wait for the end of
+        // the change that refused it and be read again.
+        let mut read_wait =
+            crate::read_wait::ReadWait::until(tokio::time::Instant::now() + Duration::from_secs(2));
+        let (page, receipts) = loop {
+            let store = self.store.clone();
+            let (credential, asked) = (credential.clone(), command.clone());
+            let read = tokio::task::spawn_blocking(move || {
+                let actor = store.revalidate(&credential)?;
+                let receipts = actor.permits("send") || actor.permits("history");
+                let page =
+                    store.conversation_events(&credential, &asked.conversation_id, asked.query)?;
+                Ok::<_, Error>((page, receipts))
+            })
+            .await
+            .map_err(|_| Error::storage())?;
+            match read {
+                Err(error)
+                    if read_wait
+                        .again(
+                            self.canonical_runtime.get().map(Arc::as_ref),
+                            &command.conversation_id,
+                            &error,
+                        )
+                        .await => {}
+                read => {
+                    let read = read?;
+                    read_wait.taken();
+                    break read;
+                }
+            }
+        };
         frames(request, &page, false, None, receipts)
     }
 }

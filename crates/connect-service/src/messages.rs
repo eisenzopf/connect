@@ -133,20 +133,50 @@ impl Service {
         query: connect_protocol::events::SnapshotQuery,
         authority: Option<crate::StoreInvocationAuthority>,
     ) -> Result<Outcome> {
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || {
-            let _authority = authority;
-            store
-                .conversation_snapshot_with_peer(
-                    &credential,
-                    &cid,
-                    query,
-                    _authority.as_ref().and_then(|a| a.peer_guard()),
-                )
-                .map(Outcome::ConversationSnapshot)
-        })
-        .await
-        .map_err(|_| Error::storage())?
+        // A signed read keeps its caller's admission, which cannot be given
+        // back here. That admission is a lease that no command and no save
+        // waits for, so the read may wait beside it, but never past its end.
+        // The Store checks the lease again at every try.
+        let mut limit = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        if let Some(guard) = authority.as_ref().and_then(|a| a.peer_guard()) {
+            let left = (guard.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
+            limit = limit.min(tokio::time::Instant::now() + std::time::Duration::from_secs(left));
+        }
+        let mut read_wait = crate::read_wait::ReadWait::until(limit);
+        loop {
+            let store = self.store.clone();
+            let (credential, conversation) = (credential.clone(), cid.clone());
+            let (query, authority) = (query.clone(), authority.as_ref().map(|a| a.retained()));
+            let read = tokio::task::spawn_blocking(move || {
+                let _authority = authority;
+                store
+                    .conversation_snapshot_with_peer(
+                        &credential,
+                        &conversation,
+                        query,
+                        _authority.as_ref().and_then(|a| a.peer_guard()),
+                    )
+                    .map(Outcome::ConversationSnapshot)
+            })
+            .await
+            .map_err(|_| Error::storage())?;
+            match read {
+                Err(error)
+                    if read_wait
+                        .again(
+                            self.canonical_runtime.get().map(std::sync::Arc::as_ref),
+                            &cid,
+                            &error,
+                        )
+                        .await => {}
+                read => {
+                    if read.is_ok() {
+                        read_wait.taken();
+                    }
+                    return read;
+                }
+            }
+        }
     }
 }
 

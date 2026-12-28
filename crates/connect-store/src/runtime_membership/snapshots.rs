@@ -379,7 +379,9 @@ impl Index {
     }
 }
 
+#[track_caller]
 fn unavailable() -> Error {
+    crate::events::admission::refused("roster changing");
     Error::new("authority-busy", "Session roster is changing")
 }
 

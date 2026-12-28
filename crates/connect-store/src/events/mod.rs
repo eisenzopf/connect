@@ -341,7 +341,7 @@ impl Store {
                     .upgrade()
                     .is_some_and(|media| media.snapshot_ready(cid))
             }) {
-                return Err(admission::changed());
+                return Err(admission::unsettled());
             }
         }
         if let Some(sources) = sources {
@@ -538,7 +538,7 @@ impl Store {
                         .is_some_and(|media| media.snapshot_ready(cid))
                 })
             {
-                return Err(admission::changed());
+                return Err(admission::unsettled());
             }
         }
         if let Some(sources) = sources {

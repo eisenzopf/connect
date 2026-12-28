@@ -22,8 +22,8 @@ pub(super) async fn observe_writer<F: Future>(turn: F, events: &Events, sid: &st
 
 pub struct PendingDeparture {
     index: Arc<DeliveryIndex>,
-    receipts: Arc<tokio::sync::RwLock<()>>,
-    _reader: tokio::sync::OwnedRwLockReadGuard<()>,
+    receipts: crate::session_runtime::membership_journal::counted::Receipts,
+    _reader: crate::session_runtime::membership_journal::counted::ReceiptsRead,
     sibling: Arc<NativeMediaOrigin>,
     remote: Arc<NativeMediaOrigin>,
     published: i64,

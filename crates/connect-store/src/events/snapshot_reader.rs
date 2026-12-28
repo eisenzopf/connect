@@ -92,10 +92,8 @@ impl SnapshotReader {
             match wait {
                 Some(wait) => wait.block(&self.1, seen)?,
                 None => {
-                    return Err(Error::new(
-                        "authority-busy",
-                        "Snapshot metadata readers are already in use",
-                    ))
+                    super::admission::refused("readers in use");
+                    return Err(Error::new("authority-busy", super::admission::READERS));
                 }
             }
         }

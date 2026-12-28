@@ -342,9 +342,62 @@ pub(super) fn event_projection_scopes(
 /// A valid read can gain sources between planning and the SQL transaction.
 /// Refuse that page without advancing its cursor; reacquire a fresh complete
 /// guard after releasing this one, never upgrade beneath a queued writer.
+#[track_caller]
 pub(crate) fn changed() -> Error {
-    Error::new(
-        "authority-busy",
-        "Read sources changed; retry the same cursor under fresh authority",
-    )
+    refused("sources changed");
+    Error::new("authority-busy", CHANGED)
+}
+
+/// What a read answers while a Session change of its conversation is being
+/// saved or published. The change ends by itself, and `Store::settled`
+/// waits for that end.
+pub(crate) const UNSETTLED: &str =
+    "A Session change is being published; retry the same cursor under fresh authority";
+
+/// A Session change of the conversation is under way. Refuse the page
+/// without advancing its cursor.
+#[track_caller]
+pub(crate) fn unsettled() -> Error {
+    refused("session change under way");
+    Error::new("authority-busy", UNSETTLED)
+}
+
+pub(crate) const READERS: &str = "Snapshot metadata readers are already in use";
+const CHANGED: &str = "Read sources changed; retry the same cursor under fresh authority";
+
+/// Why a read was refused as busy, for a caller that holds nothing of the
+/// read any more and may so wait for the reason to pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadRefusal {
+    /// A Session change of the conversation is being saved or published.
+    SessionChange,
+    /// The read's sources changed between its plan and its transaction.
+    SourcesChanged,
+}
+
+impl ReadRefusal {
+    /// The refusal of a read that its caller found out before it was taken.
+    #[track_caller]
+    pub fn session_change() -> Error {
+        unsettled()
+    }
+    pub fn of(error: &Error) -> Option<Self> {
+        match (error.code.as_str(), error.message.as_str()) {
+            ("authority-busy", UNSETTLED) => Some(Self::SessionChange),
+            ("authority-busy", CHANGED) => Some(Self::SourcesChanged),
+            _ => None,
+        }
+    }
+}
+
+/// Say where a read was refused as busy. The place alone is logged.
+#[track_caller]
+pub(crate) fn refused(why: &'static str) {
+    let place = std::panic::Location::caller();
+    tracing::info!(
+        target: "connect_store::read_refusal",
+        place = %format_args!("{}:{}", place.file(), place.line()),
+        why,
+        "A read was refused as busy"
+    );
 }

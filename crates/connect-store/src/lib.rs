@@ -33,6 +33,7 @@ mod conversations;
 mod cursor;
 mod events;
 mod external_effects;
+pub use events::admission::ReadRefusal;
 pub use events::{RuntimePublication, SessionObservationActivity, SessionObservationSource};
 mod credential_issuance;
 mod enrollment;
