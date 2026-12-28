@@ -261,6 +261,7 @@ impl SessionInitializer for PublicVapiCoordinator {
         let job_id = join.job_id().to_owned();
         let cleanup_unconfirmed = Arc::new(AtomicBool::new(false));
         let cleanup = cleanup_unconfirmed.clone();
+        let reported = (conversation.clone(), session.clone());
         let task = tokio::spawn(async move {
             let assistant = Assistant {
                 service,
@@ -299,6 +300,12 @@ impl SessionInitializer for PublicVapiCoordinator {
                     Ok(())
                 }
             });
+            // The reason is in the log before anybody can read the stop.
+            stop_report::stopped(
+                &reported.0,
+                &reported.1,
+                result.as_ref().err().map(|e| e.code.as_str()),
+            );
             state.send_replace(AssistantVapiStatus::Stopped {
                 problem: result.as_ref().err().map(|e| e.code.clone()),
             });

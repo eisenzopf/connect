@@ -489,6 +489,15 @@ impl Service {
         }
         Ok(runtime.lost_control_groups.left())
     }
+    /// The same for a control's second save, the mark before dispatch.
+    #[cfg(feature = "test-support")]
+    pub fn lose_control_marks_for_test(&self, count: Option<usize>) -> Result<usize> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        if let Some(count) = count {
+            runtime.lost_control_marks.arm(count);
+        }
+        Ok(runtime.lost_control_marks.left())
+    }
     /// How many further handoff switches meet a busy Session model. Zero
     /// after a run proves that each one was really refused and retried.
     #[cfg(feature = "test-support")]

@@ -17,7 +17,7 @@ are supporting engineering material, not the first reading assignment.
 | `docs/reference/` | SDK, generated HTTP contracts and UCTP discovery | Drafts of the HTTP, SDK and protocol references are here. Their tables come from the contract files (`generate-reference-pages.py`). Execution on an installed candidate is still open in G6-085 |
 | `docs/hosting/` | Local configuration, target platform and truthful readiness | Drafts for Linux ARM64 and for providers are here. The deployment check is still open in G6-086 |
 | `CONTRIBUTING.md` and connector guide | Contribution entry and ownership | `docs/contributing/` has draft guides for connectors and independent clients. The installed walkthrough is still open in G6-087 |
-| `docs/engineering/` | Plans, decisions, release history and scoped proof | Earlier entry content is retained here with repaired relative links; existing plan/evidence paths remain stable |
+| `docs/engineering/` | Plans, decisions, release history and scoped proof | Earlier entry content is retained here with repaired relative links; existing plan/evidence paths remain stable; `gate-6-follow-ups.md` lists what the Gate 6 reviews set aside for later |
 
 `navigation.json` defines topic IDs, labels, routes and scope descriptions. The
 same generator renders navigation into repository Markdown, the website entry

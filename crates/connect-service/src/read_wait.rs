@@ -18,6 +18,25 @@ const PLANS: u8 = 3;
 /// The whole wait of a signed read in its handler.
 const BESIDE_LEASE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// Who knows when a conversation's change ends.
+pub(crate) trait Settles: Sync {
+    /// The state of the conversation, at once when it is quiet or cannot
+    /// be read here, and otherwise once the change under way has ended.
+    fn read_settles(
+        &self,
+        conversation: &str,
+    ) -> impl std::future::Future<Output = ReadState> + Send;
+}
+
+impl Settles for Runtime {
+    fn read_settles(
+        &self,
+        conversation: &str,
+    ) -> impl std::future::Future<Output = ReadState> + Send {
+        Runtime::read_settles(self, conversation)
+    }
+}
+
 pub(crate) struct ReadWait {
     began: Instant,
     limit: Instant,
@@ -74,7 +93,29 @@ impl ReadWait {
         conversation: &str,
         error: &connect_protocol::Error,
     ) -> bool {
+        self.again_beside(runtime, conversation, error).await
+    }
+
+    async fn again_beside<S: Settles>(
+        &mut self,
+        runtime: Option<&S>,
+        conversation: &str,
+        error: &connect_protocol::Error,
+    ) -> bool {
         let Some(refusal) = ReadRefusal::of(error) else {
+            // A read that was taken again and then ended with another
+            // error: its code and the closed label of its message, never
+            // the message itself.
+            if self.tries != 0 {
+                tracing::info!(
+                    target: "connect_service::read_wait",
+                    tries = self.tries,
+                    waited_ms = self.began.elapsed().as_millis() as u64,
+                    code = error.code.as_str(),
+                    leaf = crate::peer_authority::unavailable::leaf(error.message.as_str()),
+                    "A read that was taken again ended with another error"
+                );
+            }
             return false;
         };
         // Nothing is tried again after the limit, also when the reason of
@@ -133,7 +174,7 @@ impl ReadWait {
 
     /// Wait until no change of the conversation is under way. A quiet
     /// conversation answers at once.
-    async fn settled(limit: Instant, runtime: &Runtime, conversation: &str) -> bool {
+    async fn settled<S: Settles>(limit: Instant, runtime: &S, conversation: &str) -> bool {
         loop {
             match tokio::time::timeout_at(limit, runtime.read_settles(conversation)).await {
                 Ok(ReadState::Ready) => break true,
@@ -190,5 +231,75 @@ mod tests {
         wait.reader = Some(Box::pin(std::future::ready(())));
         assert!(!wait.again(None, "conversation", &error).await);
         assert_eq!(wait.tries, 2);
+    }
+
+    fn sources_changed() -> connect_protocol::Error {
+        connect_protocol::Error::new(
+            "authority-busy",
+            "Read sources changed; retry the same cursor under fresh authority",
+        )
+    }
+
+    /// A conversation in which no change is under way.
+    struct Quiet;
+    impl Settles for Quiet {
+        async fn read_settles(&self, _: &str) -> ReadState {
+            ReadState::Ready
+        }
+    }
+
+    /// A conversation whose change does not end.
+    struct Changing;
+    impl Settles for Changing {
+        async fn read_settles(&self, _: &str) -> ReadState {
+            std::future::pending().await
+        }
+    }
+
+    /// In a signed read's handler a read whose sources changed is planned
+    /// again, a fixed number of times while the conversation is quiet.
+    #[tokio::test(start_paused = true)]
+    async fn a_signed_read_whose_sources_changed_is_planned_again_three_times() {
+        let error = sources_changed();
+        assert_eq!(ReadRefusal::of(&error), Some(ReadRefusal::SourcesChanged));
+        let lease = Instant::now() + std::time::Duration::from_secs(30);
+        let mut wait = ReadWait::beside_lease(lease);
+        for plan in 1..=PLANS {
+            assert!(
+                wait.again_beside(Some(&Quiet), "conversation", &error)
+                    .await,
+                "plan {plan}"
+            );
+        }
+        assert!(
+            !wait
+                .again_beside(Some(&Quiet), "conversation", &error)
+                .await
+        );
+        assert_eq!(
+            Instant::now(),
+            wait.began,
+            "a quiet conversation was waited for"
+        );
+    }
+
+    /// Beside a change that does not end it waits a quarter of a second and
+    /// no longer, and plans nothing again after that.
+    #[tokio::test(start_paused = true)]
+    async fn a_signed_read_whose_sources_changed_stops_at_the_limit() {
+        let error = sources_changed();
+        let lease = Instant::now() + std::time::Duration::from_secs(30);
+        let mut wait = ReadWait::beside_lease(lease);
+        assert!(
+            !wait
+                .again_beside(Some(&Changing), "conversation", &error)
+                .await
+        );
+        assert_eq!(wait.began.elapsed(), BESIDE_LEASE);
+        assert!(
+            !wait
+                .again_beside(Some(&Quiet), "conversation", &error)
+                .await
+        );
     }
 }

@@ -3,6 +3,7 @@
 //! were in it. When somebody joins, a new call with a fresh selection follows
 //! under the same acceptance and through the same native peer.
 use super::*;
+use stop_report::Step;
 
 /// Longest wait for the metadata of one selection.
 const SELECT: Duration = Duration::from_secs(5);
@@ -49,11 +50,19 @@ impl Assistant {
         }
     }
 
+    /// Tell the operator at which step this assistant could not go on.
+    fn failed(&self, step: Step, error: &Error) {
+        // A stop that was asked for is no failure.
+        if !self.stop.is_cancelled() {
+            stop_report::step_failed(&self.conversation, &self.session, step, error);
+        }
+    }
+
     pub(super) async fn run(&self) -> Result<()> {
         let mut audio = tokio::select! {
             biased;
             _ = self.stop.cancelled() => return Ok(()),
-            audio = self.join() => audio?,
+            audio = self.join() => audio.inspect_err(|error| self.failed(Step::NativePeer, error))?,
         };
         for call in 1.. {
             // Taken before anything is checked, so that no change is missed.
@@ -82,6 +91,7 @@ impl Assistant {
                 }
                 // The new call could not start. Stay in the Session, silent,
                 // until the group changes again.
+                stop_report::paused(&self.conversation, &self.session, &error.code);
                 self.state.send_replace(AssistantVapiStatus::Paused {
                     problem: error.code,
                 });
@@ -208,15 +218,17 @@ impl Assistant {
             Ok(selected) => selected,
             // A failed subscription has closed the peer.
             Err(error) if error.code == "public-native-subscription-failed" => {
-                return End::Stopped(self.leave(audio, Err(error)).await)
+                self.failed(Step::Selection, &error);
+                return End::Stopped(self.leave(audio, Err(error)).await);
             }
             Err(error) => {
+                self.failed(Step::Selection, &error);
                 return End::Next {
                     audio,
                     error,
                     changed: false,
                     ready: false,
-                }
+                };
             }
         };
         if self.stop.is_cancelled() {
@@ -238,6 +250,9 @@ impl Assistant {
             Err(error) => {
                 if error.code == "public-native-drain-unconfirmed" {
                     self.cleanup.store(true, Ordering::Release);
+                    self.failed(Step::Cleanup, &error);
+                } else {
+                    self.failed(Step::Preparation, &error);
                 }
                 Err(error)
             }
@@ -261,8 +276,11 @@ impl Assistant {
                 let (result, confirmed) = job.finish().await;
                 self.cleanup.store(!confirmed, Ordering::Release);
                 match context {
-                    Some(Err(error)) => Err(error),
-                    _ => result,
+                    Some(Err(error)) => {
+                        self.failed(Step::ProviderContext, &error);
+                        Err(error)
+                    }
+                    _ => result.inspect_err(|error| self.failed(Step::ProviderCall, error)),
                 }
             }
         };
