@@ -13,6 +13,8 @@ mod identities;
 pub(super) use identities::*;
 #[path = "canonical_webtransport_media/quiet_streams.rs"]
 mod quiet_streams;
+#[path = "canonical_webtransport_media/ring.rs"]
+mod ring;
 #[path = "media_operation_completion.rs"]
 pub(super) mod operation_completion;
 fn scopes(frame: &mut Value, cid: &str, operation: &str, connection: &str) {

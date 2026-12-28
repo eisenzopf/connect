@@ -233,13 +233,15 @@ impl NativeMove {
                 } else if from == new || to == new {
                     // The new device takes over what the replaced one had with
                     // this person. A choice without a stream admits nothing.
-                    if medium != Medium::Audio || !self.moves_others() {
+                    let moved = medium == Medium::Audio
+                        || (medium == Medium::Video && self.video.is_some());
+                    if !moved || !self.moves_others() {
                         return false;
                     }
                     let others = self.edges.others();
                     let was = |id: &Attachment| if id == &new { &old } else { id }.clone();
-                    others.chose(&from, &to)
-                        || (others.holds(s, &was(&from), &was(&to))
+                    others.chose(&from, &to, &track)
+                        || (others.holds(s, &was(&from), &was(&to), &track)
                             && s.permits_replacement_receive(&self.original, &from, &to, &track))
                 } else {
                     s.directed_witness(&from, &to, &track)

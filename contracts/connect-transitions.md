@@ -359,6 +359,10 @@ and commit. Current authorization is required again at commit. Missing selected
 camera mappings, stale resources or denied authority refuse the compound move;
 no separate post-completion video subscribe/unmute is needed for the mapped
 routes. Omitting video keeps auxiliary ports quarantined. Data is independent.
+Everybody else in the call who receives the moved device, or whom it receives,
+is carried along, sound and picture each by its own current selection and right.
+The retained Connection need not receive the moved device, but the moved device
+receives the retained one. A direction that somebody ended themselves is left out.
 Telephone replacement does not accept this native video intent.
 
 These fields describe routing intent, not a keyframe, decoded output, quality

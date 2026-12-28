@@ -101,10 +101,13 @@ impl Invocation {
         if let Ok(incumbent) = self.root.incumbent(id) {
             return Ok(incumbent.clone());
         }
-        // Applying an audience checks everyone in the call, and the audio
-        // preparation everyone whom the old device hears. No other phase may
+        // Applying an audience checks everyone in the call, and the audio and
+        // video preparation everyone whom the old device hears or watches. No other phase may
         // answer for somebody whose device is not moving.
-        let preparing = matches!(self.phase, HeldPhase::AudioPreroll { .. });
+        let preparing = matches!(
+            self.phase,
+            HeldPhase::AudioPreroll { .. } | HeldPhase::VideoPreroll { .. }
+        );
         if !matches!(self.phase, HeldPhase::Activate(_) | HeldPhase::Commit(_))
             && !(preparing && self.root.moves_others())
         {

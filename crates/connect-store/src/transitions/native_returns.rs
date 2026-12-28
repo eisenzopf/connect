@@ -320,7 +320,13 @@ pub(crate) fn target(c: &Connection, store: &Store, record: &str) -> Result<Targ
             runtime,
             restored,
         ) = saved.ok_or_else(missing_pair)?;
-        let applied:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let applied: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM restored_consultations WHERE operation_record_id=?1)",
+                [record],
+                |r| r.get(0),
+            )
+            .map_err(|_| Error::storage())?;
         (
             owner,
             conversation,

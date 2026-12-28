@@ -53,18 +53,22 @@ impl Discard {
             frontier,
             source: Arc::new(source.clone()),
         };
-        // The driver may have finished before a metadata update. Only one
-        // invocation can consume this retained freeze. Never retry an
-        // ambiguous effect from a later observation.
-        self.host
-            .core
-            .restore_staged_device_replacement_video_with_held(plan, &held)
-            .map_err(|_| {
-                Error::new(
-                    "cleanup-unconfirmed",
-                    "The exact frozen OLD video route could not be restored",
-                )
-            })
+        // Core takes the retained freeze only after every check. A lock that
+        // somebody else holds is met before that, so the freeze is still
+        // there and this waits for the lock. Once taken, a further call finds
+        // nothing to restore: the effect never happens twice.
+        self.unstarted(|| {
+            self.host
+                .core
+                .restore_staged_device_replacement_video_with_held(plan, &held)
+        })
+        .await
+        .map_err(|_| {
+            Error::new(
+                "cleanup-unconfirmed",
+                "The exact frozen OLD video route could not be restored",
+            )
+        })
     }
 }
 

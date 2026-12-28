@@ -86,6 +86,10 @@ pub struct Attachment {
     pub participant: ParticipantId,
     /// Advances on every role or lifecycle change of this attachment.
     pub generation: u64,
+    /// This device's stay in the call. A changed right to speak keeps it. It
+    /// advances once the device is asked to leave, also while a cut is still
+    /// in flight, or once its person may no longer listen.
+    pub stay: u64,
     pub sends: bool,
     pub state: AttachmentState,
 }

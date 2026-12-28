@@ -47,6 +47,7 @@ impl Directions {
         slot: SlotRef,
         old: &ConnectionId,
         remote: &ConnectionId,
+        video: bool,
     ) -> Result<Self> {
         let sessions = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
         sessions
@@ -55,7 +56,7 @@ impl Directions {
                 remote: remote.clone(),
                 from_remote: Selected::capture(s, remote, old),
                 to_remote: Selected::capture(s, old, remote),
-                others: arc_swap::ArcSwap::from_pointee(Others::capture(s, old, remote)),
+                others: arc_swap::ArcSwap::from_pointee(Others::capture(s, old, remote, video)),
             })
             .map_err(|_| Error::forbidden())
     }
@@ -76,6 +77,16 @@ impl Directions {
     }
     pub(super) fn local_current(&self) -> bool {
         self.to_remote.current("audio")
+    }
+    /// Whether the retained person heard, or watched, the replaced device when
+    /// the move began. Somebody in a larger call may never have chosen to. This
+    /// fact is captured once: losing the choice later ends its witness, which
+    /// is not the same as never having made it.
+    pub(super) fn retained_hears(&self) -> bool {
+        self.to_remote.audio.is_some()
+    }
+    pub(super) fn retained_watches(&self) -> bool {
+        self.to_remote.video.is_some()
     }
     pub(super) fn video_from_remote(&self) -> bool {
         self.from_remote.current("video")
@@ -116,7 +127,24 @@ impl NativeMove {
     }
     pub(super) fn video_selected(&self) -> bool {
         (!self.receives_video() || self.edges.video_from_remote())
-            && (!self.publishes_video() || self.edges.to_remote.current("video"))
+            && (!self.publishes_video() || self.received("video"))
+    }
+
+    /// The replaced device is heard: by the retained person whenever they had
+    /// chosen to at the start, and otherwise by somebody else who comes along.
+    pub(super) fn heard(&self) -> bool {
+        self.received("audio")
+    }
+
+    fn received(&self, track: &str) -> bool {
+        let to_remote = &self.edges.to_remote;
+        if to_remote.witness(track).is_some() {
+            return to_remote.current(track);
+        }
+        // A picture without the sound is not a pair that this move knows.
+        (track == "video" || to_remote.video.is_none())
+            && self.moves_others()
+            && self.edges.others().received_from(&self.edges.old, track)
     }
 }
 

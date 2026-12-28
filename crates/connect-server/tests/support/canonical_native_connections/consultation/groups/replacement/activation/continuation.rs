@@ -39,6 +39,7 @@ pub(in super::super) enum Case {
     LockRevoke,
     LockRevokeStayed,
     SavedLate,
+    EndedUnsaved,
     Revoke,
     Retire,
     Expire,
@@ -169,6 +170,13 @@ async fn production_replacement_audio_stops_when_the_one_who_stayed_is_revoked_u
 #[tokio::test]
 async fn production_replacement_completes_by_itself_once_its_late_save_is_let_in() {
     exercise(Case::SavedLate).await;
+}
+/// The voice of the moved person ends between the switch and its save. Until
+/// the save the switch itself refuses that voice: the ordinary route knows
+/// the new device only from the saved move on.
+#[tokio::test]
+async fn production_replacement_keeps_deciding_an_ended_voice_until_the_move_is_saved() {
+    exercise(Case::EndedUnsaved).await;
 }
 #[tokio::test]
 async fn production_paused_replacement_projection_target_revocation_refuses_without_old_revival() {
@@ -393,6 +401,59 @@ pub(in super::super) async fn paused(
         probe(peers, 0, &[2], "saved-late-retained-to-moved").await;
         probe(peers, 2, &[0], "saved-late-moved-to-retained").await;
         return (false, owners);
+    }
+    if matches!(case, Case::EndedUnsaved) {
+        let store = f.server.store.clone();
+        let (taken, holds) = tokio::sync::oneshot::channel();
+        let (save, held) = std::sync::mpsc::channel();
+        let writer = tokio::task::spawn_blocking(move || {
+            store.with_exclusive_sql_held_for_test(|| {
+                taken.send(()).unwrap();
+                // Shorter than one save waits for the database.
+                let _ = held.recv_timeout(Duration::from_millis(2500));
+            })
+        });
+        holds.await.unwrap();
+        pause.release();
+        // The Session publishes the move before anything is saved.
+        let (moved, kept) = (candidate, original.retained.connection_id());
+        let service = &f.server.service;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(
+                service.native_audio_pair_for_test(moved, kept),
+                Some((Some(_), Some(_)))
+            ) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the Session did not publish the move");
+        let voice = |from: &str, to: &str| service.switch_answers_voice_for_test(from, to);
+        assert_eq!(voice(moved, kept), [Some(true); 2]);
+        service.end_voice_in_session_for_test(moved);
+        let unsaved = [voice(moved, kept), voice(kept, moved)];
+        // Still nothing saved: the database was held for all of it.
+        assert!(!writer.is_finished(), "the save was let in too early");
+        save.send(()).unwrap();
+        writer.await.unwrap().unwrap();
+        assert_eq!(
+            unsaved,
+            [[Some(false); 2], [Some(true); 2]],
+            "before the save"
+        );
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
+        while status(f, credential, &command.operation_id).await.state != OperationState::Completed
+        {
+            assert!(
+                tokio::time::Instant::now() < until,
+                "the move did not complete after its save was let in"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // From the saved move on the lost direction is the ordinary route's.
+        assert_eq!(voice(moved, kept), [None; 2], "after the save");
+        assert_eq!(voice(kept, moved), [Some(true); 2]);
+        return (true, owners);
     }
     if matches!(case, Case::Revoke) {
         let sql = rusqlite::Connection::open(&f.config.database).unwrap();

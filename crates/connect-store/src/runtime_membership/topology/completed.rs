@@ -492,11 +492,8 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         "CREATE TEMP VIEW confirmed_private_lifetimes AS
             SELECT n.operation_record_id,n.runtime_epoch,n.selection_json,l.audience_json,
                 connect_topology_at_v1(n.operation_record_id) AS established_at,
-                (SELECT o.updated_at FROM issued_native_returns r
-                 JOIN private_execution_operations o ON o.record_id=r.operation_record_id
-                 JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed'
-                 WHERE r.consultation_record_id=n.operation_record_id
-                   AND r.applied_json IS NOT NULL LIMIT 1) AS restored_at
+                (SELECT r.restored_at FROM restored_consultations r
+                 WHERE r.operation_record_id=n.operation_record_id LIMIT 1) AS restored_at
             FROM issued_native_consultations n
             JOIN consultation_candidate_bindings l ON l.operation_record_id=n.operation_record_id
             WHERE connect_topology_state_v1(n.operation_record_id)='completed'",
