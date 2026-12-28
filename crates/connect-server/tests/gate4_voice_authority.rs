@@ -180,8 +180,10 @@ async fn wait_state(store: &Store, key: &str, cid: &str, call: &str, state: &str
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelled_task_has_no_provider_effect_and_fresh_owner_hangup_still_works() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let owner = store.create_identity("owner").unwrap().id;
     let key = store
         .issue(

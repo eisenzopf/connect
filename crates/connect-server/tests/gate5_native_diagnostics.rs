@@ -4,7 +4,7 @@ mod video;
 use connect_client::NativeAvFrame;
 use std::time::Duration;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn public_native_snapshot_observes_real_streams_and_shared_byte_buffer() {
     let mut f = video::Fixture::new().await;
     let mut left = f
