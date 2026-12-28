@@ -14,6 +14,7 @@ import subprocess
 import time
 import uuid
 
+from . import system_component_step
 from .matrix_storage import CoordinatorStorage, MetadataReserve, atomic_json, atomic_bytes
 from .transport_matrix import DIMENSIONS, REQUIRED_CELLS, REQUIRED_VERDICTS, inventory
 from .transport_matrix_execution import merge_hosts, configure_execution
@@ -132,6 +133,18 @@ def refresh_reports(root, revision, workers, reports, read_report, *, focused_ce
     return all(exited.values())
 
 
+def component_verdict(merged, components, focused_cell):
+    """A full run qualifies only with its system component tests green."""
+    merged["system_components"] = dict(
+        status=components["status"], reason=components.get("reason"),
+        receipt_sha256=components.get("receipt_sha256"), summary_sha256=components.get("summary_sha256"),
+        cases=components.get("cases", []))
+    if focused_cell is None and not system_component_step.verdict(components, merged):
+        merged["matrix_qualified"] = False
+        merged["task_complete"] = False
+        merged["whole_gate_qualified"] = False
+
+
 def run(root, args, *, focused_cell=None, prepare=None):
     global _METADATA_RESERVE
     if focused_cell is not None and (
@@ -167,6 +180,17 @@ def run(root, args, *, focused_cell=None, prepare=None):
     _METADATA_RESERVE = storage.reserve
     state["storage_control_verified"] = True
     write(output / "state.json", state)
+    # The system component tests of this commit run once, before the first
+    # cell. A focused run is a diagnosis and never qualifies, and says so here.
+    if focused_cell is None:
+        components = system_component_step.run_step(
+            revision, remote_output, getattr(args, "component_av_fixture_dir", None),
+            getattr(args, "component_ffmpeg", None))
+    else:
+        components = dict(format=system_component_step.FORMAT, status=system_component_step.FOCUSED)
+    state["system_components"] = components
+    write(output / "state.json", state)
+    print(json.dumps(dict(system_components=components["status"], reason=components.get("reason"))), flush=True)
     workers, logs, reports = {}, [], {}
     worker = ["--phase", "worker", "--stage", "full", "--expected-revision", revision]
     if focused_cell is not None:
@@ -205,6 +229,7 @@ def run(root, args, *, focused_cell=None, prepare=None):
             if storage.failures:
                 merged["matrix_qualified"] = False
                 merged["task_complete"] = False
+            component_verdict(merged, components, focused_cell)
             write(output / "matrix.json", merged)
             render(merged, output / "status.html")
             current = json.dumps(merged["summary"], sort_keys=True)
@@ -221,6 +246,7 @@ def run(root, args, *, focused_cell=None, prepare=None):
         if storage.failures:
             merged["matrix_qualified"] = False
             merged["task_complete"] = False
+        component_verdict(merged, components, focused_cell)
         write(output / "matrix.json", merged)
         state.update(stage="complete", source_guard_active=False, storage=storage.receipt(),
             worker_exit_codes={host: process.wait() for host, process in workers.items()},

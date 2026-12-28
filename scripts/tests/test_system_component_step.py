@@ -1,0 +1,252 @@
+"""The component step of a matrix run and the receipt of its programs, without a guest or a compiler."""
+
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+from lib import system_component_step as step  # noqa: E402
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+sealer = load('sealer', 'seal-gate6-system-components.py')
+runner = load('final_components_for_step', 'verify-gate6-final-system-components.py')
+REVISION = 'a' * 40
+
+
+class Guest:
+    """Answers the three guest commands of the step from prepared values."""
+
+    def __init__(self, receipt, summary, *, seal=0, run=0, banner='/workspace/.local/gate-6/x\n'):
+        self.receipt, self.summary = receipt, summary
+        self.seal, self.run, self.banner = seal, run, banner
+        self.commands = []
+
+    def __call__(self, arguments, timeout):
+        self.commands.append(arguments)
+        if arguments[0] == 'cat':
+            body = self.receipt if arguments[1].endswith('receipt.json') else self.summary
+            return (1, b'') if body is None else (0, json.dumps(body).encode())
+        if arguments[1].endswith('seal-gate6-system-components.py'):
+            return self.seal, b'sealed'
+        return self.run, self.banner.encode()
+
+
+def receipt(source=REVISION):
+    return {'source': source, 'tree': 't' * 40, 'source_lock_sha256': 'l' * 64, 'cargo_lock_sha256': 'c' * 64,
+            'command': ['cargo'], 'binaries': {'gate6_canonical_runtime': {'path': '/p', 'sha256': 's' * 64}}}
+
+
+def summary(passed=True, cases=(('a::one', True),), source=REVISION, resolved=None):
+    resolved = [name for name, _ in cases] if resolved is None else resolved
+    return {'source': source, 'source_lock_sha256': 'l' * 64, 'passed': passed,
+            'excluded': [{'target': 'gate6_enrollment', 'case': 'browser_case'}],
+            'targets': {'gate6_canonical_runtime': {
+                'resolved': [{'test': name, 'ignored': False} for name in resolved],
+                'cases': [{'test': name, 'passed': ok} for name, ok in cases]}}}
+
+
+def run(guest, fixture='/fixture/vp8', ffmpeg='/usr/bin/ffmpeg'):
+    lines = []
+    record = step.run_step(REVISION, '/workspace/.local/run', fixture, ffmpeg, guest=guest,
+                           say=lambda line, flush=False: lines.append(line))
+    return record, lines
+
+
+class ComponentStepTests(unittest.TestCase):
+    def test_green_step_records_both_digests_and_prints_each_case(self):
+        guest = Guest(receipt(), summary())
+        record, lines = run(guest)
+        self.assertEqual(record['status'], 'passed')
+        self.assertEqual(len(record['receipt_sha256']), 64)
+        self.assertEqual(len(record['summary_sha256']), 64)
+        self.assertEqual(lines, ['system component gate6_canonical_runtime a::one passed',
+                                 'system component gate6_enrollment browser_case runs-elsewhere'])
+        self.assertIn('--expected-revision', guest.commands[0])
+        self.assertTrue(step.verdict(record, {'source_revision': REVISION, 'cells': []}))
+
+    def test_missing_inputs_fail_and_run_nothing(self):
+        for fixture, ffmpeg in ((None, '/usr/bin/ffmpeg'), ('/fixture/vp8', None)):
+            guest = Guest(receipt(), summary())
+            record, _ = run(guest, fixture, ffmpeg)
+            self.assertEqual((record['status'], record['reason']), ('failed', 'component-inputs-not-named'))
+            self.assertEqual(guest.commands, [])
+
+    def test_every_way_of_not_being_green_is_a_failure(self):
+        cases = {
+            'component-programs-not-sealed': Guest(receipt(), summary(), seal=1),
+            'component-receipt-unreadable': Guest(None, summary()),
+            'component-receipt-for-another-commit': Guest(receipt('b' * 40), summary()),
+            'component-run-did-not-start': Guest(receipt(), summary(), run=2, banner='usage: refused\n'),
+            'component-summary-unreadable': Guest(receipt(), None),
+            'component-summary-for-another-source': Guest(receipt(), summary(source='b' * 40)),
+            'component-run-selected-no-case': Guest(receipt(), summary(cases=())),
+            'component-cases-red': Guest(receipt(), summary(passed=False, cases=(('a::one', False),)), run=1),
+        }
+        for reason, guest in cases.items():
+            record, _ = run(guest)
+            self.assertEqual((record['status'], record['reason']), ('failed', reason))
+            self.assertFalse(step.verdict(record, {'source_revision': REVISION, 'cells': []}))
+
+    def test_a_case_that_did_not_run_is_red_even_if_the_script_says_passed(self):
+        guest = Guest(receipt(), summary(cases=(('a::one', True),), resolved=['a::one', 'a::two']))
+        record, lines = run(guest)
+        self.assertEqual((record['status'], record['reason']), ('failed', 'component-cases-red'))
+        self.assertIn('system component gate6_canonical_runtime a::two not-run', lines)
+
+    def test_a_green_script_with_a_failing_exit_is_red(self):
+        record, _ = run(Guest(receipt(), summary(), run=1))
+        self.assertEqual(record['status'], 'failed')
+
+    def test_a_guest_that_cannot_be_reached_is_a_failure(self):
+        def guest(arguments, timeout):
+            raise subprocess.TimeoutExpired(arguments, timeout)
+        record, _ = run(guest)
+        self.assertEqual((record['status'], record['reason']), ('failed', 'component-step-fault'))
+
+    def test_a_cell_of_another_commit_or_lock_fails_the_run(self):
+        record, _ = run(Guest(receipt(), summary()))
+        same = {'id': 'one', 'source_revision': REVISION, 'source_lock_sha256': 'l' * 64}
+        self.assertTrue(step.verdict(record, {'source_revision': REVISION, 'cells': [same]}))
+        for wrong in ({'id': 'two', 'source_revision': 'b' * 40}, {'id': 'two', 'source_lock_sha256': 'x' * 64}):
+            self.assertFalse(step.verdict(record, {'source_revision': REVISION, 'cells': [same, wrong]}))
+        self.assertFalse(step.verdict(record, {'source_revision': 'b' * 40, 'cells': []}))
+
+
+class RunVerdictTests(unittest.TestCase):
+    def merged(self):
+        return {'source_revision': REVISION, 'cells': [], 'matrix_qualified': True,
+                'task_complete': True, 'whole_gate_qualified': True}
+
+    def test_a_full_run_qualifies_only_with_green_components(self):
+        from lib.transport_matrix_coordinator import component_verdict
+        green, _ = run(Guest(receipt(), summary()))
+        merged = self.merged()
+        component_verdict(merged, green, None)
+        self.assertTrue(merged['matrix_qualified'])
+        self.assertEqual(merged['system_components']['status'], 'passed')
+        self.assertEqual(len(merged['system_components']['cases']), 1)
+        red, _ = run(Guest(receipt(), summary(), seal=1))
+        for components in (red, {'status': step.FOCUSED}, {'status': 'running'}):
+            merged = self.merged()
+            component_verdict(merged, components, None)
+            self.assertFalse(merged['matrix_qualified'] or merged['task_complete']
+                             or merged['whole_gate_qualified'])
+
+    def test_a_focused_run_says_that_the_components_did_not_run(self):
+        from lib.transport_matrix_coordinator import component_verdict
+        merged = dict(self.merged(), matrix_qualified=False)
+        component_verdict(merged, {'status': step.FOCUSED}, 'G6-058/x')
+        self.assertEqual(merged['system_components']['status'], step.FOCUSED)
+
+
+class HostTests(unittest.TestCase):
+    def test_only_the_gate_guest_and_the_builders_mac_are_accepted(self):
+        self.assertTrue(runner.accepted_host('Linux', 'aarch64'))
+        self.assertTrue(runner.accepted_host('Darwin', 'arm64'))
+        for host in (('Linux', 'x86_64'), ('Darwin', 'x86_64'), ('Windows', 'ARM64'), ('Linux', 'arm64')):
+            self.assertFalse(runner.accepted_host(*host))
+        self.assertEqual(runner.scratch_parent('Darwin'), '/private/tmp')
+        self.assertEqual(runner.scratch_parent('Linux'), tempfile.gettempdir())
+
+    def test_a_program_changed_after_its_receipt_is_not_run(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            program = root / 'libtest'
+            program.write_text(f'#!{sys.executable}\nraise SystemExit("ran")\n')
+            program.chmod(0o700)
+            identity = {'source': 's', 'target': 'gate6_canonical_runtime', 'binary_sha256': runner.digest(program)}
+            program.write_text(f'#!{sys.executable}\nprint("another")\n')
+            with self.assertRaisesRegex(ValueError, 'changed before proof::case'):
+                runner.run_case(program, identity, 'proof::case', False, root / 'archive', root / 'scratch',
+                                10, {}, root)
+            self.assertFalse((root / 'scratch/original.log').exists())
+
+
+class ReceiptTests(unittest.TestCase):
+    def checkout(self, root):
+        git = lambda *arguments: subprocess.run(['git', *arguments], cwd=root, check=True, capture_output=True)
+        git('init', '-q')
+        git('config', 'user.email', 'test@example.invalid')
+        git('config', 'user.name', 'test')
+        (root / 'dependencies').mkdir()
+        (root / 'dependencies/source-lock.json').write_text('{}\n')
+        (root / 'Cargo.lock').write_text('lock\n')
+        git('add', '-A')
+        git('commit', '-q', '-m', 'candidate')
+        return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+
+    def builder(self, built):
+        def build(arguments):
+            self.assertEqual(arguments, sealer.command())
+            lines = ['   Compiling noise']
+            for target in sealer.TARGETS:
+                program = built / (target + '-0123')
+                program.write_text(target)
+                lines.append(json.dumps({'reason': 'compiler-artifact', 'executable': str(program),
+                                         'target': {'kind': ['test'], 'name': target}}))
+            lines.append(json.dumps({'reason': 'compiler-artifact', 'executable': None,
+                                     'target': {'kind': ['lib'], 'name': 'connect_server'}}))
+            return '\n'.join(lines)
+        return build
+
+    def test_receipt_names_commit_tree_locks_command_and_each_program(self):
+        with tempfile.TemporaryDirectory() as path, tempfile.TemporaryDirectory() as built:
+            root = Path(path)
+            revision = self.checkout(root)
+            output = Path(built) / 'sealed'
+            file, receipt = sealer.seal(root, output, revision, self.builder(Path(built)))
+            self.assertEqual(json.loads(file.read_text()), receipt)
+            self.assertEqual(receipt['source'], revision)
+            self.assertEqual(len(receipt['tree']), 40)
+            self.assertEqual(receipt['source_lock_sha256'], sealer.digest(root / 'dependencies/source-lock.json'))
+            self.assertEqual(receipt['cargo_lock_sha256'], sealer.digest(root / 'Cargo.lock'))
+            self.assertEqual(receipt['command'], sealer.command())
+            for flag in ('--locked', '--offline', '--no-run', sealer.FEATURES):
+                self.assertIn(flag, receipt['command'])
+            self.assertEqual(set(receipt['binaries']), set(runner.TARGETS))
+            for target, entry in receipt['binaries'].items():
+                copy = Path(entry['path'])
+                self.assertEqual(copy.stat().st_mode & 0o777, 0o400)
+                self.assertEqual(entry['sha256'], sealer.digest(copy))
+            self.assertEqual(file.stat().st_mode & 0o777, 0o400)
+
+    def test_an_unclean_checkout_and_another_commit_are_refused_before_any_build(self):
+        with tempfile.TemporaryDirectory() as path, tempfile.TemporaryDirectory() as built:
+            root = Path(path)
+            revision = self.checkout(root)
+            never = lambda arguments: self.fail('built')
+            with self.assertRaisesRegex(ValueError, 'the run is for'):
+                sealer.seal(root, Path(built) / 'one', 'b' * 40, never)
+            (root / 'Cargo.lock').write_text('changed\n')
+            with self.assertRaisesRegex(ValueError, 'Commit the complete candidate'):
+                sealer.seal(root, Path(built) / 'two', revision, never)
+
+    def test_a_missing_or_doubled_program_is_refused(self):
+        line = lambda name: json.dumps({'reason': 'compiler-artifact', 'executable': '/x/' + name,
+                                        'target': {'kind': ['test'], 'name': name}})
+        with self.assertRaisesRegex(ValueError, 'No program was built for gate6_canonical_webtransport'):
+            sealer.built_programs('\n'.join(map(line, sealer.TARGETS[:2])))
+        with self.assertRaisesRegex(ValueError, 'built twice'):
+            sealer.built_programs('\n'.join(map(line, sealer.TARGETS + sealer.TARGETS[:1])))
+
+    def test_the_component_script_refuses_a_receipt_of_another_commit(self):
+        # The script compares the receipt with the checkout before anything runs.
+        text = (SCRIPTS / 'verify-gate6-final-system-components.py').read_text()
+        self.assertIn("if (manifest['source'], manifest['source_lock_sha256']) != (sources, lock):", text)
+        self.assertEqual(tuple(runner.TARGETS), tuple(sealer.TARGETS))
+
+
+if __name__ == '__main__':
+    unittest.main()
