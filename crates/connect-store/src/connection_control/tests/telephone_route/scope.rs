@@ -51,51 +51,47 @@ fn only_the_sip_route_pin_survives_each_dtmf_loss() {
     }
 }
 
+/// A change that takes the DTMF permission and something else in the same
+/// transaction is a broader change, and the broader change decides: the
+/// route's pin does not survive it as it survives a loss of DTMF alone.
+/// A credential's permissions change only in the grant's own transaction,
+/// so there is no state between the two losses to look at.
 #[test]
 fn a_broader_credential_change_always_wins_in_one_transaction() {
     let f = Fixture::new();
-    for mode in ["expiry-first", "dtmf-first", "combined"] {
-        let (id, mut ops) = issue(&f);
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    for also in ["sip_dial", "sip_status"] {
+        let (id, ops) = issue(&f);
+        let owner = f.store.revalidate(&id).unwrap().identity_id;
         let (_, sip) = f
             .store
             .observe_runtime_telephone_route(&id, &wait())
             .unwrap();
-        ops.retain(|v| v != "dtmf.send");
-        let json = serde_json::to_string(&ops).unwrap();
-        let c = f.change_fixture();
-        for commit in [false, true] {
-            let tx = c.unchecked_transaction().unwrap();
-            let expire = || {
-                assert_eq!(
-                    tx.execute(
-                        "UPDATE credentials SET expires_at=expires_at-5 WHERE id=?1",
-                        [&id]
-                    )
-                    .unwrap(),
-                    1
-                )
-            };
-            if mode == "expiry-first" {
-                expire();
-            }
-            let update = if mode == "combined" {
-                "UPDATE credentials SET operations=?1,expires_at=expires_at-5 WHERE id=?2"
-            } else {
-                "UPDATE credentials SET operations=?1 WHERE id=?2"
-            };
-            assert_eq!(tx.execute(update, [&json, &id]).unwrap(), 1);
-            if mode == "dtmf-first" {
-                expire();
-            }
-            assert!(sip.current());
-            if commit {
-                tx.commit().unwrap();
-                assert!(!sip.current(), "{mode} did not retire the credential");
-            } else {
-                tx.rollback().unwrap();
-                assert!(sip.current(), "{mode} retired before commit");
-            }
-        }
+        let without = |lost: &[&str]| -> Vec<String> {
+            ops.iter()
+                .filter(|op| !lost.contains(&op.as_str()))
+                .cloned()
+                .collect()
+        };
+        // The same loss without the second permission keeps the pin.
+        let (narrow, kept) = issue(&f);
+        let (_, pin) = f
+            .store
+            .observe_runtime_telephone_route(&narrow, &wait())
+            .unwrap();
+        let only_dtmf: Vec<String> = kept
+            .iter()
+            .filter(|op| *op != "dtmf.send")
+            .cloned()
+            .collect();
+        f.store
+            .set_credential_operations_for_test(&admin, &owner, &narrow, &only_dtmf)
+            .unwrap();
+        assert!(pin.current(), "losing only DTMF retired the route");
+        f.store
+            .set_credential_operations_for_test(&admin, &owner, &id, &without(&["dtmf.send", also]))
+            .unwrap();
+        assert!(!sip.current(), "losing DTMF and {also} kept the route");
     }
 }
 
