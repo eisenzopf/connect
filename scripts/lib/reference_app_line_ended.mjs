@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 
 /** From the app's first line about the ended line to its last: it ends at one moment. */
 export const LINE_ENDS_MS = 250;
-/** How many looks at its line in a row the app lets Connect answer "busy" before it gives the line up. */
+/** How many looks at its line in a row the app lets Connect answer "busy" before it gives the line up.
+ * A rehearsal allows none of them unless it is told a number, and never more than this. */
 export const BUSY_LOOKS = 5;
 const TIMING = ["elapsed_ms", "event_loop_active_ms", "event_loop_idle_ms", "process_cpu_user_ms", "process_cpu_system_ms"];
 
@@ -31,10 +32,11 @@ export function lineEnded(said) {
 /**
  * Every failure line of a whole run, each `{ at, said }`: only the page's line
  * ending, only between `from` (the key) and `until` (the measured change), noticed
- * at least once and all at one moment; before it at most as many busy looks as
- * the app bears. Returns the facts for the report.
+ * at least once and all at one moment. A busy look before it is a fault of the
+ * server: none passes unless `busyLooks` allows a number. Returns the facts for the report.
  */
-export function onlyTheLineEnded(lines, { from, until }) {
+export function onlyTheLineEnded(lines, { from, until, busyLooks = 0 }) {
+    assert.ok(Number.isInteger(busyLooks) && busyLooks >= 0 && busyLooks <= BUSY_LOOKS, "allowed busy looks: 0 to " + BUSY_LOOKS);
     const kinds = lines.map(line => lineEnded(line.said)), shown = JSON.stringify(lines);
     assert.ok(kinds.every(Boolean), "an app failure that the change does not explain: " + shown);
     assert.ok(lines.every(line => Number.isFinite(line.at) && line.at >= from && line.at <= until), "an app failure outside the change: " + shown);
@@ -42,7 +44,7 @@ export function onlyTheLineEnded(lines, { from, until }) {
     const ended = lines.filter((_, index) => kinds[index] !== "busy").map(line => line.at), busy = lines.filter((_, index) => kinds[index] === "busy").map(line => line.at);
     const first = Math.min(...ended), last = Math.max(...ended);
     assert.ok(last - first < LINE_ENDS_MS, "the app's lines about the ended line are one moment: " + shown);
-    assert.ok(busy.length <= BUSY_LOOKS && busy.every(at => at <= first), "busy looks only before the line ended, and no more than the app bears: " + shown);
+    assert.ok(busy.length <= busyLooks && busy.every(at => at <= first), `busy answers to the app's look at its line: ${busy.length}, allowed ${busyLooks}, and only before the line ended: ` + shown);
     return { stopped: kinds.filter(kind => kind === "stopped").length, cancelled: kinds.filter(kind => kind === "cancelled").length, busyLooks: busy.length,
         firstAfterKeyMs: Math.min(first, ...busy) - from, withinMs: last - first };
 }

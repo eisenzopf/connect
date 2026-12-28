@@ -5,6 +5,11 @@
 //
 //   node scripts/check-reference-app-journey-move.mjs --consumer DIR --connect FILE --output DIR
 //
+// A run in which Connect answers "busy" to the app's look at its own line fails:
+// that is a fault of the server. Only to look past that known fault,
+// `--known-busy-answers N --known-fault "its name or record"` lets up to N of them
+// pass, and the report then says so. A run that qualifies a task gives neither.
+//
 // DIR is an ordinary npm project below .local with @rudeless/connect installed.
 // It needs a Connect that changes a device beside a phone which it called.
 import assert from "node:assert/strict";
@@ -18,7 +23,10 @@ const HOLD_MS = 70_000;
 const STEADY_MS = 200;
 /** The longest silence in either direction while the call goes to the phone. */
 const SWITCH_MS = 1000;
-await rehearse("connect/reference-app-journey-move/1", async ({ start, person, check, appLines }) => {
+await rehearse("connect/reference-app-journey-move/1", async ({ start, person, check, appLines, options, passedWith }) => {
+    const busyLooks = options["known-busy-answers"] === undefined ? 0 : Number(options["known-busy-answers"]), fault = options["known-fault"];
+    assert.ok(Number.isInteger(busyLooks) && busyLooks >= 0, "--known-busy-answers takes a whole number");
+    assert.ok(busyLooks > 0 ? typeof fault === "string" && fault.trim().length >= 8 : fault === undefined, "--known-busy-answers above 0 and --known-fault with its name go together");
     const app = await start("--assistant", "simulated", "--contacts", "simulated"); check("one-command-setup");
     const desk = async (path, body) => {
         const answer = await fetch(app.phones + path, body ? { method: "POST", headers: { "X-Parley-Request": "1" }, body: JSON.stringify(body) } : {});
@@ -114,5 +122,7 @@ await rehearse("connect/reference-app-journey-move/1", async ({ start, person, c
     await shot("077-ended"); check("ending-the-voice-keeps-the-conversation");
 
     // The app's failure lines of the whole run: only the page's line ending, and only while the call went to the phone.
-    check("the-app-reported-only-the-pages-line-ending-at-the-change", onlyTheLineEnded(appLines(), { from: pressed, until: moved }));
+    const lines = onlyTheLineEnded(appLines(), { from: pressed, until: moved, busyLooks });
+    check("the-app-reported-only-the-pages-line-ending-at-the-change", lines);
+    if (lines.busyLooks) passedWith(`passed with ${lines.busyLooks} busy answer${lines.busyLooks > 1 ? "s" : ""} at the app, known server fault: ${fault.trim()}`);
 });

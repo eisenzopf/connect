@@ -141,7 +141,9 @@ export async function rehearse(format, story) {
     }
     try {
         browser = await chromium.launch({ args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
-        await story({ start, person, check, appLines: () => appLines.map(line => ({ ...line })) });
+        await story({ start, person, check, appLines: () => appLines.map(line => ({ ...line })), options,
+            /** What a reader of the report must know about a run that passed all the same. */
+            passedWith: text => { report.passed_with = text; process.stdout.write(JSON.stringify({ passed_with: text }) + "\n"); } });
         assert.deepEqual(failures, []); report.passed = true;
     } catch (error) {
         report.failure = { stage, message: String(error?.message ?? error).slice(0, 2000) };

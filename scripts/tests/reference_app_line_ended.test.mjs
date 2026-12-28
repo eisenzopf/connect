@@ -55,16 +55,19 @@ test("a run in which the app did not notice the ended line fails", () => {
     assert.throws(() => run({ at: 1500, said: cancelled() }, { at: 1501, said: cancelled() }), /noticed/);
 });
 
-test("busy looks while Connect changes the call are named and counted, before the line ends", () => {
+test("busy looks while Connect changes the call are named, and none passes unless a number is allowed", () => {
+    const allowing = (busyLooks, ...lines) => onlyTheLineEnded(lines, { ...window, busyLooks });
     assert.equal(lineEnded(busy()), "busy");
     assert.equal(lineEnded({ phase: "media-control-supervision", status: 503, code: null, name: "NodeSdkError", kind: "application", location: null,
         sdk_location: { file: "sdk_helper.js", line: 1, column: 1 } }), "busy");
-    assert.deepEqual(run({ at: 1100, said: busy() }, { at: 1622, said: cancelled() }, { at: 1627, said: stopped() }),
+    assert.throws(() => run({ at: 1100, said: busy() }, { at: 1622, said: cancelled() }, { at: 1627, said: stopped() }), /busy answers to the app's look at its line: 1, allowed 0/);
+    assert.deepEqual(allowing(1, { at: 1100, said: busy() }, { at: 1622, said: cancelled() }, { at: 1627, said: stopped() }),
         { stopped: 1, cancelled: 1, busyLooks: 1, firstAfterKeyMs: 100, withinMs: 5 });
     const looks = count => Array.from({ length: count }, (_, index) => ({ at: 1100 + 10 * index, said: busy() }));
-    assert.equal(run(...looks(BUSY_LOOKS), { at: 2900, said: stopped() }).busyLooks, BUSY_LOOKS);
-    assert.throws(() => run(...looks(BUSY_LOOKS + 1), { at: 2900, said: stopped() }), /busy looks only before/);
-    assert.throws(() => run({ at: 1500, said: stopped() }, { at: 1501, said: busy() }), /busy looks only before/);
-    assert.throws(() => run({ at: 999, said: busy() }, { at: 1500, said: stopped() }), /outside the change/);
-    assert.throws(() => run({ at: 1100, said: busy() }), /noticed/);
+    assert.equal(allowing(BUSY_LOOKS, ...looks(BUSY_LOOKS), { at: 2900, said: stopped() }).busyLooks, BUSY_LOOKS);
+    assert.throws(() => allowing(2, ...looks(3), { at: 2900, said: stopped() }), /busy answers to the app's look at its line: 3, allowed 2/);
+    assert.throws(() => allowing(BUSY_LOOKS, { at: 1500, said: stopped() }, { at: 1501, said: busy() }), /only before the line ended/);
+    assert.throws(() => allowing(BUSY_LOOKS, { at: 999, said: busy() }, { at: 1500, said: stopped() }), /outside the change/);
+    assert.throws(() => allowing(BUSY_LOOKS, { at: 1100, said: busy() }), /noticed/);
+    for (const number of [BUSY_LOOKS + 1, -1, 1.5, "1", null]) assert.throws(() => allowing(number, { at: 1500, said: stopped() }), /allowed busy looks/);
 });
