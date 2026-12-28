@@ -11,10 +11,41 @@ pub(super) struct BesidePhone {
     publication: PeerCutPublication,
     view: Arc<RouteView>,
     attempt: CutAttempt,
+    turn: Turn,
+}
+
+/// Whose turn it is to decide about the sound with the phone.
+#[derive(Default)]
+struct Turn {
     saved: Arc<std::sync::atomic::AtomicBool>,
     /// The ordinary route has taken over what the phone hears, and what the
     /// device hears of the phone. Neither direction ever comes back here.
     released: [std::sync::atomic::AtomicBool; 2],
+}
+
+impl Turn {
+    /// The switch gave both directions to the exact devices and sign-in of that
+    /// moment. Once the move is saved and the ordinary route carries a
+    /// direction, that route decides alone, also about a later sign-in. A
+    /// refusal by the switch never leads to the ordinary route.
+    fn decide<T>(
+        &self,
+        speaks: bool,
+        ordinary: impl Fn() -> Option<ControlResult<T>>,
+        switch: impl FnOnce() -> Option<ControlResult<T>>,
+    ) -> Option<ControlResult<T>> {
+        let released = &self.released[usize::from(speaks)];
+        if released.load(Ordering::Acquire) {
+            return ordinary();
+        }
+        if self.saved.load(Ordering::Acquire) {
+            if let Some(Ok(lease)) = ordinary() {
+                released.store(true, Ordering::Release);
+                return Some(Ok(lease));
+            }
+        }
+        switch()
+    }
 }
 
 /// The ordinary answer for the same packet.
@@ -34,10 +65,6 @@ impl BesidePhone {
         &self.others
     }
 
-    /// The switch gave both directions to the exact devices and sign-in of that
-    /// moment. Once the move is saved and the ordinary route carries a
-    /// direction, that route decides alone, also about a later sign-in. A
-    /// refusal here never leads to the ordinary route.
     pub(super) fn with_phone(
         &self,
         scope: &MediaScope<'_>,
@@ -46,17 +73,9 @@ impl BesidePhone {
         ordinary: Ordinary<'_>,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         let speaks = self.sip.concerns(scope)?;
-        let released = &self.released[usize::from(speaks)];
-        if released.load(Ordering::Acquire) {
-            return ordinary();
-        }
-        if self.saved.load(Ordering::Acquire) {
-            if let Some(Ok(lease)) = ordinary() {
-                released.store(true, Ordering::Release);
-                return Some(Ok(lease));
-            }
-        }
-        self.sip.admit(scope, transport, binding)
+        self.turn.decide(speaks, ordinary, || {
+            self.sip.admit(scope, transport, binding)
+        })
     }
 
     /// No answer means that the ordinary route decides.
@@ -70,7 +89,7 @@ impl BesidePhone {
             MediaPurpose::Publish => match self.sip.publish(scope, transport, binding) {
                 Ok(lease) => Some(Ok(lease)),
                 // The phone may be gone while others in the call remain.
-                Err(_) if self.saved.load(Ordering::Acquire) => None,
+                Err(_) if self.turn.saved.load(Ordering::Acquire) => None,
                 Err(error) => Some(Err(error)),
             },
             MediaPurpose::Receive { source } if source.connection == self.replaced => {
@@ -133,8 +152,10 @@ impl Pair {
             publication: publication.clone(),
             view,
             attempt: attempt.clone(),
-            saved: root.edges.others().saved(),
-            released: Default::default(),
+            turn: Turn {
+                saved: root.edges.others().saved(),
+                ..Turn::default()
+            },
         });
         routes.prepare_beside_phone(programme.clone())?;
         Ok(Self {
@@ -173,5 +194,56 @@ impl Routes {
                 slots.beside_phone = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[derive(Debug, PartialEq)]
+    enum By {
+        Ordinary,
+        Switch,
+    }
+
+    /// Who answers, when the ordinary route and the switch would (true) or
+    /// would not (false) let the packet through.
+    fn answer(turn: &Turn, speaks: bool, ordinary: bool, switch: bool) -> (Option<By>, bool) {
+        let asked = Cell::new(false);
+        let gives = |by, yes: bool| Some(yes.then_some(by).ok_or(StreamControlError::Authority));
+        let answer = turn.decide(
+            speaks,
+            || {
+                asked.set(true);
+                gives(By::Ordinary, ordinary)
+            },
+            || gives(By::Switch, switch),
+        );
+        (answer.and_then(Result::ok), asked.get())
+    }
+
+    #[test]
+    fn the_ordinary_route_is_not_asked_before_the_move_is_saved() {
+        let turn = Turn::default();
+        for speaks in [false, true] {
+            assert_eq!(answer(&turn, speaks, true, true), (Some(By::Switch), false));
+            // A refusal by the switch stays one.
+            assert_eq!(answer(&turn, speaks, true, false), (None, false));
+        }
+    }
+
+    #[test]
+    fn each_direction_goes_over_once_when_the_ordinary_route_carries_it() {
+        let turn = Turn::default();
+        turn.saved.store(true, Ordering::Release);
+        // Saved, but the ordinary route does not carry it yet.
+        assert_eq!(answer(&turn, true, false, true), (Some(By::Switch), true));
+        assert_eq!(answer(&turn, true, true, true), (Some(By::Ordinary), true));
+        // It never comes back, also when the ordinary route refuses later.
+        assert_eq!(answer(&turn, true, false, true), (None, true));
+        // The other direction goes over by itself.
+        assert_eq!(answer(&turn, false, false, true), (Some(By::Switch), true));
     }
 }
