@@ -190,6 +190,9 @@ impl CanonicalTelephoneConfig {
         listener.media_port_start = self.media_port_start;
         listener.media_port_end = self.media_port_end;
         listener.dialog_peers = Some(DialogPeerPolicy::default());
+        // This server dials phones. It takes no call until an incoming route
+        // claims it.
+        listener.refuse_new_calls = true;
         if let Some(ip) = self.media_public_ip {
             let public = NativeNetworkProfile::canonical_address(SocketAddr::new(ip, 0));
             listener = listener.with_media_public_addr(public);
@@ -324,6 +327,15 @@ impl TelephoneTransport {
                 .context("Cannot install initial telephone profiles")?;
         }
         Ok(transport)
+    }
+    /// SIP sessions and media ports that the telephone listener holds now.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn held_for_test(&self) -> Option<(usize, usize)> {
+        let coordinator = self.coordinator.as_ref()?;
+        Some((
+            coordinator.list_sessions().await.len(),
+            coordinator.allocated_media_port_count().await,
+        ))
     }
     pub(crate) async fn shutdown(&mut self) -> Result<()> {
         let registration = match self.registration.take() {
