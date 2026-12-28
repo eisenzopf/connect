@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {browserMatrixProgramme,firefoxProgrammeCadence} from '../lib/browser_matrix_programme.mjs';
+import {browserMatrixProgramme,firefoxProgrammeCadence,heardBy} from '../lib/browser_matrix_programme.mjs';
 import {browserMatrixObservation} from '../lib/browser_matrix_observation.mjs';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from '../../sdk/tests/native_activation_fixture.mjs';
 const deferred=()=>{let resolve;const promise=new Promise(value=>resolve=value);return {promise,resolve};};
@@ -9,7 +9,7 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
  const originalClock=globalThis.performance,originalTimer=globalThis.setTimeout,originalDocument=globalThis.document;
  let now=0;const timers=[],timeOrigin=1_800_000_000_000;globalThis.performance={now:()=>now,timeOrigin};globalThis.setTimeout=(resolve,ms)=>{timers.push({at:now+ms,resolve});};
  globalThis.document={createElement:()=>({getContext:()=>({})})};
- const commit=deferred(),oldRead=deferred(),prepared=deferred(),activationReady=deferred(),activationOptions=[],verificationReads=new Set(),journals=[],byOperation=new Map(),renderers=new Map(),actors={},cleanupCalls=[],sourceReads=new Set();
+ const commit=deferred(),oldRead=deferred(),prepared=deferred(),activationReady=deferred(),activationOptions=[],verificationReads=new Set(),journals=[],byOperation=new Map(),renderers=new Map(),actors={},cleanupCalls=[],sourceReads=new Set(),named=[];
  const reachabilityError=Object.assign(Error('Original reachability failure'),{kind:'transport-uncertain',certainty:'read-only'});
  const snapshotError=Object.assign(Error('Original snapshot refusal'),{kind:'authentication',certainty:'read-only'});
  const recordedRefusal = Object.assign(Error('Original current owner refused'), {
@@ -46,7 +46,7 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
   }
   return {close(){renderers.delete(id);},finished:Promise.resolve(),
    retirement:Promise.resolve(Object.freeze({connectionId:id,scope:'renderer-local',audioGraph:'not-created',outputsDetached:true}))};},
-  async replaceDevice(command,options){const intent=plan.moves.find(value=>value.operation===options.operationId),target=actors[intent.targetRole],replacement=makeConnection('target-'+intent.operation,index);
+  async replaceDevice(command,options){named.push([options.operationId,command.retain]);const intent=plan.moves.find(value=>value.operation===options.operationId),target=actors[intent.targetRole],replacement=makeConnection('target-'+intent.operation,index);
    const receipt={connection:{id:replacement.id},activationState:'ready',binding:{deviceId:target.deviceId,endpointId:invalidReceipt&&index===0?'wrong':target.endpointId},retired:[id],retained:[{id:command.retain}]};
    const entry={connection:replacement,source:id,index,intent,completed:false,preparedIO:deferred()};
    const failsBeforeCut=precutOwnerFailure&&intent.operation==='move-0-0';
@@ -184,7 +184,7 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
    assert.equal(report.failed_move_attempts,1);
    assert.equal(report.failures[0].kind,snapshotError.kind,'Preserve a refusal before mutation submission');
   }
-  return {report, journals};
+  return {report, journals, named};
  }finally{terminalStatistics.resolve({joined:true});activationReady.resolve();commit.resolve();oldRead.resolve();await flush();await advance(40000);await advance(62000);await work.catch(()=>{});await observer.close();globalThis.performance=originalClock;globalThis.setTimeout=originalTimer;globalThis.document=originalDocument;}
 }
 test('movement joins asynchronous public renderer activation within the original cutoff before old-owner verification',()=>fixture({delayedActivation:true}));
@@ -251,6 +251,18 @@ test('one call moved alone is written down and never passes the programme', asyn
  assert.equal(report.move_only_source, 0);
  assert.equal(report.passed, false);
  assert.equal('move_only_source' in (await fixture()).report, false);
+});
+
+test('a move names the person whom the mover hears and sees', async () => {
+ const {named} = await fixture();
+ // Everyone hears and sees the person before them in their call, so the first
+ // of four watches the fourth. The new device takes over that person's picture.
+ assert.deepEqual(named.sort(), [
+  ['move-0-0', 'initial-3'], ['move-0-1', 'initial-3'],
+  ['move-4-0', 'initial-5'], ['move-4-1', 'initial-5'],
+ ]);
+ const plan = {routes:[0,1,2,3,4,5].map(index => ({index, session:index < 4 ? 0 : 1}))};
+ assert.deepEqual(plan.routes.map(route => heardBy(plan, route).index), [3,0,1,2,5,4]);
 });
 
 test('fixed programme joins the original diagnostic snapshot before handing ownership to retirement',()=>fixture({statisticsAtTerminal:true,keepaliveFailure:true}));
