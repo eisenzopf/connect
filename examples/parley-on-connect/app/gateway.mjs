@@ -635,7 +635,10 @@ export class AppGateway {
             if (saved.phase !== "prepared") return await this.#observe(client, saved);
             const attachment = await this.#upload(saved);
             this.#journal.attempt(saved.operationId);
-            const operation = await this.#submit(client, saved, attachment); submitted = true;
+            const submit = () => this.#submit(client, saved, attachment);
+            // Whoever leaves must get out, also while Connect is busy: somebody
+            // may be on hold for them. Under its own ID it can only happen once.
+            const operation = await (action.type === "connection.end" ? steady(submit, undefined, 20) : submit()); submitted = true;
             return await this.#observe(client, saved, operation);
         } catch (error) {
             this.#onError(error);

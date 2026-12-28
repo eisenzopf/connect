@@ -16,7 +16,7 @@ const actors = Object.fromEntries(["owner", "assistant", "organizer"].map(role =
 const snake = value => Object.fromEntries(Object.entries(value).map(([key, item]) => [key.replace(/[A-Z]/g, c => "_" + c.toLowerCase()), item]));
 
 function service() {
-    const state = { records: new Map(), calls: [], hold: new Set(), refuse: new Set(), retired: [],
+    const state = { records: new Map(), calls: [], hold: new Set(), refuse: new Set(), busy: new Map(), retired: [],
         devices: { assistant: "agent-device", organizer: "caller-device" } };
     state.finish = id => { state.hold.delete(id); const value = state.records.get(id); value.snapshot = { ...value.snapshot, state: "completed", revision: value.snapshot.revision + 1 }; };
     state.createClient = actor => {
@@ -31,7 +31,9 @@ function service() {
                 sdk, options, { id: "call" }, { kind: "consultation-return", retained_connection_id: "caller-device", consultation_record_id: "record-" + reference.operation_id }),
         });
         const submit = async (command, scope, sdk, options, value, continuation) => {
-            state.calls.push({ role, command, sdk: structuredClone(sdk), extensions: options.extensions });
+            state.calls.push({ role, command, operationId: options.operationId, sdk: structuredClone(sdk), extensions: options.extensions });
+            if (state.busy.get(command) > 0) { state.busy.set(command, state.busy.get(command) - 1);
+                throw Object.assign(Error("busy"), { kind: "application", certainty: "refused", problem: { code: 503 } }); }
             if (state.refuse.has(command)) throw Object.assign(Error("no"), { kind: "authentication", certainty: "refused" });
             const reference = { schema: "connect-operation-reference/1", operation_id: options.operationId, command, scope: snake(scope), ...(continuation ? { continuation } : {}) };
             state.records.set(options.operationId, { value, snapshot: { key: { operationId: options.operationId, command, scope }, recordId: "record-" + options.operationId,
@@ -45,8 +47,9 @@ function service() {
             handoff: (sdk, options) => submit("session.handoff", { ...scope, connectionId: sdk.via }, sdk, options, {},
                 { kind: "handoff", retained_connection_id: sdk.retain, source_participant: sdk.from, target_participant: sdk.to, candidate: sdk.candidate, role: sdk.role, outgoing: sdk.outgoing }),
             connections: { answerConsultation: (sdk, options) => submit("connection.offer", { ...scope, connectionId: sdk.connectionId }, sdk, options, { id: sdk.connectionId }),
-                byId: connectionId => ({ refresh: async () => ({ id: connectionId, state: "active" }), end: (sdk, options) => {
-                    state.retired.push(connectionId); return submit("connection.end", { ...scope, connectionId }, sdk, options, { id: connectionId }); } }) } };
+                byId: connectionId => ({ refresh: async () => ({ id: connectionId, state: "active" }), end: async (sdk, options) => {
+                    const operation = await submit("connection.end", { ...scope, connectionId }, sdk, options, { id: connectionId });
+                    state.retired.push(connectionId); return operation; } }) } };
         const items = () => [{ kind: "session", data: { id: "call", state: "active", media: ["audio"] } }, ...Object.keys(actors).flatMap(name => [
             { kind: "session_participant", data: { session_id: "call", participant_id: "p-" + name, membership_epoch: 1, state: "present" } },
             ...(state.devices[name] ? [{ kind: "connection", data: { connection_id: state.devices[name], session_id: "call", participant_id: "p-" + name, state: state.retired.includes(state.devices[name]) ? "retired" : "active" } }] : [])])];
@@ -126,6 +129,18 @@ test("a person whose page is gone leaves the private talk, and can be asked agai
     const calls = state.calls.length; await gateway.leave("owner"); assert.equal(state.calls.length, calls);
     const second = (await gateway.askAssistant("owner", "ask-again", ask)).operation.operationId;
     assert.notEqual(second, operationId); assert.equal((await talk(gateway)).step, "asked");
+}));
+test("a lost page gives the call back although Connect is busy at that moment, and any other refusal stands", () => open(async (gateway, state) => {
+    for (const [key, busy, refuse] of [["one", 1, false], ["two", 0, true]]) {
+        state.hold.add("session.consult"); const operationId = (await gateway.askAssistant("owner", "ask-" + key, ask)).operation.operationId;
+        await gateway.command("owner", "join-" + key, { type: "consultation.join", ...ids, operationId }); state.finish(operationId);
+        const device = state.devices.owner = state.calls.at(-1).sdk.connectionId, before = state.calls.length;
+        state.busy.set("connection.end", busy); if (refuse) state.refuse.add("connection.end");
+        await gateway.leave("owner");
+        const asked = state.calls.slice(before); assert.ok(asked.every(call => call.command === "connection.end"));
+        assert.equal(asked.length, refuse ? 1 : 2); assert.equal(new Set(asked.map(call => call.operationId)).size, 1);
+        assert.equal(state.retired.includes(device), !refuse); assert.equal((await talk(gateway)).step, refuse ? "private" : "ended");
+    }
 }));
 test("nobody leaves a call that they have taken over", () => open(async (gateway, state) => {
     state.hold.add("session.consult");
