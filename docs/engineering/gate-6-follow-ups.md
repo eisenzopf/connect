@@ -127,6 +127,8 @@ Calls that come in
 
 ## Before the release
 
+- A device move while somebody else switches a stream off or on: the move goes on with the changed
+  call instead of ending as a conflict (today it ends and is asked for again).
 - SDK: a busy answer to the renewal of a live subscription is retried inside the lease; an event
   reader does not end for good on a refusal.
 - The durable writer runs the innocent jobs of a returned group again itself, so that no caller needs

@@ -401,6 +401,20 @@ impl Session {
         self.abandon(original, Event::MovePreparationRefused)
     }
 
+    /// The call changed under a move still being prepared, so what was
+    /// prepared no longer fits it. This is the chart turn of a refused
+    /// preparation; only the receipt differs and says `Refused("conflict")`:
+    /// nothing was applied and the same move can be asked for again at once.
+    pub fn prepare_outdated(&mut self, original: &OriginalId) -> Vec<Effect> {
+        if !matches!(self.phase(original), Some(MovePhase::Preparing)) {
+            return Vec::new();
+        }
+        self.outdated = Some(original.clone());
+        let effects = self.abandon(original, Event::MovePreparationRefused);
+        self.outdated = None;
+        effects
+    }
+
     // ---- readiness ------------------------------------------------------
 
     /// One adapter observation for one track of one candidate generation.
