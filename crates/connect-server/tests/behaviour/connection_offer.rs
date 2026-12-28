@@ -1118,3 +1118,85 @@ async fn signed_idle_deadline_closes_only_the_due_conversation() {
     drop(client);
     f.server.shutdown().await.unwrap();
 }
+
+/// A selection that names a connection the Session does not hold, and one
+/// that reuses the operation name of the connection's own offer, are both
+/// refused. Neither leaves a journal fact or lets any sound through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused() {
+    let mut r = room(guest_scope(), vec![]).await;
+    let host = offer_connection(&mut r.host, &r.cid, "host-conn", "host-offer", "host-voice").await;
+    wait_connection(&r.f, &r.f.client, &r.cid, "host-conn", "ready").await;
+    let guest = offer_connection(
+        &mut r.guest,
+        &r.cid,
+        "guest-conn",
+        "guest-offer",
+        "guest-voice",
+    )
+    .await;
+    wait_connection(&r.f, &r.f.client, &r.cid, "guest-conn", "ready").await;
+    assert_ne!(host.handle(), 0);
+
+    let selections = |f: &Fixture| -> (i64, i64, i64) {
+        f.server
+            .store
+            .with_committed_sql_reader_for_test(|sql| {
+                let count = |query: &str| -> i64 { sql.query_row(query, [], |row| row.get(0)).unwrap() };
+                (
+                    count("SELECT count(*) FROM durable_journal_facts WHERE kind=2 AND seq=original_seq AND json_extract(CAST(body AS TEXT),'$.change.Device.Accept.seed.command')='StreamSubscribe'"),
+                    count("SELECT count(*) FROM durable_journal_facts WHERE mutation_id='unknown-select'"),
+                    count("SELECT count(*) FROM durable_journal_facts WHERE mutation_id='host-offer'"),
+                )
+            })
+            .unwrap()
+    };
+    let before = selections(&r.f);
+    assert_eq!((before.0, before.1), (0, 0), "{before:?}");
+    assert!(before.2 >= 1, "the offer's own fact is saved: {before:?}");
+
+    for (connection, operation) in [("no-such-conn", "unknown-select"), ("host-conn", "host-offer")] {
+        let request = r
+            .host
+            .send_value(
+                "stream.subscribe",
+                json!({"subscriptions":[{"strm_id":"guest-voice"}]}),
+                CommandScope {
+                    conversation_id: Some(r.cid.clone()),
+                    session_id: Some(SESSION.into()),
+                    connection_id: Some(connection.into()),
+                    operation_id: Some(operation.into()),
+                    expected_revision: Some(1),
+                },
+            )
+            .await
+            .unwrap();
+        let reply = next_control(&mut r.host).await;
+        assert_eq!(
+            reply.kind(),
+            "error",
+            "{connection} {operation}: refusal, not an acceptance: {:?}",
+            reply.original()
+        );
+        assert_eq!(reply.original()["in_reply_to"], request);
+        assert_eq!(selections(&r.f), before, "{connection} {operation} left a fact");
+    }
+
+    // No route was made: the host hears nothing of the guest.
+    let heard = baseline(&r.guest, guest.handle(), &mut r.host, 1_000).await;
+    assert_eq!(heard.packets, 0, "a refused selection let sound through: {heard:?}");
+    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    assert!(!all.contains_key("no-such-conn"), "nothing allocated: {all:?}");
+    assert_eq!(all["host-conn"], "ready");
+
+    // The same measure hears the guest once a proper selection is made.
+    subscribe(&mut r.host, &r.cid, "host-conn", "host-hears-guest", "guest-voice").await;
+    let heard = baseline(&r.guest, guest.handle(), &mut r.host, 2_000).await;
+    assert!(heard.packets > 20, "guest audio reaches host: {heard:?}");
+    let after = selections(&r.f);
+    assert_eq!((after.0, after.1, after.2), (1, 0, before.2), "{after:?}");
+
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
