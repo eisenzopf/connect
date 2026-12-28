@@ -21,6 +21,10 @@ CONNECT=/absolute/path/to/extracted-runtime/bin/connect
 "$CONNECT" setup demo --directory ./connect-demo --bind 127.0.0.1:0
 ```
 
+These commands belong to the published v0.1 package. A build of the current
+source also opens an HTTP application address and does not adopt a v0.1
+directory; use [the current setup guide](SETUP.md) for it.
+
 The provider-free demo verifies a deterministic local exchange, files and
 retained history. Actual models require a separately authenticated selected
 host; camera/video and service-provider prerequisites remain separate. Follow

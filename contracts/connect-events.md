@@ -66,17 +66,18 @@ Participant. The native source is an independently observed direction-appropriat
 flow under its original installed lifetime; provisional readiness JSON and
 negotiation alone cannot satisfy it. Private candidates, retired generations,
 foreign runtime rows and sources without current authority do not supply public
-readiness. A browser (WebRTC) source is the first authenticated RTP that really
-crossed its activated audio ports in every negotiated direction. Video decides
-only for a Connection without audio, because a camera may stay off. Silence
-that is sent counts. A completed offer, a connected ICE or DTLS state and a
+readiness. A native (QUIC, WebTransport) or browser (WebRTC) source is the first
+authenticated media that really crossed its activated audio ports in every
+negotiated direction. Video and data decide only for a Connection without audio,
+because a camera may stay off and a person's own data stream may never carry
+anything back. Silence that is sent counts. A completed offer, a connected ICE or DTLS state and a
 client's own report cannot satisfy it. SIP additionally requires the actual
 owned connected observation and current independent Endpoint/route authority.
 Pending invitees do not count as accepted Participants. The bounded lifecycle worker rechecks accepted Sessions
 after membership/public-scope changes without another media submission.
 
-Known limits of browser and native readiness, which both require media in every
-negotiated direction:
+Known limits of browser and native readiness, which both require audio in every
+negotiated direction, or without audio all streams in theirs:
 
 - A browser that never sends on a negotiated audio stream is not admitted at
   all: its offer fails when the setup deadline passes. A browser that is
@@ -88,6 +89,9 @@ negotiated direction:
   listen-only native client flows from what it hears, but a speaker who
   negotiated both directions and hears nobody does not. That Session stays
   accepted.
+- What a person receives of somebody else's data comes on that person's stream.
+  A native Connection without audio that offers its data stream both ways
+  therefore never flows, and its Session stays accepted.
 
 Telephone readiness differs: it follows the owned connected dialog and guarded
 media admission and waits for no packet in either direction.

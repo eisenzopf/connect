@@ -116,6 +116,65 @@ fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents(
     assert!(s.resolve(&a, "connect:bob@local").is_err());
 }
 
+/// The journal alone decides about a revocation. A second issue record for the
+/// same credential, written through this Store's own Writer, is refused before
+/// it is saved, so nothing of it can come back at a restart.
+#[test]
+fn a_revoked_credential_cannot_be_issued_again_before_or_after_a_restart() {
+    use crate::identity::{grants, verifier, IssuedCredential};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    let s = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
+    let writer = bind_test_writer(&s, &[]);
+    let admin = s.create_identity("alice").unwrap();
+    let issue = || s.issue(&admin.id, Scope::operator(), now() + 3600).unwrap();
+    let (key, lost) = (issue(), issue());
+
+    let write_issue = |s: &Store, credential: &IssuedCredential| {
+        let scope = crate::AuthorityScope::identity(&admin.id, crate::AuthorityMode::Write);
+        let held = s.try_acquire_authority(&[scope.unwrap()]).unwrap();
+        let mut c = s.connection_with_authority(&held).unwrap();
+        let grant = grants::Issued::prepare(
+            &c,
+            &credential.id,
+            &admin.id,
+            Scope::operator(),
+            now(),
+            now() + 3600,
+            &verifier(&credential.token),
+        )
+        .unwrap()
+        .unwrap();
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        grants::local_issue(s, tx, grant, now() + 60)
+    };
+    let refused = |s: &Store| {
+        let before = counts(s);
+        assert!(write_issue(s, &lost).is_err());
+        assert!(s.authenticate(&lost.token).is_err());
+        assert_eq!(counts(s), before, "a refused record is not saved");
+        assert!(s.authenticate(&key.token).is_ok());
+    };
+    let actor = s.authenticate(&key.token).unwrap();
+    assert!(s.authenticate(&lost.token).is_ok());
+    s.revoke(&actor, &lost.id).unwrap();
+    refused(&s);
+    drop(s);
+    drop(writer);
+    let s = Store::open_owned_for_test(&path, Default::default()).unwrap();
+    let _writer = bind_test_writer(&s, &[]);
+    refused(&s);
+    // The same write is accepted for a credential that nobody revoked.
+    let fresh = IssuedCredential {
+        id: "never-issued-before".into(),
+        token: "fresh-token".into(),
+    };
+    write_issue(&s, &fresh).unwrap();
+}
+
 #[test]
 fn identity_assignment_failure_releases_alias_and_never_publishes_the_proposal() {
     let dir = tempfile::tempdir().unwrap();

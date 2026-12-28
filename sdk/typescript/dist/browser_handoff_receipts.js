@@ -34,6 +34,7 @@ export class BrowserHandoffReceipt {
     identity;
     identityObject;
     presentedSent = false;
+    presentedEarly;
     aliases = new Set();
     retired = false;
     constructor(scope, until, current) {
@@ -75,16 +76,26 @@ export class BrowserHandoffReceipt {
         });
     }
     /** Signed takeover naming the accepted publication and every frozen track.
-     * Sent at most once. It only ends the server's bounded old receive drain. */
+     * Sent at most once. It only ends the server's bounded old receive drain.
+     * The operation status can start the picture before the notice arrives.
+     * The tracks are then kept for presentEarlier. */
     present(trackIds) {
-        if (!this.active() || !this.identityObject || this.presentedSent || trackIds.length < 1 || trackIds.length > 16 ||
+        if (!this.active() || this.presentedSent || trackIds.length < 1 || trackIds.length > 16 ||
             !trackIds.every(identifier) || new Set(trackIds).size !== trackIds.length)
             return;
+        if (!this.identityObject) {
+            this.presentedEarly = [...trackIds];
+            return;
+        }
         this.presentedSent = true;
         return envelope("handoff.presented", { ...this.identityObject, presented_track_ids: [...trackIds].sort() }, {
             cid: this.scope.conversationId, sid: this.scope.sessionId, connid: this.scope.targetConnectionId,
             operation_id: this.scope.operationId,
         });
+    }
+    /** The takeover of a picture that was presented before its notice. */
+    presentEarlier() {
+        return this.presentedEarly && this.present(this.presentedEarly);
     }
 }
 // A WeakMap isolates receipts for two signed physical peers with the same

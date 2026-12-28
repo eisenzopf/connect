@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { randomUUID } from "node:crypto";
-import { MediaTimeline, CaptureClock, rtpTimestamp, playoutTime } from "./ui/media-clock.mjs";
+import { MediaTimeline, CaptureClock, rtpTimestamp, PlayoutDelay, PlayoutLine, playoutTime } from "./ui/media-clock.mjs";
 import { VideoPlayout } from "./ui/media-playout.mjs";
 
 const source = await readFile(new URL("./ui/media.mjs", import.meta.url), "utf8");
@@ -56,7 +56,7 @@ function fixture({ denied = false } = {}) {
             if (denied) throw Object.assign(Error("Denied"), { name: "NotAllowedError" }); return new Stream();
         } } }, fetch, BrowserOpusCodec: Codec, BrowserVp8Codec: Codec, RtpSender: class {}, Vp8Assembler: Assembler,
         decodeRtpDatagram() { throw Error("No synthetic RTP supplied"); }, browserCodecSupport: async () => ({ audio: true, video: true }),
-        MediaTimeline, CaptureClock, rtpTimestamp, playoutTime, VideoPlayout };
+        MediaTimeline, CaptureClock, rtpTimestamp, PlayoutDelay, PlayoutLine, playoutTime, VideoPlayout };
     vm.runInNewContext(body + "\nglobalThis.Media = BrowserAppMedia;", sandbox, { filename: "ui/media.mjs" });
     const media = new sandbox.Media();
     return { media, counts, camera, cameraEntered, tracks, binding, preview,

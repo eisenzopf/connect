@@ -60,6 +60,7 @@ export type {
 export type {
     ConnectionId,
     StreamId,
+    OperationRecordId,
     SdkDirection,
     SdkOfferedStream,
     SdkConnectionSnapshot,

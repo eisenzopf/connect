@@ -138,7 +138,7 @@ export async function startAppServer({ gateway, sdkDirectory, roles, port = 0, o
                 try {
                     const [capabilities, conversations] = await Promise.all([gateway.capabilities(actor), gateway.conversations(actor, input.cursor)]);
                     value = { actor, mode: "fixture", roles, contacts: gateway.contacts(actor), capabilities,
-                        operations: gateway.progress(actor), ...conversations };
+                        operations: gateway.progress(actor), assistant: gateway.assistant?.() ?? { mode: "manual", voice: false }, ...conversations };
                 } catch (error) {
                     json(response, 503, { actor, mode: "fixture", roles, contacts: gateway.contacts(actor),
                         operations: gateway.progress(actor), error: publicError(error) }); return;
@@ -162,11 +162,13 @@ export async function startAppServer({ gateway, sdkDirectory, roles, port = 0, o
             case "/api/media/close":
                 object(input, ["leaseId"]);
                 value = await mediaAction(() => gateway.mediaRetire(actor, mediaOwner, input)); break;
+            case "/api/file": object(input, ["conversationId", "fileId"]); value = await gateway.file(actor, input.conversationId, input.fileId); break;
             case "/api/view": object(input, ["conversationId"], ["cursor"]); value = await gateway.view(actor, input.conversationId, input.cursor); break;
             case "/api/prepare": object(input, ["key", "action"]); value = await gateway.prepareIntent(actor, input.key, input.action); break;
             case "/api/lookup": object(input, ["key"]); value = { operation: gateway.lookupKey(actor, input.key) }; break;
             case "/api/submit": object(input, ["operationId"]); value = await gateway.recover(actor, input.operationId); break;
             case "/api/recover": object(input, ["operationId"]); value = await gateway.recover(actor, input.operationId); break;
+            case "/api/assistant": object(input, ["key", "action"]); value = await gateway.askAssistant(actor, input.key, input.action); break;
             case "/api/reconnect": object(input, []); value = await gateway.reconnect(actor); break;
             default: json(response, 404, { error: { code: "not-found" } }); return;
         }

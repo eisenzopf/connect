@@ -125,6 +125,13 @@ impl Runtime {
             }
         }
         let _ = tx.send(outcome);
+        // The person has their result before the call moves to their device.
+        let answered = registration.and_then(workers::Registration::answered);
+        match answered {
+            Some(original) if succeeded => self.switch_to_consultant(original),
+            Some(original) => self.end_unanswered(original, "private-leg-failed"),
+            None => {}
+        }
         // No idle original command/reader survives negotiation or durable commit.
         let Some(OfferCustody {
             lease,
@@ -262,6 +269,9 @@ impl Runtime {
             cleanup
                 .wait(progress, uncertain, &self.stop, cleanup_cutoff)
                 .await;
+        }
+        if let Some(original) = answered.filter(|_| succeeded) {
+            self.end_unanswered(original, "private-leg-ended");
         }
         // From here on only metadata may be retried. In particular, a busy
         // writer can never reissue a Core end or detach another incarnation.

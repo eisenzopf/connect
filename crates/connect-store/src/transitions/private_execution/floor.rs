@@ -22,6 +22,12 @@ impl State {
             .submitted();
         (!self.returned(record)).then_some(started)
     }
+    /// Whether the call of a prepared consultation is closed to everybody
+    /// but the consulted person. `None` as for `holding`.
+    pub(super) fn closed(&self, record: &str) -> Option<bool> {
+        let attempt = self.attempt(record).filter(|a| a.plan.is_some())?;
+        (!self.returned(record)).then(|| attempt.closed())
+    }
     /// Whether the server itself restored the call of this consultation.
     pub(super) fn ended(&self, record: &str) -> bool {
         self.attempt(record).is_some_and(|a| a.ended.is_some())
@@ -43,6 +49,62 @@ impl State {
 pub(super) fn over(state: OperationState, started: bool) -> bool {
     (state.terminal() && state != OperationState::Completed)
         || (matches!(state, OperationState::Unknown | OperationState::Preparing) && !started)
+}
+
+/// Whether the call of this consultation goes on until the media engine
+/// switches: a person on a signed device is consulted, not an AI and not a
+/// phone, and the caller and everybody else whom the selection names are on
+/// signed devices that this Session owns. Every other consultation closes the call when it is
+/// prepared, as before. Asked once, before the commit that prepares it.
+pub(super) fn closes_at_the_switch(
+    c: &Connection,
+    record: &str,
+    session: &str,
+    selection: &serde_json::Value,
+) -> Result<bool> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(false);
+    };
+    let Some(index) = owner.private_executions.get() else {
+        return Ok(false);
+    };
+    let primary = {
+        let state = index.0.read().map_err(err)?;
+        let Some(leg) = state.links.candidate(record) else {
+            return Ok(false);
+        };
+        if leg.offer.is_none()
+            || leg.sip_policy.is_some()
+            || state.providers.contains_key(record)
+            || state.sip.calls(record)
+        {
+            return Ok(false);
+        }
+        leg.primary.clone()
+    };
+    if selection.get("outside_sip").is_some() {
+        return Ok(false);
+    }
+    let named = |value: &serde_json::Value| value["connection_id"].as_str().map(str::to_owned);
+    // The consulted device is known by its own admission, read above.
+    let mut devices = vec![primary];
+    devices.extend(named(&selection["remote"]));
+    let Some(outside) = selection["outside"].as_array() else {
+        return Ok(false);
+    };
+    for member in outside {
+        let Some(id) = named(member) else {
+            return Ok(false);
+        };
+        devices.push(id);
+    }
+    // Never ask the Session's registry under the private directory.
+    for id in &devices {
+        if !owner.session_offers.registered(session, id)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The connection of the open private consultation that `candidate` was
@@ -109,6 +171,11 @@ pub(crate) fn partner(
                     return None;
                 }
                 let started = state.holding(record)?;
+                // Until the media engine switches, the caller is still in
+                // the call with everybody.
+                if !state.closed(record)? {
+                    return None;
+                }
                 Some((record.to_owned(), candidate.to_owned(), started))
             })
             .collect::<Vec<_>>()

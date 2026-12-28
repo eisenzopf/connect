@@ -277,8 +277,10 @@ delivery is journaled before dispatch; a successful response records delivery,
 while an interrupted request remains uncertain. Actual model use requires a
 separate observed reply. See [Vapi's dynamic-variable guide](https://docs.vapi.ai/chat/quickstart).
 
-For a definite rejected Vapi job, a local administrator may use
-`connect discard-failed-chat --config OPERATOR_CONFIG --server-config SERVER_CONFIG --job-id JOB_ID`.
+For a definite rejected Vapi job, a local administrator may stop the server and use
+`connect discard-failed-chat --config OPERATOR_CONFIG --server-config SERVER_CONFIG --job-id JOB_ID`
+with the installation's `operator.toml` and `server.toml`. The `provider_status`
+operation of the application API lists the jobs of a Conversation with their state.
 This records an acknowledgement and retains the failed context selection. It
 never retries that job, and cannot discard an uncertain remote outcome. New
 work needs a new explicit message and mutation ID.

@@ -10,10 +10,18 @@ pub(super) struct Marker {
     hz: Arc<AtomicU32>,
     video: Arc<Mutex<Vec<u8>>>,
     paused: Arc<std::sync::atomic::AtomicBool>,
+    resting: tokio::sync::watch::Receiver<bool>,
 }
 impl Marker {
-    pub(super) fn pause(&self) {
+    /// Returns once the publisher has seen the pause. A picture it was still
+    /// sending has been written by then, so none follows.
+    pub(super) async fn pause(&self) {
         self.paused.store(true, Ordering::Release);
+        let mut resting = self.resting.clone();
+        tokio::time::timeout(Duration::from_secs(1), resting.wait_for(|rests| *rests))
+            .await
+            .expect("the publisher did not see the pause")
+            .expect("the publisher ended");
     }
 
     pub(super) fn select(&self, hz: f32, video: &[u8]) {
@@ -31,8 +39,10 @@ pub(super) fn producers(
     let audio_hz = Arc::new(AtomicU32::new(hz.to_bits()));
     let input = Arc::new(Mutex::new(frame));
     let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (rests, resting) = tokio::sync::watch::channel(false);
     let marker = Marker {
         paused: paused.clone(),
+        resting,
         hz: audio_hz.clone(),
         video: input.clone(),
     };
@@ -94,7 +104,9 @@ pub(super) fn producers(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {biased; _=stop.cancelled()=>break, _=tick.tick()=>{}}
-            if paused.load(Ordering::Acquire) {
+            let pause = paused.load(Ordering::Acquire);
+            rests.send_replace(pause);
+            if pause {
                 continue;
             }
             let frame = input.lock().unwrap().clone();

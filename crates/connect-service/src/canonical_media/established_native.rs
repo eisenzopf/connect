@@ -1446,9 +1446,9 @@ impl Policy {
         };
         let medium = binding.negotiated.requested.medium;
         let established = target.established_quic.as_ref()?;
-        // Such an entry keeps only a camera here. Audio between it and somebody
-        // outside its programme belongs to their ordinary route.
-        let audio_route = medium == Medium::Audio && camera_owner.is_none() && source.is_some();
+        // Such an entry keeps only a camera here. Audio that its programme does
+        // not decide belongs to the ordinary route.
+        let audio_route = medium == Medium::Audio && camera_owner.is_none();
         if established.post_cut_video && audio_route {
             return None;
         }

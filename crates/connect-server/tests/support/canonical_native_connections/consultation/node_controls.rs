@@ -1,4 +1,5 @@
-//! Installed public Node controls; physical audio remains with the fixture peers.
+//! Installed public Node, Python and browser controls. Physical audio remains
+//! with the fixture peers.
 use super::*;
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Stdio};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -10,7 +11,7 @@ struct Process {
     output: Lines<BufReader<ChildStdout>>,
     algorithm: String,
     mode: String,
-    language: &'static str,
+    surface: Surface,
     helpers: usize,
 }
 static PYTHON_CONSULT_HELPERS: std::sync::atomic::AtomicUsize =
@@ -20,6 +21,124 @@ static PYTHON_CONSULT_WORKERS: std::sync::atomic::AtomicUsize =
 fn python_consult() -> bool {
     std::env::var("CONNECT_GATE6_PYTHON_CONSULT").as_deref() == Ok("1")
 }
+/// The installed package that drives a scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::canonical_native_connections::consultation) enum Surface {
+    Node,
+    Python,
+    /// An actual Chromium page on this transport of the browser package.
+    Browser(&'static str),
+}
+impl Surface {
+    /// The browser transport that this variable selects, if any.
+    fn browser(variable: &str) -> Option<&'static str> {
+        match std::env::var(variable).as_deref() {
+            Err(_) => None,
+            Ok("webtransport") => Some("webtransport"),
+            Ok("wss-webrtc") => Some("wss-webrtc"),
+            Ok(other) => panic!("unknown browser transport {other}"),
+        }
+    }
+    /// The consultation lane that the runner selected.
+    fn consulting() -> Self {
+        match (
+            Self::browser("CONNECT_GATE6_BROWSER_CONSULT"),
+            python_consult(),
+        ) {
+            (Some(transport), false) => Self::Browser(transport),
+            (None, true) => Self::Python,
+            (None, false) => Self::Node,
+            _ => panic!("Select exactly one installed SDK consultation lane"),
+        }
+    }
+    pub(in crate::canonical_native_connections::consultation) fn language(self) -> &'static str {
+        match self {
+            Self::Node => "node",
+            Self::Python => "python",
+            Self::Browser(_) => "browser",
+        }
+    }
+    /// The variable that names the installed consumer of this scene.
+    fn consumer(self, mode: &str) -> &'static str {
+        match (self, scene(mode)) {
+            (Self::Node, "consultation") => "CONNECT_GATE6_NODE_CONSULT_CONSUMER",
+            (Self::Node, "custody") => "CONNECT_GATE6_NODE_CUSTODY_CONSUMER",
+            (Self::Node, "view") => "CONNECT_GATE6_NODE_VIEW_CONSUMER",
+            (Self::Node, _) => "CONNECT_GATE6_NODE_MOVEMENT_CONSUMER",
+            (Self::Python, "consultation") => "CONNECT_GATE6_PYTHON_CONSULT_CONSUMER",
+            (Self::Python, "custody") => "CONNECT_GATE6_PYTHON_CUSTODY_CONSUMER",
+            (Self::Python, "view") => "CONNECT_GATE6_PYTHON_VIEW_CONSUMER",
+            (Self::Python, _) => "CONNECT_GATE6_PYTHON_MOVEMENT_CONSUMER",
+            (Self::Browser(_), _) => "CONNECT_GATE6_BROWSER_CONSUMER",
+        }
+    }
+}
+fn scene(mode: &str) -> &'static str {
+    match mode {
+        "consult" | "return" => "consultation",
+        "custody" | "release" => "custody",
+        "view" | "view-other" => "view",
+        "handoff" | "move" | "move-recovery" => "movement",
+        _ => panic!("unknown scene {mode}"),
+    }
+}
+/// Two consumers of one scene run at the same time, each with its own page.
+fn page_of(mode: &str) -> usize {
+    usize::from(matches!(
+        mode,
+        "return" | "release" | "move-recovery" | "view-other"
+    ))
+}
+/// Give the server the contacts that the selected browser lane needs.
+pub(in crate::canonical_native_connections::consultation) async fn browser_contacts(
+    f: Fixture,
+) -> Fixture {
+    let ports: [std::net::TcpListener; 2] =
+        std::array::from_fn(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let origins = ports
+        .iter()
+        .map(|port| format!("http://{}", port.local_addr().unwrap()))
+        .collect();
+    drop(ports);
+    super::groups::handoff::browser_recovery::with_origins(f, origins, true).await
+}
+/// Like any other fixture, unless the browser lane is selected.
+pub(in crate::canonical_native_connections::consultation) async fn contacts(f: Fixture) -> Fixture {
+    match Surface::consulting() {
+        Surface::Browser(_) => browser_contacts(f).await,
+        _ => f,
+    }
+}
+/// The same for a handoff or a device move.
+pub(in crate::canonical_native_connections::consultation) async fn movement_contacts(
+    f: Fixture,
+) -> Fixture {
+    match MovementProbe::selected() {
+        Some(Surface::Browser(_)) => browser_contacts(f).await,
+        _ => f,
+    }
+}
+fn browser_setup(
+    f: &Fixture,
+    config: &CanonicalClientConfig,
+    transport: &str,
+    mode: &str,
+) -> Value {
+    let encoded = |path: &std::path::Path| URL_SAFE_NO_PAD.encode(std::fs::read(path).unwrap());
+    let origin = &f.config.webtransport.as_ref().unwrap().allowed_origins[page_of(mode)];
+    json!({
+        "transport":transport,
+        "url":if transport == "webtransport" {&f.server.webtransport_url} else {&f.server.websocket_url},
+        "origin_port":url::Url::parse(origin).unwrap().port().unwrap(),
+        "certificate":encoded(&f.config.certificate),"identity_id":config.identity_id,
+        "device":{"id":config.device_id,"kind":config.device_kind,"platform":config.device_platform},
+        "signing":{"algorithm":config.signing_algorithm,"key_id":config.signing_key_id,
+            "key":encoded(&config.signing_private_key)},
+        "server":{"algorithm":config.server_algorithm,"key_id":config.server_key_id,
+            "public_raw":encoded(&config.server_public_key),
+            "not_before":config.server_key_not_before.timestamp(),"expires_at":config.server_key_expires_at.timestamp()}
+    })
+}
 impl Process {
     async fn phase(&mut self, expected: &str) -> Value {
         let started = tokio::time::Instant::now();
@@ -27,36 +146,20 @@ impl Process {
             .await
             .unwrap()
             .unwrap()
-            .expect("Node consultation phase");
+            .expect("installed SDK phase");
         assert!(line.len() <= 8192);
         let value: Value = serde_json::from_str(&line).unwrap();
+        let prefix = format!(
+            "installed-{}-{}",
+            self.surface.language(),
+            scene(&self.mode)
+        );
         if value["phase"] == "failed" {
-            let prefix = if self.language == "python"
-                && matches!(self.mode.as_str(), "consult" | "return")
-            {
-                "installed-python-consultation-failure"
-            } else if self.language == "python" {
-                "installed-python-movement-failure"
-            } else if matches!(self.mode.as_str(), "handoff" | "move" | "move-recovery") {
-                "installed-node-movement-failure"
-            } else {
-                "installed-node-consultation-failure"
-            };
-            eprintln!("{prefix} {value}");
+            eprintln!("{prefix}-failure {value}");
         }
         assert_eq!(value["phase"], expected);
-        let prefix =
-            if self.language == "python" && matches!(self.mode.as_str(), "consult" | "return") {
-                "installed-python-consultation-phase"
-            } else if self.language == "python" {
-                "installed-python-movement-phase"
-            } else if matches!(self.mode.as_str(), "handoff" | "move" | "move-recovery") {
-                "installed-node-movement-phase"
-            } else {
-                "installed-node-consultation-phase"
-            };
         eprintln!(
-            "{prefix} {}",
+            "{prefix}-phase {}",
             json!({
                 "algorithm": self.algorithm, "phase": expected,
                 "seconds": started.elapsed().as_secs_f64(), "deadline_seconds": 15
@@ -82,11 +185,7 @@ async fn start(f: &Fixture, token: &str, mode: &str, detail: Value) -> (Process,
         config,
         mode,
         detail,
-        if python_consult() {
-            "CONNECT_GATE6_PYTHON_CONSULT_CONSUMER"
-        } else {
-            "CONNECT_GATE6_NODE_CONSULT_CONSUMER"
-        },
+        Surface::consulting(),
         if mode == "consult" {
             "submitted"
         } else {
@@ -100,15 +199,16 @@ async fn start_configured(
     config: CanonicalClientConfig,
     mode: &str,
     detail: Value,
-    consumer_env: &str,
+    surface: Surface,
     initial: &str,
 ) -> (Process, Value) {
-    let python = matches!(
-        consumer_env,
-        "CONNECT_GATE6_PYTHON_MOVEMENT_CONSUMER" | "CONNECT_GATE6_PYTHON_CONSULT_CONSUMER"
-    );
+    let python = surface == Surface::Python;
+    let browser = match surface {
+        Surface::Browser(transport) => browser_setup(f, &config, transport, mode),
+        _ => Value::Null,
+    };
     let token = config.credential.clone();
-    let script = PathBuf::from(std::env::var_os(consumer_env).unwrap())
+    let script = PathBuf::from(std::env::var_os(surface.consumer(mode)).unwrap())
         .canonicalize()
         .unwrap();
     assert!(script.starts_with(
@@ -119,27 +219,40 @@ async fn start_configured(
             .unwrap()
     ));
     let project = script.parent().unwrap();
+    let label = format!("{mode}-{}", config.signing_key_id);
     let sdk_config = sdk::ClientConfig {
         control: config,
         tenant_id: "tnt_default".parse().unwrap(),
         native_video_feedback: false,
         application: None,
     };
-    let native = f.temp.path().join(format!("node-consult-{mode}.toml"));
+    let native = f.temp.path().join(format!("node-consult-{label}.toml"));
     init::private_write(&native, toml::to_string(&sdk_config).unwrap().as_bytes()).unwrap();
-    let pid_file = f.temp.path().join(format!("node-consult-{mode}.pids"));
-    let wrapper = f.temp.path().join(format!("node-consult-{mode}-connect"));
+    let pid_file = f.temp.path().join(format!("node-consult-{label}.pids"));
+    let wrapper = f.temp.path().join(format!("node-consult-{label}-connect"));
     init::private_write(&wrapper, br#"#!/usr/bin/env python3
 import os,sys
 with open(os.environ['CONNECT_G6_NODE_PID_FILE'],'a') as stream: stream.write(str(os.getpid())+'\n')
+if os.path.exists(os.path.realpath(sys.argv[0])+'.other-version') and 'sdk-stdio' in sys.argv:
+    import subprocess
+    helper=subprocess.Popen([os.environ['CONNECT_G6_NODE_CONNECT'],*sys.argv[1:]],stdout=subprocess.PIPE)
+    for line in helper.stdout:
+        sys.stdout.buffer.write(line.replace(b'connect-sdk-helper/4',b'connect-sdk-helper/3'));sys.stdout.buffer.flush()
+    sys.exit(helper.wait())
 os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONNECT'],*sys.argv[1:]])
 "#).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let input = f.temp.path().join(format!("node-consult-{mode}.json"));
+    if detail["helper"] == "other-version" {
+        // The helper of another release: it answers with another profile.
+        let mut name = wrapper.clone().into_os_string();
+        name.push(".other-version");
+        init::private_write(std::path::Path::new(&name), b"").unwrap();
+    }
+    let input = f.temp.path().join(format!("node-consult-{label}.json"));
     init::private_write(
         &input,
         &serde_json::to_vec(&json!({
-            "project":project,"config":native,"executable":wrapper,"pid_file":pid_file,
+            "project":project,"config":native,"executable":wrapper,"pid_file":pid_file,"browser":browser,
             "mode":mode,"detail":detail,"http":format!("http://{}",f.server.http_address.unwrap()),"credential":token
         }))
         .unwrap(),
@@ -147,7 +260,7 @@ os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONN
     .unwrap();
     let stderr = project.join(format!(
         "{}-consult-{mode}-{}-{}.stderr",
-        if python { "python" } else { "node" },
+        surface.language(),
         f.client.signing_algorithm,
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -158,7 +271,7 @@ os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONN
     let mut command = if python {
         let interpreter = PathBuf::from(std::env::var_os("CONNECT_GATE6_PYTHON").unwrap());
         assert!(interpreter.is_absolute() && interpreter.is_file());
-        let bin = f.temp.path().join(format!("python-{mode}-bin"));
+        let bin = f.temp.path().join(format!("python-{label}-bin"));
         std::fs::create_dir_all(&bin).unwrap();
         if !bin.join("connect").exists() {
             std::os::unix::fs::symlink(&wrapper, bin.join("connect")).unwrap();
@@ -197,7 +310,7 @@ os.execv(os.environ['CONNECT_G6_NODE_CONNECT'],[os.environ['CONNECT_G6_NODE_CONN
         output,
         algorithm: f.client.signing_algorithm.clone(),
         mode: mode.into(),
-        language: if python { "python" } else { "node" },
+        surface,
         helpers: 1,
     };
     let value = process.phase(initial).await;
@@ -236,7 +349,7 @@ impl Probe {
         process.helpers = 2;
         assert_eq!(value["fresh_observation"], true);
         assert_eq!(value["return_without_grant_refused"], true);
-        let denied = if process.language == "python" {
+        let denied = if process.surface == Surface::Python {
             "python-return-without-grant"
         } else {
             "node-return-without-grant"
@@ -263,7 +376,7 @@ impl Probe {
         let value = process.request(json!({"action":"close"}), "closed").await;
         assert_eq!(value["mode"], process.mode);
         assert_eq!(value["helpers_joined"], process.helpers);
-        if process.language == "python" {
+        if process.surface == Surface::Python && scene(&process.mode) == "consultation" {
             assert_eq!(value["http_workers_joined"], 1);
             PYTHON_CONSULT_HELPERS.fetch_add(process.helpers, std::sync::atomic::Ordering::SeqCst);
             PYTHON_CONSULT_WORKERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -300,6 +413,89 @@ pub(super) async fn restore(f: &Fixture, token: &str, reference: Value, revision
     }
 }
 
+/// Read or release a telephone call that the server lost in a restart, in a
+/// new process of an installed package. Returns what the caller observed.
+pub(in crate::canonical_native_connections::consultation) async fn custody(
+    f: &Fixture,
+    surface: Surface,
+    config: CanonicalClientConfig,
+    mode: &str,
+    detail: Value,
+) -> Value {
+    let (initial, clients) = if mode == "custody" {
+        ("held", 1)
+    } else {
+        ("released", 2)
+    };
+    let (mut process, value) = start_configured(f, config, mode, detail, surface, initial).await;
+    process.helpers = clients;
+    Probe {
+        reference: Value::Null,
+        process: tokio::sync::Mutex::new(process),
+    }
+    .close()
+    .await;
+    value
+}
+
+/// Start a consumer that may not get as far as its first answer. Returns the
+/// failure that the installed SDK reported.
+pub(in crate::canonical_native_connections::consultation) async fn refused_start(
+    f: &Fixture,
+    surface: Surface,
+    config: CanonicalClientConfig,
+    detail: Value,
+) -> Value {
+    let (mut process, value) = start_configured(f, config, "view", detail, surface, "failed").await;
+    drop(process.input);
+    let ended = tokio::time::timeout(Duration::from_secs(10), process.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!ended.success());
+    value
+}
+/// One participant's installed SDK, asked for its own view.
+pub(in crate::canonical_native_connections::consultation) struct ViewProbe {
+    probe: Probe,
+    pub connections: Value,
+}
+impl ViewProbe {
+    pub(in crate::canonical_native_connections::consultation) async fn open(
+        f: &Fixture,
+        surface: Surface,
+        config: CanonicalClientConfig,
+        mode: &str,
+        cid: &str,
+    ) -> Self {
+        let (process, value) =
+            start_configured(f, config, mode, json!({"cid":cid}), surface, "view").await;
+        Self {
+            probe: Probe {
+                reference: Value::Null,
+                process: tokio::sync::Mutex::new(process),
+            },
+            connections: value["connections"].clone(),
+        }
+    }
+    pub(in crate::canonical_native_connections::consultation) async fn ask(
+        &self,
+        action: &str,
+        mut detail: Value,
+    ) -> Value {
+        detail["action"] = json!(action);
+        self.probe
+            .process
+            .lock()
+            .await
+            .request(detail, action)
+            .await
+    }
+    pub(in crate::canonical_native_connections::consultation) async fn close(self) {
+        self.probe.close().await;
+    }
+}
+
 static MOVEMENT_HELPERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static MOVEMENT_SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 pub(in crate::canonical_native_connections::consultation) struct MovementProbe {
@@ -317,28 +513,28 @@ impl MovementProbe {
     pub(in crate::canonical_native_connections::consultation) fn server_joined() {
         MOVEMENT_SERVERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
-    pub(in crate::canonical_native_connections::consultation) fn enabled() -> bool {
-        let node = std::env::var_os("CONNECT_GATE6_NODE_MOVEMENTS").as_deref()
-            == Some(std::ffi::OsStr::new("1"));
-        let python = std::env::var_os("CONNECT_GATE6_PYTHON_MOVEMENTS").as_deref()
-            == Some(std::ffi::OsStr::new("1"));
+    /// The movement lane that the runner selected.
+    pub(in crate::canonical_native_connections::consultation) fn selected() -> Option<Surface> {
+        let set = |name| std::env::var_os(name).as_deref() == Some(std::ffi::OsStr::new("1"));
+        let mut lanes = [
+            set("CONNECT_GATE6_NODE_MOVEMENTS").then_some(Surface::Node),
+            set("CONNECT_GATE6_PYTHON_MOVEMENTS").then_some(Surface::Python),
+            Surface::browser("CONNECT_GATE6_BROWSER_MOVEMENTS").map(Surface::Browser),
+        ]
+        .into_iter()
+        .flatten();
+        let lane = lanes.next();
         assert!(
-            !(node && python),
+            lanes.next().is_none(),
             "Select exactly one installed SDK movement lane"
         );
-        node || python
+        lane
     }
-    pub(in crate::canonical_native_connections::consultation) fn python() -> bool {
-        Self::enabled()
-            && std::env::var_os("CONNECT_GATE6_PYTHON_MOVEMENTS").as_deref()
-                == Some(std::ffi::OsStr::new("1"))
+    pub(in crate::canonical_native_connections::consultation) fn enabled() -> bool {
+        Self::selected().is_some()
     }
-    fn consumer_env() -> &'static str {
-        if Self::python() {
-            "CONNECT_GATE6_PYTHON_MOVEMENT_CONSUMER"
-        } else {
-            "CONNECT_GATE6_NODE_MOVEMENT_CONSUMER"
-        }
+    fn surface() -> Surface {
+        Self::selected().expect("an installed SDK movement lane")
     }
     pub(in crate::canonical_native_connections::consultation) async fn register(
         f: &Fixture,
@@ -357,7 +553,7 @@ impl MovementProbe {
             config,
             mode,
             json!({"command":command,"consultation":consultation}),
-            Self::consumer_env(),
+            Self::surface(),
             "registered",
         )
         .await;
@@ -410,7 +606,7 @@ impl MovementProbe {
             config,
             "move-recovery",
             json!({"reference":reference,"state":state}),
-            Self::consumer_env(),
+            Self::surface(),
             "stopped",
         )
         .await;
@@ -451,7 +647,7 @@ impl MovementProbe {
 #[tokio::test]
 #[ignore = "Requires installed Node consultation consumer under .local"]
 async fn installed_node_consultation_and_return_preserve_actual_private_and_restored_audio() {
-    assert!(!python_consult());
+    assert_eq!(Surface::consulting(), Surface::Node);
     for algorithm in ["EdDSA", "ES256"] {
         private_candidate_case_with_auxiliary_checks(
             true,
@@ -475,7 +671,7 @@ async fn installed_node_consultation_and_return_preserve_actual_private_and_rest
 #[tokio::test]
 #[ignore = "Requires installed Node consultation consumer under .local"]
 async fn installed_node_consultation_return_after_remote_eof_cannot_claim_a_continuing_call() {
-    assert!(!python_consult());
+    assert_eq!(Surface::consulting(), Surface::Node);
     for algorithm in ["EdDSA", "ES256"] {
         private_candidate_case_with_auxiliary_checks(
             true,
@@ -566,4 +762,45 @@ async fn installed_python_consultation_return_after_remote_eof_cannot_claim_a_co
             })
         );
     }
+}
+
+/// The page has its own signed control peer. The Session's audio stays with
+/// the native peers, so the page can never be what keeps it alive.
+async fn installed_browser_consultation(remote_ended: bool) {
+    let Surface::Browser(transport) = Surface::consulting() else {
+        panic!("select CONNECT_GATE6_BROWSER_CONSULT=webtransport or wss-webrtc");
+    };
+    for algorithm in ["EdDSA", "ES256"] {
+        private_candidate_case_with_auxiliary_checks(
+            true,
+            remote_ended,
+            false,
+            true,
+            false,
+            None,
+            false,
+            false,
+            Some(Auxiliary::Node(algorithm)),
+        )
+        .await;
+        eprintln!(
+            "installed-browser-consultation-witness {}",
+            json!({"algorithm":algorithm,"transport":transport,
+                "audio_case":if remote_ended {"remote-ended"} else {"restored"},
+                "current_return_authority":true,"original_record_recovered":true,"server_joined":true,
+                "physical_peers_drained":true,"media_readers_drained":true})
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires the installed browser package, Chromium and CONNECT_GATE6_BROWSER_CONSULT"]
+async fn installed_browser_consultation_and_return_preserve_actual_private_and_restored_audio() {
+    installed_browser_consultation(false).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires the installed browser package, Chromium and CONNECT_GATE6_BROWSER_CONSULT"]
+async fn installed_browser_consultation_return_after_remote_eof_cannot_claim_a_continuing_call() {
+    installed_browser_consultation(true).await;
 }

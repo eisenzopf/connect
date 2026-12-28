@@ -418,44 +418,13 @@ pub(super) async fn uncertainty(
         .unwrap()
         .read_refused(super::saved("sdk-admin-never-written"), false)
         .await;
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let original: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='sdk-admin-uncertain'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let queued: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='sdk-admin-never-written'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(original, 1);
-    assert_eq!(queued, 0);
-    let original_effect: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM identities WHERE alias='sdk-admin-uncertain-target'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let queued_effect: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM identities WHERE alias='sdk-admin-never-written-target'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(original_effect, 1);
-    assert_eq!(queued_effect, 0);
-    drop(db);
+    super::super::journal::identity(
+        &f,
+        "sdk-admin-uncertain",
+        "sdk-admin-uncertain-target",
+        observed.value["identity_id"].as_str().unwrap(),
+    );
+    super::super::journal::absent(&f, "sdk-admin-never-written", None);
     recovered.close(options()).await.unwrap();
     drained(&f).await;
     f.server.shutdown().await.unwrap();

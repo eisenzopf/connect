@@ -47,7 +47,7 @@ impl Worker {
         if let Some(key) = crate::secrets::optional("TELNYX_API_KEY")? {
             drivers.push(Arc::new(Telnyx::new(
                 key.expose(),
-                "https://api.telnyx.com/v2",
+                connect_connectors::telnyx_api_base()?.as_str(),
             )?));
         }
         if let Some(key) = crate::secrets::optional("VAPI_PRIVATE_KEY")? {

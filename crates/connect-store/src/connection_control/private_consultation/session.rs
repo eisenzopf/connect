@@ -1,5 +1,7 @@
-//! A name can have one invitation. A marker only asserts which registered
-//! invitation the signed peer expects. It cannot create one or widen it.
+//! The accepted `session.consult` is the invitation. A name can have one, and a
+//! marker only names which one the signed peer expects. It grants nothing and
+//! cannot widen it: the audience, the primary and both rights come from the
+//! original, while the Session still waits for the person who was asked.
 use super::*;
 use crate::runtime_membership::topology::attempts::control::{self, Parent};
 use crate::transitions::private_execution::{links, sip};
@@ -203,6 +205,285 @@ pub(crate) fn current_parent(
     Ok((parent, scopes, until, pin))
 }
 
+/// The original request, as far as it says who talks in private.
+struct Asked {
+    private: Vec<String>,
+    retained: String,
+}
+
+fn asked(parent: &Parent) -> Result<Asked> {
+    let value: serde_json::Value =
+        serde_json::from_str(&parent.admission.intent).map_err(|_| Error::storage())?;
+    let intent = &value["intent"];
+    let private: Vec<String> = serde_json::from_value(intent["private_participants"].clone())
+        .map_err(|_| Error::storage())?;
+    if private.len() != 2 {
+        return Err(Error::new(
+            "unsupported-media-profile",
+            "Native private preparation requires two private Participants",
+        ));
+    }
+    Ok(Asked {
+        private,
+        retained: intent["retained_connid"]
+            .as_str()
+            .ok_or_else(Error::storage)?
+            .into(),
+    })
+}
+
+/// The one candidate that this original allows on this Endpoint.
+fn leg(
+    owner: &Arc<crate::InstallationOwnership>,
+    parent: &Parent,
+    credential: &str,
+    intent: &OfferIntent,
+    target: &crate::VerifiedEndpoint,
+) -> Result<(Candidate, Vec<(String, String, u64)>)> {
+    let admission = &parent.admission;
+    let primary = admission
+        .connection
+        .as_deref()
+        .ok_or_else(Error::forbidden)?;
+    if primary == intent.connection_id
+        || target.withdrawn()
+        || target.tenant != admission.tenant
+        || target.transport != intent.endpoint_transport()?
+        || !matches!(target.transport.as_str(), "quic" | "webtransport")
+    {
+        return Err(Error::forbidden());
+    }
+    let source = native_slot(owner, parent, primary)?.ok_or_else(Error::forbidden)?;
+    let mut audience = Vec::new();
+    for pid in &asked(parent)?.private {
+        let (who, epoch) = admission.members.get(pid).ok_or_else(Error::forbidden)?;
+        audience.push((who.clone(), pid.clone(), *epoch));
+    }
+    audience.sort();
+    let (_, pid, epoch) = audience
+        .iter()
+        .find(|(who, _, _)| who == &target.identity)
+        .ok_or_else(Error::forbidden)?;
+    if pid == source.participant.as_str()
+        || intent.by_participant.as_ref().is_some_and(|by| by != pid)
+        || !audience
+            .iter()
+            .any(|(_, id, e)| id == source.participant.as_str() && *e == source.epoch)
+    {
+        return Err(Error::forbidden());
+    }
+    let leg = Candidate {
+        connection: intent.connection_id.clone(),
+        tenant: None,
+        credential: credential.to_owned(),
+        primary: primary.to_owned(),
+        endpoint: target.id.clone(),
+        revision: target.revision,
+        device: target.device.clone(),
+        participant: pid.clone(),
+        epoch: *epoch,
+        audience: serde_json::to_string(&audience).map_err(|_| Error::storage())?,
+        offer: Some(crate::provisioning::canonical_json(
+            &serde_json::to_value(intent).map_err(|_| Error::storage())?,
+        )?),
+        sip_policy: None,
+    };
+    Ok((leg, audience))
+}
+
+/// Nothing has used this name, and the primary may start another private talk.
+fn require_free(
+    store: &Store,
+    owner: &Arc<crate::InstallationOwnership>,
+    parent: &Parent,
+    leg: &Candidate,
+) -> Result<()> {
+    let installed = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let session = &parent.progress.session;
+    if parent.progress.state != OperationState::Accepted
+        || installed.sdp.preparations.contains_name(&leg.connection)?
+        || installed.prior_operations.prior_connection(&leg.connection)
+        || crate::peer_authority::held_by(owner, session, &leg.connection)?.is_some()
+        || sip::issued_by_owner(owner, &leg.connection, store.runtime_epoch())?.is_some()
+    {
+        return Err(conflict());
+    }
+    // A candidate may become the next primary only after the confirmed
+    // directed handoff of that exact pair consumed its previous floor.
+    let primary = leg.primary.as_str();
+    if let Some(floor) =
+        crate::transitions::private_execution::floor::registration_floor(owner, primary)?
+    {
+        if !floor.candidate {
+            return Err(conflict());
+        }
+        let source = native_slot(owner, parent, primary)?.ok_or_else(Error::forbidden)?;
+        let retained = asked(parent)?.retained;
+        let other = native_slot(owner, parent, &retained)?.ok_or_else(conflict)?;
+        let cut = crate::runtime_membership::topology::attempts::occupancy::session_pair(
+            owner,
+            session,
+            &[primary.to_owned()],
+            &[retained],
+            |to, selected| {
+                let slot = if to { &source } else { &other };
+                selected["connection_id"] == slot.id
+                    && selected["runtime_connection_id"] == slot.runtime
+                    && selected["participant_id"] == slot.participant
+                    && selected["membership_epoch"] == slot.epoch
+                    && selected["generation"] == slot.generation
+                    && selected["endpoint_id"] == slot.endpoint
+            },
+        )?;
+        if !cut.is_some_and(|c| c.consultation.as_deref() == Some(floor.record.as_str())) {
+            return Err(conflict());
+        }
+    }
+    Ok(())
+}
+
+/// An open consultation as the person whom it asks for sees it.
+struct Invited {
+    parent: Parent,
+    leg: Candidate,
+    context: Context,
+    pin: crate::RuntimeCredentialWitness,
+    target: Arc<crate::VerifiedEndpoint>,
+}
+
+/// Everybody else gets the same answer, whether there is such a consultation,
+/// it is over, or it asks for another person.
+fn invited(
+    store: &Store,
+    actor: &Actor,
+    tenant: &str,
+    device: &str,
+    intent: &OfferIntent,
+    record: &str,
+) -> Result<Invited> {
+    let find = || -> Result<Invited> {
+        let owner = store.require_runtime_owner()?;
+        // The live Session answers. It waits only from the confirmed record
+        // until the leg is ready, the original ends or somebody is lost.
+        let credential = owner
+            .consultation_owner
+            .get()
+            .and_then(|live| live.invitation(&intent.session_id, record, &actor.identity_id))
+            .ok_or_else(Error::forbidden)?;
+        let digest = control::session_parent(&owner, record)?
+            .ok_or_else(Error::forbidden)?
+            .progress
+            .original_digest;
+        let (parent, scopes, expires_at, pin) =
+            current_parent(store, record, &digest, &credential, intent)?;
+        let target = store.endpoint_directory()?.native(
+            tenant,
+            &actor.identity_id,
+            device,
+            &intent.endpoint_transport()?,
+        )?;
+        let (leg, audience) = leg(&owner, &parent, &credential, intent, &target)?;
+        let directory = owner
+            .session_directories
+            .live(&parent.progress.conversation)?
+            .ok_or_else(Error::forbidden)?;
+        // An assistant is reached only through its configured provider, which
+        // gives it a fresh private context.
+        if parent.admission.tenant != tenant
+            || target.identity != actor.identity_id
+            || target.device != device
+            || directory.resolve(&actor.identity_id)?.member.kind
+                != connect_protocol::provisioning::IdentityKind::Human
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Invited {
+            parent,
+            leg,
+            context: Context {
+                record: record.into(),
+                audience,
+                scopes,
+                expires_at,
+            },
+            pin,
+            target,
+        })
+    };
+    let found = find().map_err(|error| match error.code.as_str() {
+        // Only a lock that is in use. Whoever was not asked never gets here:
+        // the live Session refused them before anything was read for them.
+        "authority-busy" => error,
+        _ => Error::forbidden(),
+    })?;
+    // A device that may not hear the talk would only use the place up.
+    actor.require("stream.subscribe")?;
+    // This person knows that they were asked, so they may learn the reason.
+    let owner = store.require_runtime_owner()?;
+    if links::candidate_registered(&owner, record)? {
+        return Err(conflict());
+    }
+    require_free(store, &owner, &found.parent, &found.leg)?;
+    Ok(found)
+}
+
+impl Store {
+    /// The person who was asked answers with this signed and fully checked
+    /// offer. The caller still holds the readers of its admission, which cover
+    /// the original, both people and the Conversation, so nothing here waits:
+    /// a lock or a journal turn in use is `authority-busy`, and nothing is
+    /// taken then. The one journal entry decides between two devices. `None`
+    /// for an offer that has no invitation to answer or answers one that it
+    /// holds already.
+    pub fn answer_private_consultation(
+        &self,
+        proof: &crate::PeerAuthorityGuard,
+    ) -> Result<Option<String>> {
+        let crate::PeerCommand::NativeConnectionOffer(intent) = &proof.request.command else {
+            return Err(Error::forbidden());
+        };
+        let Some(record) = marker(intent)? else {
+            return Ok(None);
+        };
+        let owner = self.require_runtime_owner()?;
+        if private_media::session_invitation(&owner, self.runtime_epoch(), &intent.connection_id)?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        audio_only(intent)?;
+        let actor = &proof.metadata.actor;
+        let found = invited(
+            self,
+            actor,
+            &proof.metadata.tenant_id,
+            &proof.request.device.id,
+            intent,
+            record,
+        )?;
+        if !proof.current() || !proof.covers(self, &found.context.scopes) {
+            return Err(Error::forbidden());
+        }
+        let until = found.context.expires_at.min(proof.expires_at());
+        // Another device of this person was first.
+        let pending = links::stage_mounted(self, &found.parent, links::Link::Candidate(found.leg))
+            .map_err(|_| conflict())?;
+        let mut writer = self.try_connection()?;
+        let tx = self.recording_immediate_transaction(&mut writer)?;
+        if crate::now() >= until
+            || found.target.withdrawn()
+            || !pending.current()
+            || !found.pin.current_in(self)
+            || !proof.current()
+            || crate::identity::directory::lookup(&tx, &actor.identity_id)?.kind != "human"
+        {
+            return Err(Error::forbidden());
+        }
+        links::commit(tx, Some(pending))?;
+        Ok(Some(record.to_owned()))
+    }
+}
+
 pub(crate) fn audience(
     store: &Store,
     actor: &Actor,
@@ -219,11 +500,13 @@ pub(crate) fn audience(
     let Some((record, registration)) =
         private_media::session_invitation(&owner, store.runtime_epoch(), &intent.connection_id)?
     else {
-        if private.is_some() {
-            return Err(Error::new(
-                "not-ready",
-                "Private native invitation is not registered",
-            ));
+        if let Some(record) = private {
+            if handoff {
+                return Err(Error::forbidden());
+            }
+            audio_only(intent)?;
+            let found = invited(store, actor, tenant, device, intent, record)?;
+            return Ok(Audience::Private(found.context, found.pin));
         }
         return Ok(if handoff {
             Audience::Target
@@ -293,7 +576,6 @@ pub(super) fn register(
     primary: &str,
 ) -> Result<()> {
     let owner = store.require_runtime_owner()?;
-    let installed = owner.session_writer.get().ok_or_else(Error::forbidden)?;
     if !origin
         .owner
         .upgrade()
@@ -303,19 +585,6 @@ pub(super) fn register(
         || intent.offer.get("replacement_preparation").is_some()
     {
         return Err(Error::forbidden());
-    }
-    let TransitionIntent::Consult {
-        private_participants,
-        ..
-    } = &origin.request().intent
-    else {
-        return Err(Error::forbidden());
-    };
-    if private_participants.len() != 2 {
-        return Err(Error::new(
-            "unsupported-media-profile",
-            "Native private preparation requires two private Participants",
-        ));
     }
     let resolve = || {
         current_parent(
@@ -339,7 +608,6 @@ pub(super) fn register(
     if !store.authority_covers(&held, &current)
         || parent.progress.operation != origin.request().operation_id
         || admission.connection.as_deref() != Some(primary)
-        || primary == intent.connection_id
     {
         return Err(Error::forbidden());
     }
@@ -347,48 +615,7 @@ pub(super) fn register(
         .endpoint_directory()?
         .verified(endpoint)
         .ok_or_else(Error::forbidden)?;
-    if target.withdrawn()
-        || target.tenant != admission.tenant
-        || target.transport != intent.endpoint_transport()?
-        || !matches!(target.transport.as_str(), "quic" | "webtransport")
-    {
-        return Err(Error::forbidden());
-    }
-    let source = native_slot(&owner, &parent, primary)?.ok_or_else(Error::forbidden)?;
-    let mut audience = Vec::new();
-    for pid in private_participants {
-        let (who, epoch) = admission.members.get(pid).ok_or_else(Error::forbidden)?;
-        audience.push((who.clone(), pid.clone(), *epoch));
-    }
-    audience.sort();
-    let (_, pid, epoch) = audience
-        .iter()
-        .find(|(who, _, _)| who == &target.identity)
-        .ok_or_else(Error::forbidden)?;
-    if pid == source.participant.as_str()
-        || intent.by_participant.as_ref().is_some_and(|by| by != pid)
-        || !audience
-            .iter()
-            .any(|(_, id, e)| id == source.participant.as_str() && *e == source.epoch)
-    {
-        return Err(Error::forbidden());
-    }
-    let leg = Candidate {
-        connection: intent.connection_id.clone(),
-        tenant: None,
-        credential: origin.credential.clone(),
-        primary: primary.to_owned(),
-        endpoint: endpoint.to_owned(),
-        revision: target.revision,
-        device: target.device.clone(),
-        participant: pid.clone(),
-        epoch: *epoch,
-        audience: serde_json::to_string(&audience).map_err(|_| Error::storage())?,
-        offer: Some(crate::provisioning::canonical_json(
-            &serde_json::to_value(intent).map_err(|_| Error::storage())?,
-        )?),
-        sip_policy: None,
-    };
+    let (leg, _) = leg(&owner, &parent, &origin.credential, intent, &target)?;
     if let Some((record, prior)) =
         private_media::session_invitation(&owner, store.runtime_epoch(), &intent.connection_id)?
     {
@@ -401,49 +628,7 @@ pub(super) fn register(
         }
         return Ok(());
     }
-    if parent.progress.state != OperationState::Accepted
-        || installed
-            .sdp
-            .preparations
-            .contains_name(&intent.connection_id)?
-        || installed
-            .prior_operations
-            .prior_connection(&intent.connection_id)
-        || crate::peer_authority::held_by(&owner, &intent.session_id, &intent.connection_id)?
-            .is_some()
-        || sip::issued_by_owner(&owner, &intent.connection_id, store.runtime_epoch())?.is_some()
-    {
-        return Err(conflict());
-    }
-    // A candidate may become the next primary only after the confirmed
-    // directed handoff of that exact pair consumed its previous floor.
-    if let Some(floor) =
-        crate::transitions::private_execution::floor::registration_floor(&owner, primary)?
-    {
-        if !floor.candidate {
-            return Err(conflict());
-        }
-        let retained = origin.request().intent.retained();
-        let other = native_slot(&owner, &parent, retained)?.ok_or_else(conflict)?;
-        let cut = crate::runtime_membership::topology::attempts::occupancy::session_pair(
-            &owner,
-            &intent.session_id,
-            &[primary.to_owned()],
-            &[retained.to_owned()],
-            |to, selected| {
-                let slot = if to { &source } else { &other };
-                selected["connection_id"] == slot.id
-                    && selected["runtime_connection_id"] == slot.runtime
-                    && selected["participant_id"] == slot.participant
-                    && selected["membership_epoch"] == slot.epoch
-                    && selected["generation"] == slot.generation
-                    && selected["endpoint_id"] == slot.endpoint
-            },
-        )?;
-        if !cut.is_some_and(|c| c.consultation.as_deref() == Some(floor.record.as_str())) {
-            return Err(conflict());
-        }
-    }
+    require_free(store, &owner, &parent, &leg)?;
     let pending = links::stage_mounted(store, &parent, links::Link::Candidate(leg))?;
     let mut writer = store.connection_with_authority(&held)?;
     let tx = writer

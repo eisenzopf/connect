@@ -65,6 +65,16 @@ pub trait ConsultationOwner: Send + Sync {
     /// The journal ended the command, or a phone that was being called for it
     /// will not join any more. The Session knows whether it already switched.
     fn ended(&self, turn: &ConsultationTurn, cancelled: bool);
+    /// The credential that asked for this consultation, while the Session
+    /// waits for `person` to answer it with their own device. `None` before and
+    /// after that, and when the server reaches that person in another way. It
+    /// does not say whom the consultation asks for. It reads only live state
+    /// and never waits.
+    fn invitation(&self, session: &str, consultation: &str, person: &str) -> Option<String>;
+    /// A cancel was recorded for a consultation that may have asked the
+    /// media engine already, so the record keeps waiting for that answer.
+    /// Whoever still waits to ask can stop waiting.
+    fn cancel_asked(&self, _turn: &ConsultationTurn) {}
 }
 
 impl Store {
@@ -80,6 +90,7 @@ impl Store {
 pub(crate) enum Moment {
     Admitted,
     Ended { cancelled: bool },
+    CancelAsked,
 }
 
 /// The Session's part in one commit of the control journal.
@@ -137,7 +148,7 @@ impl Decision {
                 let heard = match moment {
                     Moment::Admitted => private_execution::standing::named(c, &consultation)?
                         .is_some_and(|standing| standing.heard),
-                    Moment::Ended { .. } => false,
+                    Moment::Ended { .. } | Moment::CancelAsked => false,
                 };
                 (
                     consultation,
@@ -155,7 +166,7 @@ impl Decision {
                     .session
                     .topology_revision
             }
-            Moment::Ended { .. } => a.expected,
+            Moment::Ended { .. } | Moment::CancelAsked => a.expected,
         };
         Ok(Some(Self {
             owner: live.clone(),
@@ -177,7 +188,7 @@ impl Decision {
     pub(crate) fn decide(&self) -> Result<()> {
         match self.moment {
             Moment::Admitted => self.owner.decide(&self.turn),
-            Moment::Ended { .. } => Ok(()),
+            Moment::Ended { .. } | Moment::CancelAsked => Ok(()),
         }
     }
 
@@ -185,6 +196,7 @@ impl Decision {
         match self.moment {
             Moment::Admitted => self.owner.recorded(&self.turn, ConsultationRecord::Kept),
             Moment::Ended { cancelled } => self.owner.ended(&self.turn, cancelled),
+            Moment::CancelAsked => self.owner.cancel_asked(&self.turn),
         }
     }
 

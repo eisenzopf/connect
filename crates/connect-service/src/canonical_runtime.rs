@@ -130,6 +130,8 @@ pub(crate) struct Runtime {
     #[cfg(feature = "test-support")]
     pub(crate) held_start: crate::canonical_webrtc::HeldStart,
     #[cfg(feature = "test-support")]
+    pub(crate) busy_answer: crate::canonical_consultation::BusyAnswer,
+    #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
     pub(crate) publisher_probe: crate::canonical_native_subscriptions::publisher_probe::Slot,
@@ -146,6 +148,7 @@ pub(crate) struct Runtime {
     pub(crate) operation_interests: Arc<crate::canonical_session_lifecycle::interests::Interests>,
     pub(crate) routes: std::sync::OnceLock<Arc<rvoip_uctp::v2::reachability::ReachabilityRegistry>>,
     pub(crate) invitation_jobs: Mutex<std::collections::BTreeSet<String>>,
+    pub(crate) switch_waits: crate::canonical_consultation::SwitchWaits,
     pub(crate) session_reconnect_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) session_lifecycle_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) journal_changes:
@@ -209,11 +212,15 @@ pub(crate) struct Runtime {
         std::collections::BTreeMap<String, Arc<crate::canonical_replacement::PreparedReplacement>>,
     >,
     pub(crate) consultation_jobs: Mutex<crate::canonical_media::final_post::OperationJobs>,
+    /// Consultations that wait for a person to answer with their own device.
+    pub(crate) private_invitations:
+        Mutex<std::collections::BTreeMap<String, crate::canonical_consultation::Invitation>>,
     pub(crate) consultation_initializer:
         std::sync::OnceLock<Arc<dyn crate::ConsultationInitializer>>,
     pub(crate) session_initializers: Mutex<crate::session_init::Registry>,
     pub(crate) consultation_audiences:
         Mutex<std::collections::BTreeMap<String, crate::canonical_consultation::AppliedAudience>>,
+    pub(crate) receiver_drains: crate::canonical_media::receiver_drains::ReceiverDrains,
 }
 struct Retirement {
     stop: tokio_util::sync::CancellationToken,
@@ -525,6 +532,8 @@ impl Runtime {
             #[cfg(feature = "test-support")]
             held_start: Default::default(),
             #[cfg(feature = "test-support")]
+            busy_answer: Default::default(),
+            #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
             #[cfg(feature = "test-support")]
             publisher_probe: Default::default(),
@@ -537,6 +546,7 @@ impl Runtime {
             operation_interests: Default::default(),
             routes: Default::default(),
             invitation_jobs: Mutex::new(Default::default()),
+            switch_waits: Default::default(),
             session_lifecycle_worker: Mutex::new(None),
             journal_changes: Default::default(),
             native_recovery_worker: Mutex::new(None),
@@ -571,9 +581,11 @@ impl Runtime {
             handoffs: Mutex::new(Default::default()),
             replacements: Mutex::new(Default::default()),
             consultation_jobs: Mutex::new(Default::default()),
+            private_invitations: Mutex::new(Default::default()),
             consultation_initializer: std::sync::OnceLock::new(),
             session_initializers: Mutex::new(Default::default()),
             consultation_audiences: Mutex::new(Default::default()),
+            receiver_drains: Default::default(),
         });
         crate::session_runtime::publications::install(&runtime, &store)?;
         let live = crate::back_reference::BackRef::from(Arc::downgrade(&runtime));

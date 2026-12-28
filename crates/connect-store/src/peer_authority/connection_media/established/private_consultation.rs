@@ -22,6 +22,19 @@ pub struct NativePrivateConsultationSeal {
     members: BTreeSet<String>,
     predecessor: Option<ConsultationPredecessor>,
     credential_origins: std::collections::BTreeMap<String, Arc<NativeMediaOrigin>>,
+    cut: crate::transitions::private_execution::AudienceCut,
+}
+
+/// The call of one begun consultation is closed to everybody but the
+/// consulted person, from the step before the media engine publishes its
+/// switch. Whoever holds this says so when the engine published nothing.
+pub struct PublicAudienceClosed(crate::transitions::private_execution::AudienceCut);
+impl PublicAudienceClosed {
+    /// The media engine published nothing for this ask: the call is as it
+    /// was. Call it only when that is certain. One atomic write, no lock.
+    pub fn nothing_published(&self) {
+        self.0.nothing_published();
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -40,6 +53,7 @@ impl NativePrivateConsultationSeal {
             members: BTreeSet::new(),
             predecessor: None,
             credential_origins: Default::default(),
+            cut: crate::transitions::private_execution::AudienceCut::detached(),
         }
     }
 }
@@ -128,6 +142,7 @@ impl NativePrivateConsultationSeal {
             members,
             predecessor: read.predecessor().cloned(),
             credential_origins: Default::default(),
+            cut: crate::transitions::private_execution::audience_cut(c, record, attempt)?,
         };
         let scene = sealed.current(store, c, owner)?;
         let private = Arc::new(sealed);
@@ -178,6 +193,17 @@ impl NativePrivateConsultationSeal {
             .get(original.connection_id())
             .map(AsRef::as_ref)
             .unwrap_or(original)
+    }
+
+    /// Close the call to everybody but the consulted person, before the media
+    /// engine is given anything to publish. From here on the Store refuses
+    /// the caller every other partner, also for rights asked or renewed since
+    /// the begin. Only this process knows it. It is one atomic write: it
+    /// takes no lock and cannot wait for anything the engine's switch holds.
+    pub fn close_public_audience(&self) -> Result<PublicAudienceClosed> {
+        self.installation_owner()?;
+        self.cut.close();
+        Ok(PublicAudienceClosed(self.cut.clone()))
     }
 
     pub fn depends_on_connection(&self, connection: &str) -> bool {
@@ -265,9 +291,8 @@ impl NativePrivateConsultationSeal {
                AND o.state IN ('preparing','ready','committing','completed')
                AND e.provider='native-consultation' AND e.attempt=1 AND e.submission_generation=1
                AND e.state IN ('submitting','confirmed')
-               AND NOT EXISTS(SELECT 1 FROM issued_native_returns r
-                   JOIN issued_consultation_effects f ON f.id=r.effect_id AND f.state='confirmed'
-                   WHERE r.consultation_record_id=o.record_id AND r.applied_json IS NOT NULL)
+               AND NOT EXISTS(SELECT 1 FROM restored_consultations r
+                   WHERE r.operation_record_id=o.record_id)
                AND NOT EXISTS(SELECT 1 FROM issued_native_handoffs h
                    JOIN handoff_operations move ON move.record_id=h.operation_record_id
                    JOIN handoff_effects f ON f.id=h.effect_id AND f.operation_record_id=h.operation_record_id AND f.state='confirmed'
@@ -445,7 +470,10 @@ pub(crate) fn attach_physical_bindings(
     keys: &mut BTreeSet<Key>,
 ) -> Result<()> {
     let private = selected["private"].as_array().ok_or_else(Error::storage)?;
-    for binding in private.iter().chain(with_remote.then_some(&selected["remote"])) {
+    for binding in private
+        .iter()
+        .chain(with_remote.then_some(&selected["remote"]))
+    {
         let connection = binding["connection_id"]
             .as_str()
             .ok_or_else(Error::storage)?;

@@ -24,7 +24,14 @@ impl Runtime {
         let base = base_profile()?;
         *stage = "admission";
         let (lease, prepared) = match self
-            .start_attempt(&a, &physical, credential, &base, operation_stop)
+            .start_attempt(
+                &a,
+                &physical,
+                credential,
+                &base,
+                registration,
+                operation_stop,
+            )
             .await?
         {
             attempt::Decision::Replay(reply) => return Ok(reply),

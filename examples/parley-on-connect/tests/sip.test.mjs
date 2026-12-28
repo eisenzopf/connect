@@ -56,6 +56,12 @@ test("duplicate UDP invitations allocate one SIP/RTP leg; decoded marker, pause 
     await send(s.client, s.invite, s.fixture.port); await until(() => s.responses.some((b) => b.startsWith("SIP/2.0 481")));
     assert.equal(s.fixture.effects, 1); await s.fixture.close(); await s.fixture.close(); assert.equal(s.fixture.pendingSends, 0);
 });
+test("a phone samples without a break although its timer is late", async (t) => {
+    const s = await scene(t); await connect(s); await until(() => s.packets.length > 3);
+    for (let late = 0; late < 5; late++) { const from = performance.now(); while (performance.now() - from < 33); await sleep(15); }
+    await until(() => s.packets.length > 15);
+    assert.deepEqual([...new Set(s.packets.slice(1).map((packet, index) => packet.timestamp - s.packets[index].timestamp))], [160]);
+});
 test("phone emits configured DTMF only after real prompt frames from the offered peer", async (t) => {
     const s = await scene(t, { waitForPrompt: true, confirmationDigit: "1", markerHz: 300 }); await connect(s);
     const impostor = await socket(t); await send(impostor, rtp(marker(500)), s.mediaPort); await sleep(40);
@@ -64,7 +70,9 @@ test("phone emits configured DTMF only after real prompt frames from the offered
     await sleep(40); assert.equal(s.packets.length, 0);
     await send(s.media, rtp(marker(500), { sequence: 3 }), s.mediaPort);
     await until(() => s.packets.filter((p) => p.type === 101 && (p.payload[1] & 128)).length === 3);
-    const events = s.packets.filter((p) => p.type === 101); assert.equal(events.length, 4);
+    const events = s.packets.filter((p) => p.type === 101); assert.equal(events.length, 7);
+    // Held for 100 ms. Connect does not take less than 40 ms for a key.
+    assert.deepEqual(events.map((p) => p.payload.readUInt16BE(2)), [160, 320, 480, 640, 800, 800, 800]);
     assert.ok(events.every((p) => p.payload[0] === 1)); assert.equal(new Set(events.map((p) => p.timestamp)).size, 1);
     await until(() => s.packets.some((p) => p.type === 0)); assert.ok(magnitude(s.packets.find((p) => p.type === 0).payload, 300) > 4000);
 });
@@ -72,9 +80,9 @@ test("wrong-digit and no-confirmation fixture profiles remain distinguishable", 
     for (const digit of ["9", null]) {
         const s = await scene(t, { confirmationDigit: digit }, `digit-${digit}`); await connect(s);
         for (let i = 0; i < 3; i++) await send(s.media, rtp(marker(500)), s.mediaPort);
-        await until(() => s.fixture.dialogs.get(s.id).received === 3); await sleep(60);
+        await until(() => s.fixture.dialogs.get(s.id).received === 3); await sleep(200);
         const events = s.packets.filter((p) => p.type === 101);
-        if (digit === null) assert.equal(events.length, 0); else assert.ok(events.length === 4 && events.every((p) => p.payload[0] === 9));
+        if (digit === null) assert.equal(events.length, 0); else assert.ok(events.length === 7 && events.every((p) => p.payload[0] === 9));
     }
 });
 test("no-answer CANCEL terminates original invitation; another SIP peer cannot control it", async (t) => {

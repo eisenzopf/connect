@@ -403,6 +403,19 @@ impl Service {
             .register(adapter)
             .map_err(|_| Error::new("conflict", "Canonical transport registration refused"))
     }
+    /// Whether a native adapter still holds the route of this runtime
+    /// connection: the question the runtime itself asks before it gives a
+    /// call back. An observation for diagnosis and for conformance tests
+    /// only. It retains nothing and grants nothing. Product code must not
+    /// decide anything from it and must not ask it again and again, and it
+    /// stays out of every transport. `Some(false)` for a route that is gone
+    /// or was never known, `None` without a runtime.
+    pub fn canonical_native_connection_live(&self, connection: &str) -> Option<bool> {
+        let id = rvoip_core::ids::ConnectionId::from_string(connection.to_owned());
+        self.canonical_runtime
+            .get()
+            .map(|runtime| runtime.native_connection_live(&id))
+    }
     pub fn canonical_runtime_snapshot(&self) -> Option<CanonicalRuntimeSnapshot> {
         self.canonical_runtime
             .get()
@@ -518,6 +531,20 @@ impl Service {
     pub fn session_hold_at_browser_start_pending_for_test(&self) -> Result<bool> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         Ok(runtime.held_start.armed())
+    }
+    /// Something else uses the Store, for `hold`, from the moment at which the
+    /// next person answers a private consultation.
+    #[cfg(feature = "test-support")]
+    pub fn hold_store_at_next_answer_for_test(&self, hold: std::time::Duration) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        runtime.busy_answer.arm(hold);
+        Ok(())
+    }
+    /// Whether that hold still waits for an answer.
+    #[cfg(feature = "test-support")]
+    pub fn store_hold_at_next_answer_pending_for_test(&self) -> Result<bool> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.busy_answer.armed())
     }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
@@ -771,6 +798,22 @@ impl Service {
             )
     }
 
+    /// Let Core finish its own hang-up of a transfer's phone before the
+    /// transfer asks for the same hang-up. Nothing is paused: the transfer
+    /// waits for the result of Core's cleanup and then goes on.
+    #[cfg(feature = "test-support")]
+    pub fn let_core_end_canonical_telephone_first_for_test(&self, operation_id: &str) -> Result<()> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("telephone-core-ends-first:{operation_id}"),
+                false,
+            )
+            .map(|_| ())
+    }
+
     /// Pause one installed public video release before its original WSS send.
     /// The Core cut is already visible and its transient readers are gone.
     #[cfg(feature = "test-support")]
@@ -819,6 +862,45 @@ impl Service {
                 &format!("credential-refresh-begin:{connection_id}"),
                 false,
             )
+    }
+
+    /// Pause an exact refresh just before one of its steps: `selection`,
+    /// `ordinary`, `private` or `install`. With `-busy` behind the step, enter
+    /// only after a lock in use refused it.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_native_credential_refresh_step_for_test(
+        &self,
+        connection_id: &str,
+        step: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("credential-refresh-{step}:{connection_id}"),
+                false,
+            )
+    }
+
+    /// Own the live control metadata of one connection as another holder
+    /// would, until the returned value drops.
+    #[cfg(feature = "test-support")]
+    pub fn hold_canonical_connection_metadata_for_test(
+        &self,
+        runtime_connection_id: &str,
+    ) -> Result<impl Sized + Send> {
+        let id = rvoip_core::ids::ConnectionId::from_string(runtime_connection_id);
+        let controller = self
+            .canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .connection_native_adapter(&id)?
+            .media_controller(&id)
+            .map_err(|_| Error::forbidden())?;
+        Ok(canonical_native_streams::selection_probe::hold_metadata(
+            controller,
+        ))
     }
 
     /// Enter only after the original attempted Applied write returns Busy.
@@ -1200,6 +1282,14 @@ impl Service {
             .media
             .with_native_binding_for_test(connection_id, hold)
     }
+    /// Call before closing any transport at server shutdown. Receivers that
+    /// a finished device move still serves end here, as a shutdown.
+    pub fn end_receiver_drains(&self) {
+        if let Some(runtime) = self.canonical_runtime.get() {
+            runtime.receiver_drains.shut_down();
+        }
+    }
+
     /// Drain the registered adapter's owned work after physical intake stops.
     /// Use one bounded deadline across worker groups and report any
     /// refused or unjoined retirement; physical closure alone is not completion.

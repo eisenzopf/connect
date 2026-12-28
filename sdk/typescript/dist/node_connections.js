@@ -28,6 +28,16 @@ function frozen(v) {
     }
     return v;
 }
+function offeredStream(s) {
+    if (!identifier(s.id) || !medium(s.kind) || !direction(s.direction))
+        invalid();
+    return {
+        id: s.id,
+        kind: s.kind,
+        direction: s.direction,
+        codecs: nonempty(s.codecs, (v) => typeof v === "string" && !!v),
+    };
+}
 export function createConnections(ctx) {
     const owned = Object.freeze({ ...ctx });
     return Object.freeze({
@@ -39,19 +49,24 @@ export function createConnections(ctx) {
         offer: (input, options) => {
             if (!input || !identifier(input.connectionId))
                 invalid();
-            const streams = nonempty(input.streams, (v) => !!v && typeof v === "object").map((s) => {
-                if (!identifier(s.id) ||
-                    !medium(s.kind) ||
-                    !direction(s.direction))
-                    invalid();
-                return {
-                    id: s.id,
-                    kind: s.kind,
-                    direction: s.direction,
-                    codecs: nonempty(s.codecs, (v) => typeof v === "string" && !!v),
-                };
-            });
+            const streams = nonempty(input.streams, (v) => !!v && typeof v === "object").map(offeredStream);
             return owned.mutate(input.connectionId, { type: "offer", streams }, owned.kinds.connection_offer, options);
+        },
+        answerConsultation: (input, options) => {
+            if (!input ||
+                !identifier(input.connectionId) ||
+                !identifier(input.consultationRecordId) ||
+                !input.audio ||
+                typeof input.audio !== "object")
+                invalid();
+            const audio = offeredStream(input.audio);
+            if (audio.kind !== "audio" || audio.direction !== "sendrecv")
+                invalid();
+            return owned.mutate(input.connectionId, {
+                type: "answer_consultation",
+                consultation: input.consultationRecordId,
+                audio,
+            }, owned.kinds.connection_offer, options);
         },
     });
 }
@@ -60,16 +75,20 @@ export class SdkConnection {
     ctx;
     id;
     receiptStreamRevision;
+    preparedConsultation;
     get media() {
         return this.ctx.media(this.id);
     }
     conversationId;
     sessionId;
     streams;
-    constructor(ctx, id, receiptStreamRevision) {
+    constructor(ctx, id, receiptStreamRevision, 
+    /** The private consultation this muted device is ready for. */
+    preparedConsultation) {
         this.ctx = ctx;
         this.id = id;
         this.receiptStreamRevision = receiptStreamRevision;
+        this.preparedConsultation = preparedConsultation;
         this.conversationId = ctx.cid;
         this.sessionId = ctx.sid;
         this.streams = Object.freeze({
@@ -339,15 +358,19 @@ export function connectionHandle(v, ctx, expected) {
         "conversationId",
         "sessionId",
         "receiptStreamRevision",
+        "preparedConsultation",
     ]) ||
         v.id !== expected ||
         v.conversationId !== ctx.cid ||
         v.sessionId !== ctx.sid ||
-        (v.receiptStreamRevision !== null && !positive(v.receiptStreamRevision)))
+        (v.receiptStreamRevision !== null &&
+            !positive(v.receiptStreamRevision)) ||
+        (v.preparedConsultation !== undefined &&
+            !identifier(v.preparedConsultation)))
         return protocol();
     return new SdkConnection(ctx, expected, v.receiptStreamRevision === null
         ? undefined
-        : v.receiptStreamRevision);
+        : v.receiptStreamRevision, v.preparedConsultation);
 }
 function codec(v, generation, gates = false) {
     if (!object(v, [

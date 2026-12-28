@@ -65,7 +65,7 @@ fn retained(entry: &Arc<Connection>) -> Result<Option<Arc<Program>>> {
         return Ok(None);
     };
     let incoming = &program.epoch.audio;
-    if !matches!(incoming.successor, Successor::Telephone(_)) {
+    if !matches!(incoming.successor, Successor::Telephone(_)) || program.ended() {
         return Ok(None);
     }
     if !incoming
@@ -343,6 +343,8 @@ impl RtpCredentialOwner {
             };
             Ok(Arc::new(Program {
                 replaced: p.replaced.clone(),
+                ending: p.ending.clone(),
+                unchosen: p.unchosen.clone(),
                 others: p.others.clone(),
                 sip: None,
                 principal: if phone_target {

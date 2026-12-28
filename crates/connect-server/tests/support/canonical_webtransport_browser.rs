@@ -1,4 +1,5 @@
 //! Explicit isolated installed-Chrome qualification; no personal browser state.
+use super::journal_facts::{Journal, MEMBERSHIP, MESSAGE};
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{
@@ -33,39 +34,18 @@ impl Drop for Page {
 }
 async fn page(sdk: bool, media: bool, native: Option<Arc<native_actor::Coordination>>) -> Page {
     let mut sdk_files = if sdk {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/typescript/dist");
-        [
-            "browser_client.js",
-            "browser_control_transport.js",
-            "browser_media.js",
-            "browser_media_capture.js",
-            "browser_capture.js",
-            "browser_audio_worklet.js",
-            "browser_media_renderer.js",
-            "browser_codecs.js",
-            "browser_rtp.js",
-            "browser_rtcp.js",
-            "uctp_json.js",
-            "uctp_signing.js",
-            "uctp_wire.js",
-            "errors.js",
-            "browser_canonical_schema.js",
-            "browser_canonical_validation.js",
-            "browser_deadline.js",
-            "browser_tasks.js",
-            "browser_video_epochs.js",
-            "browser_video_wire.js",
-            "native_video_feedback.js",
-            "uctp_datetime.js",
-        ]
-        .into_iter()
-        .map(|name| {
-            let body = std::fs::read_to_string(root.join(name))
-                .expect("Build the production TypeScript SDK before its explicit browser lane");
-            assert!(body.len() <= 1048576);
-            (format!("/sdk/{name}"), body)
-        })
-        .collect::<std::collections::HashMap<_, _>>()
+        // Every module of the installed package, so a new one is served too.
+        std::fs::read_dir(installed_sdks::typescript_dist())
+            .expect("Build the production TypeScript SDK before its explicit browser lane")
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "js"))
+            .map(|path| {
+                let body = std::fs::read_to_string(&path).unwrap();
+                assert!(body.len() <= 1048576);
+                let name = path.file_name().unwrap().to_str().unwrap();
+                (format!("/sdk/{name}"), body)
+            })
+            .collect::<std::collections::HashMap<_, _>>()
     } else {
         std::collections::HashMap::new()
     };
@@ -538,44 +518,72 @@ async fn browser_profile_mode(
             .iter()
             .all(|c| c.transport == "webtransport"));
     }
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    if sdk && !media {
-        assert_eq!(
-            db.query_row("SELECT count(*) FROM connections", [], |r| r
-                .get::<_, u64>(0))
-                .unwrap(),
-            0
-        );
-    }
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM operations WHERE owner_id=?1 AND operation_id='browser-create'",
-            [&f.client.identity_id],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(db.query_row("SELECT count(*) FROM operations o JOIN connections c ON c.id=o.connection_id JOIN endpoints e ON e.id=c.endpoint_id WHERE o.command_type='connection.offer' AND o.operation_id IN ('browser-offer-0','browser-offer-1') AND o.state='completed' AND e.transport='webtransport'",[],|r|r.get::<_,u64>(0)).unwrap(),if sdk && !media { 0 } else if native_media {1} else { 2 });
-    if native_media {
-        assert_eq!(db.query_row("SELECT count(*) FROM operations o JOIN connections c ON c.id=o.connection_id JOIN endpoints e ON e.id=c.endpoint_id WHERE o.command_type='connection.offer' AND o.operation_id='browser-offer-1' AND o.state='completed' AND e.transport='quic'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    let journal = Journal::read(&f.config.database);
+    let rooms = journal.originals(MEMBERSHIP);
+    let created = rooms.iter().filter(|r| r.original == "browser-create");
+    assert_eq!(created.count(), 1);
+    let offers = journal.commands("ConnectionOffer");
+    let expected: &[_] = if sdk && !media {
+        &[]
+    } else {
+        &[
+            ("browser-offer-0", "webtransport"),
+            (
+                "browser-offer-1",
+                if native_media { "quic" } else { "webtransport" },
+            ),
+        ]
+    };
+    assert_eq!(offers.len(), expected.len());
+    for (name, transport) in expected {
+        let offer = offers.iter().find(|o| o.original == *name).unwrap();
+        assert!(offer.completed());
+        assert_eq!(journal.transport(&offer.seed["target"][0]), *transport);
     }
     if media {
-        assert_eq!(db.query_row("SELECT count(*) FROM operations WHERE command_type='message.send' AND operation_id LIKE 'browser-data-%' AND state='completed'", [], |r|r.get::<_,u64>(0)).unwrap(),6);
+        let messages = journal.originals(MESSAGE);
+        assert_eq!(messages.len(), 6);
+        for (i, credential) in [&f.client.credential, &other.credential]
+            .into_iter()
+            .enumerate()
+        {
+            let actor = f.server.store.authenticate(credential).unwrap();
+            for kind in ["text", "json", "binary"] {
+                let get = connect_protocol::transitions::OperationAction::Get {
+                    operation_id: format!("browser-data-{i}-{kind}"),
+                };
+                let sent = f
+                    .server
+                    .store
+                    .execute_operation_action(&actor.credential_id, get)
+                    .unwrap();
+                assert_eq!(sent.command_type, "message.send");
+                assert_eq!(
+                    sent.state,
+                    connect_protocol::transitions::OperationState::Completed
+                );
+                let mine = messages
+                    .iter()
+                    .filter(|m| m.body["change"]["native_record"] == sent.record_id);
+                let mine: Vec<_> = mine.collect();
+                assert_eq!(mine.len(), 1);
+                assert_eq!(
+                    mine[0].body["change"]["operation"]["message"]["msg_id"],
+                    format!("browser-message-{i}-{kind}")
+                );
+            }
+        }
         tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let retired = db.query_row("SELECT count(*) FROM connections WHERE id IN ('browser-connection-0','browser-connection-1') AND state='retired' AND observed_runtime_id IS NULL", [], |r|r.get::<_,u64>(0)).unwrap();
-                let lifetimes = db.query_row("SELECT count(*) FROM native_connection_lifetimes WHERE connection_id IN ('browser-connection-0','browser-connection-1') AND retired=1", [], |r|r.get::<_,u64>(0)).unwrap();
-                if retired == 2 && lifetimes == 2 { break; }
+            while !expected
+                .iter()
+                .all(|(name, _)| Journal::read(&f.config.database).retired(name))
+            {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }).await.expect("Owned media must durably retire both original Connections");
+        })
+        .await
+        .expect("Owned media must durably retire both original Connections");
     }
-    drop(db);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let s = f.server.service.canonical_runtime_snapshot().unwrap();

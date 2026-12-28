@@ -1689,6 +1689,58 @@ async fn strict_route_revoked_while_ringing_finishes_failed() {
     host.finish().await;
 }
 
+/// Moving a call to a telephone places a call. Whoever may move calls but not
+/// dial is refused before anyone is dialled; with that permission it dials.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_who_may_not_dial_cannot_move_a_call_to_a_phone() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(false).await).await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "no-dial-reader", &[]);
+    for may_dial in [false, true] {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope
+            .operations
+            .extend(REPLACE_OPS.iter().map(|op| (*op).into()));
+        if !may_dial {
+            scope.operations.retain(|op| op != "sip_dial");
+        }
+        let key = host
+            .server()
+            .store
+            .issue(
+                &host.owner.identity_id,
+                scope,
+                chrono::Utc::now().timestamp() + 600,
+            )
+            .unwrap();
+        let mut controller = Controller::resume(&host, key.token).await;
+        let revision = topology_revision(&reader, &call.cid).await;
+        let id = format!("dial-{may_dial}");
+        let command = replace_command(&id, &call.cid, revision, &route.endpoint);
+        let submitted = controller.http.transition(command.clone()).await;
+        if may_dial {
+            submitted.unwrap();
+            route.phone.wait_for_call(Duration::from_secs(10)).await;
+            cancel(&mut controller, &command, "dial-cancel").await;
+            settle(&mut controller, &command).await;
+        } else {
+            let Err(connect_client::ClientError::Application(problem)) = submitted else {
+                panic!(
+                    "a person who may not dial must be refused, got {:?}",
+                    submitted.map(|r| state_of(&r))
+                );
+            };
+            assert_eq!(problem.code, "forbidden", "{problem:?}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(route.phone.calls(), 0, "nobody may be dialled");
+        }
+        natives_still_talk(&mut call, "after the refused or cancelled move").await;
+    }
+    close(call).await;
+    host.finish().await;
+}
+
 // ---------------------------------------------------------------------------
 // Restart
 // ---------------------------------------------------------------------------
@@ -2248,6 +2300,48 @@ async fn a_member_revoked_between_mute_and_activation_refuses_the_transfer() {
         .pause_canonical_telephone_muted_activation_for_test("muted-revoked")
         .unwrap();
     let mut transfer = start_transfer(&host, &call, &route, "muted-revoked").await;
+    let story = async {
+        pause.entered().await;
+        assert!(pause.answers(REMOTE, REMOTE) && pause.answers(OLD, OLD));
+        host.revoke(&call.remote_config.credential).await;
+        assert!(!pause.answers(REMOTE, REMOTE), "a revoked member");
+        pause.release();
+    };
+    let (done, ()) = tokio::join!(
+        answer_and_confirm(&route.phone, &mut transfer.controller, &transfer.command),
+        story
+    );
+    assert_eq!(state_of(&done), "failed");
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Bye, Duration::from_secs(5))
+            .await,
+        "the answered phone must be hung up"
+    );
+    close(call).await;
+    host.finish().await;
+}
+
+/// The same refusal with the two hang-ups in the other order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_transfer_is_failed_when_the_server_core_hangs_up_the_phone_first() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let call = establish_call(&host).await;
+    // Core withdraws the refused transfer and ends its phone by itself. The
+    // transfer's own hang-up then finds no route, which says nothing about
+    // the phone: the result of that one cleanup decides.
+    host.server()
+        .service
+        .let_core_end_canonical_telephone_first_for_test("muted-core-first")
+        .unwrap();
+    let pause = host
+        .server()
+        .service
+        .pause_canonical_telephone_muted_activation_for_test("muted-core-first")
+        .unwrap();
+    let mut transfer = start_transfer(&host, &call, &route, "muted-core-first").await;
     let story = async {
         pause.entered().await;
         assert!(pause.answers(REMOTE, REMOTE) && pause.answers(OLD, OLD));

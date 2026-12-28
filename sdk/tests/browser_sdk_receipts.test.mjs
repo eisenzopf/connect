@@ -24,6 +24,9 @@ for(const path of ['webtransport','wss-webrtc'])for(const algorithm of ['EdDSA',
  assert.deepEqual(calls.map(v=>v.body.after),[null,'cursor-1','cursor-2']);for(const {url,init,body}of calls){assert.equal(url,profile.url+'/v1/operations');assert.deepEqual(body,{op:'message_receipts',conversation_id:'room',message_id:'message',after:body.after,limit:100});assert.equal(init.headers.Authorization,'Bearer '+profile.credential);assert.equal(init.credentials,'omit');assert.equal(init.redirect,'error');assert.equal(init.cache,'no-store');assert.equal(init.referrerPolicy,'no-referrer');}
  assert.equal(client.transport.state,'connected');setHttp(()=>page());assert.deepEqual(await room.receipts(id('message'),opts),[]);assert.equal(resolutions.length,2);
 },{path,algorithm}));
+test('browser receipt keeps the state that a provider answered',()=>scenario(async({room,setHttp})=>{
+ setHttp(()=>page([row(1,{channel:'provider',state:'accepted',provenance:'provider_state'})]));assert.equal((await room.receipts(id('message'),opts))[0].provenance,'provider_state');
+}));
 for(const [name,change]of [['conversation',v=>v.conversation_id='foreign'],['message',v=>v.message_id='foreign'],['epoch',v=>v.membership_epoch=0],['channel',v=>v.channel='a b'],['delivery',v=>v.delivery_id=''],['state',v=>v.state='human-read'],['provenance',v=>v.provenance='human'],['time',v=>v.observed_at=Number.MAX_SAFE_INTEGER+1],['extra',v=>v.authority='fake']])test('receipt fact refuses '+name+' and never releases a partial result',()=>scenario(async({room,setHttp,calls})=>{
  setHttp((_url,init)=>{if(JSON.parse(init.body).after===null)return page([row(1)],'cursor-1');const value=row(2);change(value);return page([value]);});await assert.rejects(()=>room.receipts(id('message'),opts),{kind:'protocol',certainty:'read-only'});assert.equal(calls.length,2);
 }));

@@ -24,7 +24,7 @@ impl Owned {
     ) -> Result<Setup> {
         use crate::canonical_native::OfferDecision;
         match runtime
-            .start_attempt(a, physical, credential, base, stop.clone())
+            .start_attempt(a, physical, credential, base, None, stop.clone())
             .await?
         {
             OfferDecision::Replay(reply) => Ok(Setup::Replay(reply)),

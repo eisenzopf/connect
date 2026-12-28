@@ -91,6 +91,38 @@ async fn co_r026_candidate_revocation_refuses_publication() {
 async fn co_r026_candidate_revocation_at_public_completion_refuses_publication() {
     signed_handoff(Cohort::RevokeAtCompletion).await
 }
+/// `Service::canonical_native_connection_live` is an observation for these
+/// tests and for diagnosis. Product code must not decide from it or ask it
+/// again and again: it waits for the connection's end as an event. So nothing
+/// in the service or the server may call it; only its definition names it.
+#[test]
+fn the_route_observation_has_no_caller_in_product_code() {
+    fn sources(directory: &std::path::Path, found: &mut Vec<(std::path::PathBuf, usize)>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|kind| kind == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let uses = text.matches("canonical_native_connection_live").count();
+                if uses > 0 {
+                    found.push((path, uses));
+                }
+            }
+        }
+    }
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let mut found = Vec::new();
+    sources(&crates.join("connect-service/src"), &mut found);
+    sources(&crates.join("connect-server/src"), &mut found);
+    assert_eq!(
+        found,
+        [(crates.join("connect-service/src/lib.rs"), 1)],
+        "only the definition may name the observation"
+    );
+}
 /// The consultation is complete at its switch. While the consulted person
 /// stays silent, the Session owner has the call and the signed handoff is
 /// refused as not ready, with nothing kept. Once they are heard, the same
@@ -278,7 +310,16 @@ async fn signed_handoff(cohort: Cohort) {
             .credential_id;
         assert_ne!(revoked, credential);
         // The revoked device keeps its connection open. Only the server ends it.
-        programme.withdraw_successor();
+        // Asked of the server itself: does it still hold this device's route?
+        // It does now, so the question names the right connection.
+        let service = f.server.service.clone();
+        let device = programme.connection_ids()[2]
+            .expect("the new device is attached")
+            .to_owned();
+        let route = planner::route_of(offer_record.as_str(), &device);
+        let live = move || service.canonical_native_connection_live(&route);
+        assert_eq!(live(), Some(true));
+        programme.withdraw_successor(live);
         let withdrawn = Instant::now();
         f.server.store.revoke(&admin, &revoked).unwrap();
         assert!(f.server.store.authenticate(&candidate.credential).is_err());
@@ -357,9 +398,23 @@ async fn signed_handoff(cohort: Cohort) {
             let restored = programme
                 .restored(withdrawn)
                 .expect("the caller was not given back to the agent");
-            assert!(
-                ended < restored,
-                "the call came back before the device left"
+            println!(
+                "candidate-revocation-timing {}",
+                json!({
+                    "device_saw_its_end_ms": ended.duration_since(withdrawn).as_millis() as u64,
+                    "call_restored_ms": restored.duration_since(withdrawn).as_millis() as u64,
+                })
+            );
+            // The server shuts the device off before it gives the call back.
+            // When the device itself sees its connection close is not promised:
+            // that message may still be on its way (contracts/private-consultation.md,
+            // "The server ends it itself"). So ask the server, at the first
+            // restored sound, and not the device.
+            assert!(ended.duration_since(withdrawn) < Duration::from_millis(1500));
+            assert_eq!(
+                programme.live_at_restore(),
+                Some(Some(false)),
+                "the call came back while the server still held the revoked device"
             );
             let held = programme.range(Duration::from_millis(500)).await;
             programme.require_routes(

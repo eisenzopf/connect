@@ -164,6 +164,10 @@ impl Line {
     pub(crate) fn route_reference(&self) -> Option<&str> {
         self.endpoint.secret_ref.as_deref()
     }
+    /// Cancelled when this line ended, whatever the reason. It never returns.
+    pub(in crate::canonical_media) fn ended(&self) -> CancellationToken {
+        self.stop.clone()
+    }
     pub(crate) fn retire(&self) {
         self.stop.cancel();
     }

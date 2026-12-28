@@ -1,8 +1,8 @@
 //! Revision 6 shared methods (conversation.close, message.history,
 //! message.read) and solo admission through the Rust, Node and Python SDKs
 //! against the real canonical server, with allowed and then revoked
-//! credentials. Node and Python use the repository build of each SDK and the
-//! managed helper of this build. Evidence for ALIGN-013 and ALIGN-018.
+//! credentials. Node and Python use the packages that installed_sdks selects
+//! and the managed helper of this build. Evidence for ALIGN-013 and ALIGN-018.
 use super::*;
 use connect_client::{canonical::CanonicalHttpClient, sdk};
 use std::process::Stdio;
@@ -414,22 +414,8 @@ impl Process {
         )
         .unwrap();
         let mut command = match t.name {
-            "node" => {
-                let mut c = tokio::process::Command::new(
-                    std::env::var_os("CONNECT_GATE6_NODE").unwrap_or_else(|| "node".into()),
-                );
-                c.arg(root.join("sdk/tests/revision6_server_probe.mjs"));
-                c
-            }
-            "python" => {
-                let mut c = tokio::process::Command::new(
-                    std::env::var_os("CONNECT_GATE6_PYTHON").unwrap_or_else(|| "python3".into()),
-                );
-                c.arg(root.join("sdk/tests/revision6_server_probe.py"))
-                    .env("PYTHONPATH", root.join("sdk/python"))
-                    .env("PYTHONDONTWRITEBYTECODE", "1");
-                c
-            }
+            "node" => installed_sdks::node(&root.join("sdk/tests/revision6_server_probe.mjs")),
+            "python" => installed_sdks::python(&root.join("sdk/tests/revision6_server_probe.py")),
             _ => unreachable!(),
         };
         let stderr = std::fs::File::create(evidence.join(format!("{}.stderr", t.name))).unwrap();

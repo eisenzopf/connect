@@ -361,6 +361,7 @@ impl Prepared {
                 }]
             },
             endpoints: self.endpoints.clone(),
+            routes: vec![],
             telnyx_callbacks: callbacks,
         });
         let server = RunningCanonicalServer::start_with_message_drivers(

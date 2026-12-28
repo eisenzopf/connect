@@ -11,6 +11,10 @@ pub(super) use pcmu_marker::{tone_decoded, tone_packet};
 #[path = "canonical_webtransport_media/identities.rs"]
 mod identities;
 pub(super) use identities::*;
+#[path = "canonical_webtransport_media/quiet_streams.rs"]
+mod quiet_streams;
+#[path = "canonical_webtransport_media/ring.rs"]
+mod ring;
 #[path = "media_operation_completion.rs"]
 pub(super) mod operation_completion;
 fn scopes(frame: &mut Value, cid: &str, operation: &str, connection: &str) {

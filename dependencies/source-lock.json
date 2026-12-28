@@ -4448,6 +4448,48 @@
       "path": "patches/rvoip/connect-handoff-busy-locks.patch",
       "sha256": "2d74c7f224b32fbd6e12735f6f1cd2181f4eba22b5fc28ae692751a874fbe5f6",
       "source": "A handoff that finds a lock of the scene in use answers MetadataBusy and not Conflict: the incoming connection's state while the handoff is planned, and the mixer's members where the cut takes them. An async mutex that refuses records its turn (refused_turn), and a recorded call can carry its recording to a worker thread that does part of its work (current, Recording::enter), so that the waiting caller is told of the release."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-picture-request-endpoint.patch",
+      "sha256": "37877231b861bcf3a5051affd0cc5f44d772f7438732c76c40c8df5c703d514d",
+      "source": "Send a receiver's picture request through an endpoint that each video source port installs once, so a route, installation or peer allocation held by signaling cannot lose it. Repeat a request once in the next turn when the full queue of its source refused it, and tell a full queue from a closed one. A test hook holds those three records of one connection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-retire-an-already-closed-device.patch",
+      "sha256": "78b259cb914b5141d2e531a4eb5a83ef11b7beb914611a0c0b9618e5c7191700",
+      "source": "A device may close its old connection while its receive-only drain still runs. The cleanup after a cut then asked for the adapter of an entry that was already gone and reported a failure, which stops the host. Keep the transport of each retiring connection from before the cut, and call the retirement complete when that adapter no longer holds the connection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-conversation-before-session.patch",
+      "sha256": "8dda74fa0a4ed21ac8c8cf95e3b8710a3b9cce5b457a037575fbf4887c92c26f",
+      "source": "Take the Conversation before its Session wherever both are needed, as every participant change does. Attaching a peer to a Session, preparing its connection, enabling participant control and finding the tenant of a recording or an AI attachment held the Session while they waited for the Conversation: together with a participant change each waited for the other for ever."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-length-of-a-missing-audio-packet.patch",
+      "sha256": "f0efe5d1eff1d23a0b781741c27197ef2f65abf8429f643e22228fd08abc5982",
+      "source": "The receive buffer reads the length of a missing audio packet from the timestamps of the packets around it: the difference divided by the number of packets between them, counted only between adjacent packets, and only when it is between 1 and 5760 samples."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-audio-decides-native-readiness.patch",
+      "sha256": "950d3a29f9527350eee0cf5ca7203b8e534aa9b3f219f07262b4f447808334aa",
+      "source": "A native connection was ready only when every selected stream had carried media in each negotiated direction. What a person receives of somebody else's data or picture comes on that person's stream, so an offered data stream never carried anything back and the call never started. Audio decides, as it does for a browser; without audio every stream does."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-route-end-result.patch",
+      "sha256": "3f48e72bc769b26ff32c90ddb53cd604d4872cbd96991fd30beeb3b6f93d5313",
+      "source": "When a transfer to a phone is withdrawn, Core ends the phone's route by itself, and the route leaves the adapter before its cleanup has finished and reported. An end that came second found no route and learnt nothing about the phone. The replacement's own context now keeps a reader of that route's one cleanup result and offers it, whoever began the cleanup, also after the route has gone. It holds nothing of the route alive and waits only for a cleanup that has begun."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-moved-source-keeps-its-sink.patch",
+      "sha256": "69c9abb74501b54879e631f31c5ee93031a9c3ba60bddc595e6864f5f8eb1335",
+      "source": "A receiver keeps its own sink, under its own name, when the source it chose moves to another device. Ending the source by its present name therefore ended nothing, and choosing it by that name added a second sink. Both now find the sink that the source feeds. The sink's own name still ends it, unless somebody else's source has that name by now."
     }
   ]
 }

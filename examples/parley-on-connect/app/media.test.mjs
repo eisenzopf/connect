@@ -282,3 +282,14 @@ test("an expired original never lets the next packet cross a changed current bin
         { code: "app-media-stopped" });
     assert.equal(writes, 1);
 });
+
+test("a server that is busy for a moment does not stop the sound, one that stays without an answer does", async t => {
+    let refused = 0, busy = 2; const unavailable = () => { refused++; throw Object.assign(Error("busy"), { kind: "application", problem: { code: 503 } }); };
+    const f = fixture(t, { control: async () => busy-- > 0 ? unavailable() : { generation: 1, state: "ready" } }), a = owner();
+    const lease = await f.bridge.open("owner", a, binding), checks = () => f.calls.filter(call => call.kind === "control-check").length;
+    const until = async ready => { for (const from = Date.now(); !ready(); await new Promise(done => setTimeout(done, 20))) assert.ok(Date.now() - from < 6000); };
+    await until(() => checks() >= 3); assert.equal(refused, 2);
+    assert.deepEqual((await f.bridge.send("owner", a, input(lease.leaseId))).submissions.map(value => value.boundary), ["local-media-queue"]);
+    busy = Infinity; await until(() => f.calls.some(call => call.kind === "close-control-owner")); assert.equal(refused, 8);
+    await assert.rejects(async () => f.bridge.send("owner", a, input(lease.leaseId)), { code: "app-media-stopped" });
+});

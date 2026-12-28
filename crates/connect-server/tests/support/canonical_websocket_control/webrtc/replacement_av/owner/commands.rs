@@ -192,5 +192,32 @@ pub(super) async fn run(
         opus::tone(&mut b.audio, LIVE, false).await;
     }
     heard(b, c, true).await;
+    // The device moved, not the right to speak. Each change of the role counts
+    // on the new browser, and so do mute and unmute after it.
+    let (_, speaker) = session_role_snapshot(target, cid, owner).await;
+    for (step, role) in ["observer", speaker.as_str(), "observer", speaker.as_str()]
+        .into_iter()
+        .enumerate()
+    {
+        let (topology, _) = playing(b, c, session_role_snapshot(target, cid, owner)).await;
+        let operation = format!("rtc-moved-role-{step}");
+        let change = role_command(cid, owner, role, &operation, topology);
+        playing(b, c, command(target, change)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        heard(b, c, role != "observer").await;
+    }
+    for (operation, action, audible) in [
+        ("rtc-moved-mute-again", "mute", false),
+        ("rtc-moved-unmute-again", "unmute", true),
+    ] {
+        let payload = json!({"action":action,"streams":["replacement-audio"]});
+        let request = moved.update(operation, revision, payload);
+        let done = playing(b, c, outcome(target, request)).await;
+        assert_eq!(done["state"], "completed", "{operation} {done}");
+        revision += 1;
+        assert_eq!(done["result"]["stream_revision"], revision);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        heard(b, c, audible).await;
+    }
     revision
 }

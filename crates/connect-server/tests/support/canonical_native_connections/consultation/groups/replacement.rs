@@ -9,6 +9,8 @@ pub(super) mod decoded_readiness;
 #[cfg(feature = "test-support")]
 #[path = "replacement/final_control.rs"]
 mod final_control;
+#[path = "replacement/rejoin.rs"]
+mod rejoin;
 #[path = "replacement/start_replay.rs"]
 mod start_replay;
 #[cfg(feature = "test-support")]
@@ -95,6 +97,68 @@ fn ledger(f: &Fixture, operation: &str, subject: i64) -> Vec<Checkpoint> {
     assert_eq!(facts[0].kind, 2);
     assert_eq!(facts.iter().filter(|r| r.kind == 2).count(), 1);
     facts
+}
+
+/// The retained person asks for the voice of the moved person who only listens.
+async fn refused_selection(client: &mut CanonicalClient, cid: &str, revision: u64) {
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some("native-session".into()),
+        connection_id: Some("codec-source".into()),
+        operation_id: Some("select-a-listener".into()),
+        expected_revision: Some(revision),
+    };
+    let input = json!({"subscriptions":[{"strm_id":"replacement-voice"}]});
+    let request = client
+        .send_value("stream.subscribe", input, scope)
+        .await
+        .unwrap();
+    let mut failed = false;
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(8), client.receive_control())
+            .await
+            .unwrap()
+            .unwrap();
+        let payload = &frame.original()["payload"];
+        match frame.kind() {
+            "operation.updated" if payload["state"] == "failed" => {
+                assert_eq!(payload["problem"]["code"], "forbidden");
+                failed = true;
+            }
+            "operation.updated" => assert!(!failed, "{:?}", frame.original()),
+            "ack" => {
+                assert_eq!(frame.original()["in_reply_to"], request);
+                assert!(failed, "{:?}", frame.original());
+                return;
+            }
+            other => panic!("refused selection answered {other}: {:?}", frame.original()),
+        }
+    }
+}
+
+/// Gives a person another role in the call that goes on.
+async fn change_role(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    cid: &str,
+    person: &str,
+    (role, operation): (&str, &str),
+) {
+    let revision = session_beside(f).await.topology_revision;
+    client
+        .session_command(Request {
+            operation_id: operation.into(),
+            conversation_id: cid.into(),
+            session_id: "native-session".into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: person.into(),
+                role: role.into(),
+            },
+        })
+        .await
+        .unwrap();
 }
 
 fn movement_steps(f: &Fixture, op: &str) -> Vec<Checkpoint> {
@@ -258,7 +322,16 @@ fn completed_movement(
 ) {
     assert_eq!(done.record_id, prepared.record_id);
     assert_eq!(done.state, OperationState::Completed);
-    assert!(done.effects.is_empty());
+    // One attempt outside the server: the switch, shown with its answer.
+    let [switch] = done.effects.as_slice() else {
+        panic!("one switch: {:?}", done.effects)
+    };
+    assert_eq!(switch.provider, "native-replacement-commit");
+    assert_eq!(
+        switch.state,
+        connect_protocol::transitions::EffectState::Confirmed
+    );
+    assert_eq!(switch.attempt, 1);
     let steps = movement_steps(f, &done.operation_id);
     assert_eq!(steps.len(), 9);
     confirmed_setup(&steps[..7], 3);
@@ -770,7 +843,10 @@ async fn replacement_with_av_transfer_body(
                         if mcp {
                             Fixture::with_native_mcp(algorithm, 16).await
                         } else {
-                            Fixture::with_native_end_scope(algorithm, 16).await
+                            super::super::sdk_controls::movement_contacts(
+                                Fixture::with_native_end_scope(algorithm, 16).await,
+                            )
+                            .await
                         },
                         (),
                         "codec-target-offer",
@@ -785,7 +861,7 @@ async fn replacement_with_av_transfer_body(
             )
         };
         let codecs::Running {
-            f,
+            mut f,
             mut clients,
             cid,
             sh,
@@ -870,7 +946,7 @@ async fn replacement_with_av_transfer_body(
             make(
                 other,
                 f.peer.identity_id.clone(),
-                remote,
+                remote.clone(),
                 "codec-source",
                 sh,
             ),
@@ -1102,12 +1178,20 @@ async fn replacement_with_av_transfer_body(
             assert_ne!(candidate_runtime_id, candidate);
             let complete = ledger(&f, "node-candidate-initial-offer", 13);
             assert!(complete.starts_with(pending));
-            assert_eq!(complete.len(), 3);
-            assert!(complete[2].terminal);
+            assert_eq!(complete.len(), 4, "{complete:#?}");
+            assert_eq!(complete[2].kind, 5);
             assert_eq!(complete[2].attempt, Some(pending[1].seq));
             let result = &complete[2].change["Device"]["Result"];
-            assert_eq!(result["state"], "Failed");
+            assert_eq!(result["state"], "Cancelled");
             assert!(result["payload"].is_null());
+            // The members had been told of the device, so its end is told too.
+            assert!(complete[3].terminal);
+            let public = &complete[3].change["Device"]["Public"];
+            let told = public["events"].as_array().unwrap();
+            assert_eq!(told.len(), 2);
+            for notice in told {
+                assert_eq!(notice[1]["kind"], "connection_retired");
+            }
             let event = |value: &Value| {
                 serde_json::from_str::<Value>(value["event"]["data_json"].as_str().unwrap())
                     .unwrap()
@@ -1452,7 +1536,7 @@ async fn replacement_with_av_transfer_body(
                 live: true,
             });
             if deferred_projection {
-                rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER fixture_projection_block BEFORE INSERT ON native_replacement_lifetimes BEGIN SELECT RAISE(ABORT,'isolated projection failure'); END;").unwrap();
+                rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER fixture_projection_block BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=12 AND NEW.kind=5 AND NEW.terminal=1 BEGIN SELECT RAISE(ABORT,'isolated projection failure'); END;").unwrap();
             }
             #[cfg(feature = "test-support")]
             let lifecycle_registry_probe =
@@ -1816,19 +1900,39 @@ async fn replacement_with_av_transfer_body(
             }
 
             if deferred_projection {
-                // This fault case requires evidence of an actual captured
-                // commit. An issued attempt is not a capture or crash proof.
+                // This fault case requires evidence of an actual switch. An
+                // issued attempt is not one, but audio at the new device is.
                 let captured = operation_watch::observe(
                     &f,
                     &key.id,
                     &command.operation_id,
-                    operation_watch::Need::CapturedCommit,
+                    operation_watch::Need::State(OperationState::Committing),
                     Duration::from_secs(5),
                 )
                 .await;
                 assert_eq!(captured.record_id, prepared.record_id);
-                assert_eq!(captured.state, OperationState::Preparing);
                 assert!(captured.result.is_none());
+                // The switch may still be on its way during the first words.
+                observe_audio(
+                    &mut peers,
+                    0,
+                    &[1, 2],
+                    "replace-switches-while-its-result-cannot-be-saved",
+                    false,
+                    None,
+                    0,
+                )
+                .await;
+                probe(
+                    &mut peers,
+                    0,
+                    &[2],
+                    "replace-switched-before-its-result-is-saved",
+                )
+                .await;
+                let unsaved = status(&f, &key.id, &command.operation_id).await;
+                assert_eq!(unsaved.state, OperationState::Committing);
+                assert!(unsaved.result.is_none());
                 if activation_barrier_audit {
                     activation::unpublished(&f, candidate, &captured.record_id);
                 }
@@ -1855,6 +1959,9 @@ async fn replacement_with_av_transfer_body(
                     .unwrap()
                     .execute_batch("DROP TRIGGER fixture_projection_block")
                     .unwrap();
+                // A read cannot retry a failed save. The same signed command
+                // wakes the original's pending one and moves nothing again.
+                controller.transition(command.clone()).await.unwrap();
                 let r = operation_watch::observe(
                     &f,
                     &key.id,
@@ -1864,11 +1971,11 @@ async fn replacement_with_av_transfer_body(
                 )
                 .await;
                 assert_eq!(r.record_id, prepared.record_id);
-                assert_eq!(r.effects.len(), 7 + usize::from(candidate_target));
-                assert!(r
-                    .effects
-                    .iter()
-                    .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+                let [switch] = r.effects.as_slice() else {
+                    panic!("one switch: {:?}", r.effects)
+                };
+                assert_eq!(switch.provider, "native-replacement-commit");
+                assert_eq!((switch.state, switch.attempt), (EffectState::Confirmed, 1));
                 if activation_barrier_audit {
                     assert_eq!(r.effects, captured_effects);
                     activation::stopped_without_ready(&f, candidate, &r);
@@ -1907,11 +2014,8 @@ async fn replacement_with_av_transfer_body(
                 .await;
                 controller.transition(command.clone()).await.unwrap();
                 assert_eq!(
-                    status(&f, &key.id, &command.operation_id)
-                        .await
-                        .effects
-                        .len(),
-                    7
+                    status(&f, &key.id, &command.operation_id).await.effects,
+                    r.effects
                 );
                 for peer in peers {
                     let _ = peer.client.shutdown().await;
@@ -2006,6 +2110,58 @@ async fn replacement_with_av_transfer_body(
                 "replace-moved-target-preserves-original-role",
             )
             .await;
+            if observer || !av {
+                // The device was moved, not the right to speak: each change of
+                // the role counts on it at once, as on one that never moved.
+                let roles = if observer {
+                    ["agent", "observer", "agent", "observer"]
+                } else {
+                    [
+                        "observer",
+                        source_role.as_str(),
+                        "observer",
+                        source_role.as_str(),
+                    ]
+                };
+                #[cfg(feature = "test-support")]
+                let decides =
+                    |from: &str, to: &str| f.server.service.switch_decides_voice_for_test(from, to);
+                #[cfg(feature = "test-support")]
+                let (moved, kept) = (candidate, "codec-source");
+                #[cfg(feature = "test-support")]
+                {
+                    assert_eq!(decides(kept, moved), [true, true]);
+                    if !observer {
+                        assert_eq!(decides(moved, kept), [true, true]);
+                    }
+                }
+                for (step, role) in roles.into_iter().enumerate() {
+                    let operation = format!("moved-role-{step}");
+                    change_role(&f, &mut peers[2].client, &cid, &owner, (role, &operation)).await;
+                    let heard: &[usize] = if role == "observer" { &[] } else { &[0] };
+                    probe(&mut peers, 2, heard, &format!("replace-{operation}-{role}")).await;
+                    probe(&mut peers, 0, &[2], &format!("replace-{operation}-hears")).await;
+                }
+                #[cfg(feature = "test-support")]
+                {
+                    // The lost direction is the ordinary route's from here on.
+                    // The other one still belongs to the switch.
+                    if !observer {
+                        assert_eq!(decides(moved, kept), [false, false]);
+                    }
+                    assert_eq!(decides(kept, moved), [true, true]);
+                }
+                // The same two changes for the person who stayed on one device.
+                let (kept_role, _) = current_connections(&f, &key.id, &cid, &remote);
+                let heard: &[usize] = if observer { &[] } else { &[0] };
+                for (role, reached) in [("observer", &[][..]), (kept_role.as_str(), &[2][..])] {
+                    let operation = format!("kept-role-{role}");
+                    let change = (role, operation.as_str());
+                    change_role(&f, &mut peers[2].client, &cid, &remote, change).await;
+                    probe(&mut peers, 0, reached, &format!("replace-{operation}")).await;
+                    probe(&mut peers, 2, heard, &format!("replace-{operation}-hears")).await;
+                }
+            }
             if transfer_video {
                 av::transfer::after_commit(
                     &f,
@@ -2033,14 +2189,26 @@ async fn replacement_with_av_transfer_body(
                 .await;
             }
             let remote_revision = stream_revision(&f, "codec-source");
+            // Somebody who only listens offers nothing to select, on a new
+            // device as before. Leaving that voice out stays possible.
+            let (verb, selection) = if observer {
+                refused_selection(&mut peers[0].client, &cid, remote_revision).await;
+                (
+                    "stream.unsubscribe",
+                    json!({"strm_ids":["replacement-voice"]}),
+                )
+            } else {
+                let selection = json!({"subscriptions":[{"strm_id":"replacement-voice"}]});
+                ("stream.subscribe", selection)
+            };
             stream_control(
                 &mut peers[0].client,
                 &cid,
                 "codec-source",
                 "control-retained-after-move",
                 remote_revision,
-                "stream.subscribe",
-                json!({"subscriptions":[{"strm_id":"replacement-voice"}]}),
+                verb,
+                selection,
             )
             .await;
             probe(
@@ -2140,8 +2308,10 @@ async fn replacement_with_av_transfer_body(
             drop(active);
             let active = if !av && !observer && !revoke_endpoint && !revoke_target_key {
                 // Retiring a provisional offer consumes one generation.
-                // Publication stamps both attachments before the next admit.
-                let next_attachment = attachment_generation + u64::from(candidate_target) + 2 + 1;
+                // Publication stamps both attachments before the next admit,
+                // and each of the six role changes since took one more.
+                let next_attachment =
+                    attachment_generation + u64::from(candidate_target) + 2 + 6 + 1;
                 subsequent_move(
                     &f,
                     &mut controller,
@@ -2223,6 +2393,37 @@ async fn replacement_with_av_transfer_body(
                 "replace-target-end-preserves-only-retained-peer",
             )
             .await;
+            if !observer && !av {
+                // The person comes back on another device, and the pair is
+                // decided like any other: roles, sign-in and further moves.
+                f.client.credential = key.token.clone();
+                let person = rejoin::person(&peers[1]);
+                let returned = rejoin::joins(&f, &cid, &mut peers, person, 0, 291).await;
+                rejoin::both_ways(&mut peers, returned, 0, "replace-rejoin").await;
+                rejoin::keeps_its_role(&f, &cid, &mut peers, returned, &source_role).await;
+                let config = peers[returned].config.clone().unwrap();
+                rejoin::renews_sign_in(&f, &mut peers[returned], &config).await;
+                rejoin::both_ways(&mut peers, returned, 0, "replace-rejoin-renewed").await;
+                let moved = rejoin::moves_on(
+                    &f,
+                    &cid,
+                    &mut peers,
+                    returned,
+                    292,
+                    &mut controller,
+                    &key.id,
+                )
+                .await;
+                rejoin::both_ways(&mut peers, moved, 0, "replace-rejoin-moved").await;
+                // Now the one who never moved leaves and comes back.
+                let left = peers.remove(0);
+                let moved = moved - 1;
+                let person = rejoin::person(&left);
+                let _ = left.client.shutdown().await;
+                wait_slots(&f, 1).await;
+                let other = rejoin::joins(&f, &cid, &mut peers, person, moved, 293).await;
+                rejoin::both_ways(&mut peers, other, moved, "replace-rejoin-stayed").await;
+            }
             for peer in peers {
                 let _ = peer.client.shutdown().await;
             }

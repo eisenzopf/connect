@@ -31,6 +31,11 @@ Gate 6 acceptance and owner release approval remain open.
   idle expiry and drain bounded. Resource samples are scoped measurements, not a
   remote deployment or capacity/performance claim.
 
+Known limits of this candidate:
+
+- A person can join a private consultation only over native QUIC or WebTransport.
+  Over any other transport the server refuses the join.
+
 Use the [operations guide](../operations/README.md) for current commands and
 failure/recovery procedures. G6-054 media qualification remains deferred. Installed
 reference-app control flows pass on Node 22/Linux and macOS; negotiated browser

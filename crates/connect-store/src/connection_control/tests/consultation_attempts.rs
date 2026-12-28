@@ -1152,6 +1152,215 @@ fn consultation_begin_drains_original_reader_and_pins_current_cut_without_extend
     assert_eq!(saved.effects[0].state, EffectState::Unknown);
 }
 
+/// A begun consultation lets its read go while it waits for a lock of the
+/// media engine, and takes a fresh one for the next ask. The fresh read is
+/// for the same attempt only, holds the Writer again, writes nothing, and is
+/// refused once the attempt may no longer go on.
+#[test]
+fn a_begun_consultation_reads_afresh_until_it_is_cancelled_or_settled() {
+    let (f, sources, _, origin) = fixture();
+    let conversation = || {
+        f.store
+            .try_acquire_authority(&[crate::AuthorityScope::conversation(
+                &f.cid,
+                crate::AuthorityMode::Read,
+            )
+            .unwrap()])
+            .map(drop)
+            .map_err(|error| error.code)
+    };
+    let lease = prepare(&f, &sources, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    // The first read holds the Writer. A second one beside it is busy, not
+    // refused: its caller waits for the release.
+    assert_eq!(conversation(), Err("authority-busy".into()));
+    assert_eq!(
+        f.store
+            .try_native_consultation_started_read(&attempt)
+            .err()
+            .map(|error| error.code)
+            .as_deref(),
+        Some("authority-busy")
+    );
+    // Let go, as the waiting consultation does. Nobody waits behind it.
+    drop(read);
+    assert_eq!(conversation(), Ok(()));
+    let begun = status(&f);
+    // The next ask: the same attempt, current, under the Writer again, and
+    // good for the seal that Core needs.
+    let fresh = f
+        .store
+        .try_native_consultation_started_read(&attempt)
+        .unwrap();
+    assert!(fresh.current());
+    assert!(fresh.expires_at() <= attempt.expires_at());
+    assert_eq!(conversation(), Err("authority-busy".into()));
+    f.store
+        .seal_native_private_consultation(&attempt, &fresh)
+        .unwrap();
+    drop(fresh);
+    assert_eq!(conversation(), Ok(()));
+    // Nothing was written: still one attempt, submitted once.
+    let after = status(&f);
+    assert_eq!(after.state, OperationState::Preparing);
+    assert_eq!(after.effects.len(), 1);
+    assert_eq!(after.effects[0].attempt, 1);
+    assert_eq!(after.effects[0].state, begun.effects[0].state);
+    assert_eq!(after.revision, begun.revision);
+    // A cancel that came while it waited ends it: no further read.
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Cancel {
+                operation_id: "cancel-native-consult".into(),
+                target_operation_id: "native-consultation".into(),
+                reason: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        f.store
+            .try_native_consultation_started_read(&attempt)
+            .err()
+            .map(|error| error.code)
+            .as_deref(),
+        Some("forbidden")
+    );
+    // And so does its settlement.
+    f.store
+        .record_native_consultation_not_applied(&attempt)
+        .unwrap();
+    assert!(f
+        .store
+        .try_native_consultation_started_read(&attempt)
+        .is_err());
+}
+
+/// A right that is withdrawn while the consultation waits is read by the
+/// next ask: the fresh read is refused, and the revocation itself waited for
+/// nothing.
+#[test]
+fn a_right_withdrawn_from_a_waiting_consultation_refuses_its_next_read() {
+    let (f, sources, _, origin) = fixture();
+    let lease = prepare(&f, &sources, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    drop(read);
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    let requester = f.store.revalidate(&f.keys[0]).unwrap();
+    let started = std::time::Instant::now();
+    f.store.revoke(&admin, &requester.credential_id).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    assert_eq!(
+        f.store
+            .try_native_consultation_started_read(&attempt)
+            .err()
+            .map(|error| error.code)
+            .as_deref(),
+        Some("unauthorized")
+    );
+}
+
+/// A cancel of a consultation that has begun stays in its record, because
+/// the media engine may have been asked. The Session's owner hears of it
+/// once, after the commit, and of nothing else. A cancel before the begin
+/// ends the record instead (see `consultation_owner`).
+#[test]
+fn a_cancel_of_a_begun_consultation_is_told_to_the_owner_and_keeps_the_record_open() {
+    use super::consultation_owner::{Live, Told};
+    let (f, sources, _, origin) = fixture();
+    let live = Live::install(&f);
+    let lease = prepare(&f, &sources, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    drop(read);
+    assert_eq!(live.told(), []);
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Cancel {
+                operation_id: "cancel-native-consult".into(),
+                target_operation_id: "native-consultation".into(),
+                reason: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        live.told(),
+        [Told::CancelAsked(origin.record_id().to_owned())]
+    );
+    let after = status(&f);
+    assert_eq!(after.state, OperationState::Preparing);
+    assert!(after.cancel_requested);
+    // The proof that nothing changed ends it as cancelled, told as its end.
+    f.store
+        .record_native_consultation_not_applied(&attempt)
+        .unwrap();
+    assert_eq!(status(&f).state, OperationState::Cancelled);
+    assert_eq!(
+        live.told(),
+        [Told::Ended(origin.record_id().to_owned(), true)]
+    );
+}
+
+/// The fresh read only tries the database as well. A statement of somebody
+/// else answers busy at once, the Writer is let go, and the next ask works.
+#[test]
+fn a_busy_database_refuses_the_fresh_read_at_once_and_keeps_no_writer() {
+    let (f, sources, _, origin) = fixture();
+    let lease = prepare(&f, &sources, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    drop(read);
+    let other = f.store.connection().unwrap();
+    let asked = std::time::Instant::now();
+    assert_eq!(
+        f.store
+            .try_native_consultation_started_read(&attempt)
+            .err()
+            .map(|error| error.code)
+            .as_deref(),
+        Some("authority-busy")
+    );
+    assert!(asked.elapsed() < std::time::Duration::from_millis(500));
+    drop(other);
+    f.store
+        .try_acquire_authority(&[crate::AuthorityScope::conversation(
+            &f.cid,
+            crate::AuthorityMode::Read,
+        )
+        .unwrap()])
+        .map(drop)
+        .unwrap();
+    assert!(f
+        .store
+        .try_native_consultation_started_read(&attempt)
+        .unwrap()
+        .current());
+}
+
+/// A receiver whose connection moved on while the consultation waited is no
+/// longer the one of the plan: the next ask gets no read.
+#[test]
+fn a_receiver_that_changed_during_the_wait_refuses_the_next_read() {
+    let (f, sources, _, origin) = fixture();
+    let lease = prepare(&f, &sources, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    drop(read);
+    f.retire_offer(&sources[2]);
+    let refused = f.store.try_native_consultation_started_read(&attempt);
+    let code = refused.err().map(|error| error.code);
+    assert!(
+        matches!(
+            code.as_deref(),
+            Some("forbidden" | "conflict" | "not-found")
+        ),
+        "{code:?}"
+    );
+}
+
 #[test]
 fn consultation_begin_cannot_renew_expired_original_reader_or_start_an_effect() {
     let (f, sources, _, origin) = fixture();

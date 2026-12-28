@@ -66,6 +66,10 @@ pub(super) struct Programme {
     observer_closed: bool,
     successor_revoked: bool,
     successor_ended: Option<Instant>,
+    /// Whether the server still holds the withdrawn device's route, asked at
+    /// the first restored sound.
+    successor_live: Option<Box<dyn Fn() -> Option<bool> + Send>>,
+    live_at_restore: Option<Option<bool>>,
     marker_lane: Option<usize>,
     outgoing_silent: bool,
     candidate_silent: bool,
@@ -92,6 +96,8 @@ impl Programme {
             observer_closed: false,
             successor_revoked: false,
             successor_ended: None,
+            successor_live: None,
+            live_at_restore: None,
             marker_lane: None,
             outgoing_silent: false,
             candidate_silent: false,
@@ -131,9 +137,16 @@ impl Programme {
         self.observer_revoked = true;
     }
     /// The new device keeps its connection open and keeps listening. Only the
-    /// server may end it.
-    pub(super) fn withdraw_successor(&mut self) {
+    /// server may end it. When the caller and the current agent first hear
+    /// each other again, `live` is asked once, at that arrival: whether the
+    /// server itself still holds this device's route at that moment.
+    pub(super) fn withdraw_successor(&mut self, live: impl Fn() -> Option<bool> + Send + 'static) {
         self.successor_revoked = true;
+        self.successor_live = Some(Box::new(live));
+    }
+    /// The server's own answer at the first restored sound.
+    pub(super) fn live_at_restore(&self) -> Option<Option<bool>> {
+        self.live_at_restore
     }
     pub(super) fn successor_ended(&self) -> Option<Instant> {
         self.successor_ended
@@ -264,6 +277,13 @@ impl Programme {
                         self.submitted[ordinal][source].is_some(),
                         "decoded an unsent source"
                     );
+                    if self.live_at_restore.is_none()
+                        && matches!((source, receiver), (0, 1) | (1, 0))
+                    {
+                        if let Some(live) = &self.successor_live {
+                            self.live_at_restore = Some(live());
+                        }
+                    }
                     self.decoded.push(Decoded {
                         source,
                         receiver,

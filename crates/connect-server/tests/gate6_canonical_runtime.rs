@@ -49,6 +49,8 @@ mod canonical_stdio;
 mod credential_installation;
 #[path = "support/credential_issuance.rs"]
 mod credential_issuance;
+#[path = "support/installed_sdks.rs"]
+mod installed_sdks;
 #[path = "support/revision6_sdk_targets.rs"]
 mod revision6_sdk_targets;
 
@@ -338,7 +340,10 @@ async fn canonical_http_sdk_uses_shared_commands_receipts_membership_and_cursor_
     f.server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+// The fixture invites through the Store directly. That call waits for the
+// Session owner, which a one-thread scheduler refuses on purpose
+// (membership_journal/routed.rs `on_worker`); the server runs multi-threaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signed_invitation_decisions_share_http_receipts_without_changing_other_sessions() {
     use connect_protocol::session_decisions::{Decision, Request};
     fn http_request(r: &Request) -> Value {

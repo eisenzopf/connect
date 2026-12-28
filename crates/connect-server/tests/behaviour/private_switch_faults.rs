@@ -578,6 +578,11 @@ async fn a_return_before_the_completion_of_a_recorded_switch_is_asked_again() {
         s.public(PUBLIC, "before").await;
         s.faults.hold_after_next();
         let leg = s.ask(&call, "consult").await;
+        // The caller hears the agent until the engine switches, and the
+        // consulted person from then on. What the agent says after the
+        // switch reaches the caller no more, also while its record waits.
+        s.agent.store(AGAIN, Ordering::Release);
+        heard_at_least(&s.at_consulted, AGAIN, 1, SOON, "the switch").await;
         s.private(&leg, PRIVATE, "after the first save").await;
         assert_eq!(s.state(&call, "consult").await, "preparing");
         let early = replace_support::topology_revision(&call).await;
@@ -586,7 +591,11 @@ async fn a_return_before_the_completion_of_a_recorded_switch_is_asked_again() {
         let refused = refused.expect_err("a return before the completion");
         assert!(refused.contains("not-ready"), "{refused}");
         // It is told at once. Waiting could not help the revision it carries.
-        assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            asked.elapsed()
+        );
 
         s.faults.hold_outcomes(false);
         s.desk.settled(&call, "consult").await;
@@ -693,4 +702,229 @@ async fn until_live(call: &Call, leg: &Leg, state: &str) {
         assert!(Instant::now() < until, "{:?}", live(call, &leg.record));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Both people of the call have a camera. A private consultation needs a
+/// Session that carries sound alone, so this one is refused before anything
+/// is switched, and both pictures and both voices go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_with_pictures_takes_no_private_consultation_and_goes_on() {
+    use replace_support::PICTURE;
+    let (mut call, cameras) = replace_support::call_with_cameras().await;
+    let (desk, candidate) = Desk::invited(&mut call, IdentityKind::Human, "voice+video").await;
+    let mut scene = Scene {
+        faults: call.f.server.service.switch_faults_for_test().unwrap(),
+        at_caller: listen(&call.retained),
+        at_agent: listen(&call.old),
+        at_consulted: listen(&candidate),
+        agent: Arc::new(AtomicU8::new(PUBLIC)),
+        epoch: Instant::now() + Duration::from_millis(20),
+        desk,
+        candidate,
+    };
+    let voices = scene.voices();
+    let shown = [(&call.old, cameras.old), (&call.retained, cameras.retained)];
+    let story = on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        heard_at_least(&s.at_caller, PICTURE, 10, SOON, "the agent's picture").await;
+        heard_at_least(&s.at_agent, PICTURE, 10, SOON, "the caller's picture").await;
+
+        s.faults.hold_outcomes(true);
+        let leg = s.ask(&call, "consult").await;
+        let ended = s.desk.ended(&call, "consult", "failed").await;
+        assert_eq!(
+            ended["problem"]["code"], "unsupported-media-profile",
+            "{ended}"
+        );
+        assert_eq!(live(&call, &leg.record), None);
+
+        let from = Instant::now();
+        s.public(AGAIN, "after the refusal").await;
+        for (heard, whose) in [(&s.at_caller, "caller"), (&s.at_agent, "agent")] {
+            let late = of(heard, PICTURE)
+                .into_iter()
+                .filter(|at| *at > from)
+                .count();
+            assert!(
+                late >= 10,
+                "{late} pictures reached the {whose} after the refusal"
+            );
+        }
+        silent(
+            &s.at_consulted,
+            &[PUBLIC, AGAIN, CALLER, PICTURE],
+            "the consulted person",
+        );
+    });
+    tokio::select! {
+        () = story => {}
+        () = replace_support::show(&shown) => unreachable!(),
+    }
+    scene.close(call).await;
+}
+
+/// During a private talk whose record waits, somebody inside it offers a
+/// camera and then a data channel. The Session carries sound alone, so both
+/// are refused, and the private talk and its silence towards the caller stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_other_medium_can_be_added_during_a_private_talk_whose_record_waits() {
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        s.faults.hold_outcomes(true);
+        let leg = s.ask(&call, "consult").await;
+        until_live(&call, &leg, "private").await;
+        assert_eq!(s.state(&call, "consult").await, "preparing");
+        let base = json!({"max_streams_per_connection":8,"identity_assurance_offered":"identified"});
+        let mut seeing = base.clone();
+        seeing["video_codecs"] = json!([{"name":"vp8","params":{"sample_rate":90000,"channels":0}}]);
+        let mut telling = base;
+        telling["data_protocols"] = json!(["text"]);
+        for (name, capabilities, stream) in [
+            ("late-camera", seeing, json!({"id":"late-picture","kind":"video","direction":"sendonly","codec_preferences":["vp8"]})),
+            ("late-data", telling, json!({"id":"late-text","kind":"data","direction":"sendrecv","codec_preferences":["text"]})),
+        ] {
+            let mut scope = replace_support::scope(&call.cid, Some(name), Some(name));
+            scope.expected_revision = Some(0);
+            let offer = json!({"substrate":"quic","capabilities":capabilities,"streams_offered":[stream]});
+            s.candidate.send_value("connection.offer", offer, scope).await.unwrap();
+            let reply = replace_support::control(&mut s.candidate).await.unwrap();
+            assert_eq!(reply.kind(), "error", "{name}: {:?}", reply.original());
+            let reason = &reply.original()["payload"]["reason"];
+            assert_eq!(reason, "unsupported_feature", "{name}");
+        }
+        s.private(&leg, PRIVATE, "after the refused offers").await;
+        s.faults.hold_outcomes(false);
+        let on_leg = (&s.candidate, leg.handle, CONSULTED);
+        speaking(on_leg, s.epoch, s.desk.settled(&call, "consult")).await;
+    })
+    .await;
+    scene.close(call).await;
+}
+
+/// Every sound packet of the agent carries its own mark around the switch,
+/// and the record of the switch is held back. The caller hears the agent up
+/// to the switch, and no packet that was sent after the first one the
+/// consulted person heard. Nothing that waited in a queue crosses the switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_packet_sent_after_the_switch_reaches_the_caller() {
+    // No other speaker of this test, and no sound the server makes itself,
+    // has a first byte in this range.
+    const FIRST: u8 = 0x80;
+    const LAST: u8 = 0xef;
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        s.faults.hold_outcomes(true);
+        let agent = s.agent.clone();
+        // The mark changes half way between two packets of the speaker's own
+        // clock, so no two packets carry the same mark.
+        let slot = Duration::from_millis(20);
+        let behind = Instant::now()
+            .saturating_duration_since(s.epoch)
+            .as_millis()
+            / slot.as_millis();
+        let changes = s.epoch + slot * (behind as u32 + 1) + slot / 2;
+        let counting = async {
+            let mut clock = tokio::time::interval_at(changes, slot);
+            clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            for mark in FIRST..=LAST {
+                clock.tick().await;
+                agent.store(mark, Ordering::Release);
+            }
+        };
+        let numbered = |heard: &Arrivals| -> Vec<u8> {
+            let all = heard.lock().unwrap();
+            let marks = all.iter().map(|a| a.1);
+            marks.filter(|mark| (FIRST..=LAST).contains(mark)).collect()
+        };
+        let (leg, ()) = tokio::join!(s.ask(&call, "consult"), counting);
+        let until = Instant::now() + SOON;
+        while numbered(&s.at_consulted).is_empty() {
+            assert!(Instant::now() < until, "the consulted person hears nothing");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(s.state(&call, "consult").await, "preparing");
+        s.agent.store(PRIVATE, Ordering::Release);
+        // Whatever was under way has arrived by now.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (public, private) = (numbered(&s.at_caller), numbered(&s.at_consulted));
+        let switched = *private
+            .iter()
+            .min()
+            .expect("the consulted person heard the agent");
+        // Else the same mark went out many times and says nothing.
+        assert!(switched < LAST, "the switch came after the last mark");
+        // This test's speakers share one task with the request, so the
+        // agent may have sent nothing while it was made. That the call is
+        // heard until the switch is another test's subject. The line below
+        // says how much this run compared, so that a set of runs can show
+        // how many of them had something to compare.
+        eprintln!(
+            "marks around the switch: the caller heard {} counted marks, the last was {:?}, the switch was at {switched:#x}",
+            public.len(),
+            public.iter().max()
+        );
+        for last in public {
+            assert!(
+                last < switched,
+                "the caller heard {last:#x}, the switch was at {switched:#x}"
+            );
+        }
+        s.private(&leg, PRIVATE, "after the switch").await;
+        s.faults.hold_outcomes(false);
+        let on_leg = (&s.candidate, leg.handle, CONSULTED);
+        speaking(on_leg, s.epoch, s.desk.settled(&call, "consult")).await;
+    })
+    .await;
+    scene.close(call).await;
+}
+
+/// The engine has switched and the database is in use by somebody else for
+/// three seconds, so the record of the switch cannot be saved. All that time
+/// the agent and the consulted person hear each other, the caller hears
+/// neither, and the consultation is recorded once the database is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_private_talk_is_private_and_heard_while_the_database_is_in_use() {
+    const HELD: Duration = Duration::from_millis(3000);
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        s.faults.hold_outcomes(true);
+        let leg = s.ask(&call, "consult").await;
+        s.agent.store(AGAIN, Ordering::Release);
+        heard_at_least(&s.at_consulted, AGAIN, 1, SOON, "the switch").await;
+
+        let store = call.f.server.store.clone();
+        let (taken, held) = tokio::sync::oneshot::channel();
+        let writer = tokio::task::spawn_blocking(move || {
+            store.with_exclusive_sql_held_for_test(|| {
+                taken.send(Instant::now()).unwrap();
+                std::thread::sleep(HELD);
+            })
+        });
+        let from = held.await.unwrap();
+        // The record may be saved from now on, and the database is not free.
+        s.faults.hold_outcomes(false);
+        s.private(&leg, PRIVATE, "while the database is in use")
+            .await;
+        s.private(&leg, SECOND, "still in use").await;
+        assert!(
+            from.elapsed() < HELD,
+            "the private talk waited for the database"
+        );
+        writer.await.unwrap().unwrap();
+        let on_leg = (&s.candidate, leg.handle, CONSULTED);
+        speaking(on_leg, s.epoch, s.desk.settled(&call, "consult")).await;
+        s.private(&leg, PRIVATE, "once recorded").await;
+    })
+    .await;
+    scene.close(call).await;
 }

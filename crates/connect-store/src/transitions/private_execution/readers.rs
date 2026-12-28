@@ -7,56 +7,93 @@ pub(crate) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> R
     super::provider::register(c, owner)?;
     super::sip::register(c, owner)?;
     let owner = owner.clone();
-    c.create_scalar_function("connect_private_execution_v1",2,FunctionFlags::SQLITE_UTF8,move|ctx|{
-        let Some(id)=ctx.get::<Option<String>>(0)? else{return Ok(Value::Null)};
-        let Some(owner)=owner.upgrade() else{return Ok(Value::Null)};
-        if !owner.current(){return Err(SqlError::InvalidQuery)}
-        let Some(index)=owner.private_executions.get() else{return Ok(Value::Null)};
-        crate::authority_facts::used_process_state();
-        let s=index.0.read().map_err(|_|SqlError::InvalidQuery)?;
-        let a=s.staged.as_ref().filter(|(thread,a)| *thread==std::thread::current().id() && a.origin.id==id)
-            .map(|(_,a)|a).or_else(||s.records.get(&id));
-        let provider=s.providers.get(&id);
-        match ctx.get::<String>(1)?.as_str(){
-            "steps" if provider.is_some()=>return Ok(Value::Integer((provider.map_or(0,|v|v.events.len())+a.map_or(0,|v|v.events.len())) as i64)),
-            "state" if provider.is_some_and(|p|p.state()==OperationState::Unknown || a.is_none())=>{
-                return Ok(Value::Text(provider.ok_or(SqlError::InvalidQuery)?.state().as_str().into()))
-            },
-            _=>(),
-        }
-        let Some(a)=a else{return Ok(Value::Null)};
-        let p=a.plan.as_deref();
-        let t=a.target.as_deref();
-        let text=|s:Option<&String>|s.cloned().map_or(Value::Null,Value::Text);
-        Ok(match ctx.get::<String>(1)?.as_str(){
-            "version"=>Value::Integer(a.version),
-            "at"=>Value::Integer(a.at),
-            "worker"=>text(p.map(|p|&p.worker)),
-            "until"=>p.map_or(Value::Null,|p|Value::Integer(p.until)),
-            "state" if a.uncertain && !a.switched()=>Value::Text("unknown".into()),
-            "state" if a.plan.is_some()=>Value::Text("preparing".into()),
-            "state"=>Value::Null,
-            "problem"=>Value::Null,
-            "steps"=>Value::Integer(a.events.len() as i64),
-            "attempt_id"=>text(p.map(|p|&p.attempt)),
-            "credential_id"=>Value::Text(a.credential.clone()),
-            "runtime_epoch"=>Value::Text(a.runtime.clone()),
-            "effect_id"=>text(p.map(|p|&p.effect)),
-            "source_expires_at"=>Value::Integer(a.expires),
-            "selection_json"=>text(p.map(|p|&p.selection)),
-            "plan_json"=>text(p.map(|p|&p.plan)),
-            "plan_digest"=>text(p.map(|p|&p.digest)),
-            "started"=>Value::Integer(i64::from(a.submitted())),
-            "applied_json"=>text(a.applied.as_deref()),
-            "decoded_audio_observed"=>Value::Integer(i64::from(a.decoded)),
-            "media_failure"=>text(a.failure.as_ref()),
-            "consultation_record_id"=>text(t.map(|t|&t.source)),
-            "context_selection_json"=>text(t.map(|t|&t.context)),
-            "audience_json"=>text(t.map(|t|&t.audience)),
-            "original_digest"=>Value::Text(a.origin.hash.clone()),
-            _=>return Err(SqlError::InvalidQuery)
-        })
-    }).map_err(err)
+    c.create_scalar_function(
+        "connect_private_execution_v1",
+        2,
+        FunctionFlags::SQLITE_UTF8,
+        move |ctx| {
+            let Some(id) = ctx.get::<Option<String>>(0)? else {
+                return Ok(Value::Null);
+            };
+            let Some(owner) = owner.upgrade() else {
+                return Ok(Value::Null);
+            };
+            if !owner.current() {
+                return Err(SqlError::InvalidQuery);
+            }
+            let Some(index) = owner.private_executions.get() else {
+                return Ok(Value::Null);
+            };
+            crate::authority_facts::used_process_state();
+            let s = index.0.read().map_err(|_| SqlError::InvalidQuery)?;
+            let a = s
+                .staged
+                .as_ref()
+                .filter(|(thread, a)| *thread == std::thread::current().id() && a.origin.id == id)
+                .map(|(_, a)| a)
+                .or_else(|| s.records.get(&id));
+            let provider = s.providers.get(&id);
+            match ctx.get::<String>(1)?.as_str() {
+                "steps" if provider.is_some() => {
+                    return Ok(Value::Integer(
+                        (provider.map_or(0, |v| v.events.len()) + a.map_or(0, |v| v.events.len()))
+                            as i64,
+                    ))
+                }
+                "state"
+                    if provider
+                        .is_some_and(|p| p.state() == OperationState::Unknown || a.is_none()) =>
+                {
+                    return Ok(Value::Text(
+                        provider
+                            .ok_or(SqlError::InvalidQuery)?
+                            .state()
+                            .as_str()
+                            .into(),
+                    ))
+                }
+                _ => (),
+            }
+            let Some(a) = a else { return Ok(Value::Null) };
+            let p = a.plan.as_deref();
+            let t = a.target.as_deref();
+            let text = |s: Option<&String>| s.cloned().map_or(Value::Null, Value::Text);
+            Ok(match ctx.get::<String>(1)?.as_str() {
+                "version" => Value::Integer(a.version),
+                "at" => Value::Integer(a.at),
+                "worker" => text(p.map(|p| &p.worker)),
+                "until" => p.map_or(Value::Null, |p| Value::Integer(p.until)),
+                "state" if a.uncertain && !a.switched() => Value::Text("unknown".into()),
+                "state" if a.plan.is_some() => Value::Text("preparing".into()),
+                "state" => Value::Null,
+                "problem" => Value::Null,
+                "steps" => Value::Integer(a.events.len() as i64),
+                "attempt_id" => text(p.map(|p| &p.attempt)),
+                "credential_id" => Value::Text(a.credential.clone()),
+                "runtime_epoch" => Value::Text(a.runtime.clone()),
+                "effect_id" => text(p.map(|p| &p.effect)),
+                "source_expires_at" => Value::Integer(a.expires),
+                "selection_json" => text(p.map(|p| &p.selection)),
+                "plan_json" => text(p.map(|p| &p.plan)),
+                "plan_digest" => text(p.map(|p| &p.digest)),
+                "started" => Value::Integer(i64::from(a.submitted())),
+                "applied_json" => text(a.applied.as_deref()),
+                "decoded_audio_observed" => Value::Integer(i64::from(a.decoded)),
+                "media_failure" => text(a.failure.as_ref()),
+                // When the server itself gave the call back, without a return.
+                "ended_at" => a
+                    .ended
+                    .as_ref()
+                    .map_or(Value::Null, |_| Value::Integer(a.at)),
+                "consultation_record_id" => text(t.map(|t| &t.source)),
+                "context_selection_json" => text(t.map(|t| &t.context)),
+                "audience_json" => text(t.map(|t| &t.audience)),
+                "original_digest" => Value::Text(a.origin.hash.clone()),
+                _ => return Err(SqlError::InvalidQuery),
+            })
+        },
+    )
+    .map_err(err)
 }
 pub(crate) fn install(c: &Connection) -> Result<()> {
     super::provider::install(c)?;

@@ -327,7 +327,8 @@ async fn canonical_http_bad_json_authentication_order_and_storage_recovery_prese
         }
     }
     let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    c.execute_batch("ALTER TABLE credentials RENAME TO deliberately_unavailable_credentials")
+    // The current login is held in memory. The journal is what a message needs.
+    c.execute_batch("CREATE TRIGGER deliberately_unavailable BEFORE INSERT ON durable_journal_facts BEGIN SELECT RAISE(ABORT,'deliberately_unavailable journal'); END;")
         .unwrap();
     let request = wire(
         "message.send",
@@ -343,10 +344,13 @@ async fn canonical_http_bad_json_authentication_order_and_storage_recovery_prese
         true,
     )
     .await;
-    c.execute_batch("ALTER TABLE deliberately_unavailable_credentials RENAME TO credentials")
+    c.execute_batch("DROP TRIGGER deliberately_unavailable")
         .unwrap();
     assert_eq!(status, 503);
-    assert_eq!(response["problem"]["category"], "storage");
+    // The login was accepted, so the refusal answers the command itself.
+    assert_eq!(response["envelopes"].as_array().unwrap().len(), 1);
+    assert_eq!(response["envelopes"][0]["type"], "error");
+    assert_eq!(response["envelopes"][0]["payload"]["category"], "storage");
     assert!(!response.to_string().contains("deliberately_unavailable"));
     let sent = sdk
         .send_message(

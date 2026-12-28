@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Install a verified Connect package on Ubuntu 24.04 x86_64; never start it.
+"""Install a verified Connect package on Ubuntu 24.04; never start it.
 
 Run as root from a trusted, digest-checked extracted package. Upgrade requires a
 stopped service and preserves configuration/state. Publication is a separate act.
+The package must be built for this host's processor: ARM64 (aarch64) or x86_64.
 """
 import argparse
 import hashlib
@@ -19,6 +20,9 @@ import subprocess
 import tempfile
 import tomllib
 
+# Host processor, as platform.machine() reports it, to the package target it runs.
+TARGETS = {'aarch64': 'ubuntu-24.04-arm64', 'x86_64': 'ubuntu-24.04-x86_64'}
+
 
 def digest(path):
     with path.open('rb') as stream:
@@ -30,7 +34,7 @@ def verified_files(package):
     if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 8 * 1024 * 1024:
         raise ValueError('Invalid package manifest')
     manifest = json.loads(manifest_path.read_text())
-    if manifest.get('format') != 'connect/linux-package/1' or manifest.get('target') != 'ubuntu-24.04-x86_64':
+    if manifest.get('format') != 'connect/linux-package/1' or manifest.get('target') not in TARGETS.values():
         raise ValueError('Unsupported package format/target')
     if not re.fullmatch(r'connect-[a-zA-Z0-9._-]+', manifest['installation_id']):
         raise ValueError('Unsafe installation ID')
@@ -65,11 +69,14 @@ def directory(path, mode=0o755, uid=0, gid=0):
 
 
 def check_platform():
+    """Return the package target that this host runs."""
     release = platform.freedesktop_os_release()
-    if os.geteuid() != 0 or platform.machine() != 'x86_64' or release.get('ID') != 'ubuntu' or release.get('VERSION_ID') != '24.04':
-        raise ValueError('Root on Ubuntu 24.04 x86_64 required')
+    target = TARGETS.get(platform.machine())
+    if os.geteuid() != 0 or target is None or release.get('ID') != 'ubuntu' or release.get('VERSION_ID') != '24.04':
+        raise ValueError('Root on Ubuntu 24.04 ARM64 or x86_64 required')
     if not Path('/run/systemd/system').is_dir():
         raise ValueError('A running systemd host is required')
+    return target
 
 
 def stopped():
@@ -89,20 +96,35 @@ def account():
     return user
 
 
-def initialize(binary, bind):
-    state = Path('/var/lib/connect/installation')
-    config = Path('/etc/connect/server.toml')
-    if state.exists() or state.is_symlink() or config.exists() or config.is_symlink():
-        raise ValueError('Initialization requires a fresh installation and configuration')
-    subprocess.run(['runuser', '-u', 'connect', '--', str(binary), 'init', '--directory', str(state), '--bind', bind], check=True)
+def installed_configuration(state):
+    """Return the initialized configuration for use outside the state directory."""
+    unexpected = 'Unexpected canonical initialization output; preserve state for review'
     raw = (state / 'server.toml').read_text()
     values = tomllib.loads(raw)
     for key in ('database', 'certificate', 'private_key', 'signing_private_key'):
         value = str(state / values[key])
         raw, count = re.subn(r'^' + key + r' = .*$', lambda _: key + ' = ' + json.dumps(value), raw, flags=re.M)
         if count != 1:
-            raise ValueError('Unexpected canonical initialization output; preserve state for review')
-    publish_configuration(config, raw, pwd.getpwnam('connect').pw_gid)
+            raise ValueError(unexpected)
+    # The server accepts only the exact session rules of its own release and has
+    # them built in. A path to the copy in the state directory would stop the
+    # first upgrade that changes the rules, and a restore elsewhere.
+    raw = re.sub(r'^orchestration_model = .*\n', '', raw, flags=re.M)
+    # The server looks for a relative path beside its configuration file. Any
+    # other file of the state directory would therefore be missing at start.
+    for value in tomllib.loads(raw).values():
+        if isinstance(value, str) and value and not Path(value).is_absolute() and (state / value).exists():
+            raise ValueError(unexpected)
+    return raw
+
+
+def initialize(binary, bind):
+    state = Path('/var/lib/connect/installation')
+    config = Path('/etc/connect/server.toml')
+    if state.exists() or state.is_symlink() or config.exists() or config.is_symlink():
+        raise ValueError('Initialization requires a fresh installation and configuration')
+    subprocess.run(['runuser', '-u', 'connect', '--', str(binary), 'init', '--directory', str(state), '--bind', bind], check=True)
+    publish_configuration(config, installed_configuration(state), pwd.getpwnam('connect').pw_gid)
 
 
 def publish_configuration(config, raw, service_gid):
@@ -136,9 +158,11 @@ def main():
     parser.add_argument('--bind', default='127.0.0.1:4433', help='Fresh loopback initialization only')
     args = parser.parse_args()
     os.umask(0o077)
-    check_platform()
+    target = check_platform()
     package = args.package.resolve()
     manifest = verified_files(package)
+    if manifest['target'] != target:
+        raise ValueError(f"This package is for {manifest['target']}, this host needs {target}")
     stopped()
     user = account()
     for path in (Path('/opt/connect'), Path('/opt/connect/releases')):

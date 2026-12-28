@@ -93,12 +93,23 @@ impl NativeMove {
                     || !self.video_selected()
                     || route.sources().is_empty()
                     || !route.sources().iter().all(|s| {
-                        s.connection.as_str() == self.retained.origin.runtime_connection_id()
-                            && s.connection_generation == self.retained.origin.generation()
-                            && s.membership_epoch == self.retained.origin.membership_epoch()
-                            && s.participant.as_str() == self.retained.origin.participant_id()
-                            && s.session.as_str() == self.retained.origin.session_id()
-                            && s.conversation.as_str() == self.retained.origin.conversation_id()
+                        let is = |origin: &NativeMediaOrigin| {
+                            s.connection.as_str() == origin.runtime_connection_id()
+                                && s.connection_generation == origin.generation()
+                                && s.membership_epoch == origin.membership_epoch()
+                                && s.participant.as_str() == origin.participant_id()
+                                && s.session.as_str() == origin.session_id()
+                                && s.conversation.as_str() == origin.conversation_id()
+                        };
+                        is(&self.retained.origin)
+                            // Another person's camera has its own mapped
+                            // receiver. The reserved preview shows only the
+                            // retained person.
+                            || (video.reserved.is_none()
+                                && self.moves_others()
+                                && self
+                                    .member(&runtime, &s.connection)
+                                    .is_ok_and(|other| is(&other.origin)))
                     })
                 {
                     return Err(LiveRefusal::Forbidden);

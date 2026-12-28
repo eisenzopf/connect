@@ -357,13 +357,7 @@ async fn main() -> Result<()> {
             server_config,
             job_id,
         } => {
-            let operator = ClientConfig::load(&config)?;
-            let server = ServerConfig::load(&server_config)?;
-            let store = connect_store::Store::open(&server.database, server.limits)?;
-            let service = connect_service::Service::new(std::sync::Arc::new(store));
-            service.install_connector_journal()?;
-            let authority = service.store.authenticate(&operator.credential)?;
-            service.store.discard_failed_chat_job(&authority, &job_id)?;
+            connect_server::cli::provider_chat::discard_failed(&server_config, &config, &job_id)?;
             println!("Definite rejected chat job acknowledged; no provider retry was made.");
         }
         Command::Demo {

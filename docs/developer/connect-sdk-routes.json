@@ -1364,7 +1364,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1009",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -1947,7 +1947,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1009",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -2473,7 +2473,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1009",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -2975,7 +2975,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1009",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -3095,13 +3095,13 @@
       {
         "layer": "service",
         "fn": "Runtime::queue_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:147",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:151",
         "note": "Queue eligible work on the original record. Acceptance precedes the physical switch."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:333",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:337",
         "note": "Plan the private audience. If a configured assistant must join, admit its invitation and acceptance separately, bind both to the private parent, and commit all three facts in one optional append. Only then expose the joined leg. Recovery rejects a missing or unrelated child.",
         "branch_refs": [
           "crates/connect-store/src/transitions/consultation_source/join.rs:362",
@@ -3129,13 +3129,13 @@
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:552",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:588",
         "note": "Call Core start_private_consultation_with_held and capture the applied audience."
       },
       {
         "layer": "service",
         "fn": "Runtime::settle_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:659",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:712",
         "note": "Record the applied receipt and decoded evidence before completing the private lifetime."
       },
       {
@@ -4158,7 +4158,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1009",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -4717,7 +4717,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1009",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -4771,7 +4771,7 @@
       {
         "layer": "client",
         "fn": "Session::offer_connection",
-        "ref": "crates/connect-client/src/sdk/connections.rs:205",
+        "ref": "crates/connect-client/src/sdk/connections.rs:214",
         "note": "Pass the named connection and stream set to the native offer worker."
       },
       {
@@ -4950,7 +4950,7 @@
       }
     ],
     "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
-    "managed": "crates/connect-client/src/sdk/helper/connection.rs:156"
+    "managed": "crates/connect-client/src/sdk/helper/connection.rs:161"
   },
   "connection.update": {
     "chain": [
@@ -5148,7 +5148,7 @@
       }
     ],
     "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
-    "managed": "crates/connect-client/src/sdk/helper/connection.rs:173"
+    "managed": "crates/connect-client/src/sdk/helper/connection.rs:191"
   },
   "connection.replace": {
     "chain": [
@@ -5209,7 +5209,7 @@
       {
         "layer": "service",
         "fn": "Service::submit_replace",
-        "ref": "crates/connect-service/src/canonical_transitions.rs:223",
+        "ref": "crates/connect-service/src/canonical_transitions.rs:228",
         "note": "Resolve replay, capture a grant and call the installed Replacer. The SDK receives accepted status before the later cut."
       },
       {
@@ -5269,7 +5269,7 @@
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:364",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:365",
         "note": "Run the signed device completion job for the issued plan. A telephone retains its own settlement ticket."
       },
       {
@@ -5292,12 +5292,12 @@
         "branch_refs": [
           "crates/connect-service/src/canonical_media/owner_execution.rs:135",
           "crates/connect-service/src/canonical_media/owner_execution.rs:159",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:244",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:259",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:283",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:299",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:411",
-          "crates/connect-service/src/canonical_media/owner_video/release.rs:302"
+          "crates/connect-service/src/canonical_media/owner_execution.rs:245",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:260",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:284",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:300",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:413",
+          "crates/connect-service/src/canonical_media/owner_video/release.rs:308"
         ]
       },
       {
@@ -5491,7 +5491,7 @@
       {
         "layer": "service",
         "fn": "Runtime::native_worker",
-        "ref": "crates/connect-service/src/canonical_native/worker.rs:156",
+        "ref": "crates/connect-service/src/canonical_native/worker.rs:163",
         "note": "The original connection worker takes the pending end claim from its retirement mailbox."
       },
       {
@@ -5515,7 +5515,7 @@
       {
         "layer": "service",
         "fn": "Runtime::native_worker",
-        "ref": "crates/connect-service/src/canonical_native/worker.rs:167",
+        "ref": "crates/connect-service/src/canonical_native/worker.rs:174",
         "note": "End the one Core connection, drain and return an observed release fact."
       },
       {
@@ -5586,7 +5586,7 @@
       }
     ],
     "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
-    "managed": "crates/connect-client/src/sdk/helper/connection.rs:186"
+    "managed": "crates/connect-client/src/sdk/helper/connection.rs:204"
   },
   "stream.subscribe": {
     "chain": [
@@ -5810,7 +5810,7 @@
       }
     ],
     "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
-    "managed": "crates/connect-client/src/sdk/helper/connection.rs:199"
+    "managed": "crates/connect-client/src/sdk/helper/connection.rs:217"
   },
   "stream.unsubscribe": {
     "chain": [
@@ -6034,7 +6034,7 @@
       }
     ],
     "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
-    "managed": "crates/connect-client/src/sdk/helper/connection.rs:216"
+    "managed": "crates/connect-client/src/sdk/helper/connection.rs:234"
   },
   "operation.status": {
     "chain": [
@@ -6816,25 +6816,25 @@
       {
         "layer": "client",
         "fn": "BrowserConversation.close",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2690",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2691",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2222",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2223",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1249",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1250",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2336",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2337",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7162,19 +7162,19 @@
       {
         "layer": "client",
         "fn": "BrowserConversation.history",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2707",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2708",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1249",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1250",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserConversation.history",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2727",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2728",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7380,25 +7380,25 @@
       {
         "layer": "client",
         "fn": "BrowserConversation.reportRead",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2734",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2735",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2222",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2223",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1249",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1250",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2336",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2337",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {

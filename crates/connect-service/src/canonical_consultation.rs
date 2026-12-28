@@ -1,5 +1,6 @@
 //! One current native audience application and observed native human completion.
 //! AI provider context readiness remains a separate initialization boundary.
+mod answering;
 mod ending;
 pub(crate) mod live;
 #[cfg(test)]
@@ -18,12 +19,17 @@ use connect_session_runtime::ConsultationReport as Report;
 use connect_store::ConsultationMediaOrigin;
 use rvoip_core::{
     ids::{ConnectionId, SessionId},
+    orchestrator::participant_control::ParticipantControlError,
     staged_streams::{
         audio_subscriptions::AudioSubscription,
         consultation::{PrivateConsultationHandle, PrivateConsultationRequest},
     },
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+#[cfg(feature = "test-support")]
+pub(crate) use answering::BusyAnswer;
+pub(crate) use answering::Invitation;
 
 pub(crate) struct AppliedAudience {
     pub session: String,
@@ -415,7 +421,6 @@ impl Runtime {
         tracing::debug!(target: "connect_service::canonical_consultation",
             original = %record, phase = "classify-session-owner", eligible = session_owner.is_some(),
             "Classified the physical receivers for native Session ownership");
-        let preparing = std::time::Instant::now();
         changes_nothing_on_error(plan.audience())?;
         let descriptor = descriptor(plan.audience())?;
         // Consumes/drops planning readers before its metadata writer. The
@@ -438,6 +443,13 @@ impl Runtime {
         // poll or native lifetime writer can briefly own its authority fence;
         // retry only this fresh read, never begin or the Core submission.
         let preparation = Arc::new(lease.preparation());
+        // A cancel that is recorded after the begin ends only the idle wait
+        // for a busy lock, at once: nothing was switched then, so the call
+        // is given back. It is known from before the begin, so that no
+        // cancel can fall between the begin and the wait. A cancel before
+        // the begin ends the record itself, and the begin is refused.
+        let wanted = self.stop.child_token();
+        let _waiting = self.switch_waits.waiting(&record, wanted.clone());
         let started = async {
             let read = retry_metadata(&self.media.store, &self.stop, || {
                 std::future::ready(self.media.store.native_consultation_attempt_read(&lease))
@@ -482,49 +494,16 @@ impl Runtime {
                 return Err(error);
             }
         };
-        let seal = retry_metadata(&self.media.store, &self.stop, || {
-            std::future::ready(if read.current() {
-                self.media
-                    .store
-                    .seal_native_private_consultation(&attempt, &read)
-            } else {
-                Err(Error::forbidden())
-            })
-        })
-        .await;
-        let private_seal = match seal {
-            Ok(seal) => seal,
-            Err(error) => {
-                tracing::debug!(target: "connect_service::canonical_consultation",
-                        original = %record, phase = "store-private-seal", reason = %error.code,
-                        elapsed_ms = preparing.elapsed().as_millis() as u64,
-                        current = read.current(),
-                        remaining_seconds = read.expires_at().saturating_sub(chrono::Utc::now().timestamp()),
-                        "Started private consultation could not confirm its audience");
-                drop(read);
-                self.tell_session(sid.as_str(), &record, Report::Refused);
-                // Core was never entered for this attempt.
-                self.settle_unchanged_consultation(attempt).await?;
-                return Err(error);
-            }
-        };
         // The begin is confirmed. It may have come too late, or for people who
         // changed while it was written.
         if !self.consultation_may_switch(sid.as_str(), &record) {
             drop(read);
-            drop(private_seal);
             // Core was never asked.
             self.tell_session(sid.as_str(), &record, Report::Refused);
             self.settle_unchanged_consultation(attempt).await?;
             return Err(preflight_timeout());
         }
         let remaining = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
-        let invocation = AudienceInvocation {
-            policy: self.media.clone(),
-            plan: plan.audience().clone(),
-            read: AudienceRead::Consult(Arc::new(read), private_seal),
-            cancel: self.stop.child_token(),
-        };
         let receivers = &plan.audience().request().receivers;
         let original_receivers = receivers.keys().map(|id| id.as_str().to_owned()).collect();
         // A peer can depart as soon as the private graph is published.
@@ -542,41 +521,97 @@ impl Runtime {
                 })
             })
             .collect();
-        // Await Core here and nowhere else. Its call has one publication, with
-        // every check before it and no wait after it, so an ordinary error or
-        // a dropped wait means that nothing changed. In a task of its own a
-        // dropped waiter would prove nothing. A panic records nothing, and
-        // the original then ends `unknown`.
-        let applied = self
-            .core
-            .start_private_consultation_with_held(
-                &sid,
-                plan,
-                tokio::time::Instant::now() + Duration::from_secs(remaining),
-                invocation.cancel.clone(),
-                &invocation,
-            )
-            .await;
+        // The read holds the Writer of the conversation, and the seal belongs
+        // to it. Core gets them for one ask. When it finds a lock in use they
+        // are let go before the wait, so that a revocation, an end or the
+        // holder of that very lock never waits behind an idle consultation,
+        // and are taken afresh, with every right read again, for the next ask.
+        let until = tokio::time::Instant::now() + Duration::from_secs(remaining);
+        // The seal is made in the ask too, also the first one. When the
+        // Store is busy then, the begin's read and its Writer are let go
+        // like every later one, and nobody waits behind them.
+        let mut first = Some(read);
+        let applied = switch_when_free(
+            MovementWait::new(&self.media.store),
+            &wanted,
+            until,
+            || self.consultation_may_switch(sid.as_str(), &record),
+            NotSwitched::in_use,
+            || {
+                let held = first.take();
+                let (attempt, plan, sid) = (&attempt, &plan, &sid);
+                async move {
+                    let store = &self.media.store;
+                    let read = match held {
+                        Some(read) if read.current() => read,
+                        Some(_) => return Err(NotSwitched::Store(Error::forbidden())),
+                        None => store
+                            .try_native_consultation_started_read(attempt)
+                            .map_err(NotSwitched::Store)?,
+                    };
+                    let seal = store
+                        .seal_native_private_consultation(attempt, &read)
+                        .map_err(NotSwitched::Store)?;
+                    let left = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
+                    let invocation = AudienceInvocation {
+                        policy: self.media.clone(),
+                        plan: plan.audience().clone(),
+                        read: AudienceRead::Consult(Arc::new(read), seal),
+                        cancel: self.stop.child_token(),
+                    };
+                    // Await Core here and nowhere else. Its call has one
+                    // publication, with every check before it and no wait
+                    // after it, so an ordinary error or a dropped wait means
+                    // that nothing changed. In a task of its own a dropped
+                    // waiter would prove nothing. A panic records nothing,
+                    // and the original then ends `unknown`.
+                    let asked = self
+                        .core
+                        .start_private_consultation_with_held(
+                            sid,
+                            plan.clone(),
+                            until.min(tokio::time::Instant::now() + Duration::from_secs(left)),
+                            invocation.cancel.clone(),
+                            &invocation,
+                        )
+                        .await;
+                    match asked {
+                        Ok((outcome, handle)) => Ok((outcome, handle, invocation)),
+                        // The invocation ends here, with the read, its
+                        // Writer and the seal.
+                        Err(error) => Err(NotSwitched::Core(error)),
+                    }
+                }
+            },
+        )
+        .await;
         let applied = match applied {
             Ok(applied) => applied,
-            Err(error) => {
+            Err(refusal) => {
                 // The Core runtime variant can contain free-form context. Report
                 // only its category; the typed participant/media reasons are bounded.
-                let reason: &(dyn std::fmt::Debug + Sync) = match &error {
-                    rvoip_core::orchestrator::participant_control::ParticipantControlError::Core(_) => &"Core",
-                    typed => typed,
-                };
-                tracing::debug!(target: "connect_service::canonical_consultation",
-                    original = %record, phase = "core-private-audience", ?reason,
-                    "Started private consultation could not confirm its audience");
-                drop(invocation);
-                // An ordinary error of Core means that nothing changed.
+                match &refusal {
+                    NotSwitched::Core(ParticipantControlError::Core(_)) => tracing::debug!(
+                        target: "connect_service::canonical_consultation",
+                        original = %record, phase = "core-private-audience", reason = "Core",
+                        "Started private consultation could not confirm its audience"),
+                    NotSwitched::Core(typed) => tracing::debug!(
+                        target: "connect_service::canonical_consultation",
+                        original = %record, phase = "core-private-audience", reason = ?typed,
+                        "Started private consultation could not confirm its audience"),
+                    NotSwitched::Store(error) => tracing::debug!(
+                        target: "connect_service::canonical_consultation",
+                        original = %record, phase = "store-private-read", reason = %error.code,
+                        "Started private consultation could not confirm its audience"),
+                }
+                // An ordinary error of Core means that nothing changed, and
+                // a refused read never asked it.
                 self.tell_session(sid.as_str(), &record, Report::Refused);
                 self.settle_unchanged_consultation(attempt).await?;
-                return Err(denied(error));
+                return Err(refusal.told(until));
             }
         };
-        let (outcome, handle) = applied;
+        let (outcome, handle, invocation) = applied;
         #[cfg(feature = "test-support")]
         self.media.switch_faults.answered();
         let observation = outcome_record(&outcome);
@@ -1163,6 +1198,119 @@ where
                 tokio::select! {biased; _=stop.cancelled()=>return Err(Error::forbidden()),_=tokio::time::sleep_until(deadline)=>return Err(error),_=events.changed(true)=>{}}
             }
             Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Why one ask for the private audience did not switch it.
+pub(super) enum NotSwitched {
+    /// Core answered. Nothing changed.
+    Core(ParticipantControlError),
+    /// The fresh read or its seal was refused. Core was not asked.
+    Store(Error),
+}
+impl NotSwitched {
+    /// A lock was in use for a moment: one that Core only tries, or one of
+    /// the Store. That is no refusal of the people.
+    fn in_use(&self) -> bool {
+        match self {
+            Self::Core(error) => crate::canonical_runtime::audience_switch_busy(error),
+            Self::Store(error) => error.code == "authority-busy",
+        }
+    }
+    /// What the caller is told. A lock that stayed in use until the wait
+    /// ended is told as it is: not done in time, or busy when the wait was
+    /// ended early. A refusal of the Store keeps its own code.
+    fn told(self, until: tokio::time::Instant) -> Error {
+        if self.in_use() {
+            if tokio::time::Instant::now() >= until {
+                return preflight_timeout();
+            }
+            return Error::new("authority-busy", "The media core was busy");
+        }
+        match self {
+            Self::Core(error) => denied(error),
+            Self::Store(error) => error,
+        }
+    }
+}
+
+/// The consultations that wait to switch, by their record. A cancel of such
+/// a consultation is kept in the record until Core has answered, so the
+/// record alone would not end the wait.
+#[derive(Default)]
+pub(crate) struct SwitchWaits(
+    std::sync::Mutex<BTreeMap<String, tokio_util::sync::CancellationToken>>,
+);
+
+impl SwitchWaits {
+    fn waiting(&self, record: &str, wanted: tokio_util::sync::CancellationToken) -> Waiting<'_> {
+        if let Ok(mut waits) = self.0.lock() {
+            waits.insert(record.to_owned(), wanted);
+        }
+        Waiting(self, record.to_owned())
+    }
+    /// The journal recorded a cancel for this consultation.
+    pub(crate) fn cancel_asked(&self, record: &str) {
+        if let Some(wanted) = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|waits| waits.get(record).cloned())
+        {
+            wanted.cancel();
+        }
+    }
+}
+
+/// One waiting consultation, known for as long as this lives.
+struct Waiting<'a>(&'a SwitchWaits, String);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut waits) = self.0 .0.lock() {
+            waits.remove(&self.1);
+        }
+    }
+}
+
+/// One switch of Core, asked again while a lock is in use. `switch` takes
+/// what it needs from the Store, asks Core once and lets everything go again
+/// before it answers, so nothing is held while this waits. Core changes
+/// nothing before its one publication, so an answer that `in_use` accepts
+/// has done nothing, and the lock that refused is recorded in this turn.
+/// Wait for its release and ask again. Every other answer is final.
+/// `may_switch` is asked again after each wait: the people can have changed
+/// meanwhile. `until`, `stop` and a Session that no longer agrees end the
+/// wait with the last answer.
+pub(super) async fn switch_when_free<T, E, F, Fut>(
+    mut events: MovementWait<'_>,
+    stop: &tokio_util::sync::CancellationToken,
+    until: tokio::time::Instant,
+    mut may_switch: impl FnMut() -> bool,
+    in_use: impl Fn(&E) -> bool,
+    mut switch: F,
+) -> std::result::Result<T, E>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<T, E>>,
+{
+    loop {
+        // Without a view of the Store's changes there is nothing to wait
+        // for, and the answer stands as it comes.
+        let armed = events.arm().is_ok();
+        let answer = events.turn(switch()).await;
+        if !answer.as_ref().is_err_and(&in_use) || !armed || stop.is_cancelled() {
+            return answer;
+        }
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return answer,
+            _ = tokio::time::sleep_until(until) => return answer,
+            _ = events.changed(true) => {}
+        }
+        if !may_switch() {
+            return answer;
         }
     }
 }

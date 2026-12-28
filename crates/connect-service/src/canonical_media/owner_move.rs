@@ -87,7 +87,7 @@ impl NativeMove {
             || !actor.permits("connection.replace")
             || !actor.permits_recipient(&authority.initiator_identity)
             || !actor.permits_recipient(&authority.retained_identity)
-            || !actor.permits_recipient(&endpoint.route_owner)
+            || !endpoint.permits_move(actor)
         {
             return Err(Error::forbidden());
         }
@@ -170,6 +170,10 @@ impl NativeMove {
         } else {
             None
         };
+        let moves_video = matches!(
+            &request.intent,
+            connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
+        );
         let plan = Arc::new(Self {
             sip,
             private,
@@ -193,6 +197,7 @@ impl NativeMove {
                     .retained
                     .as_ref()
                     .ok_or_else(Error::forbidden)?,
+                moves_video,
             )?,
             slot: admission.slot,
             original,

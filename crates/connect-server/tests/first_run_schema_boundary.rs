@@ -1,6 +1,6 @@
 //! Public CLI verifies the current backup and explicit incompatible-state boundary.
 #![allow(clippy::unwrap_used)]
-use connect_server::cli::{canonical_recovery, first_run, recovery};
+use connect_server::cli::{canonical_recovery, first_run};
 use connect_store::Store;
 use std::{
     path::Path,
@@ -47,30 +47,42 @@ fn current_backup_restores_and_incompatible_state_requires_a_fresh_installation(
         .unwrap()
         .installation_id;
     let backup = directory.path().join("backup");
-    recovery::backup(
-        &state.join("server.toml"),
-        &state.join("operator.toml"),
-        &backup,
-    )
-    .unwrap();
-    let manifest = recovery::verified_manifest(&backup).unwrap();
+    let capture = |output: &Path| {
+        cli(&[
+            "backup".as_ref(),
+            "--server-config".as_ref(),
+            state.join("server.toml").as_os_str(),
+            "--config".as_ref(),
+            state.join("operator.toml").as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ])
+    };
+    let captured = capture(&backup);
+    assert!(
+        captured.status.success(),
+        "{}",
+        String::from_utf8_lossy(&captured.stderr)
+    );
+    let manifest = canonical_recovery::verified_manifest(&backup).unwrap();
     let restored = directory.path().join("restored");
-    // This backup belongs to the setup profile. Its restore and schema
-    // refusal remain local library operations. The public restore command
-    // takes signed canonical installations, exercised separately below.
-    recovery::restore(&backup, &restored, initialized.bind, None).unwrap();
+    let result = cli(&[
+        "restore".as_ref(),
+        "--backup".as_ref(),
+        backup.as_os_str(),
+        "--directory".as_ref(),
+        restored.as_os_str(),
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     assert_eq!(
         Store::inspect_snapshot(&restored.join("state.sqlite3")).unwrap(),
         manifest.snapshot
     );
-    assert_eq!(
-        first_run::inspect(&restored).unwrap().schema,
-        connect_store::SCHEMA_VERSION
-    );
-    assert_eq!(
-        recovery::verified_manifest(&backup).unwrap().snapshot,
-        manifest.snapshot
-    );
+    assert_eq!(first_run::inspect(&restored).unwrap(), initialized);
 
     // This tests refusal by declared schema, not historical binary compatibility.
     let c = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
@@ -90,13 +102,6 @@ fn current_backup_restores_and_incompatible_state_requires_a_fresh_installation(
         &serde_json::to_vec_pretty(&metadata).unwrap(),
     )
     .unwrap();
-    let previous = directory.path().join("previous-backup");
-    recovery::backup(
-        &state.join("server.toml"),
-        &state.join("operator.toml"),
-        &previous,
-    )
-    .unwrap();
     let files = [
         "state.sqlite3",
         "state.sqlite3.durable-installation",
@@ -106,28 +111,29 @@ fn current_backup_restores_and_incompatible_state_requires_a_fresh_installation(
         "agent.toml",
     ]
     .map(|name| (name, std::fs::read(state.join(name)).unwrap()));
-    let error = recovery::migrate(
-        &state.join("server.toml"),
-        &state.join("operator.toml"),
-        &previous,
-    )
-    .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("does not convert historical state"),
-        "{error}"
+    // No command converts older state, and each one says so without changing it.
+    let refused = |output: Output, reason: &str| {
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success());
+        assert!(error.contains(reason), "{error}");
+        assert!(files
+            .iter()
+            .all(|(name, bytes)| std::fs::read(state.join(name)).unwrap() == *bytes));
+    };
+    let directory_option = ["--directory".as_ref(), state.as_os_str()];
+    let on_state = |command: [&'static str; 2]| {
+        cli(&[&command.map(std::ffi::OsStr::new)[..], &directory_option].concat())
+    };
+    refused(on_state(["setup", "inspect"]), "Unsupported setup profile");
+    refused(on_state(["setup", "init"]), "Unsupported setup profile");
+    let config = state.join("server.toml");
+    refused(
+        cli(&["serve".as_ref(), "--config".as_ref(), config.as_os_str()]),
+        "explicitly initialize a new Gate 6 state path",
     );
-    let refused = directory.path().join("refused-restore");
-    let error = recovery::restore(&previous, &refused, initialized.bind, None).unwrap_err();
-    assert!(!refused.exists());
-    assert!(
-        error.to_string().contains("Incompatible backup schema"),
-        "{error}"
-    );
-    assert!(files
-        .iter()
-        .all(|(name, bytes)| std::fs::read(state.join(name)).unwrap() == *bytes));
+    let previous = directory.path().join("previous-backup");
+    refused(capture(&previous), "schema");
+    assert!(!previous.exists());
     let fresh = directory.path().join("fresh-gate6");
     setup(&fresh);
     assert_ne!(

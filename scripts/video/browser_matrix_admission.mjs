@@ -184,6 +184,8 @@ try{
             else if(url.pathname==='/video/audio_envelope.mjs')file=path.join(root,'scripts/video/audio_envelope.mjs');
             else if(url.pathname==='/_matrix/retired-references.mjs')file=path.join(root,'scripts/lib/browser_matrix_retired_references.mjs');
             else if(url.pathname==='/_matrix/retirement-hooks.mjs')file=path.join(root,'scripts/lib/browser_matrix_retirement_hooks.mjs');
+            else if(url.pathname==='/_matrix/busy_reads.mjs')file=path.join(root,'scripts/lib/busy_reads.mjs');
+            else if(url.pathname==='/_matrix/calls_started.mjs')file=path.join(root,'scripts/lib/calls_started.mjs');
             else if(url.pathname==='/_matrix/programme.mjs')file=path.join(root,'scripts/lib/browser_matrix_programme.mjs');
             else if(url.pathname==='/video/marker_calibration.mjs')file=path.join(root,'scripts/video/marker_calibration.mjs');
             else if(url.pathname==='/video/decoded_video_frames.mjs')file=path.join(root,'scripts/video/decoded_video_frames.mjs');
@@ -342,7 +344,7 @@ try{
             if(performance.now()>=cycleDeadline)throw Error('Original browser cycle deadline');
             return window.matrixJournal({...event,cycle_index:cycle.index,workload_id:cycle.workload_id});
         };
-        const actors={};window.matrixActors=actors;let state={},sources,keepalive,observer,selectionEnrollment,cleanupMoves;
+        const actors={};window.matrixActors=actors;let state={},sources,keepalive,observer,selectionEnrollment,cleanupMoves,callsStarted;
         const {browserMatrixWebTransportStatistics}=await import('/_matrix/browser_matrix_webtransport_statistics.mjs');
         const webTransportStatistics=selected==='webtransport'&&spec.stage==='quality'?browserMatrixWebTransportStatistics():null;
         const {browserMatrixRetiredReferences}=await import('/_matrix/retired-references.mjs');
@@ -396,6 +398,11 @@ try{
                     const {browserMatrixAuthority}=await import('/_matrix/authority.mjs');
                     await browserMatrixAuthority({Sdk:BrowserSdkClient,provision:kind=>window.matrixAuthority(kind,cycle.index),
                         endpoints:spec.endpoints,selected,pin,state,report:currentAuthority});
+                    const {watchCallStarts}=await import('/_matrix/calls_started.mjs');
+                    callsStarted=await watchCallStarts([...new Set(plan.routes.map(route=>route.role))].map(role=>({role,
+                        conversation:actors[role].client.conversations.byId(state.conversation.id),
+                        sessions:plan.sessions.filter(session=>plan.routes.some(route=>route.role===role&&route.session===session.index))
+                            .map(session=>session.id)})));
                     window.matrixPhase='six-browser-media-offers';
                 }});
             const sourceStartup=sources.observation();
@@ -406,7 +413,7 @@ try{
                     ?browserMatrixRetirementStatistics(BrowserClient,globalThis.connectPeerDrainPeriodicStatistics):null;
                 try{
                     await browserMatrixProgramme({state,actors,plan,sources,journal:event=>journal(event),
-                        keepalive,report:programmeReport,observer,selectedTransport:selected,cleanupMoves,retirementStatistics,
+                        keepalive,report:programmeReport,observer,selectedTransport:selected,cleanupMoves,retirementStatistics,callsStarted,
                         requireFirefoxCadence:spec.rtcSourceFrameWitness===true});
                 }finally{retirementStatistics?.close();}
             }

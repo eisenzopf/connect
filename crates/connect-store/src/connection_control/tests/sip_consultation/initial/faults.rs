@@ -76,7 +76,7 @@ pub(in crate::connection_control::tests::sip_consultation) fn claim(
     crate::transitions::private_execution::fixture::claim(
         &f.store,
         &f.keys[0],
-        retained_connid,
+        &serde_json::json!({"remote":{"connection_id":retained_connid}}),
         root.record_id(),
         &held,
         || Ok(()),

@@ -135,6 +135,7 @@ pub struct Connection {
     session_id: SessionId,
     conversation_id: ConversationId,
     receipt_stream_revision: Option<StreamRevision>,
+    prepared_consultation: Option<OperationRecordId>,
 }
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -160,6 +161,7 @@ impl Connection {
             session_id,
             conversation_id,
             receipt_stream_revision: None,
+            prepared_consultation: None,
         }
     }
     pub fn id(&self) -> &ConnectionId {
@@ -173,6 +175,12 @@ impl Connection {
     }
     pub fn receipt_stream_revision(&self) -> Option<StreamRevision> {
         self.receipt_stream_revision
+    }
+    /// The private consultation that this device is ready for, still muted.
+    /// Only the server's signed result of
+    /// [`Session::answer_consultation`] sets it.
+    pub fn prepared_consultation(&self) -> Option<&OperationRecordId> {
+        self.prepared_consultation.as_ref()
     }
     pub async fn refresh(&self, options: RequestOptions) -> Result<ConnectionSnapshot> {
         let current = snapshot::read(&self.client, &self.conversation_id, options)
@@ -193,6 +201,7 @@ impl Connection {
             .native_negotiation(&self.id, &self.session_id, &self.conversation_id)
     }
 }
+const PRIVATE_AUDIO: &str = "connect-private-audio-v1";
 impl Session {
     pub fn connection_by_id(&self, id: ConnectionId) -> Connection {
         Connection::new(
@@ -208,6 +217,42 @@ impl Session {
         streams: NonEmpty<OfferedStream>,
         options: MutationOptions,
     ) -> Result<Operation<Connection>> {
+        self.submit_offer(connection_id, streams, None, options)
+            .await
+    }
+    /// Join the private consultation that names you, with a device of your own.
+    ///
+    /// `consultation` is the record of the agent's `session.consult`. It is a
+    /// name, not a permission: the server lets only the consulted person in,
+    /// and only while the consultation waits for them. `audio` is the one
+    /// `Sendrecv` audio stream. The device stays muted until the server
+    /// switches the call; see [`Connection::prepared_consultation`]. There is
+    /// one answer to a consultation. If it fails, the consultation ends and the
+    /// agent asks again.
+    pub async fn answer_consultation(
+        &self,
+        connection_id: ConnectionId,
+        consultation: OperationRecordId,
+        audio: OfferedStream,
+        options: MutationOptions,
+    ) -> Result<Operation<Connection>> {
+        if audio.kind != Medium::Audio || audio.direction != Direction::Sendrecv {
+            return Err(Error::local(ErrorKind::Validation));
+        }
+        let streams = NonEmpty {
+            first: audio,
+            rest: Vec::new(),
+        };
+        self.submit_offer(connection_id, streams, Some(consultation), options)
+            .await
+    }
+    async fn submit_offer(
+        &self,
+        connection_id: ConnectionId,
+        streams: NonEmpty<OfferedStream>,
+        consultation: Option<OperationRecordId>,
+        options: MutationOptions,
+    ) -> Result<Operation<Connection>> {
         let kind = self.client().operation_kinds().connection_offer;
         let key = OperationKey {
             operation_id: options.operation_id.clone(),
@@ -221,7 +266,7 @@ impl Session {
         let fail = |kind| Error::request(kind, Some(&key), false);
         let payload = offer_payload(streams, self.client().native_video_feedback)
             .map_err(|e| fail(e.kind))?;
-        let payload =
+        let mut payload =
             conversations::extend(payload, options.extensions).map_err(|e| fail(e.kind))?;
         // Markers belong to distinct, separately authorized transition workflows.
         if [
@@ -237,6 +282,10 @@ impl Session {
         .any(|p| payload.get(*p).is_some())
         {
             return Err(fail(ErrorKind::Validation));
+        }
+        if let Some(record) = consultation {
+            payload["private_consultation"] =
+                serde_json::json!({"profile": PRIVATE_AUDIO, "operation_record_id": record});
         }
         let mut scope = key.scope.command(Some(&key.operation_id));
         scope.expected_revision = Some(0);
@@ -291,6 +340,13 @@ pub(super) fn decode(value: Value, client: &Client, key: &OperationKey) -> Resul
         key.scope.conversation_id.clone().ok_or_else(fail)?,
     );
     result.receipt_stream_revision = Some(revision);
+    if let Some(private) = value.get("private_consultation") {
+        if private["profile"] != PRIVATE_AUDIO || private["prepared_muted"] != true {
+            return Err(fail());
+        }
+        let record = private["operation_record_id"].as_str().ok_or_else(fail)?;
+        result.prepared_consultation = Some(record.parse().map_err(|_| fail())?);
+    }
     Ok(result)
 }
 pub(super) fn codec_name(value: &str) -> String {

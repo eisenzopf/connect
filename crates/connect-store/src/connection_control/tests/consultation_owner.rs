@@ -13,6 +13,7 @@ pub(super) enum Told {
     Decide(ConsultationTurn),
     Recorded(String, ConsultationRecord),
     Ended(String, bool),
+    CancelAsked(String),
 }
 
 #[derive(Default)]
@@ -51,6 +52,12 @@ impl ConsultationOwner for Live {
     }
     fn ended(&self, turn: &ConsultationTurn, cancelled: bool) {
         self.hear(Told::Ended(turn.record.clone(), cancelled));
+    }
+    fn invitation(&self, _: &str, _: &str, _: &str) -> Option<String> {
+        None
+    }
+    fn cancel_asked(&self, turn: &ConsultationTurn) {
+        self.hear(Told::CancelAsked(turn.record.clone()));
     }
 }
 

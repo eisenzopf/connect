@@ -101,6 +101,132 @@ impl crate::Service {
         };
         assert!(check(&wrong_signer, &edge.source, &edge.source.binding).is_err());
     }
+
+    /// Whether the switch itself still answers for the selected voice of
+    /// `from`: for its own sending, and for `to` hearing it. A switch that
+    /// answers refuses another port of the same device too, so nothing it
+    /// refuses reaches the ordinary route.
+    pub fn switch_decides_voice_for_test(&self, from: &str, to: &str) -> [bool; 2] {
+        let media = &self.canonical_runtime.get().unwrap().media;
+        self.selected_voice_for_test(from, to, |member, scope, port| {
+            let answer = switch_answers(member, scope, port, &port.binding);
+            assert_ne!(answer, Some(false), "the selected voice passes");
+            let mut other = port.binding.clone();
+            other.stream_local_id ^= 1;
+            let refused = switch_answers(member, scope, port, &other);
+            assert_ne!(refused, Some(true));
+            assert_eq!(answer.is_some(), refused.is_some());
+            // The whole check agrees, whoever answered. Core asks for a fresh
+            // decision where no installed route gives one.
+            let whole = media
+                .current_established_rtp_packet(scope, port.transport, &port.binding)
+                .map_or_else(|| media.current(scope).map(drop), |lease| lease.map(drop));
+            whole.expect("the selected voice stays allowed");
+            answer.is_some()
+        })
+    }
+
+    /// What the switch alone says about the selected voice of `from`, for its
+    /// own sending and for `to` hearing it: allowed, refused, or no answer.
+    pub fn switch_answers_voice_for_test(&self, from: &str, to: &str) -> [Option<bool>; 2] {
+        self.selected_voice_for_test(from, to, |member, scope, port| {
+            switch_answers(member, scope, port, &port.binding)
+        })
+    }
+
+    /// End the voice of a person's devices in the live Session, as a changed
+    /// role does there. Nothing is saved, and Core's selection stays.
+    pub fn end_voice_in_session_for_test(&self, connection: &str) {
+        let runtime = self.canonical_runtime.get().unwrap();
+        let owner = runtime.session_owner.get().unwrap();
+        let attached = owner.attached(connection).unwrap();
+        owner
+            .turn(attached.slot, |session| {
+                let person = session
+                    .attachment(&attached.runtime)
+                    .unwrap()
+                    .participant
+                    .clone();
+                ((), session.restrict_observer(&person).unwrap())
+            })
+            .unwrap();
+    }
+
+    fn selected_voice_for_test<T>(
+        &self,
+        from: &str,
+        to: &str,
+        ask: impl Fn(&Connection, &MediaScope<'_>, &SelectedRtpPort) -> T,
+    ) -> [T; 2] {
+        let runtime = self.canonical_runtime.get().unwrap();
+        let entries = runtime.media.entries.snapshot().unwrap();
+        let member = |id: &str| {
+            let mut found = entries
+                .values()
+                .filter(|entry| entry.origin.connection_id() == id);
+            let one = found.next().unwrap().clone();
+            assert!(found.next().is_none());
+            one
+        };
+        let (source, target) = (member(from), member(to));
+        let publisher = ConnectionId::from_string(source.origin.runtime_connection_id());
+        let recipient = ConnectionId::from_string(target.origin.runtime_connection_id());
+        let conversation = ConversationId::from_string(source.origin.conversation_id());
+        let session = SessionId::from_string(source.origin.session_id());
+        let pair = runtime
+            .core
+            .try_selected_rtp_pair(&session, &recipient, &publisher)
+            .unwrap();
+        let edge = pair
+            .iter()
+            .find(|edge| edge.source.binding.negotiated.requested.medium == Medium::Audio)
+            .expect("selected voice pair");
+        let incoming = MediaSource {
+            conversation: conversation.clone(),
+            session: session.clone(),
+            connection: publisher.clone(),
+            participant: ParticipantId::from_string(source.origin.participant_id()),
+            membership_epoch: source.origin.membership_epoch(),
+            connection_generation: edge.source.binding.connection_generation,
+            logical_id: edge.source.binding.negotiated.requested.logical_id.clone(),
+            transport_id: edge.source.binding.transport_id.clone(),
+            stream_generation: edge.source.binding.generation,
+        };
+        let ask = |member: &Connection, port: &SelectedRtpPort, purpose: MediaPurpose<'_>| {
+            let scope = MediaScope {
+                conversation: &conversation,
+                session: &session,
+                connection: &ConnectionId::from_string(member.origin.runtime_connection_id()),
+                principal: &member.principal,
+                purpose,
+            };
+            ask(member, &scope, port)
+        };
+        [
+            ask(&source, &edge.source, MediaPurpose::Publish),
+            ask(
+                &target,
+                &edge.target,
+                MediaPurpose::Receive { source: &incoming },
+            ),
+        ]
+    }
+}
+
+fn switch_answers(
+    member: &Connection,
+    scope: &MediaScope<'_>,
+    port: &SelectedRtpPort,
+    binding: &ReadyMediaBinding,
+) -> Option<bool> {
+    member
+        .routes
+        .admit_installed(scope, port.transport, binding, || {
+            panic!("a voice is not a camera")
+        })
+        .map(|answer| {
+            answer.is_ok_and(|lease| lease.packet_epoch().is_some_and(|epoch| epoch.current()))
+        })
 }
 
 impl Policy {

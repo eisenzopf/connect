@@ -13,7 +13,7 @@ pub(crate) fn endpoint_caps(
     config: &CanonicalClientConfig,
     index: usize,
     capabilities: Vec<String>,
-) {
+) -> String {
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .server
@@ -49,12 +49,13 @@ pub(crate) fn endpoint_caps(
             &admin,
             ProvisioningCommand::VerifyEndpoint {
                 operation_id: format!("wt-verify-{index}"),
-                endpoint_id,
+                endpoint_id: endpoint_id.clone(),
                 expected_revision: 0,
                 evidence_ref: "designated-local-actual-http3-fixture".into(),
             },
         )
         .unwrap();
+    endpoint_id
 }
 pub(crate) fn other(f: &Fixture) -> CanonicalClientConfig {
     other_caps(f, vec!["audio".into()])
@@ -201,4 +202,36 @@ pub(crate) async fn accepted_caps(
         .clone();
     client.shutdown().await.unwrap();
     (room.id, initiator, recipient)
+}
+
+/// Follow one operation by its public status until it is in one of `wanted`.
+/// Returns that state and the record that the server keeps of it.
+pub(crate) async fn operation_reaches(
+    http: &mut CanonicalHttpClient,
+    cid: &str,
+    operation: &str,
+    wanted: &[&str],
+) -> (String, String) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let scope = connect_client::canonical::CommandScope {
+            conversation_id: Some(cid.into()),
+            ..Default::default()
+        };
+        let now = http.operation_get(operation, scope).await.unwrap();
+        let state = json!(now.state).as_str().unwrap().to_owned();
+        if wanted.contains(&state.as_str()) {
+            return (state, now.record_id.unwrap().as_str().to_owned());
+        }
+        assert!(
+            ["accepted", "preparing", "committing"].contains(&state.as_str()),
+            "{operation} is {state}: {:?}",
+            now.problem
+        );
+        assert!(
+            tokio::time::Instant::now() < until,
+            "{operation} stays {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

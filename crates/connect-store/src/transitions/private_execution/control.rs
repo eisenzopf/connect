@@ -254,6 +254,17 @@ impl Attempt {
     pub(super) fn submitted(&self) -> bool {
         self.started && !self.unchanged
     }
+    /// Whether the call may have been taken from everybody but the consulted
+    /// person. It is not only while the consultation is of the kind that
+    /// closes it at the switch, the media engine has not been given that
+    /// switch, no result is recorded and nobody doubts one, and the process
+    /// that began the attempt still knows it. Then the engine changed nothing.
+    pub(super) fn closed(&self) -> bool {
+        self.cut.load(Ordering::Acquire) != AudienceCut::OPEN
+            || self.applied.is_some()
+            || self.uncertain
+            || (self.submitted() && !self.handed_out.load(Ordering::Acquire))
+    }
     /// The journal says that this consultation's switch happened. Whatever is
     /// recorded after that, or was doubted before it, doesn't undo it.
     pub(super) fn switched(&self) -> bool {
@@ -343,6 +354,60 @@ impl HandOut {
         self.0.store(true, Ordering::Release);
         Ok(())
     }
+}
+/// Whether the call of one consultation is still open to everybody. It lives
+/// in this process only, beside the record, and is one atomic value: reading
+/// and changing it takes no lock and never waits. A record that is read back
+/// from the journal starts as `HELD`, so nothing is open after a restart.
+#[derive(Clone)]
+pub(crate) struct AudienceCut(Arc<AtomicU8>);
+impl AudienceCut {
+    /// Closed from the prepare on, as every consultation was before.
+    pub(super) const HELD: u8 = 0;
+    /// The call goes on until the media engine is given the switch.
+    pub(super) const OPEN: u8 = 1;
+    /// The media engine was given the switch.
+    pub(super) const CUT: u8 = 2;
+    pub(crate) fn close(&self) {
+        let _ = self
+            .0
+            .compare_exchange(Self::OPEN, Self::CUT, Ordering::AcqRel, Ordering::Acquire);
+    }
+    /// Only when it is certain that the media engine published nothing.
+    pub(crate) fn nothing_published(&self) {
+        let _ = self
+            .0
+            .compare_exchange(Self::CUT, Self::OPEN, Ordering::AcqRel, Ordering::Acquire);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn detached() -> Self {
+        Self(Default::default())
+    }
+    #[cfg(test)]
+    pub(super) fn of_for_test(attempt: &Attempt) -> Self {
+        Self(attempt.cut.clone())
+    }
+}
+impl Attempt {
+    /// This consultation closes its call at the switch. Said once, by the
+    /// commit that prepares it, before anybody can read the attempt.
+    pub(super) fn opens_until_the_switch(&self) {
+        self.cut.store(AudienceCut::OPEN, Ordering::Release);
+    }
+}
+/// The mark of the begun attempt of this consultation.
+pub(crate) fn audience_cut(c: &Connection, id: &str, attempt: &str) -> Result<AudienceCut> {
+    let found = find(c, id)?.ok_or_else(Error::forbidden)?;
+    if !found.submitted()
+        || found.origin.restore
+        || found
+            .plan
+            .as_ref()
+            .is_none_or(|plan| plan.attempt != attempt)
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(AudienceCut(found.cut.clone()))
 }
 pub(crate) fn hand_out(c: &Connection, id: &str) -> Result<HandOut> {
     let attempt = find(c, id)?.ok_or_else(Error::storage)?;
