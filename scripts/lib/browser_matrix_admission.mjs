@@ -1,4 +1,4 @@
-import {operationFailure} from './transport_failure.mjs';
+import {operationFailure,refusalProblem} from './transport_failure.mjs';
 // Shared admission for real browser matrix owners; no Node or private Store IO.
 // The caller retains these actual owners for the full original media programme.
 const check = (ok, message) => { if (!ok) throw Error(message); };
@@ -193,7 +193,7 @@ export async function browserMatrixAdmission({actors, plan, journal, selectedTra
 const endFailure=error=>({name:String(error?.name??'Error').slice(0,64),
     kind:typeof error?.kind==='string'?error.kind.slice(0,64):null,
     certainty:typeof error?.certainty==='string'?error.certainty.slice(0,64):null,
-    problem:error?.problem?{code:error.problem.code,reason:String(error.problem.reason??'').slice(0,128)}:null,
+    problem:refusalProblem(error),
     ...operationFailure(error)});
 
 // The admission-only caller requests one terminal intent here. Future full media

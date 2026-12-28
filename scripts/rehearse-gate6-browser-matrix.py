@@ -966,7 +966,10 @@ def main():
         write_component(output / "component.json", report, reserve=component_reserve)
         state.update(stage="complete", source_guard_active=False, component_passed=report["passed"])
         save()
-    print(json.dumps(dict(browser_admission_passed=report["passed"], cell_qualified=False, task_complete=False)))
+    outcome = dict(browser_admission_passed=report["passed"], cell_qualified=False, task_complete=False)
+    if args.move_only_source is not None:
+        outcome["diagnostic"] = "one call alone, never a gate run"
+    print(json.dumps(outcome))
     return 0 if report["passed"] else 1
 
 

@@ -313,6 +313,7 @@ try{
         const {browserMatrixRetirementHooks,finishBrowserMatrixRetirement}=await import('/_matrix/retirement-hooks.mjs');
         const {browserMatrixPlan,browserMatrixAdmission,retireBrowserMatrixAdmission,browserMatrixCycleSummary,browserMatrixCycleOutcome}=await import('/_matrix/admission.mjs');
         const {browserMatrixSources}=await import('/_matrix/sources.mjs');
+        const {refusalProblem}=await import('/_matrix/transport_failure.mjs');
         const {installOriginalCompletionGate}=spec.originalCompletionDeferral
             ?await import('/_matrix/completion-gate.mjs'):{};
         const completionGate=spec.originalCompletionDeferral?installOriginalCompletionGate(spec.originalCompletionDeferral):null;
@@ -535,8 +536,7 @@ try{
                 admission:state.report,actual_connections:retiredReferences.counts().actual_connections,failure:{stage:window.matrixPhase,
                 name:error.name,kind:error.kind??null,certainty:error.certainty??null,
                 ...(error.retirementPhase?{retirement_phase:error.retirementPhase}:{}),
-                problem:typeof error.problem?.reason==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(error.problem.reason)
-                    ?{code:error.problem.code,reason:error.problem.reason}:null},source_startup:sources?.observation(),
+                problem:refusalProblem(error)},source_startup:sources?.observation(),
                 ...(completionGate?{original_completion_counter:completionGate.report(),counter_only:true}:{}),
                 programme:programmeReport,...(programmeReport.decoded_media?{decoded_media:programmeReport.decoded_media}:{}),
                 keepalive:keepalive?.observation(),selection,current_authority:currentAuthority,
