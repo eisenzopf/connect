@@ -17,11 +17,13 @@ async function scenario(mode) {
     const roles = ["owner", "two", "three", "four", "owner", "two"], peers = [3, 0, 1, 2, 5, 4];
     const revisions = [1, 1];
     const physicalRetired = new Set(), standbyClaims = [];
+    const refusesRetirement = ["retirement-refusal", "retirement-busy"].includes(mode);
     const controllers = [{ owner: "existing-original-helper" }, { owner: "existing-controller-helper" }];
     const handles = new Map(), finalReads = [];
     const pendingCaptures = new Map();
     const connection = (id, generation) => { const handle = ({ id, async refresh() {
-        if (mode === "retirement-refusal" && physicalRetired.has(id)) throw Object.assign(Error("current metadata refused"), { kind: "authorization", certainty: "read-only" });
+        if (refusesRetirement && physicalRetired.has(id)) throw Object.assign(Error("current metadata refused"), { kind: "authorization", certainty: "read-only",
+            ...(mode === "retirement-busy" ? { problem: { code: 503, category: "storage", reason: "storage_unavailable" } } : {}) });
         return { id, generation: generation + Number(physicalRetired.has(id)), state: physicalRetired.has(id) ? "retired" : "active", streamRevision: 2 }; },
         streams: { async subscribe(intent, options) {
             subscriptions.push({ intent, options });
@@ -30,13 +32,7 @@ async function scenario(mode) {
     for (const [sid, client] of controllers.entries()) client.raw = { read: async (request, options) => {
         assert.equal(request.cid, "original-room"); assert.equal(request.type, "conversation.get");
         assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 5000);
-        const first = !finalReads.some(read => read.sid === sid);
         finalReads.push({ sid, client, request, options });
-        if (mode === "retirement-during-capture" && first) {
-            throw Object.assign(Error("original retirement storage unavailable"), {
-                problem: { code: 503, reason: "storage-unavailable" },
-            });
-        }
         const items = [];
         for (const [id, handle] of handles) if (id.startsWith("candidate-" + sid + "-")) {
             const current = await handle.refresh();
@@ -312,7 +308,7 @@ async function scenario(mode) {
         if (!["normal", "data", "early-wake", "prepared-video", "prepared-video-data", "reuse-inspection", "observer-deadline-after-movement",
             "retirement-during-capture", "prepared-peers"].includes(mode)) {
             await assert.rejects(run, error => ["unknown", "retained-failure", "data-failure", "external-failure"].includes(mode) ? error === original :
-                ["foreign-final-end", "changed-final-end", "no-progress-wait"].includes(mode) ? error.code === "ERR_ASSERTION" : mode === "retirement-refusal" ? error.certainty === "read-only" : error.kind === "cancelled");
+                ["foreign-final-end", "changed-final-end", "no-progress-wait"].includes(mode) ? error.code === "ERR_ASSERTION" : refusesRetirement ? error.certainty === "read-only" : error.kind === "cancelled");
             assert.equal(retainedJoined, true);
             if (["unknown", "data-failure", "retained-failure"].includes(mode)) {
                 assert.equal(reported.length, 1);
@@ -321,7 +317,7 @@ async function scenario(mode) {
                     "the first control failure must be reported before cleanup joins admitted owners");
             }
             assert.equal(new Set(starts.map(v => v.operationId)).size, starts.length);
-            if (mode === "retirement-refusal") assert.ok(joined.length >= 1 && joined.length <= 2);
+            if (refusesRetirement) assert.ok(joined.length >= 1 && joined.length <= 2);
             else assert.equal(joined.length, ["cancel-after4", "foreign-final-end", "changed-final-end"].includes(mode) ? 2 : 0);
             assert.equal(new Set([...stopped, ...joined]).size, admitted.length);
             assert.ok(subscriptions.length <= admitted.length);
@@ -345,7 +341,7 @@ async function scenario(mode) {
                 assert.equal(failure.failure.kind, original.kind);
                 assert.equal(failure.failure.certainty, original.certainty);
                 assert.equal(failure.failure.observation.stage, "media-workload");
-            } else if (mode === "retirement-refusal") {
+            } else if (refusesRetirement) {
                 assert.ok(starts.length >= 2 && starts.length <= 4);
                 assert.equal(failure.failure.certainty, "read-only");
             } else if (mode !== "retained-failure") { assert.equal(starts.length, 4); assert.equal(failure.original_moves_completed, 4); }
@@ -396,8 +392,7 @@ async function scenario(mode) {
         assert.equal(observation.full_timeline_decoded, false);
         assert.equal(observation.task_complete, false);
         assert.equal(retainedJoined, true);
-        const expectedReads = mode === "retirement-during-capture" ? [0, 0, 1, 1] : [0, 1];
-        assert.deepEqual(finalReads.map(read => read.sid).sort(), expectedReads);
+        assert.deepEqual(finalReads.map(read => read.sid).sort(), [0, 1]);
         assert.equal(new Set(finalReads.map(read => read.client)).size, 2);
         assert.equal(observation.current_owner_end.current_connections_ended, 6);
         assert.deepEqual(observation.current_owner_end.physical.map(end => end.index).sort(), [0, 4]);
@@ -432,6 +427,7 @@ test("two Session chains cannot silently share one serialized ordinary control h
  test("a definitively refused original outbound blocks only its own return while the original sibling reaches40s and62s cleanup", () => scenario("isolated-outbound"));
 
 
+test("a retirement read that the server refuses as busy ends the run and is not repeated", () => scenario("retirement-busy"));
 test("movement reuses the joined stage inspection without rereading its large capture before original retirement", () => scenario("reuse-inspection"));
 test("the current-authorized retirement reads complete while both original captures are held", () => scenario("retirement-during-capture"));
 test("movement refuses missing root-boundary proof, unjoined inspection and foreign clock or capture hash", async () => {

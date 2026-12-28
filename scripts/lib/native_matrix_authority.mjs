@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import {refusalProblem} from './transport_failure.mjs';
 
 const refusal=error=>({kind:error.kind??null,certainty:error.certainty??null,
-    ...(error.problem?{problem:{code:error.problem.code,category:error.problem.category,reason:error.problem.reason}}:{})});
+    ...(error.problem?{problem:refusalProblem(error)}:{})});
 
 /** One current credential boundary on one saved operation. No changed intent,
  * new operation, replacement credential or timeout-only authentication proof. */
