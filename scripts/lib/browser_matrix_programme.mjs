@@ -1,4 +1,4 @@
-import {operationFailure} from './transport_failure.mjs';
+import {operationFailure,refusalProblem} from './transport_failure.mjs';
 const check=(condition,message)=>{if(!condition)throw Error(message);};
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,Math.max(0,ms)));
 
@@ -39,7 +39,7 @@ export function browserMatrixKeepalive(actors) {
 }
 
 function failureDetails(error){return {name:error?.name??'Error',kind:error?.kind??null,certainty:error?.certainty??null,
-    problem:error?.problem?{code:error.problem.code,reason:error.problem.reason}:null,
+    problem:refusalProblem(error),
     // The end that the server recorded for this operation, with its code.
     ...operationFailure(error)};}
 function retainKeepaliveFailure(report,error){report.keepalive_failure??=failureDetails(error);report.passed=false;}

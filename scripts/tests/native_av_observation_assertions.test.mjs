@@ -4,7 +4,7 @@ import { assertNativeCounterObservation, OriginalFailureJoinClock } from "./nati
 
 const observation = () => ({ format: "connect/native-av-work-observation/1", original_tasks_joined: true,
     fixture_payload_arrays_released: true, encoder_processes_joined: 1, original_tasks_started: 5,
-    control_task_started: false, elapsed_ms: 12, failure: { route_index: 0, medium: "audio", direction: "send", stage: "rtp" },
+    control_task_started: false, programme_join_deadline: null, elapsed_ms: 12, failure: { route_index: 0, medium: "audio", direction: "send", stage: "rtp" },
     routes: [{ index: 0, received_audio: 0, received_video: 0, submitted_packets: { audio: 0, video: 0 },
         received_clocks: { audio: 1, video: 1 }, gap_packets: 0, late_send_frames: 0 }],
     scope: "Counter observation after joined owners." });

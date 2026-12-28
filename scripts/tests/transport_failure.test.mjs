@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { operationFailure } from "../lib/transport_failure.mjs";
+import { readFile } from "node:fs/promises";
+import { operationFailure, reasons, refusalProblem } from "../lib/transport_failure.mjs";
 
 test("recorded native failure keeps original terminal state and public code without private fields", () => {
     const value = operationFailure({ problem: { code: 409, reason: "private-reason", category: "private-category" },
@@ -40,4 +41,21 @@ test("every end that the server records for a device move keeps its code", () =>
         "not-published", "interrupted", "capacity-exceeded", "authority-unavailable", "storage-unavailable"])
         assert.deepEqual(operationFailure({ observation: { state: "failed", revision: 4, problem: { code } } }),
             { original_recorded_observation: { state: "failed", revision: 4, problem_code: code } });
+});
+
+test("the known reasons are exactly those of the server's public problem table", async () => {
+    const source = await readFile(new URL("../../crates/connect-protocol/src/canonical_http.rs", import.meta.url), "utf8");
+    const table = source.slice(source.indexOf("pub const PROBLEMS"), source.indexOf("];", source.indexOf("pub const PROBLEMS")));
+    const rows = [...table.matchAll(/\(\s*"[a-z_-]+",\s*\d+,\s*"[a-z]+",\s*"([a-z_]+)",?\s*\)/g)].map(row => row[1]);
+    assert.equal(rows.length, [...table.matchAll(/^\s*\(/gm)].length, "every row is read");
+    assert.deepEqual([...reasons].sort(), [...new Set(rows), "internal_error"].filter((v, i, all) => all.indexOf(v) === i).sort());
+});
+
+test("a refusal keeps a known reason and only marks any other text", () => {
+    assert.equal(refusalProblem(Error("local")), null);
+    assert.deepEqual(refusalProblem({ problem: { code: 403, category: "auth", reason: "forbidden" } }),
+        { code: 403, reason: "forbidden" });
+    for (const reason of ["the private text of a provider", "private_token", 7])
+        assert.deepEqual(refusalProblem({ problem: { code: 503, reason } }), { code: 503, reason: null, reason_unrecognized: true });
+    assert.deepEqual(refusalProblem({ problem: { code: "private" } }), { code: null, reason: null });
 });

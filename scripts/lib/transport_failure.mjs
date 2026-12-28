@@ -7,6 +7,24 @@ const codes = new Set(["authority-busy", "forbidden", "unavailable", "storage", 
     // What the server records for a device move that ended without a switch.
     "expired", "refused", "invalid", "provider-failed", "credential-revoked", "uncertain", "target-lost",
     "not-published", "interrupted", "capacity-exceeded", "authority-unavailable", "storage-unavailable"]);
+// The reasons of a public protocol problem: PROBLEMS in connect-protocol, canonical_http.rs.
+export const reasons = new Set([
+    "authentication_failed", "authority_unavailable", "capacity_exceeded", "conversation_closed",
+    "deadline_exceeded", "forbidden", "incompatible_capabilities", "internal_error", "invalid_request",
+    "operation_cancelled", "operation_conflict", "operation_gone", "operation_pending", "reconciliation_required",
+    "record_delivery_unavailable", "record_view_changed", "request_too_large", "resource_closed", "resource_expired",
+    "resource_not_found", "resync_required", "revision_conflict", "session_unavailable", "storage_unavailable",
+    "temporarily_unavailable", "unsupported_feature", "upstream_failed",
+]);
+/** The protocol problem of a refusal: its code and a known reason. A reason
+ * that is not on the list is only marked as such, because it may be free text. */
+export function refusalProblem(error) {
+    if (!error?.problem) return null;
+    const { code, reason } = error.problem, result = { code: Number.isSafeInteger(code) ? code : null, reason: null };
+    if (reasons.has(reason)) result.reason = reason;
+    else if (reason !== undefined && reason !== null) result.reason_unrecognized = true;
+    return result;
+}
 export function operationFailure(error) {
     const result = {};
     if (Number.isSafeInteger(error?.problem?.code) && error.problem.code >= 100 && error.problem.code <= 599)
