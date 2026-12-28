@@ -1,5 +1,8 @@
 # Vapi task bootstrap
 
+> **This page belongs to the 0.1 server.** The composition it describes is started only by `connect vapi-task`, which the current server refuses by name.
+> Giving a Vapi assistant Connect's task tools has no current way yet.
+
 This is protected server composition for G4-019/G4-020. It creates a Vapi
 chat **session**, or stages an rvoip-owned voice call, with Connect MCP already
 attached and an explicit binding to an existing Connect task. The installed operator entry point composes this runtime; the first-run wizard

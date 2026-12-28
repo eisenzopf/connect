@@ -355,6 +355,8 @@ blobs. Restore requires a new directory and verifies both before publication.
 App-owned work databases and separately issued credentials remain their owners'
 recovery material.
 
+`connect migrate` belongs to the published v0.1 package. The current source has no such command and does not adopt a v0.1 directory: keep a backup and make a new installation ([setup](SETUP.md)).
+
 `serve` never migrates implicitly. Stop the affected server, retain its matching
 verified backup, then run:
 
