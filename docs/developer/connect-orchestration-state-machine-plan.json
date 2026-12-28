@@ -3409,7 +3409,8 @@
               "assertion_id": "actual Native OLD camera and retained native decoder advance through F/warm",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_video_keyframe -- --ignored --test-threads=1",
               "coverage": "A delayed candidate keyframe preserves old camera output.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3422,7 +3423,8 @@
               "assertion_id": "old Native retired while candidate decoder was held",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_audio -- --ignored --test-threads=1",
               "coverage": "Withheld candidate audio must leave the incumbent live.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3470,7 +3472,8 @@
               "assertion_id": "assert!(proof[\"readiness\"][\"audio\"][\"decoded_samples\"].as_u64().unwrap() >= 960)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_audio -- --ignored --test-threads=1",
               "coverage": "Requires fresh receiver audio at the original candidate before selection.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3600,7 +3603,8 @@
               "assertion_id": "takeover ends the drain before the deadline",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r043_signed_takeover_ends_old_receive_drain -- --ignored --test-threads=1",
               "coverage": "Original signed takeover with a live candidate ends the drain before the deadline.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3671,7 +3675,8 @@
               "assertion_id": "assert_eq!(before_ready[\"private_preview\"][\"public_draws\"], 0)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_video_keyframe -- --ignored --test-threads=1",
               "coverage": "No candidate frames at the public output while still private.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3719,7 +3724,8 @@
               "assertion_id": "assert_eq!(rendered[\"same_warmed_element\"],true)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder -- --ignored --test-threads=1",
               "coverage": "The successor adopts its prepared decoder after the cut.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3779,7 +3785,8 @@
               "assertion_id": "retransmission has a fresh signed envelope identity",
               "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_replacement_video co_r046_lost_first_release_recovers_public_av_before_terminal_sql -- --ignored --test-threads=1",
               "coverage": "The original publication reaches the Firefox renderer after the first signed release is dropped under terminal write exclusion.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3792,7 +3799,8 @@
               "assertion_id": "assert_eq!(quiet[\"before\"], revoked[\"output_at_close\"])",
               "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_replacement_video co_r046_revoke_target_while_receiver_ack_is_in_flight -- --ignored --test-threads=1",
               "coverage": "Revocation in flight must stop playback for that generation while unrelated peers retain their bindings.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3839,7 +3847,8 @@
               "assertion_id": "a lost successor never restores the retired source",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r047_target_lost_permanently_after_publication -- --ignored --test-threads=1",
               "coverage": "Original target-loss assertion. Port the retired connection query before qualifying this Firefox path.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3954,7 +3963,8 @@
               "assertion_id": "assert!(proof[\"readiness\"][\"video\"][\"decoded_frames\"].as_u64().unwrap() > 0)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_video_keyframe -- --ignored --test-threads=1",
               "coverage": "The prepared candidate reports decoded video before completion.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
