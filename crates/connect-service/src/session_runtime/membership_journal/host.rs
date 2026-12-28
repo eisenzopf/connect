@@ -509,31 +509,6 @@ impl Host {
         ReadState::Ready
     }
 
-    /// The next time a holder of the room cell or of the receipts turn lets
-    /// go, or one of the other things a read looks at changes.
-    pub(crate) async fn read_changes(&self, cid: &str) {
-        let room = self
-            .rooms
-            .lock()
-            .ok()
-            .and_then(|rooms| rooms.get(cid).cloned());
-        let Some(room) = room else {
-            return std::future::pending().await;
-        };
-        let receipts = room
-            .seen()
-            .map(|seen| seen.directory.receipts.tally().clone());
-        tokio::select! {
-            _ = room.tally().notice() => {}
-            _ = async {
-                match &receipts {
-                    Some(tally) => tally.notice().await,
-                    None => std::future::pending().await,
-                }
-            } => {}
-        }
-    }
-
     /// Wait until something that `read_state` looks at has changed, for a
     /// caller that holds nothing. The notices are taken before the look, so
     /// a change during it is not missed, and the wait ends at once unless
@@ -984,13 +959,6 @@ impl Server {
         match self.membership_writer() {
             Ok(writer) => writer.host.read_settles(cid).await,
             Err(_) => ReadState::Unready,
-        }
-    }
-    /// The next notice of the conversation, whatever its state.
-    pub(crate) async fn read_changes(&self, cid: &str) {
-        match self.membership_writer() {
-            Ok(writer) => writer.host.read_changes(cid).await,
-            Err(_) => std::future::pending().await,
         }
     }
     pub(crate) fn membership_writer(&self) -> ApiResult<&Writer> {

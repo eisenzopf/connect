@@ -1,7 +1,8 @@
 //! A read that was refused because its conversation is being changed waits
 //! for the end of that change and is then taken again.
 //!
-//! The caller has given back everything of the refused read: its Store
+//! Except in a signed read's handler (see `beside_lease`), the caller has
+//! given back everything of the refused read: its Store
 //! authority, its reader and its transaction. Nothing is held during the
 //! wait, so no command and no save waits for a reader, and the next try
 //! takes fresh rights. The wait is for a notice of the conversation, never
@@ -12,10 +13,16 @@ use crate::session_runtime::membership_journal::host::ReadState;
 use connect_store::ReadRefusal;
 use tokio::time::Instant;
 
+/// New plans of a read whose sources changed in a quiet conversation.
+const PLANS: u8 = 3;
+/// The whole wait of a signed read in its handler.
+const BESIDE_LEASE: std::time::Duration = std::time::Duration::from_millis(250);
+
 pub(crate) struct ReadWait {
     began: Instant,
     limit: Instant,
-    planned_again: bool,
+    plans: u8,
+    beside_lease: bool,
     tries: u32,
     reader: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
 }
@@ -28,7 +35,27 @@ impl ReadWait {
         Self {
             began,
             limit: deadline.min(began + std::time::Duration::from_secs(2)),
-            planned_again: false,
+            plans: 0,
+            beside_lease: false,
+            tries: 0,
+            reader: None,
+        }
+    }
+
+    /// For a signed read in its handler. The caller's admission cannot be
+    /// given back there, and it keeps shared locks on the conversation and
+    /// on every member the read may see. A revocation or a removal needs
+    /// those exclusively, so this wait is short: a quarter of a second in
+    /// all, and never past the end of the lease. Sources that changed are
+    /// not waited for at all, because the next try would use the same
+    /// admission.
+    pub(crate) fn beside_lease(lease_ends: Instant) -> Self {
+        let began = Instant::now();
+        Self {
+            began,
+            limit: lease_ends.min(began + BESIDE_LEASE),
+            plans: 0,
+            beside_lease: true,
             tries: 0,
             reader: None,
         }
@@ -56,7 +83,11 @@ impl ReadWait {
             // returned is enough for the next try.
             (ReadRefusal::ReadersInUse, _, Some(returned)) => {
                 self.tries += 1;
-                return tokio::time::timeout_at(self.limit, returned).await.is_ok();
+                let again = tokio::time::timeout_at(self.limit, returned).await.is_ok();
+                if !again {
+                    self.stays(refusal);
+                }
+                return again;
             }
             (ReadRefusal::ReadersInUse, _, None) | (_, None, _) => return false,
             (_, Some(runtime), _) => runtime,
@@ -64,37 +95,46 @@ impl ReadWait {
         self.tries += 1;
         let again = match refusal {
             ReadRefusal::ReadersInUse => false,
+            ReadRefusal::SourcesChanged if self.beside_lease => false,
             // The plan was made from sources that changed before the
-            // transaction. A new plan is fresh. If that one is refused the
-            // same way, something is still changing: wait for its notice.
-            ReadRefusal::SourcesChanged if !self.planned_again => {
-                self.planned_again = true;
-                Instant::now() < self.limit
-            }
+            // transaction, and a new plan is fresh. While the conversation
+            // is being changed the next plan waits for the end of that.
+            // Once it is quiet a new plan is made at once, a fixed number
+            // of times, so a change that already ended is never waited for.
             ReadRefusal::SourcesChanged => {
-                tokio::time::timeout_at(self.limit, runtime.read_changes(conversation))
-                    .await
-                    .is_ok()
-            }
-            ReadRefusal::SessionChange => loop {
-                match tokio::time::timeout_at(self.limit, runtime.read_settles(conversation)).await
-                {
-                    Ok(ReadState::Ready) => break true,
-                    Ok(ReadState::Changing) => {}
-                    Ok(ReadState::Unready) | Err(_) => break false,
+                Self::settled(self.limit, runtime, conversation).await && {
+                    self.plans += 1;
+                    self.plans <= PLANS
                 }
-            },
+            }
+            ReadRefusal::SessionChange => Self::settled(self.limit, runtime, conversation).await,
         };
         if !again {
-            tracing::info!(
-                target: "connect_service::read_wait",
-                tries = self.tries,
-                waited_ms = self.began.elapsed().as_millis() as u64,
-                ?refusal,
-                "A read stays refused as busy"
-            );
+            self.stays(refusal);
         }
         again
+    }
+
+    fn stays(&self, refusal: ReadRefusal) {
+        tracing::info!(
+            target: "connect_service::read_wait",
+            tries = self.tries,
+            waited_ms = self.began.elapsed().as_millis() as u64,
+            ?refusal,
+            "A read stays refused as busy"
+        );
+    }
+
+    /// Wait until no change of the conversation is under way. A quiet
+    /// conversation answers at once.
+    async fn settled(limit: Instant, runtime: &Runtime, conversation: &str) -> bool {
+        loop {
+            match tokio::time::timeout_at(limit, runtime.read_settles(conversation)).await {
+                Ok(ReadState::Ready) => break true,
+                Ok(ReadState::Changing) => {}
+                Ok(ReadState::Unready) | Err(_) => break false,
+            }
+        }
     }
 
     /// Say how long a read that was refused at first took in the end.

@@ -697,6 +697,7 @@ impl StorePeerAuthority {
         };
         let mut read_wait = crate::read_wait::ReadWait::until(deadline);
         let lease = loop {
+            read_wait.before(&self.store);
             let result = through_storage(&self.store, deadline, &self.stop, || {
                 let attempt = attempt.clone();
                 async move {
@@ -718,7 +719,9 @@ impl StorePeerAuthority {
                     }
                 }
                 _ => {
-                    read_wait.taken();
+                    if result.is_ok() {
+                        read_wait.taken();
+                    }
                     break result;
                 }
             }

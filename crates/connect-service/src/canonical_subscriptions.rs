@@ -608,25 +608,51 @@ impl crate::CanonicalHandler {
         } else {
             None
         };
-        let store = self.service.store.clone();
-        let held = authority.retained();
-        let start = command.clone();
         #[cfg(feature = "test-support")]
         let selected = session_updates::selection(request, &command, &self.service)?;
-        #[cfg(feature = "test-support")]
-        let selected_session = selected.as_ref().map(|(session, _)| session.clone());
-        let (page, source) = tokio::task::spawn_blocking(move || {
-            let proof = held.peer_guard().ok_or_else(Error::forbidden)?;
-            let page = store.start_peer_subscription(&credential, &start, proof)?;
+        // A first page that is refused because the conversation is being
+        // changed has installed nothing. It waits a short time for the end
+        // of that change, beside its caller's admission, and is asked again.
+        let lease = authority.peer_guard().ok_or_else(Error::forbidden)?;
+        let left = (lease.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
+        let mut read_wait = crate::read_wait::ReadWait::beside_lease(
+            tokio::time::Instant::now() + Duration::from_secs(left),
+        );
+        let (page, source) = loop {
+            read_wait.before(&self.service.store);
+            let store = self.service.store.clone();
+            let held = authority.retained();
+            let (start, credential) = (command.clone(), credential.clone());
             #[cfg(feature = "test-support")]
-            if let Some(session) = selected_session {
-                let source = page.1.as_ref().ok_or_else(Error::forbidden)?;
-                store.check_session_update_member(source, &session, proof)?;
+            let selected_session = selected.as_ref().map(|(session, _)| session.clone());
+            let asked = tokio::task::spawn_blocking(move || {
+                let proof = held.peer_guard().ok_or_else(Error::forbidden)?;
+                let page = store.start_peer_subscription(&credential, &start, proof)?;
+                #[cfg(feature = "test-support")]
+                if let Some(session) = selected_session {
+                    let source = page.1.as_ref().ok_or_else(Error::forbidden)?;
+                    store.check_session_update_member(source, &session, proof)?;
+                }
+                Ok::<_, Error>(page)
+            })
+            .await
+            .map_err(|_| Error::storage())?;
+            match asked {
+                Err(error) => {
+                    let runtime = self.service.canonical_runtime.get().map(Arc::as_ref);
+                    if !read_wait
+                        .again(runtime, &command.conversation_id, &error)
+                        .await
+                    {
+                        return Err(error);
+                    }
+                }
+                Ok(page) => {
+                    read_wait.taken();
+                    break page;
+                }
             }
-            Ok::<_, Error>(page)
-        })
-        .await
-        .map_err(|_| Error::storage())??;
+        };
         #[cfg(feature = "test-support")]
         if let Some((session, pilot)) = selected {
             let physical = self.subscriptions.as_ref().ok_or_else(Error::forbidden)?;

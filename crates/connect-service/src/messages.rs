@@ -133,16 +133,20 @@ impl Service {
         query: connect_protocol::events::SnapshotQuery,
         authority: Option<crate::StoreInvocationAuthority>,
     ) -> Result<Outcome> {
-        // A signed read keeps its caller's admission, which cannot be given
-        // back here. That admission is a lease that no command and no save
-        // waits for, so the read may wait beside it, but never past its end.
-        // The Store checks the lease again at every try.
-        let mut limit = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        if let Some(guard) = authority.as_ref().and_then(|a| a.peer_guard()) {
-            let left = (guard.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
-            limit = limit.min(tokio::time::Instant::now() + std::time::Duration::from_secs(left));
-        }
-        let mut read_wait = crate::read_wait::ReadWait::until(limit);
+        let mut read_wait = match authority.as_ref().and_then(|a| a.peer_guard()) {
+            // A signed read: see `ReadWait::beside_lease` for what it holds.
+            // The Store checks the lease again at every try.
+            Some(guard) => {
+                let left = (guard.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
+                crate::read_wait::ReadWait::beside_lease(
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(left),
+                )
+            }
+            // Every other read holds nothing between two tries.
+            None => crate::read_wait::ReadWait::until(
+                tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+            ),
+        };
         loop {
             read_wait.before(&self.store);
             let store = self.store.clone();
