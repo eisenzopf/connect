@@ -78,6 +78,14 @@ impl ReadWait {
         let Some(refusal) = ReadRefusal::of(error) else {
             return false;
         };
+        // Nothing is tried again after the limit, also when the reason of
+        // the refusal has already passed: a waiting future that is ready
+        // would otherwise win against its own deadline at every turn.
+        if Instant::now() >= self.limit {
+            self.tries += 1;
+            self.stays(refusal);
+            return false;
+        }
         let runtime = match (refusal, runtime, self.reader.take()) {
             // Every metadata reader was in use by other reads. One that is
             // returned is enough for the next try.
@@ -147,5 +155,42 @@ impl ReadWait {
                 "A read was taken after its conversation's change"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn readers_in_use() -> connect_protocol::Error {
+        connect_protocol::Error::new(
+            "authority-busy",
+            "Snapshot metadata readers are already in use",
+        )
+    }
+
+    fn with_a_returned_reader(limit: Instant) -> ReadWait {
+        let mut wait = ReadWait::beside_lease(limit);
+        wait.reader = Some(Box::pin(std::future::ready(())));
+        wait
+    }
+
+    /// A reader that is already returned earns another try before the limit
+    /// and none after it.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_tried_again_after_the_limit() {
+        let error = readers_in_use();
+        assert_eq!(
+            connect_store::ReadRefusal::of(&error),
+            Some(ReadRefusal::ReadersInUse)
+        );
+        let lease = Instant::now() + std::time::Duration::from_secs(30);
+        let mut wait = with_a_returned_reader(lease);
+        assert!(wait.again(None, "conversation", &error).await);
+
+        tokio::time::advance(BESIDE_LEASE).await;
+        wait.reader = Some(Box::pin(std::future::ready(())));
+        assert!(!wait.again(None, "conversation", &error).await);
+        assert_eq!(wait.tries, 2);
     }
 }
