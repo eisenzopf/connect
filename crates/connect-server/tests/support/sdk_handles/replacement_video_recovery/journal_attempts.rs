@@ -17,10 +17,6 @@ pub(super) struct Attempt {
 }
 
 impl Attempt {
-    /// Accepted and issued once, with nothing saved for it yet.
-    pub(super) fn is_pending_once(&self) -> bool {
-        self.issued.len() == 1 && self.results.is_empty()
-    }
     /// Accepted once, issued once and answered once by that issue's success.
     pub(super) fn succeeded_once(&self) -> bool {
         self.issued.len() == 1
@@ -43,7 +39,11 @@ pub(super) fn attempts(sql: &Connection, like: &str) -> rusqlite::Result<Vec<Att
     )?;
     let found = roots
         .query_map(rusqlite::params![like, ACCEPTED], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut all = Vec::new();
@@ -81,12 +81,21 @@ pub(super) fn attempts(sql: &Connection, like: &str) -> rusqlite::Result<Vec<Att
                 results.push((seq, attempt, state));
             }
         }
-        all.push(Attempt { operation, command, accepted, issued, results });
+        all.push(Attempt {
+            operation,
+            command,
+            accepted,
+            issued,
+            results,
+        });
     }
     Ok(all)
 }
 
 /// How many commands of one kind the journal ever accepted.
 pub(super) fn accepted_commands(sql: &Connection, command: &str) -> rusqlite::Result<usize> {
-    Ok(attempts(sql, "%")?.iter().filter(|a| a.command == command).count())
+    Ok(attempts(sql, "%")?
+        .iter()
+        .filter(|a| a.command == command)
+        .count())
 }
