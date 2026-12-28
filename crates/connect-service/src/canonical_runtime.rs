@@ -134,6 +134,8 @@ pub(crate) struct Runtime {
     #[cfg(feature = "test-support")]
     pub(crate) lost_control_groups: crate::canonical_native_streams::control::LostGroups,
     #[cfg(feature = "test-support")]
+    pub(crate) lost_control_marks: crate::canonical_native_streams::control::LostGroups,
+    #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
     pub(crate) publisher_probe: crate::canonical_native_subscriptions::publisher_probe::Slot,
@@ -537,6 +539,8 @@ impl Runtime {
             busy_answer: Default::default(),
             #[cfg(feature = "test-support")]
             lost_control_groups: Default::default(),
+            #[cfg(feature = "test-support")]
+            lost_control_marks: Default::default(),
             #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
             #[cfg(feature = "test-support")]

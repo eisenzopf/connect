@@ -66,6 +66,15 @@ reports `Paused` with the problem code. The host does not retry by itself; the
 next change of the group starts a new attempt. A first call that cannot start
 still stops the job.
 
+When a hosted assistant's work stops, the server writes one line with target
+`connect_server::assistant_vapi`: `Hosted assistant stopped` with a closed
+`reason` word (`finished` for an assistant that left), and before it
+`Hosted assistant step failed` with the `step` (`native-peer`, `selection`,
+`preparation`, `provider-context`, `provider-call` or `cleanup`). A line never
+carries the provider's text, an address, a provider reference or a key. An AI
+that accepts in a Conversation without a route for it stops at `selection`
+with reason `endpoint-unavailable`.
+
 A job reports `Preparing`, `ContextReady`, `Paused` or `Stopped` with a bounded
 problem code. Known initialization refusal is separate from unconfirmed physical cleanup.
 The server cancels and drains public jobs before closing peers or retiring Store

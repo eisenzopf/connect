@@ -1,0 +1,356 @@
+{
+  "schema": "connect/gate6-incoming-calls-clauses/1",
+  "summary": "Each approved sentence about a telephone call coming in, and the test on the shipped server that shows it. A clause without a passed test fails the check. Evidence of gates 2 and 3 is never accepted here: those ran on the older server. Two approved paths are kept apart: a call the server carries by SIP (A3-05, A3-04) and a call the provider answers and the server imports (A2-10). Neither shows the other.",
+  "test_program": {
+    "package": "connect-server",
+    "test": "behaviour_inbound_calls",
+    "features": "test-support"
+  },
+  "harness_proof": [
+    "inbound_calls::caller_proof::the_caller_is_answered_and_sound_passes_both_ways_in_whole_frames",
+    "inbound_calls::caller_proof::the_caller_sees_the_other_side_hang_up_and_confirms_it",
+    "inbound_calls::caller_proof::the_caller_reports_a_refusal_without_ringing_and_acknowledges_it",
+    "inbound_calls::caller_proof::the_caller_gives_up_while_it_rings_and_gets_both_replies",
+    "inbound_calls::caller_proof::a_repeated_invite_is_the_same_bytes_and_the_same_call",
+    "inbound_calls::caller_proof::the_called_number_can_differ_between_the_request_and_the_to_header",
+    "inbound_calls::sound::each_mark_is_told_apart_wherever_a_frame_is_cut",
+    "inbound_calls::sound::silence_a_short_frame_and_noise_are_no_mark",
+    "inbound_calls::sound::a_packet_carries_one_whole_frame_and_is_read_back"
+  ],
+  "clauses": [
+    {
+      "id": "IC-01",
+      "criteria": [
+        "A3-05",
+        "A3-04",
+        "A6-23"
+      ],
+      "source": "docs/gate-3-acceptance.json A3-05, A3-04",
+      "text": "A caller dials the owned number; the call arrives at the server by SIP and the route's assigned assistant answers over its provider's WebSocket, with sound both ways. One call makes exactly one assistant leg.",
+      "tests": [
+        "inbound_calls::a_caller_dials_the_number_and_talks_with_the_assigned_assistant"
+      ]
+    },
+    {
+      "id": "IC-02",
+      "criteria": [
+        "A3-05",
+        "A6-23"
+      ],
+      "source": "docs/gate-3-acceptance.json A3-05",
+      "text": "The call's sound traverses the server to the assistant's WebSocket and back; the provider is never given to the caller directly.",
+      "tests": [
+        "inbound_calls::a_caller_dials_the_number_and_talks_with_the_assigned_assistant"
+      ]
+    },
+    {
+      "id": "IC-03",
+      "criteria": [
+        "A3-05",
+        "A6-23"
+      ],
+      "source": "docs/gate-3-acceptance.json A3-05",
+      "text": "Paired teardown is recorded, whichever side ends the call.",
+      "tests": [
+        "inbound_calls::a_caller_dials_the_number_and_talks_with_the_assigned_assistant",
+        "inbound_calls::the_assistant_ends_the_call_and_the_same_caller_can_call_again"
+      ]
+    },
+    {
+      "id": "IC-04",
+      "criteria": [
+        "A3-05",
+        "A6-23"
+      ],
+      "source": "docs/gate-3-acceptance.json A3-05",
+      "text": "Explicit route binding: no route for the dialled number, no call, and nothing is held or written.",
+      "tests": [
+        "inbound_calls::a_number_no_route_claims_is_refused_at_once_and_nothing_is_held",
+        "inbound_calls::the_called_number_is_read_from_the_place_the_route_names"
+      ]
+    },
+    {
+      "id": "IC-05",
+      "criteria": [
+        "A3-05",
+        "A6-23"
+      ],
+      "source": "docs/LOCAL_RELEASE.md, inbound route rules",
+      "text": "Caller ID and SIP headers never select authorization or merge conversation history.",
+      "tests": [
+        "inbound_calls::the_callers_own_number_selects_nothing_and_grants_nothing"
+      ]
+    },
+    {
+      "id": "IC-06",
+      "criteria": [
+        "A3-04",
+        "A6-23"
+      ],
+      "source": "docs/connect-gate-3-implementation.html G3-018",
+      "text": "Codec rejection, cancellation and resource cleanup for a SIP endpoint that calls in.",
+      "tests": [
+        "inbound_calls::a_caller_without_a_common_codec_gets_488_and_nothing_is_held",
+        "inbound_calls::a_caller_who_gives_up_before_the_answer_leaves_nothing_behind",
+        "inbound_calls::a_cancel_that_crosses_the_answer_leaves_one_end_state"
+      ]
+    },
+    {
+      "id": "IC-07",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "docs/connect-v0.1-contract.html, outcomes",
+      "text": "Duplicate requests and restarts give documented outcomes without accidental duplicate calls.",
+      "tests": [
+        "inbound_calls::a_repeated_invite_is_one_call",
+        "inbound_calls::a_server_that_stops_hangs_up_the_caller_and_nobody_is_shown_present_after_restart"
+      ]
+    },
+    {
+      "id": "IC-08",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "validators' ruling of 2026-12-28",
+      "text": "Two routes that claim one trunk and dialled number do not start the server.",
+      "tests": [
+        "inbound_calls::two_routes_for_one_trunk_and_number_do_not_start_the_server"
+      ]
+    },
+    {
+      "id": "IC-13",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "validators' ruling of 2026-12-28, the refusal patch",
+      "text": "A listener without an incoming route refuses every new call at once and holds nothing; a hundred refused callers leave the server's own telephone work untouched.",
+      "tests": [
+        "telephone::a_phone_calling_the_server_is_refused_at_once_and_nothing_is_held",
+        "telephone::after_a_hundred_refused_callers_a_move_to_a_phone_still_completes"
+      ]
+    },
+    {
+      "id": "IC-09",
+      "criteria": [
+        "A3-05",
+        "A6-23"
+      ],
+      "source": "docs/LOCAL_RELEASE.md, inbound route rules",
+      "text": "A route's optional session_id joins one already accepted audio Session.",
+      "tests": [],
+      "owed": "No test yet. Needs the route setting of the product path."
+    },
+    {
+      "id": "IC-10",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "docs/connect-v0.1-contract.html, outcomes",
+      "text": "A route whose credential is revoked or expired takes no calls (503), and a call that is running when it is revoked ends by that event.",
+      "tests": [],
+      "owed": "No test yet. Needs the route setting of the product path."
+    },
+    {
+      "id": "IC-11",
+      "criteria": [
+        "A3-04",
+        "A6-23"
+      ],
+      "source": "docs/connect-gate-3-implementation.html G3-018",
+      "text": "Keys (DTMF) from a caller who called in reach the Session as from any telephone, where advertised.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-12",
+      "criteria": [
+        "A3-05",
+        "A3-04"
+      ],
+      "source": "docs/connect-v0.1-contract.html, inbound Telnyx PSTN",
+      "text": "A real call from a telephone through the carrier, carried by a server the owner runs: answered by the assigned assistant, sound both ways, both hang-up orders. The time from INVITE to the answer is recorded.",
+      "rehearsal": true,
+      "tests": []
+    },
+    {
+      "id": "IC-14",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "docs/LOCAL_RELEASE.md, restored copies",
+      "text": "A restored copy answers an incoming call with 503 and writes nothing.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-15",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "validators' reviews of the gate check, 2026-12-28",
+      "text": "Limits: calls ringing per route, calls per minute per route and the listener's own cap refuse with 486; a hundred quick cancels leave nothing; capacity is given back on every way out.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-16",
+      "criteria": [
+        "A3-04",
+        "A6-23"
+      ],
+      "source": "docs/connect-gate-3-implementation.html G3-018",
+      "text": "Nobody answers within the route's time: one final 480 and nothing held.",
+      "tests": [],
+      "owed": "No test yet. Applies only if the design as built has a state in which a call waits for an answer."
+    },
+    {
+      "id": "IC-17",
+      "criteria": [
+        "A3-04",
+        "A6-23"
+      ],
+      "source": "docs/connect-gate-3-implementation.html G3-018",
+      "text": "Hold from a caller who called in, where the server advertises it; or the proof that it is not advertised.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-18",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "validators' reviews of the gate check, 2026-12-28",
+      "text": "A caller who called in is handed to another agent and the call continues.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-19",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "validators' reviews of the gate check, 2026-12-28",
+      "text": "The agent moves to another device while a caller who called in is in the call.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-20",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "validators' reviews of the gate check, 2026-12-28",
+      "text": "A private consultation beside a caller who called in, with return.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-21",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "validators' reviews of the gate check, 2026-12-28",
+      "text": "A takeover with a caller who called in.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-22",
+      "criteria": [
+        "A3-04",
+        "A6-23"
+      ],
+      "source": "docs/gate-3-acceptance.json A3-04",
+      "text": "The same named local SIP endpoint is called by the server and calls in, with two-way sound in both directions.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-23",
+      "criteria": [
+        "A3-05",
+        "A6-23"
+      ],
+      "source": "validators' reviews of the gate check, 2026-12-28",
+      "text": "An incoming call never causes the provider host to create an OUTBOUND provider call, also for a policy listed under both routes and ingress.",
+      "tests": [],
+      "owed": "No test of the policy listed both ways yet. The plain case is counted by IC-01's test (exactly one call asked of the provider)."
+    },
+    {
+      "id": "IC-24",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "docs/connect-v0.1-contract.html, outcomes",
+      "text": "After a restart a new incoming call is answered.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-25",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "the Vapi tools plan",
+      "text": "An incoming call has no tools.",
+      "tests": [],
+      "owed": "No test yet. Owner: the Vapi tools thread; name its test here."
+    },
+    {
+      "id": "IC-26",
+      "criteria": [
+        "A6-23"
+      ],
+      "source": "validators' reviews of the gate check, 2026-12-28",
+      "text": "The listener refuses new calls exactly when no incoming route is configured: shown in both states by one test.",
+      "tests": [],
+      "owed": "No test yet."
+    },
+    {
+      "id": "IC-30",
+      "criteria": [
+        "A2-10",
+        "A6-23"
+      ],
+      "source": "docs/gate-2-acceptance.json A2-10",
+      "text": "A call that the provider answers while the server runs appears in its authorized conversation without an operator's signal.",
+      "tests": [],
+      "owed": "No test named yet. Owner: the call notice thread; name its tests here."
+    },
+    {
+      "id": "IC-31",
+      "criteria": [
+        "A2-10",
+        "A6-23"
+      ],
+      "source": "docs/gate-2-acceptance.json A2-10, docs/developer/incoming-contact-routing.md",
+      "text": "On the provider-answered path an unknown caller leaves nothing and an ambiguous call is held for an administrator.",
+      "tests": [],
+      "owed": "No test named yet. Owner: the call notice thread; name its tests here."
+    },
+    {
+      "id": "IC-32",
+      "criteria": [
+        "A2-10"
+      ],
+      "source": "docs/connect-v0.1-contract.html, inbound Telnyx PSTN",
+      "text": "A real call that the provider answers and the server imports into its conversation.",
+      "rehearsal": true,
+      "tests": []
+    }
+  ],
+  "also_run": [
+    {
+      "package": "connect-server",
+      "test": "behaviour_telephone",
+      "ignored": true,
+      "why": "These two need the outside caller's address and are marked ignored in their program; the check runs them by name.",
+      "names": [
+        "telephone::a_phone_calling_the_server_is_refused_at_once_and_nothing_is_held",
+        "telephone::after_a_hundred_refused_callers_a_move_to_a_phone_still_completes"
+      ],
+      "features": "test-support"
+    }
+  ]
+}

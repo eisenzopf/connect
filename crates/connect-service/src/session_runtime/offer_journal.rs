@@ -6,6 +6,7 @@ use connect_durable as durable;
 use connect_store::RuntimeJournalEntry;
 use std::sync::Arc;
 mod attempt;
+pub(crate) use attempt::GIVEN_BACK;
 #[cfg(feature = "test-support")]
 pub(crate) mod catalog_probe;
 mod control;

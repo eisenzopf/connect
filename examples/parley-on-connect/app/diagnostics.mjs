@@ -13,6 +13,10 @@ export function appDiagnostic(error, context) {
     // The SDK's own closed error code, never its text.
     const problem = error?.name === "ConnectError" && /^[a-z][a-z-]{0,47}$/.test(error.code) ? error.code : null;
     const status = Number.isInteger(error?.problem?.code) && error.problem.code >= 400 && error.problem.code < 600 ? error.problem.code : null;
+    // What Connect named as its reason for refusing, in its own closed words. The SDK
+    // hands on no text of the answer, and anything that is not such a word stays out.
+    const word = value => typeof value === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(value) ? value : null;
+    const refused = status ? { category: word(error.problem.category), reason: word(error.problem.reason) } : {};
     const timing = {};
     if (phase) for (const [field, key] of Object.entries({ elapsed_ms: "elapsedMs", total_elapsed_ms: "totalElapsedMs",
         event_loop_active_ms: "eventLoopActiveMs", event_loop_idle_ms: "eventLoopIdleMs",
@@ -20,7 +24,7 @@ export function appDiagnostic(error, context) {
         const value = context?.[key];
         if (Number.isSafeInteger(value) && value >= 0 && value <= 60000) timing[field] = value;
     }
-    return { ...(phase ? { phase, ...timing } : {}), ...(problem ? { problem } : {}), ...(status ? { status } : {}), code, name: ["Error", "TypeError", "RangeError", "NodeSdkError"].includes(error?.name) ? error.name : null,
+    return { ...(phase ? { phase, ...timing } : {}), ...(problem ? { problem } : {}), ...(status ? { status, ...refused } : {}), code, name: ["Error", "TypeError", "RangeError", "NodeSdkError"].includes(error?.name) ? error.name : null,
         kind: kinds.includes(error?.kind) ? error.kind : null,
         location: location ? { file: location[1], line: Number(location[2]), column: Number(location[3]) } : null,
         sdk_location: sdk ? { file: sdk[1] + ".js", line: Number(sdk[2]), column: Number(sdk[3]) } : null };

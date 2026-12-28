@@ -2687,3 +2687,147 @@ async fn a_saved_role_that_could_not_be_shown_still_silences_the_phone() {
     close(call).await;
     host.finish().await;
 }
+
+// ---------------------------------------------------------------------------
+// A phone that calls the server
+// ---------------------------------------------------------------------------
+
+/// An address outside every internal range (RFC 5737), so the listener's
+/// address rule lets its caller through. It must be on the loopback
+/// interface: `ip addr add 203.0.113.7/32 dev lo`.
+const OUTSIDE_CALLER: &str = "203.0.113.7";
+
+struct OutsideCaller {
+    socket: tokio::net::UdpSocket,
+    server: std::net::SocketAddr,
+}
+
+impl OutsideCaller {
+    async fn new(server: std::net::SocketAddr) -> Self {
+        let socket = tokio::net::UdpSocket::bind((OUTSIDE_CALLER, 0))
+            .await
+            .expect("203.0.113.7 on the loopback interface: ip addr add 203.0.113.7/32 dev lo");
+        Self { socket, server }
+    }
+
+    /// One new call. Returns every status the caller received until the
+    /// first final one, and how long that took.
+    async fn call(&self, number: usize, within: Duration) -> (Vec<u16>, Duration) {
+        let me = self.socket.local_addr().unwrap();
+        let server = self.server;
+        let sdp = format!(
+            "v=0\r\no=caller 1 1 IN IP4 {ip}\r\ns=-\r\nc=IN IP4 {ip}\r\nt=0 0\r\nm=audio {port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n",
+            ip = me.ip(),
+            port = 40000 + (number % 1000) * 2,
+        );
+        let invite = format!(
+            "INVITE sip:support@{server} SIP/2.0\r\nVia: SIP/2.0/UDP {me};branch=z9hG4bKoutside{number};rport\r\nMax-Forwards: 70\r\nFrom: <sip:caller@{me}>;tag=outside{number}\r\nTo: <sip:support@{server}>\r\nCall-ID: outside-call-{number}@{me}\r\nCSeq: 1 INVITE\r\nContact: <sip:caller@{me}>\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
+            sdp.len()
+        );
+        let started = Instant::now();
+        self.socket
+            .send_to(invite.as_bytes(), server)
+            .await
+            .unwrap();
+        let wanted = format!("outside-call-{number}@");
+        let mut seen = Vec::new();
+        let mut buffer = vec![0u8; 8192];
+        while let Ok(Ok((n, _))) =
+            tokio::time::timeout_at(started + within, self.socket.recv_from(&mut buffer)).await
+        {
+            let text = String::from_utf8_lossy(&buffer[..n]);
+            if !text.contains(&wanted) {
+                continue;
+            }
+            let status: u16 = text
+                .split_whitespace()
+                .nth(1)
+                .and_then(|code| code.parse().ok())
+                .unwrap_or(0);
+            seen.push(status);
+            if status >= 200 {
+                break;
+            }
+        }
+        (seen, started.elapsed())
+    }
+}
+
+/// A phone at an address the listener admits calls the server. The server
+/// takes no calls: the caller gets one final refusal at once, never a ring,
+/// and no SIP session or media port is held afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs 203.0.113.7/32 on the loopback interface"]
+async fn a_phone_calling_the_server_is_refused_at_once_and_nothing_is_held() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let before = host.server().telephone_held_for_test().await.unwrap();
+    assert_eq!(before, (0, 0), "nothing held before any call");
+    let caller = OutsideCaller::new(route.sip_bind).await;
+    let (seen, took) = caller.call(1, Duration::from_secs(5)).await;
+    observe(
+        "phone-calling-in",
+        format!("replies={seen:?} after={took:?}"),
+    );
+    assert_eq!(seen, vec![403], "one final refusal and no ringing");
+    assert!(took < Duration::from_secs(1), "refused at once: {took:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        host.server().telephone_held_for_test().await.unwrap(),
+        before,
+        "sessions and media ports held after the refusal"
+    );
+    assert_eq!(route.phone.calls(), 0);
+    host.finish().await;
+}
+
+/// A hundred such callers hold nothing, and the server's own phone work is
+/// untouched: a move to a phone still completes with sound both ways, the
+/// phone's digits and its hang-up inside that call are still accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs 203.0.113.7/32 on the loopback interface"]
+async fn after_a_hundred_refused_callers_a_move_to_a_phone_still_completes() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let before = host.server().telephone_held_for_test().await.unwrap();
+    let caller = OutsideCaller::new(route.sip_bind).await;
+    for number in 0..100 {
+        let (seen, took) = caller.call(number, Duration::from_secs(5)).await;
+        assert_eq!(seen, vec![403], "caller {number}");
+        assert!(took < Duration::from_secs(1), "caller {number}: {took:?}");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        host.server().telephone_held_for_test().await.unwrap(),
+        before,
+        "sessions and media ports held after 100 refused callers"
+    );
+    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "after-callers").await;
+    assert!(
+        phone_hears(&mut call.remote, &route.phone).await > 30,
+        "remote→phone"
+    );
+    assert!(
+        hears_phone(&route.phone, &mut call.remote).await > 30,
+        "phone→remote"
+    );
+    assert_eq!(route.phone.calls(), 1);
+    route.phone.hang_up().await;
+    let after = wait_connection(
+        &transfer.reader,
+        &call.cid,
+        &phone,
+        "retired",
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(after.map(|s| s.0), Some("retired".into()));
+    assert_eq!(
+        route.phone.final_response("BYE"),
+        Some(200),
+        "a request inside a call the server dialled is still accepted"
+    );
+    close(call).await;
+    host.finish().await;
+}

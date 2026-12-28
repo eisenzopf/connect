@@ -917,6 +917,12 @@ impl RunningCanonicalServer {
     ) -> Option<&Arc<crate::assistant_vapi::PublicVapiCoordinator>> {
         self.public_assistants.as_ref().map(|h| &h.0)
     }
+    /// SIP sessions and media ports held by the telephone listener, if one
+    /// is configured.
+    #[cfg(feature = "test-support")]
+    pub async fn telephone_held_for_test(&self) -> Option<(usize, usize)> {
+        self.telephone.as_ref()?.held_for_test().await
+    }
     pub async fn shutdown(mut self) -> Result<()> {
         // End old receivers of finished device moves before their transports
         // close, so that they record a shutdown and not a lost permission.

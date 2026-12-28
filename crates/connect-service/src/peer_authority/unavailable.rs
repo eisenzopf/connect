@@ -19,9 +19,16 @@ pub(crate) fn observe(
     } else {
         "authority-unavailable"
     };
+    let leaf = leaf(error.message.as_str());
+    tracing::debug!(target: "connect_service::canonical_replacement::control_unavailable_origin", boundary, command, stage, code, leaf,
+        "Original control unavailable origin");
+}
+
+/// The closed label of an internal busy message.
+pub(crate) fn leaf(message: &str) -> &'static str {
     // Match only known internal literals. Unrecognized messages remain private;
     // they must never silently acquire a retry classification or change output.
-    let leaf = match error.message.as_str() {
+    match message {
         "Current state is busy" => "primary-sql-mutex",
         "Current authority is busy; retry the same logical operation" => "authority-wait-cutoff",
         "Current authority is busy" => "authority-immediate-busy",
@@ -50,9 +57,7 @@ pub(crate) fn observe(
         }
         "Control writer is busy" => "control-group-returned",
         _ => "unclassified-private-message",
-    };
-    tracing::debug!(target: "connect_service::canonical_replacement::control_unavailable_origin", boundary, command, stage, code, leaf,
-        "Original control unavailable origin");
+    }
 }
 
 #[cfg(test)]

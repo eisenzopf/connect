@@ -3,7 +3,7 @@
 use super::{durable, finish::Answer, live::Active, Arc, Open};
 use connect_protocol::{Error, Result};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     OnceLock, Weak,
 };
 
@@ -12,11 +12,19 @@ struct Issued {
     effect: durable::EffectKey,
 }
 
+/// How often the mark before dispatch may be written again after the writer
+/// gave its group back.
+pub(crate) const GIVEN_BACK: usize = 8;
+
 #[derive(Default)]
 pub(super) struct Attempt {
     active: OnceLock<Weak<Active>>,
     started: AtomicBool,
-    issued: OnceLock<Issued>,
+    /// One place for each time the mark is written. A write that the writer
+    /// gave back leaves a receipt that proves nothing, and the next write
+    /// uses the next place.
+    issued: [OnceLock<Issued>; GIVEN_BACK + 1],
+    given_back: AtomicUsize,
     acknowledged: AtomicBool,
     pub(super) registered: OnceLock<bool>,
     pub(super) retirement: OnceLock<(u64, u64)>,
@@ -40,6 +48,9 @@ pub(super) struct Attempt {
     pub(super) lose_finish: AtomicBool,
     #[cfg(test)]
     pub(super) rollback_begin: AtomicBool,
+    /// For tests: the next mark is answered as a group that was given back.
+    #[cfg(feature = "test-support")]
+    lose_group: AtomicBool,
 }
 
 impl Attempt {
@@ -52,9 +63,31 @@ impl Attempt {
             .map_err(|_| Error::forbidden())
     }
 
+    /// The receipt of the write that counts: the latest one.
+    fn issued(&self) -> Option<&Issued> {
+        self.issued
+            .get(self.given_back.load(Ordering::Acquire))?
+            .get()
+    }
+
+    /// The writer gave back the group of this attempt's mark, having proved
+    /// that nothing of it was saved. Whether the mark may be written again.
+    fn given_back(&self) -> bool {
+        let again = self
+            .given_back
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < GIVEN_BACK).then_some(count + 1)
+            })
+            .is_ok();
+        if again {
+            self.started.store(false, Ordering::Release);
+        }
+        again
+    }
+
     /// The device signal this attempt issued, once its receipt committed.
     pub(super) fn issued_effect(&self) -> Option<durable::EffectKey> {
-        self.issued.get().map(|issued| issued.effect)
+        self.issued().map(|issued| issued.effect)
     }
 
     pub(super) fn acknowledged(&self) -> bool {
@@ -91,7 +124,7 @@ impl Open {
         {
             return Err(Error::forbidden());
         }
-        let issued = attempt.issued.get().ok_or_else(Error::forbidden)?;
+        let issued = attempt.issued().ok_or_else(Error::forbidden)?;
         Ok((&issued.handle, issued.effect))
     }
 
@@ -122,15 +155,27 @@ impl Open {
                 open.request.guard_issuance(tx, &handle)?;
                 open.attempt
                     .issued
+                    .get(open.attempt.given_back.load(Ordering::Acquire))
+                    .ok_or(durable::Error::Conflict("offer receipt already issued"))?
                     .set(Issued { handle, effect })
                     .map_err(|_| durable::Error::Conflict("offer receipt already issued"))?;
+                #[cfg(feature = "test-support")]
+                if open.attempt.lose_group.swap(false, Ordering::AcqRel) {
+                    return Err(durable::Error::Busy);
+                }
                 #[cfg(test)]
                 if open.attempt.rollback_begin.swap(false, Ordering::AcqRel) {
                     return Err(durable::Error::Storage);
                 }
                 Ok(())
             })
-            .await?;
+            .await;
+        // Only this answer says that nothing was saved and that the same
+        // mark may be written again.
+        if matches!(done, Err(durable::Error::Busy)) {
+            self.attempt.given_back();
+        }
+        let done = done?;
         #[cfg(test)]
         if self.attempt.lose_begin.swap(false, Ordering::AcqRel) {
             return Err(durable::Error::Storage);
@@ -139,10 +184,17 @@ impl Open {
         Ok(done)
     }
 
+    /// For tests: the writer answers this attempt's next mark as a group
+    /// that it gave back.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn lose_next_group_for_test(&self) {
+        self.attempt.lose_group.store(true, Ordering::Release);
+    }
+
     pub(super) fn issued_control(&self) -> bool {
         self.request.ready.is_none()
             && self.attempt.acknowledged()
-            && self.attempt.issued.get().is_some_and(|issued| {
+            && self.attempt.issued().is_some_and(|issued| {
                 issued.handle.control_dispatched(issued.effect)
                     && issued.handle.op() == self.op()
                     && issued.handle.link().operation_id() == self.request.operation.as_bytes()
@@ -183,7 +235,7 @@ impl Open {
         &'a self,
         tx: &durable::Tx<'_>,
     ) -> durable::Result<(&'a durable::Accepted, Option<durable::EffectKey>)> {
-        let Some(issued) = self.attempt.issued.get() else {
+        let Some(issued) = self.attempt.issued() else {
             return Ok((&self.handle, None));
         };
         if !self.attempt.acknowledged() {
