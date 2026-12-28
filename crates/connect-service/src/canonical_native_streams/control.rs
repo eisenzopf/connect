@@ -71,10 +71,9 @@ pub(super) fn query(id: &str) -> PeerOperationClaim {
     }
 }
 
-/// How often one control's acceptance is handed in again after the writer
-/// gave its group back. Every time another acceptance was refused and left
-/// the queue, so more than a few in a row do not happen.
-const LOST_GROUPS: u8 = 8;
+/// How often one save of a control is handed in again after the writer gave
+/// its group back.
+const LOST_GROUPS: usize = crate::session_runtime::offer_journal::GIVEN_BACK;
 
 /// For tests: the next acceptances of a control that are answered as if the
 /// writer had given their group back.
@@ -441,8 +440,9 @@ impl Runtime {
                 // that nothing of the group was saved. Nothing was wrong
                 // with this one, so it is handed in again under the same
                 // operation ID, as long as its right is still good. The
-                // writer's answer is what is waited for, and each one that
-                // was refused has left the queue, so this ends.
+                // writer's answer is what is waited for. A refused job can
+                // be queued again by its owner, so the fixed number of
+                // times is what ends this.
                 Err(durable::Error::Busy)
                     if lost < LOST_GROUPS
                         && !stop.is_cancelled()
@@ -522,7 +522,25 @@ impl Runtime {
                 && !self.stop.is_cancelled()
                 && initiator.check(self, &armed.prepared).is_ok()
         };
-        if !current() || armed.open.begin().wait().await.is_err() || !current() {
+        // The mark before dispatch is a second save, and the writer can
+        // give its group back as well. A refusal here would be saved as
+        // the command's final answer, so the mark is written again first.
+        let mut lost = 0;
+        let begun = loop {
+            if !current() {
+                break false;
+            }
+            #[cfg(feature = "test-support")]
+            if self.lost_control_marks.take() {
+                armed.open.lose_next_group_for_test();
+            }
+            match armed.open.begin().wait().await {
+                Ok(_) => break current(),
+                Err(durable::Error::Busy) if lost < LOST_GROUPS => lost += 1,
+                Err(_) => break false,
+            }
+        };
+        if !begun {
             let outcome = armed.refused();
             return armed.fail(self, outcome).await.map(Start::Reply);
         }
