@@ -30,10 +30,14 @@ async fn fixture(algorithm: &str) -> Fixture {
     fixture_with_end(algorithm, false).await
 }
 async fn fixture_with_end(algorithm: &str, end: bool) -> Fixture {
+    fixture_for(algorithm, end, 8).await
+}
+/// With room for this many connections.
+async fn fixture_for(algorithm: &str, end: bool, connections: usize) -> Fixture {
     let f = if end {
-        Fixture::with_native_end_scope(algorithm, 8).await
+        Fixture::with_native_end_scope(algorithm, connections).await
     } else {
-        Fixture::with_native_stream_scope(algorithm, 8).await
+        Fixture::with_native_stream_scope(algorithm, connections).await
     };
     let Fixture {
         temp,
@@ -79,6 +83,11 @@ struct Http3Peer {
     signer: Sig9421Signer,
     verifier: Sig9421Verifier,
     context: SignatureVerificationContext,
+    /// Gets every verified notice of where a picture begins.
+    on_epoch: Option<Box<dyn Fn(&Value) + Send + Sync>>,
+    /// The notices that came before anybody asked for them. A device keeps
+    /// what it is told from the first frame on.
+    early_epochs: Vec<Value>,
 }
 impl Drop for Http3Peer {
     fn drop(&mut self) {
@@ -214,7 +223,17 @@ impl Http3Peer {
             signer,
             verifier: Sig9421Verifier::new(Arc::new(resolver)),
             context,
+            on_epoch: None,
+            early_epochs: Vec::new(),
         }
+    }
+    /// From now on `notice` gets every notice of where a picture begins,
+    /// first of all those that came before.
+    fn on_epochs(&mut self, notice: Box<dyn Fn(&Value) + Send + Sync>) {
+        for early in std::mem::take(&mut self.early_epochs) {
+            notice(&early);
+        }
+        self.on_epoch = Some(notice);
     }
     async fn open_config(f: &Fixture, config: &CanonicalClientConfig) -> Self {
         Self::open_mode(f, config, true).await
@@ -276,36 +295,42 @@ impl Http3Peer {
         id
     }
     async fn read(&mut self) -> Envelope {
+        self.read_open().await.expect("unexpected HTTP3 EOF")
+    }
+    /// The next frame, or nothing once the server closed this device.
+    async fn read_open(&mut self) -> Option<Envelope> {
         let bytes = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if self.buffered.len() >= 4 {
                     let size = u32::from_be_bytes(self.buffered[..4].try_into().unwrap()) as usize;
                     assert!(size > 0 && size <= rvoip_uctp::v2::MAX_ENVELOPE_BYTES);
                     if self.buffered.len() >= size + 4 {
-                        let bytes = self.buffered[4..size + 4].to_vec();
-                        self.buffered.drain(..size + 4);
-                        return bytes;
+                        return Some(self.buffered[4..size + 4].to_vec());
                     }
                 }
                 let mut chunk = [0; 65536];
-                let size = self
-                    .reader
-                    .read(&mut chunk)
-                    .await
-                    .unwrap()
-                    .expect("unexpected HTTP3 EOF");
+                let size = self.reader.read(&mut chunk).await.ok()??;
                 self.buffered.extend_from_slice(&chunk[..size]);
                 assert!(self.buffered.len() <= rvoip_uctp::v2::MAX_ENVELOPE_BYTES + 65540);
             }
         })
         .await
-        .expect("bounded canonical HTTP3 frame deadline");
+        .expect("bounded canonical HTTP3 frame deadline")?;
         let frame = Envelope::parse(&bytes).unwrap();
         self.verifier
             .verify_with_context(frame.original(), &self.context)
             .await
             .unwrap();
-        frame
+        // Only now is the frame taken. A caller that stops waiting earlier, as
+        // one with a short time limit does, finds it whole the next time.
+        self.buffered.drain(..bytes.len() + 4);
+        if frame.kind() == "stream.epoch" {
+            match &self.on_epoch {
+                Some(notice) => notice(frame.original()),
+                None => self.early_epochs.push(frame.original().clone()),
+            }
+        }
+        Some(frame)
     }
     async fn create(&mut self, input: &connect_client::conversations::CreateRequest) -> String {
         let mut value = envelope("conversation.create", serde_json::to_value(input).unwrap());

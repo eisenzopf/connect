@@ -373,6 +373,9 @@ impl NativeMove {
             video.stop_bridge();
         }
         self.release_preparation();
+        if let Some(started) = self.started.get().filter(|_| !self.committed()) {
+            started.lifecycle.stop_moving();
+        }
         if let Some(handle) = self.prepared.get() {
             handle.cancel();
         }

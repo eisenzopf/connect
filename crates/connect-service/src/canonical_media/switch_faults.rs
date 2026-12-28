@@ -29,6 +29,7 @@ pub struct SwitchFaults {
     refused: AtomicBool,
     unsaved_ends: AtomicUsize,
     slow_cleanup: Mutex<Option<std::time::Duration>>,
+    notices: Mutex<Vec<std::sync::Weak<dyn std::any::Any + Send + Sync>>>,
 }
 impl SwitchFaults {
     pub fn arm(&self, fault: SwitchFault) {
@@ -63,6 +64,18 @@ impl SwitchFaults {
     /// How many refusals of `refuse_own_ends` have not happened yet.
     pub fn refusals_left(&self) -> usize {
         self.unsaved_ends.load(Ordering::SeqCst)
+    }
+    pub(crate) fn watch_notices(
+        &self,
+        registration: std::sync::Weak<dyn std::any::Any + Send + Sync>,
+    ) {
+        self.notices.lock().unwrap().push(registration);
+    }
+    /// How many devices that were being moved are still registered for notices
+    /// of where a picture begins.
+    pub fn registered_for_notices(&self) -> usize {
+        let notices = self.notices.lock().unwrap();
+        notices.iter().filter(|n| n.strong_count() > 0).count()
     }
     /// The media of the next Session that the server ends takes this long.
     pub fn slow_next_cleanup(&self, time: std::time::Duration) {
