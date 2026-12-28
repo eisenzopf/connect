@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BUSY_LOOKS, LINE_ENDS_MS, lineEnded, onlyTheLineEnded } from "../lib/reference_app_line_ended.mjs";
+import { LINE_ENDS_MS, lineEnded, onlyTheLineEnded } from "../lib/reference_app_line_ended.mjs";
 
 const stopped = () => ({ code: "app-media-stopped", name: "Error", kind: null, location: { file: "media.mjs", line: 5, column: 44 }, sdk_location: null });
 const cancelled = () => ({ code: null, name: "NodeSdkError", kind: "cancelled", location: { file: "media.mjs", line: 74, column: 29 },
@@ -18,9 +18,9 @@ test("the lines of a page's ended line are named, wherever in the file they come
 });
 
 test("a run with only these lines at the change gives its facts", () => {
-    assert.deepEqual(run({ at: 1500, said: cancelled() }, { at: 1504, said: stopped() }), { stopped: 1, cancelled: 1, busyLooks: 0, firstAfterKeyMs: 500, withinMs: 4 });
+    assert.deepEqual(run({ at: 1500, said: cancelled() }, { at: 1504, said: stopped() }), { stopped: 1, cancelled: 1, firstAfterKeyMs: 500, withinMs: 4 });
     assert.deepEqual(run({ at: 1000, said: stopped() }, { at: 1000 + LINE_ENDS_MS - 1, said: stopped() }, { at: 1001, said: cancelled() }, { at: 1002, said: cancelled() }),
-        { stopped: 2, cancelled: 2, busyLooks: 0, firstAfterKeyMs: 0, withinMs: LINE_ENDS_MS - 1 });
+        { stopped: 2, cancelled: 2, firstAfterKeyMs: 0, withinMs: LINE_ENDS_MS - 1 });
 });
 
 test("every other kind, field or file is no ended line", () => {
@@ -55,19 +55,13 @@ test("a run in which the app did not notice the ended line fails", () => {
     assert.throws(() => run({ at: 1500, said: cancelled() }, { at: 1501, said: cancelled() }), /noticed/);
 });
 
-test("busy looks while Connect changes the call are named, and none passes unless a number is allowed", () => {
-    const allowing = (busyLooks, ...lines) => onlyTheLineEnded(lines, { ...window, busyLooks });
+test("a busy look while Connect changes the call is named and fails the run", () => {
     assert.equal(lineEnded(busy()), "busy");
     assert.equal(lineEnded({ phase: "media-control-supervision", status: 503, code: null, name: "NodeSdkError", kind: "application", location: null,
         sdk_location: { file: "sdk_helper.js", line: 1, column: 1 } }), "busy");
-    assert.throws(() => run({ at: 1100, said: busy() }, { at: 1622, said: cancelled() }, { at: 1627, said: stopped() }), /busy answers to the app's look at its line: 1, allowed 0/);
-    assert.deepEqual(allowing(1, { at: 1100, said: busy() }, { at: 1622, said: cancelled() }, { at: 1627, said: stopped() }),
-        { stopped: 1, cancelled: 1, busyLooks: 1, firstAfterKeyMs: 100, withinMs: 5 });
-    const looks = count => Array.from({ length: count }, (_, index) => ({ at: 1100 + 10 * index, said: busy() }));
-    assert.equal(allowing(BUSY_LOOKS, ...looks(BUSY_LOOKS), { at: 2900, said: stopped() }).busyLooks, BUSY_LOOKS);
-    assert.throws(() => allowing(2, ...looks(3), { at: 2900, said: stopped() }), /busy answers to the app's look at its line: 3, allowed 2/);
-    assert.throws(() => allowing(BUSY_LOOKS, { at: 1500, said: stopped() }, { at: 1501, said: busy() }), /only before the line ended/);
-    assert.throws(() => allowing(BUSY_LOOKS, { at: 999, said: busy() }, { at: 1500, said: stopped() }), /outside the change/);
-    assert.throws(() => allowing(BUSY_LOOKS, { at: 1100, said: busy() }), /noticed/);
-    for (const number of [BUSY_LOOKS + 1, -1, 1.5, "1", null]) assert.throws(() => allowing(number, { at: 1500, said: stopped() }), /allowed busy looks/);
+    assert.throws(() => run({ at: 1100, said: busy() }, { at: 1622, said: cancelled() }, { at: 1627, said: stopped() }), /Connect answered busy to the app's look at its own line, 1 time:/);
+    assert.throws(() => run({ at: 1100, said: busy() }, { at: 1600, said: busy() }, { at: 1627, said: stopped() }), /Connect answered busy to the app's look at its own line, 2 times:/);
+    assert.throws(() => run({ at: 1500, said: stopped() }, { at: 1501, said: busy() }), /answered busy/);
+    assert.throws(() => run({ at: 1100, said: busy() }), /answered busy/);
+    assert.throws(() => onlyTheLineEnded([{ at: 1100, said: busy() }, { at: 1627, said: stopped() }], { ...window, busyLooks: 5 }), /answered busy/);
 });
