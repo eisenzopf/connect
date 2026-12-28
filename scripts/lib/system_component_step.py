@@ -18,6 +18,9 @@ WORKSPACE = PurePosixPath('/workspace')
 BUILD_SECONDS = 4 * 3600
 RUN_SECONDS = 4 * 3600
 FOCUSED = 'not-run-in-a-focused-run'
+# Gate 6 is decided on Linux alone. The component script also runs on the
+# builder's Mac for trials, and such a run never qualifies.
+GATE_HOST = ['Linux', 'aarch64']
 
 
 def colima(arguments, timeout):
@@ -87,7 +90,7 @@ def run_step(revision, remote_output, fixture, ffmpeg, *, guest=colima, say=prin
         if summary_code != 0:
             return failed(record, 'component-summary-unreadable', text)
         summary = json.loads(summary_bytes)
-        record.update(summary_sha256=sha256(summary_bytes), summary_path=folder,
+        record.update(summary_sha256=sha256(summary_bytes), summary_path=folder, host=summary.get('host'),
                       excluded=summary.get('excluded', []), cases=case_lines(summary))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         return failed(record, 'component-step-fault', f'{type(error).__name__}: {error}')
@@ -98,6 +101,8 @@ def run_step(revision, remote_output, fixture, ffmpeg, *, guest=colima, say=prin
     if (summary.get('source'), summary.get('source_lock_sha256')) != (
             revision, record['source_lock_sha256']):
         return failed(record, 'component-summary-for-another-source')
+    if record['host'] != GATE_HOST:
+        return failed(record, 'component-run-not-on-the-gate-host', json.dumps(record['host']))
     if not record['cases']:
         return failed(record, 'component-run-selected-no-case')
     red = [case['test'] for case in record['cases'] if case['result'] != 'passed']
@@ -122,7 +127,7 @@ def cells_differ(record, cells):
 
 def verdict(record, merged):
     """Whether the run may qualify as far as this step is concerned."""
-    if record.get('status') != 'passed':
+    if record.get('status') != 'passed' or record.get('host') != GATE_HOST:
         return False
     if merged.get('source_revision') != record.get('source'):
         return False

@@ -48,9 +48,9 @@ def receipt(source=REVISION):
             'command': ['cargo'], 'binaries': {'gate6_canonical_runtime': {'path': '/p', 'sha256': 's' * 64}}}
 
 
-def summary(passed=True, cases=(('a::one', True),), source=REVISION, resolved=None):
+def summary(passed=True, cases=(('a::one', True),), source=REVISION, resolved=None, host=('Linux', 'aarch64')):
     resolved = [name for name, _ in cases] if resolved is None else resolved
-    return {'source': source, 'source_lock_sha256': 'l' * 64, 'passed': passed,
+    return {'source': source, 'source_lock_sha256': 'l' * 64, 'passed': passed, 'host': list(host),
             'excluded': [{'target': 'gate6_enrollment', 'case': 'browser_case'}],
             'targets': {'gate6_canonical_runtime': {
                 'resolved': [{'test': name, 'ignored': False} for name in resolved],
@@ -92,6 +92,7 @@ class ComponentStepTests(unittest.TestCase):
             'component-summary-unreadable': Guest(receipt(), None),
             'component-summary-for-another-source': Guest(receipt(), summary(source='b' * 40)),
             'component-run-selected-no-case': Guest(receipt(), summary(cases=())),
+            'component-run-not-on-the-gate-host': Guest(receipt(), summary(host=('Darwin', 'arm64'))),
             'component-cases-red': Guest(receipt(), summary(passed=False, cases=(('a::one', False),)), run=1),
         }
         for reason, guest in cases.items():
@@ -104,6 +105,18 @@ class ComponentStepTests(unittest.TestCase):
         record, lines = run(guest)
         self.assertEqual((record['status'], record['reason']), ('failed', 'component-cases-red'))
         self.assertIn('system component gate6_canonical_runtime a::two not-run', lines)
+
+    def test_the_record_carries_the_host_and_a_mac_never_qualifies(self):
+        record, _ = run(Guest(receipt(), summary()))
+        self.assertEqual(record['host'], ['Linux', 'aarch64'])
+        merged = {'source_revision': REVISION, 'cells': []}
+        self.assertTrue(step.verdict(record, merged))
+        # Not even a record that somebody marked passed by hand.
+        self.assertFalse(step.verdict(dict(record, host=['Darwin', 'arm64']), merged))
+        self.assertFalse(step.verdict({k: v for k, v in record.items() if k != 'host'}, merged))
+        legacy = summary()
+        del legacy['host']
+        self.assertEqual(run(Guest(receipt(), legacy))[0]['reason'], 'component-run-not-on-the-gate-host')
 
     def test_a_green_script_with_a_failing_exit_is_red(self):
         record, _ = run(Guest(receipt(), summary(), run=1))
