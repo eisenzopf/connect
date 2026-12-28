@@ -36,8 +36,10 @@ tracked at, signed by.
   ignored-by-design   one test, never *; tracked at = the dedicated log of the run in which it does run.
 Reviewers read that file; no run writes it and this script never does.
 
---final is for the confirming run: a known-red test FAILS, and the dedicated log of an ignored-by-design
-test must exist (under --log-root, default the checkout). Without --final the last lines count the
+--final is for the confirming run: a known-red test FAILS; the dedicated log of an ignored-by-design
+test (under --log-root, default the checkout) must name this commit and tree in full and hold that
+test's own passing line; and, when the commit is taken from the checkout, no tracked file may differ
+from it. scripts/run-named-evidence.py writes the result files and ends with this call. Without --final the last lines count the
 exceptions by kind, so that a green result can never be read as "no red evidence".
 
 This script runs no test and builds nothing.
@@ -59,7 +61,7 @@ def main():
     parser.add_argument("--results", action="append", default=[], help="directory of result files; may repeat")
     parser.add_argument("--exceptions", default=os.path.join(ROOT, "scripts", "fixtures", "named-evidence-exceptions.tsv"))
     parser.add_argument("--repo", default=ROOT)
-    parser.add_argument("--final", action="store_true", help="the confirming run: known-red fails, dedicated logs must exist")
+    parser.add_argument("--final", action="store_true", help="the confirming run: known-red fails, each dedicated log must show its test passing on this commit, the tree must be clean")
     parser.add_argument("--log-root", help="where the dedicated logs of ignored-by-design tests are looked for")
     parser.add_argument("--commit", help="the commit the results must carry; default HEAD of --repo")
     parser.add_argument("--tree", help="the tree the results must carry; default the tree of HEAD")
@@ -81,10 +83,15 @@ def main():
     commit, tree = args.commit or git("rev-parse", "HEAD"), args.tree or git("rev-parse", "HEAD^{tree}")
     made = int(git("show", "-s", "--format=%ct", commit))
     problems = []
+    if args.final and not args.commit:
+        changed = git("status", "--porcelain", "--untracked-files=no")
+        if changed:
+            problems.append(f"TREE NOT CLEAN\t{len(changed.splitlines())} tracked files differ from {commit}\tthe final run reads a committed tree only")
     results = named_evidence.read_results(args.results, commit, tree, made, problems)
     exceptions = named_evidence.read_exceptions(args.exceptions)
     lines, failures, programs, tests = named_evidence.judge(
-        args.repo, results, exceptions, problems=problems, final=args.final, log_root=args.log_root)
+        args.repo, results, exceptions, problems=problems, final=args.final, log_root=args.log_root,
+        commit=commit, tree=tree)
     for line in (failures if args.quiet else lines):
         print(line)
     print(f"checked against commit {commit} tree {tree}{' (final)' if args.final else ''}")
