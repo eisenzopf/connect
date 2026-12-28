@@ -9,6 +9,7 @@ use connect_client::{
     ClientConfig,
 };
 use connect_protocol::{
+    connection_control::OfferIntent,
     provisioning::*,
     transitions::{
         HoldTreatment, OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
@@ -439,11 +440,7 @@ async fn ask_return_ask_and_hand_over_after_a_direct_handoff() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ask_return_ask_and_hand_over_beside_an_observer() {
-    whole_call(
-        Taken::DirectlyBesideAnObserver,
-        PassedOn::OutOfTheSecondTalk,
-    )
-    .await;
+    whole_call(Taken::DirectlyBesideAnObserver, PassedOn::OutOfTheSecondTalk).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ask_return_ask_and_hand_over_after_a_consulted_handoff() {
@@ -486,7 +483,7 @@ async fn a_consultation_that_cannot_start_ends_as_failed_with_a_reason() {
         heard_at_least(&at_agent, BEFORE, 50, SOON, "agent 1 before it").await;
         heard_at_least(&at_caller, FIRST_AGENT, 50, SOON, "the caller before it").await;
         let asked = Instant::now();
-        let _ = consult_registered(&call, floor.first(), &mut deaf, "consult").await;
+        let _ = consult(&call, floor.first(), &mut deaf, "consult").await;
         let ended = outcome(&call, floor.first(), "consult", &["failed", "completed"]).await;
         eprintln!(
             "ended {} ms after the request: {ended}",

@@ -5,6 +5,7 @@ use super::*;
 use crate::{canonical_webtransport_media::tone_packet, canonical_webtransport_mixed as native};
 use connect_client::canonical::{CanonicalHttpClient, CommandScope};
 use connect_protocol::{
+    connection_control::OfferIntent,
     events::{SessionActiveConnection, SessionStarted},
     provisioning::IdentityKind,
     transitions::{
@@ -569,6 +570,7 @@ struct Consultation {
     agent: CanonicalClient,
     consultant: CanonicalClient,
     config: CanonicalClientConfig,
+    endpoint: String,
     target: String,
     controller: CanonicalHttpClient,
     consult: TransitionCommand,
@@ -623,7 +625,7 @@ async fn consultation(call: &mut Call) -> Consultation {
     scope
         .operations
         .extend(["stream.subscribe".into(), "session.handoff".into()]);
-    let (config, _) = party::provision_native_party(
+    let (config, endpoint) = party::provision_native_party(
         f,
         &identity_id,
         221,
@@ -687,6 +689,7 @@ async fn consultation(call: &mut Call) -> Consultation {
         agent,
         consultant,
         config,
+        endpoint,
         target,
         controller,
         consult,
@@ -701,16 +704,33 @@ async fn a_browser_agent_consults_privately_and_hands_off_without_revealing_the_
         agent,
         mut consultant,
         config,
+        endpoint,
         target,
         mut controller,
         consult,
         origin,
     } = consultation(&mut call).await;
     let (f, cid) = (&call.f, call.cid.clone());
+    let store = f.server.store.clone();
     let offer = json!({"substrate":"quic",
         "capabilities":{"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},
         "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},
         "streams_offered":[{"id":"private-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    store
+        .register_native_consultation_leg(
+            &origin,
+            OfferIntent {
+                operation_id: "offer-private-leg".into(),
+                conversation_id: cid.clone(),
+                session_id: SESSION.into(),
+                connection_id: "private-leg".into(),
+                by_participant: None,
+                expected_revision: Some(0),
+                offer: offer.clone(),
+            },
+            &endpoint,
+        )
+        .unwrap();
     let offered = CommandScope {
         conversation_id: Some(cid.clone()),
         session_id: Some(SESSION.into()),
@@ -769,11 +789,7 @@ async fn a_browser_agent_consults_privately_and_hands_off_without_revealing_the_
     assert!(!serde_json::to_string(&seen)
         .unwrap()
         .contains("private-leg"));
-    let (stored, _) = f
-        .server
-        .store
-        .session_started_template(&cid, SESSION)
-        .unwrap();
+    let (stored, _) = store.session_started_template(&cid, SESSION).unwrap();
     assert_eq!(stored, call.started);
     agent.shutdown().await.unwrap();
     consultant.shutdown().await.unwrap();

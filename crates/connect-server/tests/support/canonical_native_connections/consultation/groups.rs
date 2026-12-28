@@ -528,6 +528,25 @@ async fn prepare_connection_request(
     let offer = json!({"substrate":"quic","capabilities":capabilities(),
         "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},
         "streams_offered":[{"id":format!("{id}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    let endpoint = endpoint_of(f, &cfg.device_id);
+    // Trusted invitation registration; actual allocation/confirmation below is
+    // signed by the independent current native peer, through the public SDK.
+    f.server
+        .store
+        .register_native_consultation_leg(
+            &origin,
+            connect_protocol::connection_control::OfferIntent {
+                operation_id: op.clone(),
+                conversation_id: cid.into(),
+                session_id: "native-session".into(),
+                connection_id: id.clone(),
+                by_participant: None,
+                expected_revision: Some(0),
+                offer: offer.clone(),
+            },
+            &endpoint,
+        )
+        .unwrap();
     let answer = negotiate_media_payload(&mut peers[candidate].client, cid, &op, &id, offer).await;
     wait_native_operation(f, &cfg.credential, cid, &op).await;
     peers[candidate].handle = handle(&answer);

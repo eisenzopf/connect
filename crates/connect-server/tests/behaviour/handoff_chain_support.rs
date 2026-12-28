@@ -108,25 +108,6 @@ pub(crate) async fn consult(
     asked: &mut Agent,
     operation: &str,
 ) -> (u16, String) {
-    consult_with(call, from, asked, operation, false).await
-}
-/// The server registers the leg itself, as it does for an AI. A person who may
-/// not take part is refused at the offer; here only the switch refuses them.
-pub(crate) async fn consult_registered(
-    call: &Call,
-    from: &Side,
-    asked: &mut Agent,
-    operation: &str,
-) -> (u16, String) {
-    consult_with(call, from, asked, operation, true).await
-}
-async fn consult_with(
-    call: &Call,
-    from: &Side,
-    asked: &mut Agent,
-    operation: &str,
-    registered: bool,
-) -> (u16, String) {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
         .operations
@@ -158,20 +139,21 @@ async fn consult_with(
     let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),
         "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},
         "streams_offered":[{"id":"private-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    if registered {
-        let intent = connect_protocol::connection_control::OfferIntent {
-            operation_id: format!("offer-{connection}"),
-            conversation_id: call.cid.clone(),
-            session_id: SESSION.into(),
-            connection_id: connection.clone(),
-            by_participant: None,
-            expected_revision: Some(0),
-            offer: offer.clone(),
-        };
-        store
-            .register_native_consultation_leg(&origin, intent, &asked.endpoint)
-            .unwrap();
-    }
+    store
+        .register_native_consultation_leg(
+            &origin,
+            OfferIntent {
+                operation_id: format!("offer-{connection}"),
+                conversation_id: call.cid.clone(),
+                session_id: SESSION.into(),
+                connection_id: connection.clone(),
+                by_participant: None,
+                expected_revision: Some(0),
+                offer: offer.clone(),
+            },
+            &asked.endpoint,
+        )
+        .unwrap();
     let handle = asked.offer(call, &connection, offer).await;
     controller.transition(command).await.unwrap();
     (handle, origin.record_id().to_owned())
