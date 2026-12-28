@@ -335,6 +335,8 @@ test("standby cleanup refusal retains the original failure and still seals its p
 for (const [name, details, outcome, isolated] of [
     ["recorded failure", { kind: "application", certainty: "recorded", observation: { state: "failed", revision: 4 } }, "recorded-unsuccessful", true],
     ["read that ran out of time", { kind: "deadline", certainty: "read-only" }, "unknown", false],
+    ["failed state of uncertain origin", { kind: "application", certainty: "uncertain", observation: { state: "failed", revision: 4 } }, "unknown", false],
+    ["failed state without a certainty", { kind: "application", observation: { state: "failed", revision: 4 } }, "unknown", false],
     ["recorded state that is not an end", { kind: "application", certainty: "recorded", observation: { state: "preparing", revision: 2 } }, "unknown", false],
 ]) test(`a move with a ${name} ${isolated ? "lets" : "does not let"} the other call go on`, async () => {
     const original = Object.assign(Error("original end"), { name: "NodeSdkError", ...details });
