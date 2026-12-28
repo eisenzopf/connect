@@ -168,7 +168,7 @@ pub(super) async fn on_air<T>(
         () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
     }
 }
-async fn revoke(call: &Call, token: &str) {
+pub(super) async fn revoke(call: &Call, token: &str) {
     let (store, admin, token) = (
         call.f.server.store.clone(),
         call.f.admin.clone(),

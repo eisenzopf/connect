@@ -1,7 +1,7 @@
 //! Reading a conversation changes nothing. Readers are not refused by one
 //! another, they are not refused while a private talk starts and ends
 //! beside them, and no such change is refused or slowed because of them.
-use super::private_switch_faults::{on_air, Scene};
+use super::private_switch_faults::{on_air, revoke, Scene};
 use super::*;
 use replace_support::Call;
 use std::sync::atomic::AtomicBool;
@@ -154,6 +154,65 @@ async fn private_talks_come_and_go_beside_readers_and_nobody_is_refused() {
             slowest < Duration::from_secs(2),
             "a read waited {slowest:?}"
         );
+    })
+    .await;
+    scene.close(call).await;
+}
+
+/// A signed read that finds every reader of the database in use waits for
+/// one, and while it waits it keeps its caller's admission. That wait is
+/// short, so a revocation asked during it is not held up, and the read
+/// answers busy long before the readers come back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revocation_is_not_held_up_by_a_read_that_waits() {
+    const HELD: Duration = Duration::from_millis(900);
+    let (call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        s.public(PUBLIC, "before").await;
+        let mut reader = readers(&call).await.pop().unwrap();
+        read(&mut reader, &call.cid).await.unwrap();
+
+        let store = call.f.server.store.clone();
+        let (holding, held) = tokio::sync::oneshot::channel();
+        let hold = tokio::task::spawn_blocking(move || {
+            store
+                .with_conversation_readers_held_for_test(|| {
+                    holding.send(()).unwrap();
+                    std::thread::sleep(HELD);
+                })
+                .unwrap();
+        });
+        held.await.unwrap();
+        let cid = call.cid.clone();
+        let reading = tokio::spawn(async move {
+            let from = Instant::now();
+            let limit = serde_json::from_value(json!({"limit":100})).unwrap();
+            let answer = reader.conversation_snapshot(&cid, limit).await;
+            (
+                answer.map(drop).map_err(|e| format!("{e:?}")),
+                from.elapsed(),
+            )
+        });
+        // The read is waiting in the server now.
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let from = Instant::now();
+        revoke(&call, &call.observer.credential).await;
+        let revoked = from.elapsed();
+        let (answer, read_took) = reading.await.unwrap();
+        eprintln!("revoked after {revoked:?}; the read answered {answer:?} after {read_took:?}");
+        assert!(answer.is_err(), "a read was answered without a reader");
+        assert!(
+            revoked < Duration::from_millis(400),
+            "the revocation waited {revoked:?}"
+        );
+        assert!(
+            read_took < Duration::from_millis(500),
+            "the read waited {read_took:?}"
+        );
+        hold.await.unwrap();
+        s.public(AGAIN, "after").await;
     })
     .await;
     scene.close(call).await;
