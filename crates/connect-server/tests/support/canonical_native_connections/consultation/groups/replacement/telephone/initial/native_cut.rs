@@ -708,12 +708,13 @@ impl ChangeOfDevice {
             let failed = operation_watch::Need::State(OperationState::Failed);
             let refused =
                 operation_watch::observe(f, &key, &operation, failed, Duration::from_secs(15));
-            // The device may be told at once, or wait in vain for its answer.
+            // The device may be refused at once, wait in vain for its answer,
+            // or hear that its word arrived. Only the operation says whether
+            // the call moved.
             let confirmed = async {
-                let ready = std::panic::AssertUnwindSafe(self.confirm(next, readiness))
+                let _ = std::panic::AssertUnwindSafe(self.confirm(next, readiness))
                     .catch_unwind()
                     .await;
-                assert!(ready.is_err(), "the new device took over");
                 std::future::pending::<()>().await
             };
             tokio::select! {
