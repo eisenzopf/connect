@@ -17,7 +17,18 @@ const HOLD_MS = 70_000;
 const STEADY_MS = 200;
 /** The longest silence in either direction while the call goes to the phone. */
 const SWITCH_MS = 1000;
-await rehearse("connect/reference-app-journey-move/1", async ({ start, person, check }) => {
+/** What the app writes when Connect ends the page's own line because the call went
+ * to the phone: it notices that the line stopped, and what it still asked of that
+ * line is cancelled. How many requests were under way differs from run to run. */
+const LINE_ENDED = line => {
+    const { phase, code, name, kind, location, sdk_location: sdk, ...more } = line.said;
+    if (Object.keys(more).length || location?.file !== "media.mjs") return null;
+    if (phase === undefined && code === "app-media-stopped" && name === "Error" && kind === null && sdk === null) return "stopped";
+    if ([undefined, "packet-native-negotiation"].includes(phase) && code === null && name === "NodeSdkError" && kind === "cancelled" &&
+        sdk?.file === "node_media_channel.js") return "cancelled";
+    return null;
+};
+await rehearse("connect/reference-app-journey-move/1", async ({ start, person, check, appLines }) => {
     const app = await start("--assistant", "simulated", "--contacts", "simulated"); check("one-command-setup");
     const desk = async (path, body) => {
         const answer = await fetch(app.phones + path, body ? { method: "POST", headers: { "X-Parley-Request": "1" }, body: JSON.stringify(body) } : {});
@@ -80,6 +91,7 @@ await rehearse("connect/reference-app-journey-move/1", async ({ start, person, c
     const mine = (await view()).connections.find(value => value.sessionId === kept[0].session && ["ready", "active"].includes(value.state)).id;
     from = Date.now(); await calls(); await act("owner", "answer"); await rings("owner", "answered"); await owner.plays(["organizer"]); await hears("organizer", "owner");
     assert.equal((await heard("owner", from)).names.organizer ?? 0, 0, "the call is not on the phone before the key");
+    assert.deepEqual(appLines(), [], "the app reported no failure before the key");
     const pressed = Date.now(); await act("owner", "key", { key: "1" });
     await says("#connections", "You are speaking on your phone", 30000).catch(async error => assert.fail(`${error.message}; the change is ${(await session()).device?.step}`));
     await hears("owner", "organizer"); await hears("organizer", "owner"); await page.waitForFunction(() => document.querySelector("#media-status").dataset.state === "stopped");
@@ -88,6 +100,7 @@ await rehearse("connect/reference-app-journey-move/1", async ({ start, person, c
     const [toOrganizer, toOwner] = [(await heard("organizer", pressed)).voices.owner, (await heard("owner", pressed)).voices.organizer];
     const gaps = { organizerWithoutOwnerMs: toOrganizer.longestGapMs, ownerWithoutOrganizerMs: Math.max(0, toOwner.first - last) };
     within(gaps, SWITCH_MS); check("the-owners-phone-takes-the-call-beside-the-organizers", { kept: kept[0], ...gaps, keyToPhoneMs: toOwner.first - pressed });
+    const moved = Date.now();
 
     // An older page cannot take the call back, and the phones speak on.
     const refused = async action => { const answer = await api("command", { key: "test_" + crypto.randomUUID(), action }); assert.ok(answer.status !== 200 || answer.value.error, JSON.stringify(answer)); return answer.value.error.code; };
@@ -109,4 +122,11 @@ await rehearse("connect/reference-app-journey-move/1", async ({ start, person, c
     await press("End session"); await rings("owner", null); await rings("organizer", null); await settled();
     const after = await view(); assert.equal(after.conversation.closed, false); assert.equal(after.sessions.find(value => value.id === kept[0].session).state, "ended");
     await shot("077-ended"); check("ending-the-voice-keeps-the-conversation");
+
+    // The app's failure lines of the whole run: only the page's line ending, and only while the call went to the phone.
+    const lines = appLines(), kinds = lines.map(LINE_ENDED);
+    assert.ok(kinds.every(Boolean) && lines.every(line => line.at >= pressed && line.at <= moved), "an app failure that the change does not explain: " + JSON.stringify(lines));
+    assert.ok(kinds.includes("stopped"), "the app noticed that the page's line ended");
+    check("the-app-reported-only-the-pages-line-ending-at-the-change", { stopped: kinds.filter(kind => kind === "stopped").length,
+        cancelled: kinds.filter(kind => kind === "cancelled").length, firstAfterKeyMs: lines[0].at - pressed, withinMs: lines.at(-1).at - lines[0].at });
 });

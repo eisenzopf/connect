@@ -84,13 +84,23 @@ export async function rehearse(format, story) {
         binary_sha256: createHash("sha256").update(await readFile(connect)).digest("hex"), task_complete: false,
         scope: "Local rehearsal with simulated people. It qualifies no provider, carrier, remote host or matrix configuration." };
     let stage = "start", diagnostics = "", browser; const pages = {}, failures = [], stopped = [], apps = new Set();
+    // Every failure line the app wrote, with the moment it arrived, so that a scene can say which ones it expects.
+    const appLines = []; let unread = "";
+    const reads = bytes => {
+        diagnostics = (diagnostics + bytes).slice(-16384); unread += bytes;
+        for (let end; (end = unread.indexOf("\n")) >= 0; unread = unread.slice(end + 1)) {
+            const line = unread.slice(0, end); if (!line.startsWith("PARLEY_APP_FAILURE ")) continue;
+            let said; try { said = JSON.parse(line.slice(19)); } catch { said = { unreadable: line.slice(0, 200) }; }
+            appLines.push({ at: Date.now(), stage, said });
+        }
+    };
     const check = (name, facts) => { stage = name; report.checks.push({ name, ...(facts ? { facts } : {}) }); process.stdout.write(JSON.stringify({ check: name, ...(facts ?? {}) }) + "\n"); };
     /** The app as one command starts it. The same state directory survives a restart. */
     async function start(...flags) {
         const child = spawn(process.execPath, [join(work, "app/run.mjs"), "--state", join(work, ".local/parley"), "--connect", connect, "--server-log", "bounded", ...flags],
             { cwd: work, env: Object.fromEntries(["PATH", "HOME", "LANG"].filter(key => process.env[key]).map(key => [key, process.env[key]])), detached: true, stdio: ["ignore", "pipe", "pipe"] });
         const finished = new Promise(done => child.once("close", (code, signal) => done({ code, signal })));
-        child.stderr.on("data", bytes => { diagnostics = (diagnostics + bytes).slice(-16384); });
+        child.stderr.on("data", reads);
         const printed = await new Promise((done, reject) => {
             let text = ""; child.stdout.on("data", bytes => { text += bytes; if (/ app: http:\S+\n/.test(text)) done(text); });
             void finished.then(() => reject(Error("The app stopped during setup")));
@@ -131,7 +141,7 @@ export async function rehearse(format, story) {
     }
     try {
         browser = await chromium.launch({ args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
-        await story({ start, person, check });
+        await story({ start, person, check, appLines: () => appLines.map(line => ({ ...line })) });
         assert.deepEqual(failures, []); report.passed = true;
     } catch (error) {
         report.failure = { stage, message: String(error?.message ?? error).slice(0, 2000) };
@@ -149,7 +159,7 @@ export async function rehearse(format, story) {
         // The app stops a server whose log reaches 32 MiB, so a report shows how near a run came.
         report.server_logs = [];
         for (const name of names) { await cp(join(logs, name), join(output, name)); report.server_logs.push({ name, bytes: (await stat(join(output, name))).size }); }
-        report.stopped = stopped; report.app_diagnostics = diagnostics;
+        report.stopped = stopped; report.app_diagnostics = diagnostics; report.app_lines = appLines;
         // That run is not a pass. Read the log before it is repeated: something may write without end.
         if (diagnostics.includes('"code":"app-log-capacity"')) { report.log_limit = "log limit reached: read the log before this is run again"; report.passed = false; process.stderr.write(report.log_limit + "\n"); }
         if (stopped.some(result => result.code !== 0)) report.passed = false;
