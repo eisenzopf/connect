@@ -479,6 +479,16 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .suppress_reconciliation_hints_for_test(connection_id)
     }
+    /// The next `count` acceptances of a control are answered as if the
+    /// writer had given their group back. Returns how many are still to come.
+    #[cfg(feature = "test-support")]
+    pub fn lose_control_groups_for_test(&self, count: Option<usize>) -> Result<usize> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        if let Some(count) = count {
+            runtime.lost_control_groups.arm(count);
+        }
+        Ok(runtime.lost_control_groups.left())
+    }
     /// How many further handoff switches meet a busy Session model. Zero
     /// after a run proves that each one was really refused and retried.
     #[cfg(feature = "test-support")]

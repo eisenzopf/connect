@@ -48,6 +48,7 @@ pub(crate) fn observe(
         "Read sources changed; retry the same cursor under fresh authority" => {
             "read-sources-changed"
         }
+        "Control writer is busy" => "control-group-returned",
         _ => "unclassified-private-message",
     };
     tracing::debug!(target: "connect_service::canonical_replacement::control_unavailable_origin", boundary, command, stage, code, leaf,

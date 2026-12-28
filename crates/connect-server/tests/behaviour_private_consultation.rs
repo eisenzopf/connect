@@ -41,6 +41,9 @@ use canonical_listener_fixture::*;
 #[path = "support/canonical_native_connections/identities.rs"]
 mod canonical_native_connections;
 #[cfg(feature = "test-support")]
+#[path = "behaviour/hang_up_group.rs"]
+mod hang_up_group;
+#[cfg(feature = "test-support")]
 #[path = "behaviour/private_readers.rs"]
 mod private_readers;
 #[path = "behaviour/private_support.rs"]
