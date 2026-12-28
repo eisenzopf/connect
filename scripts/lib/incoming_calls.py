@@ -119,6 +119,26 @@ def evaluate(document, found, rehearsal_records=None):
                 not_shown=[c['id'] for c in server], needs_rehearsal=waiting)
 
 
+# The one place the log of the refusal tests is kept, so that a check of
+# named evidence can point at it for tests their own program marks ignored.
+REFUSAL_LOG = '.local/gate-6/incoming-calls/refusal-tests.log'
+
+
+def refusal_log_text(commit, tree, commands, output):
+    """The dedicated log: which commit and tree, the commands, then the tests' own output."""
+    head = '# gate6-incoming-calls refusal tests commit %s tree %s\n' % (commit, tree)
+    head += ''.join('# command %s\n' % ' '.join(step) for step in commands)
+    return head + output
+
+
+def refusal_log_shows(text, document, commit):
+    """True when the log is of `commit` and holds each named test's own passing line."""
+    first = text.split('\n', 1)[0].split()
+    found = results(text)
+    return (first[:6] == ['#', 'gate6-incoming-calls', 'refusal', 'tests', 'commit', commit]
+            and all(found.get(name) == 'ok' for name in refusal_names(document)))
+
+
 def refusal_names(document):
     """The tests of other programs that the check runs by name although they are marked ignored."""
     return [name for run in document.get('also_run', []) for name in run['names']]

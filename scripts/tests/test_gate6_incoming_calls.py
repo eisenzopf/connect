@@ -156,6 +156,15 @@ class Refusal(unittest.TestCase):
         self.assertEqual(ic.evaluate_refusal(self.document, ic.results(self.lines('ignored')))['not_run'],
                          sorted(self.names))
 
+    def test_the_dedicated_log_names_its_commit_and_holds_each_tests_own_passing_line(self):
+        text = ic.refusal_log_text('c0ffee', 'beef', [['cargo', 'test']], self.lines('ok'))
+        self.assertTrue(text.startswith('# gate6-incoming-calls refusal tests commit c0ffee tree beef\n# command cargo test\n'))
+        self.assertTrue(ic.refusal_log_shows(text, self.document, 'c0ffee'))
+        self.assertFalse(ic.refusal_log_shows(text, self.document, 'another'))
+        for output in (self.lines('ignored'), self.lines('ok', **{self.names[0]: 'FAILED'}),
+                       'test %s ... ok\n' % self.names[1]):
+            self.assertFalse(ic.refusal_log_shows(ic.refusal_log_text('c0ffee', 'beef', [], output), self.document, 'c0ffee'))
+
     def test_the_command_names_the_tests_exactly_and_asks_for_the_ignored_ones(self):
         source = (ROOT / 'scripts/check-gate6-incoming-calls.py').read_text()
         self.assertIn("['--ignored', '--exact'] if run['ignored']", source)

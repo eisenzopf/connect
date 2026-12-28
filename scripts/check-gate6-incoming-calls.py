@@ -83,6 +83,13 @@ def main():
     found = ic.results(text)
     if args.refusal_only:
         report = ic.evaluate_refusal(document, found)
+        if command:
+            # A live run replaces the dedicated log, passed or not, so that an
+            # older pass can never stand for this commit.
+            tree = subprocess.run(['git', 'rev-parse', 'HEAD^{tree}'], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+            dedicated = ROOT / ic.REFUSAL_LOG
+            dedicated.write_text(ic.refusal_log_text(commit, tree, command, text))
+            report['dedicated_log'] = dict(path=ic.REFUSAL_LOG, sha256=ic.digest(dedicated), tree=tree)
         report.update(
             check='gate6-incoming-calls-refusal', carried_by=args.carried_by,
             created_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
