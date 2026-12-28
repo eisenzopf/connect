@@ -474,8 +474,15 @@ impl Room {
                 (vec![from], vec![from]),
                 "{when}: {to} receives {from} and nobody else: {got:?}"
             );
-            assert!(got.sound[&from] >= 30, "{when}: {to} hears: {got:?}");
-            assert!(got.pictures[&from] >= 8, "{when}: {to} sees: {got:?}");
+            let (sound, pictures) = (got.sound[&from], got.pictures[&from]);
+            let (least_sound, least_pictures) = least_received();
+            if recording() {
+                eprintln!(
+                    "CONTRACT-OBSERVATION {when}: {to} received {sound} sound packets and {pictures} pictures of {from} in {WINDOW:?}"
+                );
+            }
+            assert!(sound >= least_sound, "{when}: {to} hears: {got:?}");
+            assert!(pictures >= least_pictures, "{when}: {to} sees: {got:?}");
         }
         for device in &self.retired {
             let got = device.got.lock().unwrap().clone();
@@ -904,15 +911,31 @@ async fn a_browser_move_revoked_while_it_waits_for_a_packet_ends_at_once() {
     room.close().await;
 }
 
-/// The longest silence a person who is not part of a move may hear. A run
-/// that sets `CONNECT_TEST_RECORDS_SILENCE` measures a machine too busy to
-/// send in time: there the silence is written down and not judged, and the
-/// run shows only that every move still ends as it should. Such a run proves
-/// nothing about the sound, and no gate sets the variable.
+/// A run that sets `CONNECT_TEST_RECORDS_SILENCE` measures a machine too busy
+/// to send in time: there the silence and the number of packets are written
+/// down and not judged, and the run shows only that every move still ends as
+/// it should and that the right device, and nobody else, is still heard and
+/// seen. Such a run proves nothing about the sound, and no gate sets the
+/// variable.
+fn recording() -> bool {
+    std::env::var_os("CONNECT_TEST_RECORDS_SILENCE").is_some()
+}
+
+/// The longest silence a person who is not part of a move may hear.
 fn silence_limit() -> Duration {
-    match std::env::var_os("CONNECT_TEST_RECORDS_SILENCE") {
-        Some(_) => Duration::MAX,
-        None => Duration::from_millis(200),
+    if recording() {
+        Duration::MAX
+    } else {
+        Duration::from_millis(200)
+    }
+}
+
+/// The fewest sound packets and pictures of the one sender in a window.
+fn least_received() -> (usize, usize) {
+    if recording() {
+        (1, 1)
+    } else {
+        (30, 8)
     }
 }
 
