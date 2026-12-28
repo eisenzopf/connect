@@ -201,6 +201,14 @@ class Index:
             item['links'] = self.links[code]
 
 
+def bound_status(binding):
+    """A binding names a test; it does not say the test ran. The ledger's `last_run` says so when no
+    confirming run executed it, and the row then reads so in its status, not only in its note."""
+    if not binding:
+        return 'Unbound'
+    return 'Bound, not run since the migration' if binding.get('last_run', '').startswith('Not run') else 'Bound'
+
+
 def binding_source(binding, selector):
     path, symbol = binding['path'], binding[selector]
     text = (ROOT/path).read_text()
@@ -303,7 +311,7 @@ def validate_ledger_and_yaml(index):
             item = items[case['id']]
             binding = case['binding']
             require(item['kind']==case['kind'].capitalize()
-                    and item['status']==('Bound' if binding else 'Unbound')
+                    and item['status']==bound_status(binding)
                     and item['source']==(binding_source(binding,'selector') if binding else LEDGER),
                     'Wrong test binding '+case['id'])
         evidence(code, r)
@@ -559,7 +567,7 @@ def build(numbers):
             case_id = add('proof',None,case['id'],case['expectation'],case['kind'].capitalize(),
                           binding_source(case['binding'],'selector') if case['binding'] else LEDGER,
                           brief(case['binding']) if case['binding'] else 'No test binding recorded.',
-                          'Bound' if case['binding'] else 'Unbound')
+                          bound_status(case['binding']))
             edge(code,case_id,'Test cases','Requirement')
     for gate in proof['gate_impact']:
         for test in gate['acceptance_items']:
