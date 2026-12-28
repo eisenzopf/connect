@@ -491,3 +491,39 @@ fn cold_generation_first_read_time() {
         warm / runs
     );
 }
+
+#[test]
+fn bounded_admission_retries_when_a_reader_releases_the_short_ownership_lock() {
+    let (_dir, store) = actual_store();
+    // A reader of the pool's state holds its short lock and changes nothing,
+    // so it gives no `changed` notice when it lets go.
+    let holder = store.packet_connections.0.ownership.lock_state().unwrap();
+    let cutoff = std::time::Instant::now() + Duration::from_secs(3);
+    let (parked, signaled) = std::sync::mpsc::channel();
+    let admitting = store.clone();
+    let admission = std::thread::spawn(move || {
+        let began = std::time::Instant::now();
+        let mut checks = 0;
+        let result = admitting.retain_packet_observers_until(
+            cutoff,
+            std::future::poll_fn(move |_| {
+                checks += 1;
+                if checks == 2 {
+                    let _ = parked.send(());
+                }
+                std::task::Poll::Pending
+            }),
+        );
+        (result.map(drop), began.elapsed())
+    });
+    // The second check is the one just before the admission parks.
+    signaled.recv().unwrap();
+    drop(holder);
+    let (result, took) = admission.join().unwrap();
+    assert!(
+        result.is_ok(),
+        "the admission waited for its cutoff: {:?} after {took:?}",
+        result.map_err(|e| e.message)
+    );
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}

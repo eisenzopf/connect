@@ -31,6 +31,7 @@ enum Command {
         #[command(subcommand)]
         command: connect_server::cli::agent_access::Command,
     },
+    #[command(hide = true)]
     /// Run an owner-configured Vapi task host with protected callback setup.
     VapiTask {
         #[command(subcommand)]
@@ -52,16 +53,20 @@ enum Command {
         #[arg(long)]
         job_id: String,
     },
+    #[command(hide = true)]
     Demo {
         #[command(subcommand)]
         command: DemoCommand,
     },
-    /// Rotate the local TLS pair on a stopped installation and refresh demo trust.
+    /// Renew the local TLS pair; a running server needs --reload-pid.
     RotateTls {
         #[arg(long)]
         config: PathBuf,
         #[arg(long)]
         server_config: PathBuf,
+        /// The running server's process ID; it is told to use the new pair.
+        #[arg(long)]
+        reload_pid: Option<u32>,
     },
     /// Issue and enroll a scoped credential into a new protected installation.
     Issue {
@@ -129,6 +134,7 @@ enum Command {
         #[arg(long)]
         http_bind: Option<std::net::SocketAddr>,
     },
+    #[command(hide = true)]
     PresenceInit {
         #[arg(long)]
         directory: PathBuf,
@@ -165,6 +171,7 @@ enum Command {
         #[arg(long)]
         application: bool,
     },
+    #[command(hide = true)]
     /// Carry native PCMU audio over a bounded binary helper side channel.
     MediaStdio {
         #[arg(long)]
@@ -176,6 +183,7 @@ enum Command {
         #[arg(long)]
         remote_identity_id: String,
     },
+    #[command(hide = true)]
     VoiceIngress {
         #[arg(long)]
         config: PathBuf,
@@ -186,6 +194,7 @@ enum Command {
         #[arg(long)]
         phone_number_id: String,
     },
+    #[command(hide = true)]
     VoiceRoute {
         #[arg(long)]
         config: PathBuf,
@@ -194,6 +203,7 @@ enum Command {
         #[arg(long)]
         input: PathBuf,
     },
+    #[command(hide = true)]
     Route {
         #[arg(long)]
         config: PathBuf,
@@ -337,6 +347,12 @@ enum ProviderCommand {
 async fn main() -> Result<()> {
     use connect_server::cli::media_diagnostics;
 
+    // A command of the 0.1 server ends here, before any file is read.
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(refusal) = connect_server::cli::retired::refusal(&arguments) {
+        anyhow::bail!(refusal);
+    }
+
     // Default logs retain no tokens, private key material or application bodies.
     let (media_logs, _media_reporter) = media_diagnostics::stderr();
     tracing_subscriber::fmt()
@@ -366,7 +382,12 @@ async fn main() -> Result<()> {
         Command::RotateTls {
             config,
             server_config,
-        } => connect_server::cli::credentials::rotate_tls(&server_config, &config)?,
+            reload_pid,
+        } => connect_server::cli::credentials::rotate_tls_and_reload(
+            &server_config,
+            &config,
+            reload_pid,
+        )?,
         Command::Issue {
             config,
             native_template,
@@ -410,7 +431,7 @@ async fn main() -> Result<()> {
         } => {
             anyhow::ensure!(
                 example.as_deref() != Some("connected-app"),
-                "The connected-app preset awaits the canonical SDK migration"
+                connect_server::cli::retired::CONNECTED_APP
             );
             let algorithm = match signing_algorithm.as_str() {
                 "EdDSA" => connect_protocol::provisioning::SigningAlgorithm::EdDSA,

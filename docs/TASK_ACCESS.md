@@ -1,5 +1,8 @@
 # Install a local task grant
 
+> **Current server:** `connect task-access issue`, `resume`, `revoke` and `export-native` take the developer's application file (`<name>.application.toml`) as `--config`, and `export-native` writes an application file for the grant.
+> A client file of the 0.1 server is refused. Where this page shows another file, it describes 0.1.
+
 This is the optional narrow-delegation interface. Routine agent communication
 uses [one regular agent credential](AGENT_ACCESS.md) across its authorized
 conversations. Task IDs can track work without an additional grant. Existing

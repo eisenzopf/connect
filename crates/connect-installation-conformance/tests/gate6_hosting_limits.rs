@@ -166,7 +166,12 @@ async fn participant_and_upload_refusals_preserve_state_original_ids_and_reusabl
         )
         .await
         .unwrap();
-        // A known business refusal is immutable even after space becomes free.
+        // A FAULT, not wanted behaviour (ruled 2026-12-28; repair before the
+        // release, docs/engineering/gate-6-follow-ups.md, "Refused membership
+        // commands are saved"): the membership journal saves this refusal, so
+        // the same operation id is refused again after room is free. This check
+        // holds today's behaviour so that the repair is seen. It turns round
+        // with the repair: the repeat is then decided afresh and admitted.
         refusal(
             peer.participant_change(
                 &initial.id,
@@ -275,16 +280,34 @@ async fn participant_and_upload_refusals_preserve_state_original_ids_and_reusabl
             },
         )
         .await;
-        refusal(
-            application.execute(overflow.try_into().unwrap()).await,
-            "capacity-exceeded",
-        );
+        // An upload refused for lack of room was never admitted, so nothing of
+        // it was saved ("Refusal before admission needs no append"). Sent again
+        // under its original id once room is free, it is a first admission.
+        let Outcome::Artifact(admitted) = execute(&mut application, overflow.clone()).await else {
+            panic!("Expected the repeated upload to be admitted once room is free")
+        };
+        assert_eq!(admitted.size, 1);
+        // A further repeat under that id replays that one success.
+        let Outcome::Artifact(replayed) = execute(&mut application, overflow).await else {
+            panic!("Expected the replay of the admitted upload")
+        };
+        assert_eq!(replayed.id, admitted.id);
+        assert_eq!(replayed.size, 1);
+        // The replay took no room a second time: of the 8 bytes, 1 is held by
+        // that upload, so 7 more fit exactly and an eighth is refused.
         let Outcome::Artifact(next) =
-            execute(&mut application, begin(&initial.id, "new-upload", 1, b"x")).await
+            execute(&mut application, begin(&initial.id, "new-upload", 7, b"abcdefg")).await
         else {
             panic!("Expected reclaimed upload capacity")
         };
-        assert_eq!(next.size, 1);
+        assert_eq!(next.size, 7);
+        assert_ne!(next.id, admitted.id);
+        refusal(
+            application
+                .execute(begin(&initial.id, "one-too-many", 1, b"y").try_into().unwrap())
+                .await,
+            "capacity-exceeded",
+        );
         peer.shutdown().await.unwrap();
         drop(application);
         fixture.server.shutdown().await.unwrap();

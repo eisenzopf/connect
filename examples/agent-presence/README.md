@@ -1,5 +1,11 @@
 # Give an assistant a Connect presence
 
+> **This example belongs to the 0.1 server and does not run on the current one.**
+> `connect presence-init` is refused by name, `connect serve` has no `--webhook-bind` or `--providers`, and the scripts here use the 0.1 Python and Node clients.
+> For an assistant in Codex use `connect setup init` and `connect setup agent-install` ([setup](../../docs/SETUP.md), [agent access](../../docs/AGENT_ACCESS.md)).
+> For chat with a Vapi assistant add `[provider_messages]` to server.toml ([guide](../../docs/developer/canonical-provider-messages.md)).
+> Task tools for a Vapi assistant and assigning its voice to a conversation have no current way yet.
+
 The default tools/skill installation is [regular agent access](../../docs/AGENT_ACCESS.md):
 one revocable identity credential, one MCP URL and optional task tracking.
 The incoming-contact task-grant example below remains an explicitly scoped

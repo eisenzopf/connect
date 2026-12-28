@@ -4,7 +4,7 @@
   "test_program": {
     "package": "connect-server",
     "test": "behaviour_inbound_calls",
-    "features": "test-support"
+    "features": "test-support,fault-injection"
   },
   "harness_proof": [
     "inbound_calls::caller_proof::the_caller_is_answered_and_sound_passes_both_ways_in_whole_frames",
@@ -350,7 +350,7 @@
         "telephone::a_phone_calling_the_server_is_refused_at_once_and_nothing_is_held",
         "telephone::after_a_hundred_refused_callers_a_move_to_a_phone_still_completes"
       ],
-      "features": "test-support"
+      "features": "test-support,fault-injection"
     }
   ]
 }

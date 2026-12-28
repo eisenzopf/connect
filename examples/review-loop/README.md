@@ -1,5 +1,8 @@
 # Independent native review app and deterministic agent
 
+> **This example belongs to the 0.1 server.** Its workers and `connect demo verify` use the 0.1 client, which the current server refuses.
+> On the current server run `connect setup demo` ([setup](../../docs/SETUP.md)).
+
 These two separate processes use only `connect-client` for communications.
 They have no privileged server API or Connect-store dependency. The agent is a
 fixed responder, not an LLM/Vapi integration. The example demonstrates a local

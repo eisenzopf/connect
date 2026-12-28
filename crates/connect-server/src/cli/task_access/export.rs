@@ -23,8 +23,15 @@ pub fn export_native(config: &Path, grant_file: &Path, output: &Path) -> Result<
         .as_ref()
         .context("Issuance is pending; reconcile before export")?;
     validate_grant(grant, definition)?;
-    let client = connect_client::ClientConfig::load(config)?.with_task_grant(grant)?;
-    private_write(output, toml::to_string_pretty(&client)?.as_bytes())?;
+    let application = connect_client::application::ApplicationClientConfig::load(config)
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Task access needs a current application file (<name>.application.toml)"
+            )
+        })?
+        .with_task_grant(grant)?;
+    let exported = toml::to_string_pretty(&application)?;
+    private_write(output, exported.as_bytes())?;
     println!(
         "{}",
         serde_json::json!({"grant_id":grant.grant.id,"task_id":grant.grant.task_id,"status":"exported-not-refreshed"})
