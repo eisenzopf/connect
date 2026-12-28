@@ -107,32 +107,25 @@ export async function endRetainedConnections({ routes, clients, ends, conversati
         let pending = ended.filter(value => value.status === "fulfilled").map(value => value.value);
         const receipts = [];
         while (pending.length) {
-            let snapshot;
-            try {
-                snapshot = await connectionSnapshots(client, conversationId, pending.map(({ route }) => ({
-                    id: route.connection.id, sessionId: sessions[route.sessionIndex].id,
-                })), { timeoutMs: remaining(), signal });
-            } catch (failure) {
-                if (!(failure.problem?.code === 503 && failure.problem?.reason === "storage-unavailable")) throw failure;
-            }
+            const snapshot = await connectionSnapshots(client, conversationId, pending.map(({ route }) => ({
+                id: route.connection.id, sessionId: sessions[route.sessionIndex].id,
+            })), { timeoutMs: remaining(), signal });
             remaining();
-            if (snapshot) {
-                refusedReads += snapshot.refusedReads;
-                const next = [];
-                for (const [index, original] of pending.entries()) {
-                    const { end, route, reference, receiptAt } = original, current = snapshot.connections[index];
-                    assert.equal(current.id, route.connection.id);
-                    assert.equal(current.sessionId, sessions[route.sessionIndex].id);
-                    assert.ok(Number.isSafeInteger(current.generation) && current.generation >= route.generation);
-                    if (current.state !== "retired" || current.generation <= route.generation) { next.push(original);continue; }
-                    const result = { index: end.index, connection_id: route.connection.id, operation_id: end.operationId,
-                        original_reference: reference, mutation_submissions: 1, refused_reads: refusedReads,
-                        end_receipt_ms: receiptAt - endAt, retirement_observed_ms: now() - endAt,
-                        original_cutoff_monotonic_ms: cutoff, limit_ms: 5000, owned_packet_tasks_joined: true };
-                    await persist(end.index, "receipt", result); remaining();receipts.push(result);
-                }
-                pending = next;
+            refusedReads += snapshot.refusedReads;
+            const next = [];
+            for (const [index, original] of pending.entries()) {
+                const { end, route, reference, receiptAt } = original, current = snapshot.connections[index];
+                assert.equal(current.id, route.connection.id);
+                assert.equal(current.sessionId, sessions[route.sessionIndex].id);
+                assert.ok(Number.isSafeInteger(current.generation) && current.generation >= route.generation);
+                if (current.state !== "retired" || current.generation <= route.generation) { next.push(original);continue; }
+                const result = { index: end.index, connection_id: route.connection.id, operation_id: end.operationId,
+                    original_reference: reference, mutation_submissions: 1, refused_reads: refusedReads,
+                    end_receipt_ms: receiptAt - endAt, retirement_observed_ms: now() - endAt,
+                    original_cutoff_monotonic_ms: cutoff, limit_ms: 5000, owned_packet_tasks_joined: true };
+                await persist(end.index, "receipt", result); remaining();receipts.push(result);
             }
+            pending = next;
             if (pending.length) await wait(Math.min(50, remaining()), signal);
         }
         if (failure) throw failure.reason;

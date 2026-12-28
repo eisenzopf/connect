@@ -18,7 +18,7 @@ import { NodeClient, SdkBinaryData } from "../sdk/typescript/dist/index.js";
 import { nativeHost, executableHash, childPids, processExists, observeLocalTopology, observeRemoteTopology, observeMacLinuxTopology } from "./lib/transport_host.mjs";
 import { connectionSnapshots } from "./lib/transport_snapshot.mjs";
 import { nativeAv } from "./lib/transport_av.mjs";
-import { operationFailure } from "./lib/transport_failure.mjs";
+import { operationFailure, refusalProblem } from "./lib/transport_failure.mjs";
 import { liveSessionUpgrade } from "./lib/transport_live_upgrade.mjs";
 import { deviceMovementWorkload, persistMovementSummary } from "./lib/transport_movement_workload.mjs";
 import { observeMovementSessions } from "./lib/transport_movement_sessions.mjs";
@@ -613,9 +613,7 @@ try {
     if (dataFailures.has(error)) report.failure.data_context = dataFailures.get(error);
     if (["message.send", "operation.get", "connection.offer", "stream.subscribe"].includes(error.operation?.command))
         report.failure.command = error.operation.command;
-    if (Number.isInteger(error.problem?.code) && error.problem.code >= 100 && error.problem.code <= 599
-        && /^[a-z-]{1,32}$/.test(error.problem.category) && /^[a-z_]{1,64}$/.test(error.problem.reason))
-        report.failure.problem = { code: error.problem.code, category: error.problem.category, reason: error.problem.reason };
+    if (error.problem) report.failure.problem = refusalProblem(error);
     if (dataWorkload && error.operation?.command === "connection.offer") {
         const role = [...clients.keys()].find(v => phase.endsWith("-" + v));
         if (role) try {

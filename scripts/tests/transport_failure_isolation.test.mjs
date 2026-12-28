@@ -19,6 +19,20 @@ test("only the same original error with actual complete private cleanup can be i
         assert.equal(isolatedPrivateTargetFailure(error),false,key);
     }
 });
+test("a move whose failure the server recorded is isolated once its target process joined", () => {
+    const recorded = { ...facts(), logical_outcome: "recorded-unsuccessful", submission_definitively_refused: false, worker_started: true };
+    const original=Error("recorded failure");recordPrivateTargetCleanup(original,recorded);
+    assert.equal(isolatedPrivateTargetFailure(original),true);
+    for (const [key,bad] of [["logical_outcome","unknown"],["logical_outcome","not-submitted"],["worker_started",false],
+        ["target_worker_joined",false],["target_worker_forced",true],["transferred",true],["completion_observed",true],
+        ["original_root_completed",true],["original_source_owner_joined",true]]) {
+        const error=Error(key);recordPrivateTargetCleanup(error,{...recorded,[key]:bad});
+        assert.equal(isolatedPrivateTargetFailure(error),false,key);
+    }
+    const close=Error("original join refused"),unjoined=Error("recorded, not joined");
+    recordPrivateTargetCleanup(unjoined,recorded,close);
+    assert.equal(isolatedPrivateTargetFailure(unjoined),false);
+});
 test("original cleanup rejection remains fatal and retains its exact identity alongside root failure", () => {
     const original=Error("root"),close=Error("original join refused");
     recordPrivateTargetCleanup(original,facts(),close);

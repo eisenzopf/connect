@@ -82,7 +82,8 @@ test("a start from before the watch, or of somebody else's call, does not count"
 });
 
 test("a refused reader is reported beside the call it hides", async () => {
-    const refusal = Object.assign(Error("gone"), { name: "SdkError", kind: "authorization" });
+    const refusal = Object.assign(Error("gone"), { name: "SdkError", kind: "authorization",
+        problem: { code: 403, reason: "text that a provider wrote" } });
     const one = person("one", ["main"], { refusal }), started = await watchCallStarts([one.person]);
     await assert.rejects(started({ withinMs: 50 }), error => {
         assert.equal(error.code, "call-start-unread", "nothing is known about the call itself");

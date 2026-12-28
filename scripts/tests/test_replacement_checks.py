@@ -32,8 +32,8 @@ class Selection(unittest.TestCase):
     def test_frozen_coverage(self):
         plan, children = schedule()
         self.assertEqual({name: len(cases) for name, cases in plan.items()}, {
-            "behaviour_connection_replace": 14, "runtime_replace_cost": 1, "behaviour_replace_mac": 3,
-            "behaviour_sip": 14, "behaviour_telephone": 17, RUNTIME: 158,
+            "behaviour_connection_replace": 14, "runtime_replace_cost": 1, "behaviour_replace_mac": 6,
+            "behaviour_sip": 14, "behaviour_telephone": 17, RUNTIME: 161,
             "gate6_canonical_webtransport": 10, "gate6_replacement_video": 13,
         })
         self.assertEqual(plan["runtime_replace_cost"], [COST])

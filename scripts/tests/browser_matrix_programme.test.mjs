@@ -1,15 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {browserMatrixProgramme,firefoxProgrammeCadence} from '../lib/browser_matrix_programme.mjs';
+import {browserMatrixProgramme,firefoxProgrammeCadence,heardBy} from '../lib/browser_matrix_programme.mjs';
 import {browserMatrixObservation} from '../lib/browser_matrix_observation.mjs';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from '../../sdk/tests/native_activation_fixture.mjs';
 const deferred=()=>{let resolve;const promise=new Promise(value=>resolve=value);return {promise,resolve};};
 const flush=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
-async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=false,snapshotRefusal=false,earlyTerminalWake=false,cleanupTracking=false,delayedActivation=false,receiptRefusal=null,precutOwnerFailure=null,activationRefusal=false,statisticsAtTerminal=false}={}){
+async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=false,snapshotRefusal=false,earlyTerminalWake=false,cleanupTracking=false,delayedActivation=false,receiptRefusal=null,precutOwnerFailure=null,activationRefusal=false,statisticsAtTerminal=false,moveOnlySource=null}={}){
  const originalClock=globalThis.performance,originalTimer=globalThis.setTimeout,originalDocument=globalThis.document;
  let now=0;const timers=[],timeOrigin=1_800_000_000_000;globalThis.performance={now:()=>now,timeOrigin};globalThis.setTimeout=(resolve,ms)=>{timers.push({at:now+ms,resolve});};
  globalThis.document={createElement:()=>({getContext:()=>({})})};
- const commit=deferred(),oldRead=deferred(),prepared=deferred(),activationReady=deferred(),activationOptions=[],verificationReads=new Set(),journals=[],byOperation=new Map(),renderers=new Map(),actors={},cleanupCalls=[],sourceReads=new Set();
+ const commit=deferred(),oldRead=deferred(),prepared=deferred(),activationReady=deferred(),activationOptions=[],verificationReads=new Set(),journals=[],byOperation=new Map(),renderers=new Map(),actors={},cleanupCalls=[],sourceReads=new Set(),named=[];
  const reachabilityError=Object.assign(Error('Original reachability failure'),{kind:'transport-uncertain',certainty:'read-only'});
  const snapshotError=Object.assign(Error('Original snapshot refusal'),{kind:'authentication',certainty:'read-only'});
  const recordedRefusal = Object.assign(Error('Original current owner refused'), {
@@ -18,7 +18,8 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
  const rejectOriginalOwner = (owner) => new Promise((_, reject) => {
   const kind=precutOwnerFailure;
   const certainty=owner==='target'?'uncertain':kind==='application'?'recorded':'read-only';
-  setTimeout(() => reject(Object.assign(Error('Original owner failure'), {name:'BrowserSdkError',kind,certainty})),8000);
+  setTimeout(() => reject(Object.assign(Error('Original owner failure'), {name:'BrowserSdkError',kind,certainty,
+   ...(certainty==='recorded'?{observation:{state:'failed',revision:4,problem:{code:'refused',message:'private'}}}:{})})),8000);
  });
  const plan={programmeMs:62000,sessions:[{id:'session-a'},{id:'session-b'}],routes:Array.from({length:6},(_,index)=>({index,session:index<4?0:1,
   role:`member-${index%4+1}`,audio:`audio-${index}`,video:`video-${index}`,connection:`initial-${index}`})),moves:[]};
@@ -45,7 +46,7 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
   }
   return {close(){renderers.delete(id);},finished:Promise.resolve(),
    retirement:Promise.resolve(Object.freeze({connectionId:id,scope:'renderer-local',audioGraph:'not-created',outputsDetached:true}))};},
-  async replaceDevice(command,options){const intent=plan.moves.find(value=>value.operation===options.operationId),target=actors[intent.targetRole],replacement=makeConnection('target-'+intent.operation,index);
+  async replaceDevice(command,options){named.push([options.operationId,command.retain]);const intent=plan.moves.find(value=>value.operation===options.operationId),target=actors[intent.targetRole],replacement=makeConnection('target-'+intent.operation,index);
    const receipt={connection:{id:replacement.id},activationState:'ready',binding:{deviceId:target.deviceId,endpointId:invalidReceipt&&index===0?'wrong':target.endpointId},retired:[id],retained:[{id:command.retain}]};
    const entry={connection:replacement,source:id,index,intent,completed:false,preparedIO:deferred()};
    const failsBeforeCut=precutOwnerFailure&&intent.operation==='move-0-0';
@@ -108,7 +109,7 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
   prepared(value,connection){assert.equal(connection.id,'target-'+value.intent.operation);cleanupCalls.push(['prepared',value.intent.operation]);}}:undefined;
  const work=browserMatrixProgramme({state,actors,plan,sources,journal:async value=>journals.push(value),
   keepalive:{check(){if(keepaliveFailure&&now>=20000)throw reachabilityError;}},report,observer,selectedTransport:'webtransport',cleanupMoves,
-  callsStarted:async()=>({calls:[]})});
+  callsStarted:async()=>({calls:[]}),moveOnlySource});
  const advance=async at=>{now=at;for(const timer of timers.splice(0).filter(timer=>timer.at<=at))timer.resolve();await flush();};
  const audio=(connectionId,timestamp,sequence=1)=>{
   const entry=byOperation.get(connectionId.slice('target-'.length)),index=entry.index;
@@ -163,7 +164,7 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
   }
   await work;
   if(invalidReceipt||oldRefusal||snapshotRefusal||receiptRefusal||precutOwnerFailure||activationRefusal)assert.ok(report.failures.some(value=>value.operation_id==='move-0-0'),'Verification failure remains a failed original move');
-  else assert.equal(report.moves.length,4);
+  else assert.equal(report.moves.length,moveOnlySource===null?4:2);
   if(cleanupTracking){
    assert.equal(cleanupCalls.length,12);
    for(const intent of plan.moves)assert.deepEqual(cleanupCalls.filter(row=>row[1]===intent.operation).map(row=>row[0]),['intent','accepted','prepared']);
@@ -183,7 +184,7 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
    assert.equal(report.failed_move_attempts,1);
    assert.equal(report.failures[0].kind,snapshotError.kind,'Preserve a refusal before mutation submission');
   }
-  return {report, journals};
+  return {report, journals, named};
  }finally{terminalStatistics.resolve({joined:true});activationReady.resolve();commit.resolve();oldRead.resolve();await flush();await advance(40000);await advance(62000);await work.catch(()=>{});await observer.close();globalThis.performance=originalClock;globalThis.setTimeout=originalTimer;globalThis.document=originalDocument;}
 }
 test('movement joins asynchronous public renderer activation within the original cutoff before old-owner verification',()=>fixture({delayedActivation:true}));
@@ -226,6 +227,12 @@ for(const [kind,sourceCertainty] of [['deadline','read-only'],['application','re
   assert.deepEqual(report.blocked_moves.map(row=>row.operation_id),['move-0-1']);
   assert.deepEqual(report.moves.map(row=>row.operation_id),['move-4-0','move-4-1']);
   assert.deepEqual(journals.find(row=>row.kind==='move-failure').owner_receipts,failure.owner_receipts);
+  // The code of a recorded end is kept, and none of its text.
+  const recorded=kind==='application'?{state:'failed',revision:4,problem_code:'refused'}:undefined;
+  assert.deepEqual(failure.original_recorded_observation,recorded);
+  assert.deepEqual(failure.owner_receipts[0].failure.original_recorded_observation,recorded);
+  assert.deepEqual(journals.find(row=>row.kind==='move-failure').original_recorded_observation,recorded);
+  assert.ok(!JSON.stringify(report.failures).includes('private'));
  });
 }
 
@@ -236,6 +243,26 @@ test('post-receipt observer403 retains both fulfilled owners and the exact faili
  assert.deepEqual(failure.owner_receipts.map(row => row.status), ['fulfilled', 'fulfilled']);
  assert.deepEqual(failure.problem, {code:403,reason:'forbidden'});
  assert.equal(report.moves.some(row => row.operation_id === 'move-0-0'), false);
+});
+
+test('one call moved alone is written down and never passes the programme', async () => {
+ const {report} = await fixture({moveOnlySource:0});
+ assert.deepEqual(report.moves.map(row => row.operation_id), ['move-0-0','move-0-1']);
+ assert.equal(report.move_only_source, 0);
+ assert.equal(report.passed, false);
+ assert.equal('move_only_source' in (await fixture()).report, false);
+});
+
+test('a move names the person whom the mover hears and sees', async () => {
+ const {named} = await fixture();
+ // Everyone hears and sees the person before them in their call, so the first
+ // of four watches the fourth. The new device takes over that person's picture.
+ assert.deepEqual(named.sort(), [
+  ['move-0-0', 'initial-3'], ['move-0-1', 'initial-3'],
+  ['move-4-0', 'initial-5'], ['move-4-1', 'initial-5'],
+ ]);
+ const plan = {routes:[0,1,2,3,4,5].map(index => ({index, session:index < 4 ? 0 : 1}))};
+ assert.deepEqual(plan.routes.map(route => heardBy(plan, route).index), [3,0,1,2,5,4]);
 });
 
 test('fixed programme joins the original diagnostic snapshot before handing ownership to retirement',()=>fixture({statisticsAtTerminal:true,keepaliveFailure:true}));

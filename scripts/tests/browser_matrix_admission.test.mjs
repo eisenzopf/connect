@@ -176,6 +176,23 @@ test("browser terminal ends both original Sessions before client closure without
     }
 });
 
+test("an accepted end that did not complete keeps the code that the server recorded for it",async()=>{
+    const plan=browserMatrixPlan(),session=plan.sessions[0];
+    const recorded=(code)=>Object.assign(Error('private text'),{name:'BrowserSdkError',kind:'application',certainty:'recorded',
+        observation:{state:'failed',revision:3,problem:{code,message:'private text'}}});
+    const ended=(id,revision,end,code)=>({id,refresh:async()=>revision,end:async()=>({
+        referenceJson:()=>({operation_id:end}),wait:async()=>{throw recorded(code);}})});
+    const connection=ended(plan.routes[0].connection,{streamRevision:1},plan.routes[0].end,'conflict');
+    const actors={owner:{client:{close:async()=>{}}}};
+    const result=await retireBrowserMatrixAdmission({state:{connections:[connection],
+        sessions:[ended(session.id,{topologyRevision:1},session.end,'unavailable')]},actors,plan,journal:async()=>{},now:()=>0});
+    assert.equal(result.passed,false);
+    const expected=code=>({state:'failed',revision:3,problem_code:code});
+    assert.equal(result.originalConnectionEnds[0].failure.stage,'original-end-wait');
+    assert.deepEqual(result.originalConnectionEnds[0].failure.original_recorded_observation,expected('conflict'));
+    assert.deepEqual(result.originalSessionEnds[0].failure.original_recorded_observation,expected('unavailable'));
+    assert.ok(!JSON.stringify(result).includes('private text'));
+});
 
 test('reference ownership joins the original cleanup callback and preserves a missed teardown deadline',async()=>{
     const {browserMatrixRetiredReferences}=await import('../lib/browser_matrix_retired_references.mjs');
@@ -225,6 +242,20 @@ test('cycle summaries retain first actual failure and no full AV or owner refere
     assert.throws(()=>browserMatrixCycleOutcome(summaries.slice(0,2)),/Three distinct/);
     const incomplete=structuredClone(summaries);incomplete[1].passed=true;incomplete[1].workload_complete=false;
     assert.equal(browserMatrixCycleOutcome(incomplete).passed,false);
+});
+
+test('every cycle summary keeps why its moves failed and nothing else of its programme',()=>{
+    const failures=[{source_index:0,ordinal:0,phase:'original-owner-receipts',kind:'application',certainty:'recorded',
+        original_recorded_observation:{state:'failed',revision:4,problem_code:'refused'}}];
+    const blocked=[{source_index:0,ordinal:1,reason:'outbound-move-failed'}];
+    const summary=(programme)=>browserMatrixCycleSummary({index:3,workload_id:'original-cycle-3'},
+        {passed:false,workload_started:true,workload_complete:true,programme},{index:3,workload_id:'original-cycle-3',
+        observation_sha256:'0'.repeat(64),workload_evidence_sha256:'1'.repeat(64),join_evidence_sha256:'2'.repeat(64)});
+    const value=summary({failures,blocked_moves:blocked,moves:[],privateLargeAvData:[1]});
+    assert.deepEqual(value.failed_moves,failures);assert.deepEqual(value.blocked_moves,blocked);
+    assert.ok(!('programme' in value)&&!JSON.stringify(value).includes('privateLargeAvData'));
+    failures[0].kind='changed';assert.equal(value.failed_moves[0].kind,'application');
+    assert.ok(!('failed_moves' in summary({failures:[],blocked_moves:[]})));
 });
 
 // Real fixture helpers, public SDK-shaped status/completion and actual teardown.
