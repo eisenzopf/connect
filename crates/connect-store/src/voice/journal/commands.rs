@@ -1,6 +1,7 @@
 //! Stage a command in the transaction that owns its optional task effect.
 //! Original authorization and the recipient epochs do not change on retries.
 use super::*;
+use crate::operations::refusals;
 use connect_protocol::Outcome;
 impl Rows {
     pub(super) fn register(
@@ -197,20 +198,16 @@ pub(crate) fn stage(
             let call = row.call.clone();
             (Change::Call(Box::new(row)), Ok(call), announce)
         }
-        // A refused release is not recorded, so the same request can be made
-        // again once it is right.
-        Err(e)
-            if !releases
-                && matches!(
-                    e.code.as_str(),
-                    "forbidden"
-                        | "conversation-closed"
-                        | "provider-uncertain"
-                        | "capacity-exceeded"
-                ) =>
-        {
+        // An end that cannot be decided while the provider's outcome is
+        // unknown stays recorded under its request.
+        Err(e) if !releases && e.code == "provider-uncertain" => (Change::Rejection, Err(e), false),
+        #[cfg(test)]
+        Err(e) if !releases && refusals::before_dialling(&e) && refusals::recorded_for_test() => {
             (Change::Rejection, Err(e), false)
         }
+        // Neither a refused release nor a refused start or end is recorded,
+        // so the same request can be made again once it is right.
+        Err(e) if !releases && refusals::before_dialling(&e) => return Ok(refusals::unrecorded(e)),
         Err(e) => return Err(e),
     };
     let command = Command {

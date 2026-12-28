@@ -5,7 +5,7 @@ use super::{journal::*, *};
 use crate::operations::{
     application::{Original, Originals},
     receipts::Saved,
-    OperationCommit,
+    refusals, OperationCommit,
 };
 use connect_protocol::{Operation, Outcome};
 
@@ -362,23 +362,24 @@ pub(crate) fn stage(
             Ok(_),
             Operation::SipEnd { sip_leg_id, .. } | Operation::SipRelease { sip_leg_id, .. },
         ) => sip_leg_id.clone(),
-        // A refused release is not recorded, so the same request can be made
-        // again once it is right.
-        (Err(e), _)
-            if releases
-                || !matches!(
-                    e.code.as_str(),
-                    "forbidden"
-                        | "invalid-request"
-                        | "unsupported-media-profile"
-                        | "capacity-exceeded"
-                        | "conversation-closed"
-                        | "provider-uncertain"
-                ) =>
-        {
-            return Err(e.clone())
+        // An end that cannot be decided while a request to the phone network
+        // is outstanding stays recorded under its request.
+        (Err(e), _) if !releases && e.code == "provider-uncertain" => {
+            uuid::Uuid::new_v4().to_string()
         }
-        _ => uuid::Uuid::new_v4().to_string(),
+        #[cfg(test)]
+        (Err(e), _)
+            if !releases && refusals::before_dialling(e) && refusals::recorded_for_test() =>
+        {
+            uuid::Uuid::new_v4().to_string()
+        }
+        // Neither a refused release nor a refused dial or end is recorded, so
+        // the same request can be made again once it is right.
+        (Err(e), _) if !releases && refusals::before_dialling(e) => {
+            return Ok(refusals::unrecorded(e.clone()))
+        }
+        (Err(e), _) => return Err(e.clone()),
+        (Ok(_), _) => uuid::Uuid::new_v4().to_string(),
     };
     let problem = decision.as_ref().err().cloned();
     let command = Command {
