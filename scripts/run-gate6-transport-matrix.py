@@ -351,8 +351,8 @@ def main():
     parser.add_argument("--rtc-audio-facts", action="store_true",
                         help="Opt in to bounded private WSS audio diagnostics; quality criteria are unchanged")
     parser.add_argument("--component-av-fixture-dir",
-                        help="Folder in the guest with red.vp8, blue.vp8, green.vp8; vp8-sha256.json lies beside it. "
-                             "A full run without it fails")
+                        help="Folder in the guest with red.vp8, blue.vp8, green.vp8; vp8-sha256.json lies beside it "
+                             "(made once by make-gate6-vp8-fixture-receipt.py). A full run without it fails")
     parser.add_argument("--component-ffmpeg", help="ffmpeg in the guest for the system component tests. "
                                                    "A full run without it fails")
     parser.add_argument("--expected-revision", help="Coordinator binding for an internal full-host worker")
