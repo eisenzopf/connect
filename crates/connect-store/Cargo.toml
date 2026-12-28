@@ -56,6 +56,8 @@ nix = { version = "=0.26.4", default-features = false, features = ["inotify", "f
 [dev-dependencies]
 # Enable the same isolated writer fixtures when running this crate alone.
 connect-store = { path = ".", features = ["test-support"] }
+# The full-file tests limit the journal writer's own connection.
+connect-durable = { path = "../connect-durable", features = ["fault-injection"] }
 # Actual Core PCM conformance only; no shipping dependency or public fixture API.
 async-trait.workspace = true
 # RT-6 parity: the Session owner plans against real Store scene fixtures.
