@@ -5,10 +5,14 @@
 //
 //   node scripts/check-reference-app-journey-move.mjs --consumer DIR --connect FILE --output DIR
 //
+// A run in which Connect answers "busy" to the app's look at its own line fails:
+// that is a fault of the server. Keep such a run and its server log.
+//
 // DIR is an ordinary npm project below .local with @rudeless/connect installed.
 // It needs a Connect that changes a device beside a phone which it called.
 import assert from "node:assert/strict";
 import { setTimeout as pause } from "node:timers/promises";
+import { onlyTheLineEnded } from "./lib/reference_app_line_ended.mjs";
 import { rehearse } from "./lib/reference_app_rehearsal.mjs";
 /** How long the two phones must speak after the change without a break. */
 const HOLD_MS = 70_000;
@@ -17,19 +21,6 @@ const HOLD_MS = 70_000;
 const STEADY_MS = 200;
 /** The longest silence in either direction while the call goes to the phone. */
 const SWITCH_MS = 1000;
-/** The page's line ends at one moment: the longest time from the app's first line about it to its last. */
-const LINE_ENDS_MS = 250;
-/** What the app writes when Connect ends the page's own line because the call went
- * to the phone: it notices that the line stopped, and what it still asked of that
- * line is cancelled. How many requests were under way differs from run to run. */
-const LINE_ENDED = line => {
-    const { phase, code, name, kind, location, sdk_location: sdk, ...more } = line.said;
-    if (Object.keys(more).length || location?.file !== "media.mjs") return null;
-    if (phase === undefined && code === "app-media-stopped" && name === "Error" && kind === null && sdk === null) return "stopped";
-    if ([undefined, "packet-native-negotiation"].includes(phase) && code === null && name === "NodeSdkError" && kind === "cancelled" &&
-        sdk?.file === "node_media_channel.js") return "cancelled";
-    return null;
-};
 await rehearse("connect/reference-app-journey-move/1", async ({ start, person, check, appLines }) => {
     const app = await start("--assistant", "simulated", "--contacts", "simulated"); check("one-command-setup");
     const desk = async (path, body) => {
@@ -126,10 +117,5 @@ await rehearse("connect/reference-app-journey-move/1", async ({ start, person, c
     await shot("077-ended"); check("ending-the-voice-keeps-the-conversation");
 
     // The app's failure lines of the whole run: only the page's line ending, and only while the call went to the phone.
-    const lines = appLines(), kinds = lines.map(LINE_ENDED);
-    assert.ok(kinds.every(Boolean) && lines.every(line => line.at >= pressed && line.at <= moved), "an app failure that the change does not explain: " + JSON.stringify(lines));
-    assert.ok(kinds.includes("stopped"), "the app noticed that the page's line ended");
-    assert.ok(lines.at(-1).at - lines[0].at < LINE_ENDS_MS, "the app's lines are one moment: " + JSON.stringify(lines));
-    check("the-app-reported-only-the-pages-line-ending-at-the-change", { stopped: kinds.filter(kind => kind === "stopped").length,
-        cancelled: kinds.filter(kind => kind === "cancelled").length, firstAfterKeyMs: lines[0].at - pressed, withinMs: lines.at(-1).at - lines[0].at });
+    check("the-app-reported-only-the-pages-line-ending-at-the-change", onlyTheLineEnded(appLines(), { from: pressed, until: moved }));
 });

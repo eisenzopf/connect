@@ -181,6 +181,7 @@ jobs:
           node --test scripts/tests/native_server_sample.test.mjs
           node --test scripts/tests/app_media_clock_trace.test.mjs
           node --test scripts/tests/app_native_audio_trace.test.mjs
+          node --test scripts/tests/reference_app_line_ended.test.mjs
           python3 -m unittest discover -s scripts/tests -p test_reference_app_components.py -v
       - name: Package public Node SDK for the component app rehearsal
         if: ${{ inputs.reference_app && !inputs.qualification }}
