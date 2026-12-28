@@ -48,6 +48,31 @@ fn domain_error(error: connect_protocol::Error) -> DispatchError {
         _ => DispatchError::Authority,
     }
 }
+/// Whether a notice that was allowed may still be written: the device is
+/// still being prepared, it is still shown that picture, and neither its
+/// connection nor the server ended. A notice is allowed for one write only.
+fn preview_current(
+    phase: &AtomicU8,
+    shown: &dyn rvoip_core::staged_streams::PacketEpoch,
+    physical: &CancellationToken,
+    stop: &CancellationToken,
+) -> bool {
+    phase.load(Ordering::Acquire) == PREPARATION
+        && shown.current()
+        && !physical.is_cancelled()
+        && !stop.is_cancelled()
+}
+impl State {
+    /// The move ended before its switch. False when there was no such move,
+    /// or it has switched or ended already.
+    fn end_moving(&self) -> bool {
+        self.moving.get().is_some()
+            && self
+                .phase
+                .compare_exchange(PREPARATION, ENDED, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+}
 impl ReplacementPolicy {
     /// Before the switch the new device learns only which picture it is shown.
     fn authorize_moving(
@@ -73,12 +98,7 @@ impl ReplacementPolicy {
         Ok(AuthorityLease::checking(
             owner,
             until.min(second),
-            move || {
-                phase.load(Ordering::Acquire) == PREPARATION
-                    && shown.current()
-                    && !physical.is_cancelled()
-                    && !stop.is_cancelled()
-            },
+            move || preview_current(&phase, &*shown, &physical, &stop),
         ))
     }
     fn authorize_body<'a>(
@@ -303,13 +323,7 @@ impl PreparedReplacementLifecycle {
     }
     /// The move ended before its switch: from now on this device gets no notice.
     pub(crate) fn stop_moving(&self) {
-        if self.state.moving.get().is_none()
-            || self
-                .state
-                .phase
-                .compare_exchange(PREPARATION, ENDED, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-        {
+        if !self.state.end_moving() {
             return;
         }
         // Behind a registration that is being made at this moment.
@@ -318,6 +332,11 @@ impl PreparedReplacementLifecycle {
             physical.lifecycle.remove(&self.id);
         }
     }
+    /// The switch of a move that its stored record drives begins
+    /// (`canonical_replacement/movement/managed_final.rs`, the only caller).
+    /// From here on that device is told of its own camera too. A move of a
+    /// live Session never comes here: it stays in preparation until
+    /// [`Self::announce`].
     pub(crate) fn begin_movement(&self) {
         if self
             .state
@@ -404,5 +423,75 @@ mod tests {
         assert!(policy.selection() == LifecycleSelection::ReceiverEpochs);
         state.phase.store(ORDINARY, Ordering::Release);
         assert!(policy.selection() == LifecycleSelection::Ordinary);
+    }
+
+    fn state() -> State {
+        State {
+            entry: OnceLock::new(),
+            target: OnceLock::new(),
+            moving: OnceLock::new(),
+            phase: Arc::new(AtomicU8::new(PREPARATION)),
+        }
+    }
+
+    /// A move that ends before its switch ends the notices once and for all.
+    /// A device that prepares without such a move, and one that has switched,
+    /// are not touched.
+    #[test]
+    fn a_move_that_ends_before_its_switch_ends_the_notices_once() {
+        let other = state();
+        assert!(!other.end_moving());
+        assert!(other.phase.load(Ordering::Acquire) == PREPARATION);
+
+        let moving = state();
+        moving.moving.set(Default::default()).ok().unwrap();
+        assert!(moving.end_moving());
+        assert!(moving.phase.load(Ordering::Acquire) == ENDED);
+        assert!(!moving.end_moving());
+
+        let switched = state();
+        switched.moving.set(Default::default()).ok().unwrap();
+        switched.phase.store(ORDINARY, Ordering::Release);
+        assert!(!switched.end_moving());
+        assert!(switched.phase.load(Ordering::Acquire) == ORDINARY);
+    }
+
+    struct Shown(std::sync::atomic::AtomicBool);
+    impl rvoip_core::staged_streams::PacketEpoch for Shown {
+        fn current(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+    }
+
+    /// A notice that was allowed is not written once the move ended, the
+    /// picture is no longer shown, or the connection or the server ended.
+    #[test]
+    fn an_allowed_notice_is_not_written_after_any_of_its_reasons_ended() {
+        let fresh = || {
+            let phase = AtomicU8::new(PREPARATION);
+            let shown = Shown(true.into());
+            (
+                phase,
+                shown,
+                CancellationToken::new(),
+                CancellationToken::new(),
+            )
+        };
+        let (phase, shown, physical, stop) = fresh();
+        assert!(preview_current(&phase, &shown, &physical, &stop));
+        shown.0.store(false, Ordering::Release);
+        assert!(!preview_current(&phase, &shown, &physical, &stop));
+
+        for after in [MOVING, ORDINARY, ENDED] {
+            let (phase, shown, physical, stop) = fresh();
+            phase.store(after, Ordering::Release);
+            assert!(!preview_current(&phase, &shown, &physical, &stop));
+        }
+        let (phase, shown, physical, stop) = fresh();
+        physical.cancel();
+        assert!(!preview_current(&phase, &shown, &physical, &stop));
+        let (phase, shown, physical, stop) = fresh();
+        stop.cancel();
+        assert!(!preview_current(&phase, &shown, &physical, &stop));
     }
 }
