@@ -411,8 +411,20 @@ async fn a_revoked_key_is_refused_at_discovery_replay_and_new_work_and_the_peer_
         "Keep exactly this accepted message.",
     )
     .await;
+    // The key works on this connection: it lists its tools and reads.
+    assert!(!client.list_all_tools().await.unwrap().is_empty());
+    context(
+        mcp::call(
+            &client,
+            "connect_context_view",
+            json!({"conversation_id":cid,"limit":10}),
+        )
+        .await,
+    );
     let mut other_door = home.http(&key).await;
     home.revoke(&key).await;
+    // Refused at once on the connection that worked a moment ago, then on new ones.
+    refused_on_its_open_connection(&client, &cid).await;
     let replay = send_input(
         &cid,
         "accepted-before-revoke",
@@ -480,6 +492,25 @@ async fn a_revoked_key_is_refused_at_discovery_replay_and_new_work_and_the_peer_
     let _ = client.cancel().await;
 }
 
+/// The connection that worked before is refused now: listing, and a call.
+async fn refused_on_its_open_connection(client: &mcp::Client, cid: &str) {
+    assert!(client.list_all_tools().await.is_err());
+    assert!(client
+        .call_tool(mcp::params(
+            "connect_context_view",
+            json!({"conversation_id":cid,"limit":10})
+        ))
+        .await
+        .is_err());
+    assert!(client
+        .call_tool(mcp::params(
+            "connect_message_send",
+            send_input(cid, "on-the-open-connection", "Must not be written.")
+        ))
+        .await
+        .is_err());
+}
+
 /// "Revoked/actually expired regular keys receive HTTP 401 on discovery and
 /// receipt replay." The key here really runs out; nobody revokes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -499,10 +530,21 @@ async fn a_key_that_ran_out_is_refused_at_discovery_and_replay() {
         "Accepted under the ordinary key.",
     )
     .await;
+    assert!(!client.list_all_tools().await.unwrap().is_empty());
+    context(
+        mcp::call(
+            &client,
+            "connect_context_view",
+            json!({"conversation_id":cid,"limit":10}),
+        )
+        .await,
+    );
     let mut other_door = home.http(&short).await;
     while chrono::Utc::now().timestamp() <= expires {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // Refused on the connection that worked before the key's end, then on new ones.
+    refused_on_its_open_connection(&client, &cid).await;
     let replay = send_input(
         &cid,
         "accepted-before-expiry",

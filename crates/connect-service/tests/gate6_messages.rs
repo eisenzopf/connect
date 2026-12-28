@@ -9,8 +9,10 @@ use std::sync::Arc;
 #[tokio::test]
 async fn canonical_send_replays_through_control_and_history_filters_share_current_policy() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let mut ids = vec![];
     let mut keys = vec![];
     for alias in ["alice", "bob", "carol"] {
@@ -159,8 +161,10 @@ async fn canonical_send_replays_through_control_and_history_filters_share_curren
 async fn canonical_default_label_and_summary_history_keep_private_attachment_metadata() {
     use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let a = store.create_identity("attachment-owner").unwrap().id;
     let b = store.create_identity("attachment-peer").unwrap().id;
     let key = store

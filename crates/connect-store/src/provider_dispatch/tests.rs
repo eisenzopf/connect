@@ -459,19 +459,27 @@ fn dispatch_deadline_is_bounded_by_the_original_credential_expiry() {
 }
 
 /// A message queued by a key that then really runs out is cancelled before
-/// any provider request, and the refusal writes nothing.
+/// any provider request, and the refusal writes nothing. The same wait with
+/// a key that is still current is admitted, so it is the key's end that
+/// refuses.
 #[test]
 fn a_sender_key_that_ran_out_before_dispatch_cancels_the_queued_job_without_admission() {
-    let mut f = Fixture::new();
-    f.expire_sender_after(2);
-    let job = f.claim();
-    let role = f.store.acquire_provider_worker().unwrap();
-    std::thread::sleep(Duration::from_millis(3100));
-    let before = Store::inspect_snapshot(f.store.path()).unwrap();
-    assert!(f.admit(&role, &job).is_err());
-    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    f.store.reject_provider_claim(&job).unwrap();
-    assert_eq!(f.state(&job.id), "cancelled");
+    for (lifetime, admitted) in [(600, true), (2, false)] {
+        let mut f = Fixture::new();
+        f.expire_sender_after(lifetime);
+        let job = f.claim();
+        let role = f.store.acquire_provider_worker().unwrap();
+        std::thread::sleep(Duration::from_millis(3100));
+        if admitted {
+            drop(f.admit(&role, &job).unwrap());
+            continue;
+        }
+        let before = Store::inspect_snapshot(f.store.path()).unwrap();
+        assert_eq!(f.admit(&role, &job).unwrap_err().code, "unauthorized");
+        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+        f.store.reject_provider_claim(&job).unwrap();
+        assert_eq!(f.state(&job.id), "cancelled");
+    }
 }
 
 #[test]

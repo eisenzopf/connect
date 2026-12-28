@@ -5,7 +5,7 @@ mod video;
 use connect_client::{NativeAvFrame, VideoFrameAssembler};
 use std::time::Duration;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn native_video_preserves_rtp_fragments_audio_and_session_history() {
     let mut f = video::Fixture::new().await;
     let mut left = f

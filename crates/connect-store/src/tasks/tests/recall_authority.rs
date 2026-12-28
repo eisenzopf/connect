@@ -2,7 +2,6 @@ use super::{
     fixture::Fixture,
     recall_helpers::{grant, page, request, send},
 };
-use crate::changed_rows::Changed as _;
 use crate::{Scope, Store};
 use connect_protocol::{tasks::*, Limits};
 
@@ -82,12 +81,7 @@ fn current_grant_and_backing_authority_apply_to_every_continuation_page() {
                 f.now
             }
             "membership" => {
-                f.change_fixture()
-                    .execute(
-                        "UPDATE participants SET active=0 WHERE conversation_id=?1",
-                        [&f.cid],
-                    )
-                    .changed();
+                f.leave(&f.key.id);
                 f.now
             }
             "cancel" => {

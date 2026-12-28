@@ -22,7 +22,7 @@ fn free_udp_address() -> std::net::SocketAddr {
     socket.local_addr().unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
     let _ = tracing_subscriber::fmt::try_init();
     let mut fake = FakeVapi::start().await;
@@ -33,6 +33,8 @@ async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
     let app = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
     let agent = ClientConfig::load(&directory.join("agent.toml")).unwrap();
     let store = Store::open(&config.database, config.limits.clone()).unwrap();
+    // A writing process binds the installation's journal before it changes anything.
+    connect_service::Service::mount_connector_store(&store).unwrap();
     let expiry = chrono::Utc::now().timestamp() + 3600;
     let operator = store
         .issue(&app.identity_id, Scope::operator(), expiry)
@@ -209,7 +211,7 @@ async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
     server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn sdk_originates_sip_inside_the_durable_session_and_bridges_vapi_audio() {
     let _ = tracing_subscriber::fmt::try_init();
     let mut harness = OutboundHarness::start().await;
@@ -294,7 +296,7 @@ async fn sdk_originates_sip_inside_the_durable_session_and_bridges_vapi_audio() 
     harness.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn sdk_sip_busy_cancel_and_no_answer_have_stable_terminal_states() {
     let mut harness = OutboundHarness::start().await;
     let busy_address = free_udp_address();

@@ -50,7 +50,7 @@ async fn terminal(session: &mut NativeVideoSession, phase: &str) {
     assert!(session.send_vp8(&[0; 100]).await.is_err());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn one_native_end_terminates_the_counterpart_and_allows_a_new_live_attachment() {
     let mut f = video::Fixture::new().await;
     let (mut left, mut right) = pair(&mut f).await;
@@ -94,7 +94,7 @@ async fn one_native_end_terminates_the_counterpart_and_allows_a_new_live_attachm
     f.server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn current_credential_revocation_ends_av_and_cannot_recreate_media_on_replay() {
     let mut f = video::Fixture::new().await;
     let (mut left, mut right) = pair(&mut f).await;
@@ -129,7 +129,7 @@ async fn current_credential_revocation_ends_av_and_cannot_recreate_media_on_repl
     f.server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn durable_session_end_stops_both_streams_and_denies_a_stale_attachment() {
     let mut f = video::Fixture::new().await;
     let (mut left, mut right) = pair(&mut f).await;
@@ -161,7 +161,7 @@ async fn durable_session_end_stops_both_streams_and_denies_a_stale_attachment() 
     f.server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn server_restart_reconciles_live_video_without_resurrecting_media_or_losing_context() {
     let mut f = video::Fixture::new().await;
     let (mut left, mut right) = pair(&mut f).await;
@@ -217,7 +217,7 @@ async fn server_restart_reconciles_live_video_without_resurrecting_media_or_losi
     server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn physical_native_peer_loss_is_transport_failure_and_terminates_counterpart() {
     let mut f = video::Fixture::new().await;
     let (mut left, mut right) = pair(&mut f).await;
@@ -253,7 +253,7 @@ async fn physical_native_peer_loss_is_transport_failure_and_terminates_counterpa
     f.server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn edited_display_metadata_cannot_retarget_teardown_or_lose_owned_routes() {
     let mut f = video::Fixture::new().await;
     let (mut left, mut right) = pair(&mut f).await;
@@ -283,7 +283,7 @@ async fn edited_display_metadata_cannot_retarget_teardown_or_lose_owned_routes()
     f.server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn another_client_cannot_cancel_or_retarget_the_owned_video_handle() {
     let mut f = video::Fixture::new().await;
     let (mut left, mut right) = pair(&mut f).await;

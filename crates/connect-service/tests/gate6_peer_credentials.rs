@@ -73,7 +73,7 @@ async fn persisted_issuance_and_ed25519_binding_survive_restart_and_refresh_with
 {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Arc::new(Store::initialize(&path, Limits::default()).unwrap());
+    let store = Arc::new(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     let identity = store.create_identity("owner").unwrap().id;
     let now = chrono::Utc::now().timestamp();
     let admin = store
@@ -150,7 +150,7 @@ async fn persisted_issuance_and_ed25519_binding_survive_restart_and_refresh_with
     let snapshot = store.backup(&backup).unwrap();
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), snapshot);
     drop(store);
-    let reopened = Arc::new(Store::open(&path, Limits::default()).unwrap());
+    let reopened = Arc::new(Store::open_owned_for_test(&path, Limits::default()).unwrap());
     let restored = StoreValidator::canonical(reopened.clone())
         .validate_credential(&first.token)
         .await
@@ -193,8 +193,10 @@ async fn persisted_issuance_and_ed25519_binding_survive_restart_and_refresh_with
 #[tokio::test]
 async fn es256_keys_require_exact_owner_algorithm_current_credential_device_and_validity() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let identity = store.create_identity("owner").unwrap().id;
     let now = chrono::Utc::now().timestamp();
     let admin = store
@@ -283,8 +285,10 @@ async fn es256_keys_require_exact_owner_algorithm_current_credential_device_and_
 #[tokio::test]
 async fn future_and_expired_keys_never_resolve_from_a_still_current_credential() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let id = store.create_identity("owner").unwrap().id;
     let now = chrono::Utc::now().timestamp();
     let admin = store.issue(&id, Scope::operator(), now + 600).unwrap();
@@ -342,8 +346,10 @@ async fn actual_canonical_peer_refresh_keeps_identity_and_requires_a_new_explici
         Envelope,
     };
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let identity = store.create_identity("owner").unwrap().id;
     let now = chrono::Utc::now().timestamp();
     let admin = store
@@ -518,6 +524,10 @@ async fn record_delivery_validity_reuses_original_fences_while_an_identity_write
     let dir = tempfile::tempdir().unwrap();
     let store =
         Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    // This case invites and cancels a Session: install the runtime that hosts it.
+    let host = connect_service::Service::new(store.clone());
+    host.install_canonical_runtime().unwrap();
+    host.activate_session_journal().await.unwrap();
     let owner = store.create_identity("record-owner").unwrap().id;
     let peer = store.create_identity("record-peer").unwrap().id;
     let now = chrono::Utc::now().timestamp();
