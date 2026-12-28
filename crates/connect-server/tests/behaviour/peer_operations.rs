@@ -98,7 +98,7 @@ async fn exercise(wire_first: bool) {
     };
     let pair = RuntimeController {
         source: store.held_origin_for_test(SESSION, OLD).unwrap(),
-        retained: store.held_origin_for_test(SESSION, REMOTE).unwrap(),
+        retained: store.held_origin_for_test(SESSION, REMOTE).unwrap().into(),
         target: store
             .endpoint_directory()
             .unwrap()
@@ -238,7 +238,11 @@ async fn exercise(wire_first: bool) {
             0
         );
         assert_eq!(original(&db, operation), keys);
-        for (name, incumbent) in [(OLD, &pair.source), (REMOTE, &pair.retained)] {
+        let kept = pair
+            .retained
+            .device()
+            .expect("the kept person is on a device");
+        for (name, incumbent) in [(OLD, &pair.source), (REMOTE, kept)] {
             let live = store.held_origin_for_test(SESSION, name).unwrap();
             assert!(Arc::ptr_eq(incumbent, &live));
             assert_eq!(live.generation(), 1);
