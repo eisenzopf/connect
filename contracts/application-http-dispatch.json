@@ -1027,7 +1027,7 @@
     "crates/connect-protocol/src/application_api.rs": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346",
     "crates/connect-protocol/src/attachments.rs": "77ab58a48700c9950f936314c097dd2c20a82c32b74e8468e5891b759412b7cb",
     "crates/connect-protocol/src/canonical_discovery.rs": "1fc644fa5e2cf6b0ab6011e60bb65a2e1b2d521c91477927fcaf3665ad824366",
-    "crates/connect-protocol/src/canonical_http.rs": "bfce1e17098887fd322f70d8060073b1514756df26a7c18088c6a4f2d0f8d36e",
+    "crates/connect-protocol/src/canonical_http.rs": "51992d68c8878e1adb43a7eedd2c8123978a0b9fa9ed99a5d3a4a86292d784b9",
     "crates/connect-protocol/src/connection_control.rs": "b88d3e59aba37cbe8b65f0643d3e8be4443890cd71f68483e7978b8b293d393e",
     "crates/connect-protocol/src/contacts.rs": "ea94dce3a693b7ee1a7ebb6e1a59004595b7e47bae8cd365f78b2d877699702f",
     "crates/connect-protocol/src/conversations.rs": "adf5371467e0f392a4079ec73a45089793b30801e2734234f172b3bea475c99b",

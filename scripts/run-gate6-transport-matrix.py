@@ -350,6 +350,11 @@ def main():
                         help="Recorded full-run Firefox source-frame profile; every Firefox quality cell uses it")
     parser.add_argument("--rtc-audio-facts", action="store_true",
                         help="Opt in to bounded private WSS audio diagnostics; quality criteria are unchanged")
+    parser.add_argument("--component-av-fixture-dir",
+                        help="Folder in the guest with red.vp8, blue.vp8, green.vp8; vp8-sha256.json lies beside it "
+                             "(made once by make-gate6-vp8-fixture-receipt.py). A full run without it fails")
+    parser.add_argument("--component-ffmpeg", help="ffmpeg in the guest for the system component tests. "
+                                                   "A full run without it fails")
     parser.add_argument("--expected-revision", help="Coordinator binding for an internal full-host worker")
     parser.add_argument("--focused-cell", action="append", help="Coordinator-only focused recovery worker selection")
     args = parser.parse_args()

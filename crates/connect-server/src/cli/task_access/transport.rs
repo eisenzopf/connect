@@ -1,7 +1,6 @@
 //! Bounded, non-redirecting loopback exchange with a current developer credential.
 use super::MAX_BYTES;
 use anyhow::Result;
-use connect_client::ClientConfig;
 use connect_protocol::tasks::{
     TaskAccessOutcome, TaskAccessRequest, TaskAccessResponse, TASK_ACCESS_PROFILE,
 };
@@ -14,13 +13,26 @@ pub(super) fn validate_address(address: SocketAddr) -> Result<()> {
     );
     Ok(())
 }
+/// The developer's credential from today's application file
+/// (`<name>.application.toml`).
+fn credential(path: &Path) -> Result<String> {
+    Ok(
+        connect_client::application::ApplicationClientConfig::load(path)
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "Task access needs a current application file (<name>.application.toml)"
+                )
+            })?
+            .credential,
+    )
+}
 pub(super) async fn exchange(
     config: &Path,
     address: SocketAddr,
     request: &TaskAccessRequest,
 ) -> Result<TaskAccessOutcome> {
     validate_address(address)?;
-    let config = ClientConfig::load(config)?;
+    let credential = credential(config)?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -28,7 +40,7 @@ pub(super) async fn exchange(
         .build()?;
     let mut response = client
         .post(format!("http://{address}/v1/task-access"))
-        .bearer_auth(config.credential)
+        .bearer_auth(credential)
         .json(request)
         .send()
         .await?;

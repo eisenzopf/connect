@@ -148,16 +148,47 @@ async fn challenge(
         .await
         .unwrap()
 }
-fn mutations(f: &Fixture, operation: &str) -> u64 {
+/// How often the close of the Conversation was saved. A close is one fact of
+/// the Conversation's own journal (the `operations` table no longer holds it),
+/// so a second execution of the same close would be a second fact. Every
+/// close counts, whatever reason it carries: a close sent without a reason
+/// must not slip past a count of zero.
+///
+/// This reads the journal by a literal subject number and JSON keys. If one of
+/// them is renamed, every "0" below stays 0 for nothing while every "1" turns
+/// red. So no 0 stands alone: each goes with `closed_as_read`, what a member
+/// reads through the product. Prefer a product read of the close itself here
+/// once one exists.
+fn closes_saved(f: &Fixture, conversation: &str) -> u64 {
     rusqlite::Connection::open(&f.config.database)
         .unwrap()
         .query_row(
-            "SELECT COUNT(*) FROM operations WHERE command_type='close' AND operation_id=?1",
-            [operation],
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=6 \
+             AND json_extract(CAST(body AS TEXT),'$.conversation')=?1 \
+             AND json_extract(CAST(body AS TEXT),'$.end_attempts') IS NOT NULL",
+            [conversation],
             |r| r.get(0),
         )
         .unwrap()
 }
+/// What a member reads through the product: is the Conversation closed? The
+/// member lists every Conversation, open or closed, and must find this one.
+async fn closed_as_read(f: &Fixture, conversation: &str) -> bool {
+    let mut reader = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let mut query = connect_protocol::conversations::ListQuery::default();
+    query.filter.state = connect_protocol::conversations::ConversationState::All;
+    let found = reader
+        .list_conversations(query)
+        .await
+        .unwrap()
+        .conversations
+        .into_iter()
+        .find(|v| v.id == conversation)
+        .expect("a member still lists the Conversation");
+    reader.close();
+    found.closed
+}
+
 #[tokio::test]
 async fn production_user_assurance_resumes_original_close_with_real_consent_and_blocks_http_bypass()
 {
@@ -171,7 +202,8 @@ async fn production_user_assurance_resumes_original_close_with_real_consent_and_
             .close_conversation("assurance-http-bypass", &cid, Default::default())
             .await;
         assert!(matches!(refused,Err(ClientError::Application(e)) if e.code=="forbidden"));
-        assert_eq!(mutations(&f, "assurance-http-bypass"), 0);
+        assert_eq!(closes_saved(&f, &cid), 0);
+        assert!(!closed_as_read(&f, &cid).await);
         let issued = consent(
             &f,
             &user,
@@ -187,7 +219,8 @@ async fn production_user_assurance_resumes_original_close_with_real_consent_and_
             blocked.step_up_request().unwrap().required,
             "user-authorized"
         );
-        assert_eq!(mutations(&f, "assurance-original-close"), 0);
+        assert_eq!(closes_saved(&f, &cid), 0);
+        assert!(!closed_as_read(&f, &cid).await);
         let completed = client
             .complete_step_up(issued.credential.clone())
             .await
@@ -195,7 +228,8 @@ async fn production_user_assurance_resumes_original_close_with_real_consent_and_
         assert_eq!(completed.authentication.assurance, "user-authorized");
         assert_eq!(completed.replies.request_id, blocked.request_id);
         completed.replies.ack().unwrap();
-        assert_eq!(mutations(&f, "assurance-original-close"), 1);
+        assert_eq!(closes_saved(&f, &cid), 1);
+        assert!(closed_as_read(&f, &cid).await);
         let mut successor = f.client.clone();
         successor.credential = issued.credential.clone();
         let mut reconnected = CanonicalClient::open(successor.clone()).await.unwrap();
@@ -212,7 +246,7 @@ async fn production_user_assurance_resumes_original_close_with_real_consent_and_
             .await
             .unwrap();
         assert_eq!(replay.id, cid);
-        assert_eq!(mutations(&f, "assurance-original-close"), 1);
+        assert_eq!(closes_saved(&f, &cid), 1);
         let mut delegated_http_config = canonical_http_config(&f);
         delegated_http_config.credential = issued.credential.clone();
         let mut delegated_http =
@@ -232,7 +266,7 @@ async fn production_user_assurance_resumes_original_close_with_real_consent_and_
             .await
             .unwrap();
         assert!(replay.closed);
-        assert_eq!(mutations(&f, "assurance-original-close"), 1);
+        assert_eq!(closes_saved(&f, &cid), 1);
         let admin = f.server.store.authenticate(&f.admin).unwrap();
         let source = f.server.store.authenticate(&issuer).unwrap();
         f.server
@@ -318,7 +352,7 @@ async fn production_user_assurance_refuses_ordinary_wrong_user_scope_and_revoked
                 ),
                 "{algorithm}/{case}"
             );
-            assert_eq!(mutations(&f, "assurance-refused-close"), 0);
+            assert_eq!(closes_saved(&f, &cid), 0);
             let original = client.receive().await.unwrap();
             assert_eq!(
                 original.scope(rvoip_uctp::v2::Scope::Reply),
@@ -327,6 +361,8 @@ async fn production_user_assurance_refuses_ordinary_wrong_user_scope_and_revoked
             assert_eq!(original.kind(), "error");
             let heartbeat = client.keepalive().await.unwrap();
             reply(&mut client, &heartbeat, "ack").await;
+            assert_eq!(closes_saved(&f, &cid), 0, "{algorithm}/{case}");
+            assert!(!closed_as_read(&f, &cid).await, "{algorithm}/{case}");
             client.close();
             f.server.shutdown().await.unwrap();
         }

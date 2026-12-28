@@ -1,5 +1,9 @@
 # Local telephone call sample
 
+> **This page belongs to the 0.1 server.** `connect voice-route`, `connect voice-ingress` and `connect migrate` do not run on the current server.
+> Outgoing provider calls and calls that the provider answers are set in `[provider_voice]` of server.toml ([guide](../../docs/developer/provider-session-voice.md)).
+> No current command assigns an assistant's voice to a conversation yet.
+
 The Connect server accepts and journals a call before its worker contacts Vapi.
 Vapi runs the assistant and uses its supported Telnyx integration for telephone audio.
 This sample exercises call control over native UCTP/QUIC; it does not yet send

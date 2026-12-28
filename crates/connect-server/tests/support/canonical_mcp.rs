@@ -10,6 +10,8 @@ use rmcp::{
 };
 #[path = "canonical_mcp/application_dispatch.rs"]
 mod application_dispatch;
+#[path = "canonical_mcp/task_tools.rs"]
+mod task_tools;
 type McpClient = RunningService<RoleClient, McpClientConfig>;
 async fn client(address: std::net::SocketAddr, token: &str) -> McpClient {
     let http = tokio::task::spawn_blocking(|| {

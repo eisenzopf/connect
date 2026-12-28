@@ -1,5 +1,8 @@
 # Codex task host
 
+> **Current server:** install an agent with `connect setup agent-install` or `connect agent-access export-codex` ([agent access](AGENT_ACCESS.md)).
+> The task-grant steps below were written for the 0.1 server; `connect task-access` now takes the developer's application file (`<name>.application.toml`) as `--config`.
+
 The default agent setup uses [one regular communication credential](AGENT_ACCESS.md),
 one MCP URL and the supplied skill across authorized conversations. It needs no
 per-task issuance or five-minute renewal. Task IDs optionally track work.
