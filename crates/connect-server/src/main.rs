@@ -58,12 +58,15 @@ enum Command {
         #[command(subcommand)]
         command: DemoCommand,
     },
-    /// Rotate the local TLS pair on a stopped installation and refresh demo trust.
+    /// Renew the local TLS pair; a running server needs --reload-pid.
     RotateTls {
         #[arg(long)]
         config: PathBuf,
         #[arg(long)]
         server_config: PathBuf,
+        /// The running server's process ID; it is told to use the new pair.
+        #[arg(long)]
+        reload_pid: Option<u32>,
     },
     /// Issue and enroll a scoped credential into a new protected installation.
     Issue {
@@ -379,7 +382,12 @@ async fn main() -> Result<()> {
         Command::RotateTls {
             config,
             server_config,
-        } => connect_server::cli::credentials::rotate_tls(&server_config, &config)?,
+            reload_pid,
+        } => connect_server::cli::credentials::rotate_tls_and_reload(
+            &server_config,
+            &config,
+            reload_pid,
+        )?,
         Command::Issue {
             config,
             native_template,

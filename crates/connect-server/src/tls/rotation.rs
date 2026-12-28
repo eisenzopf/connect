@@ -56,7 +56,22 @@ fn identity(
     certificate: &Path,
     private_key: &Path,
 ) -> Result<(rustls::ServerConfig, [u8; 32], BTreeSet<String>)> {
-    let (config, chain) = super::load_config(certificate, private_key)?;
+    let (config, chain) = super::load_config(certificate, private_key).map_err(|error| {
+        // `connect rotate-tls` keeps the previous pair under these names
+        // while it works; they remain only when it was interrupted.
+        let interrupted = [certificate, private_key].iter().any(|path| {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(".previous");
+            path.with_file_name(name).is_file()
+        });
+        if interrupted {
+            error.context(
+                "An interrupted `connect rotate-tls` left the certificate and key unfinished; run `connect rotate-tls` again, then start or reload the server",
+            )
+        } else {
+            error
+        }
+    })?;
     let digest = certificate_digest(&chain);
     let (_, leaf) = x509_parser::parse_x509_certificate(chain[0].as_ref())
         .map_err(|_| anyhow::anyhow!("Invalid TLS identity"))?;

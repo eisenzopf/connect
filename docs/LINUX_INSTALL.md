@@ -123,6 +123,31 @@ authorized read. For remote deployments, run that check from a separate host.
 A local loopback read or health endpoint alone is not a remote-client pass.
 Do not upload raw journal logs, configs, tokens or private keys as evidence.
 
+To renew the certificate pair that `connect init` or `connect setup init`
+generated, run as the service's operator:
+
+```sh
+connect rotate-tls --config operator.toml --server-config server.toml --reload-pid "$(systemctl show -p MainPID --value connect)"
+```
+
+The command writes a new certificate and key at the paths that `server.toml`
+names, tells that server process to reload (the same SIGHUP), and connects once
+to see the new certificate served. It signals only the `connect serve` process
+that holds this installation's lock and refuses any other number. No open
+connection or running call is cut. While the server runs the command refuses
+without `--reload-pid`, so that client files never trust a certificate the
+server does not present yet; on a stopped server leave the flag out. Client
+files in the installation directory trust the certificate file itself and need
+no change. A copy of the certificate on another machine or in another directory
+is not refreshed: replace it with the new `certificate.der`, or those clients
+are refused. While it works the command keeps the previous pair beside the
+files as `.previous` copies and removes them at the end. If it is interrupted,
+run it again: when both copies are there it first puts the previous pair back,
+and a single left-over copy is removed because the pair in place is whole. A
+server that is started or reloaded in the interrupted state and cannot load
+the pair says that `connect rotate-tls` must be run again; a running server
+keeps the pair it has.
+
 The unit uses SIGTERM for graceful shutdown and a 45 second stop timeout.
 `systemctl reload connect` sends SIGHUP to reload the configured TLS certificate
 pair; it does not reload arbitrary configuration. Use a restart for other

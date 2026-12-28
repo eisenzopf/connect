@@ -34,6 +34,23 @@ pub fn with_task_management(mut scope: Scope) -> Scope {
 }
 
 pub fn rotate_tls(server_path: &Path, operator_path: &Path) -> Result<()> {
+    rotate_tls_and_reload(server_path, operator_path, None)
+}
+
+/// `reload` is the process ID of the running `connect serve` of this
+/// installation. It is told to use the new pair as soon as it is in place.
+pub fn rotate_tls_and_reload(
+    server_path: &Path,
+    operator_path: &Path,
+    reload: Option<u32>,
+) -> Result<()> {
+    if let Ok(server) = crate::canonical::CanonicalServerConfig::load(server_path) {
+        return rotate_current_tls(operator_path, server, reload);
+    }
+    anyhow::ensure!(
+        reload.is_none(),
+        "--reload-pid needs an installation of the current server"
+    );
     let mut server = ServerConfig::load(server_path)?;
     let _lock = InstallationLock::acquire(&server.database)?;
     let operator = ClientConfig::load(operator_path)?;
@@ -75,5 +92,294 @@ pub fn rotate_tls(server_path: &Path, operator_path: &Path) -> Result<()> {
         "TLS rotated; local demo trust refreshed. Other clients must explicitly trust: {}",
         certificate.display()
     );
+    Ok(())
+}
+
+/// Renew the TLS pair of an installation made by today's `connect init` or
+/// `connect setup init`. The new pair takes the place of the old one at the
+/// configured paths, so every client file that trusts the certificate at that
+/// path trusts the new one, and the server file does not change.
+///
+/// A running server holds the old pair in memory. So that no client is left
+/// trusting a certificate that the server does not present yet, a running
+/// server is renewed only together with its reload: the caller names its
+/// process, which gets SIGHUP once the pair is in place. The reload cuts no
+/// connection.
+fn rotate_current_tls(
+    operator_path: &Path,
+    server: crate::canonical::CanonicalServerConfig,
+    reload: Option<u32>,
+) -> Result<()> {
+    use anyhow::Context;
+    use connect_client::canonical::CanonicalClientConfig;
+    server.require_durable_database()?;
+    let operator = CanonicalClientConfig::load(operator_path)
+        .context("TLS rotation needs the operator's current client file")?;
+    Store::authorize_recovery(&server.database, &operator.credential)?;
+    let stopped = InstallationLock::acquire(&server.database);
+    match (&stopped, reload) {
+        (Ok(_), Some(_)) => anyhow::bail!(
+            "No server of this installation is running; rotate without --reload-pid and start it"
+        ),
+        (Err(_), None) => anyhow::bail!(
+            "The server of this installation is running. Give its process ID with --reload-pid so that it uses the new pair at once, or stop it first. Nothing was changed"
+        ),
+        (Err(_), Some(process)) => require_this_installations_server(process, &server.database)?,
+        (Ok(_), None) => {}
+    }
+    restore_interrupted(&server.certificate, &server.private_key)?;
+    let generated = tls::generate_local_certificate()?;
+    replace_pair(
+        &server.certificate,
+        &server.private_key,
+        generated.cert.der().as_ref(),
+        &generated.signing_key.serialize_der(),
+    )?;
+    let told = match reload {
+        Some(process) => {
+            // The number may have passed to another process meanwhile.
+            require_this_installations_server(process, &server.database).context(
+                "The new pair is in place at the configured paths, but the server's process changed before it could be told. Nothing was put back; restart the server",
+            )?;
+            signal_reload(process)?;
+            // The operator's file names the server's address and trusts the
+            // certificate file that was just replaced.
+            anyhow::ensure!(
+                operator.endpoint.port() != 0 && reload_took(CanonicalClientConfig::load(operator_path)?),
+                "The new pair is in place at the configured paths and process {process} was sent SIGHUP, but the server at {} does not present the new certificate. Nothing was put back. Look for the refused reload in the server's log, or restart the server",
+                operator.endpoint
+            );
+            format!("Process {process} was told to use it (SIGHUP) and now presents the new certificate; no connection was cut.")
+        }
+        None => "The server uses it from its next start.".into(),
+    };
+    println!(
+        "TLS rotated at the configured paths. {told} Client files that trust the certificate file of this installation need no change. A copy of the certificate on another machine or in another directory must be replaced with: {}",
+        server.certificate.display()
+    );
+    Ok(())
+}
+
+/// A number is never signalled on trust. The process must be this very
+/// program (the same file, not only the same name), running `serve`, and it
+/// must hold the lock of this installation's database. Refused by name
+/// otherwise, before anything changes.
+#[cfg(not(unix))]
+fn require_this_installations_server(_process: u32, _database: &Path) -> Result<()> {
+    anyhow::bail!("Stop the server, rotate without --reload-pid and start it. Nothing was changed")
+}
+#[cfg(unix)]
+fn require_this_installations_server(process: u32, database: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let root = std::path::PathBuf::from(format!("/proc/{process}"));
+    anyhow::ensure!(
+        Path::new("/proc/self/exe").exists() && Path::new("/proc/locks").exists(),
+        "This system cannot show which process serves the installation; stop the server, rotate without --reload-pid and start it. Nothing was changed"
+    );
+    let theirs = std::fs::read_link(root.join("exe"))
+        .map_err(|_| anyhow::anyhow!("No process {process} is running. Nothing was changed"))?;
+    anyhow::ensure!(
+        theirs == std::fs::read_link("/proc/self/exe")?,
+        "Process {process} is not this connect program ({}). Nothing was changed",
+        theirs.display()
+    );
+    let command = std::fs::read(root.join("cmdline"))?;
+    anyhow::ensure!(
+        command.split(|byte| *byte == 0).nth(1) == Some(b"serve".as_slice()),
+        "Process {process} is not `connect serve`. Nothing was changed"
+    );
+    let directory = database
+        .canonicalize()?
+        .parent()
+        .map(Path::to_owned)
+        .unwrap_or_default();
+    let locks = std::fs::read_to_string("/proc/locks")?;
+    let mut holds = false;
+    for entry in std::fs::read_dir(root.join("fd"))? {
+        let Ok(target) = std::fs::read_link(entry?.path()) else {
+            continue;
+        };
+        let name = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if target.parent() != Some(directory.as_path())
+            || !name.starts_with(".connect-runtime-")
+            || !name.ends_with(".lock")
+        {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&target) else {
+            continue;
+        };
+        // "1: FLOCK  ADVISORY  WRITE 4242 fd:01:1234567 0 EOF"
+        holds |= locks.lines().any(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            words.get(1) == Some(&"FLOCK")
+                && words.get(3) == Some(&"WRITE")
+                && words.get(4) == Some(&process.to_string().as_str())
+                && words
+                    .get(5)
+                    .and_then(|place| place.rsplit(':').next())
+                    .is_some_and(|inode| inode == meta.ino().to_string())
+        });
+    }
+    anyhow::ensure!(
+        holds,
+        "Process {process} does not serve this installation. Nothing was changed"
+    );
+    Ok(())
+}
+
+/// One new connection with the operator's own file, which now trusts only
+/// the new certificate: it succeeds only when the server presents it.
+fn reload_took(operator: connect_client::canonical::CanonicalClientConfig) -> bool {
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return false;
+        };
+        runtime.block_on(async {
+            let attempts = async {
+                loop {
+                    if let Ok(mut client) =
+                        connect_client::canonical::CanonicalClient::open(operator.clone()).await
+                    {
+                        client.close();
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), attempts)
+                .await
+                .is_ok()
+        })
+    })
+    .join()
+    .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn signal_reload(process: u32) -> Result<()> {
+    use anyhow::Context;
+    let process = i32::try_from(process)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .context("Invalid process ID")?;
+    rustix::process::kill_process(process, rustix::process::Signal::HUP)
+        .context("The new pair is in place but the server could not be told; send it SIGHUP")?;
+    Ok(())
+}
+#[cfg(not(unix))]
+fn signal_reload(_process: u32) -> Result<()> {
+    anyhow::bail!("The new pair is in place; restart the server to use it")
+}
+
+fn beside(path: &Path, mark: &str) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(mark);
+    path.with_file_name(name)
+}
+
+/// A rotation that was killed before it finished left copies of the old pair
+/// beside the paths, named `<file>.previous`. With both copies present the
+/// switch may be half done, so the old pair is put back whole. With only one
+/// copy the pair at the paths is whole (the copies are made before the first
+/// switch and removed after the second), so that copy is only removed.
+fn restore_interrupted(certificate: &Path, private_key: &Path) -> Result<()> {
+    let (kept_key, kept_certificate) = (
+        beside(private_key, ".previous"),
+        beside(certificate, ".previous"),
+    );
+    if kept_key.is_file() && kept_certificate.is_file() {
+        std::fs::rename(&kept_key, private_key)?;
+        std::fs::rename(&kept_certificate, certificate)?;
+    } else {
+        for kept in [&kept_key, &kept_certificate] {
+            if kept.is_file() {
+                std::fs::remove_file(kept)?;
+            }
+        }
+    }
+    // An unfinished new file of that rotation is never used.
+    for path in [private_key, certificate] {
+        let _ = std::fs::remove_file(beside(path, ".rotating"));
+    }
+    Ok(())
+}
+
+/// Test builds only: end the process at a named point of the switch, as a
+/// kill at that moment would.
+#[cfg(feature = "test-support")]
+fn killed_at(point: &str) {
+    if std::env::var("CONNECT_TEST_KILL_ROTATION").as_deref() == Ok(point) {
+        std::process::abort();
+    }
+}
+#[cfg(not(feature = "test-support"))]
+fn killed_at(_point: &str) {}
+
+/// Both new files are written completely beside the old ones before either
+/// takes its place. Whatever fails, the old pair is whole at its paths.
+fn replace_pair(
+    certificate: &Path,
+    private_key: &Path,
+    new_certificate: &[u8],
+    new_private_key: &[u8],
+) -> Result<()> {
+    use anyhow::Context;
+    let (next_key, next_certificate) = (
+        beside(private_key, ".rotating"),
+        beside(certificate, ".rotating"),
+    );
+    let (kept_key, kept_certificate) = (
+        beside(private_key, ".previous"),
+        beside(certificate, ".previous"),
+    );
+    let old = (std::fs::read(private_key)?, std::fs::read(certificate)?);
+    let files: [(&Path, &[u8]); 4] = [
+        (&next_key, new_private_key),
+        (&next_certificate, new_certificate),
+        (&kept_key, &old.0),
+        (&kept_certificate, &old.1),
+    ];
+    let mut created = 0;
+    let mut switch = || -> Result<()> {
+        for (path, bytes) in files {
+            private_write(path, bytes)
+                .with_context(|| format!("{} is in the way of the rotation", path.display()))?;
+            created += 1;
+        }
+        std::fs::rename(&next_key, private_key)?;
+        killed_at("between-switches");
+        std::fs::rename(&next_certificate, certificate)?;
+        Ok(())
+    };
+    if let Err(error) = switch() {
+        // Only files that this call created are touched; a file that was in
+        // the way stays for the operator to look at.
+        if created == files.len() {
+            std::fs::rename(&kept_key, private_key)?;
+            std::fs::rename(&kept_certificate, certificate)?;
+            let _ = std::fs::remove_file(&next_key);
+            let _ = std::fs::remove_file(&next_certificate);
+        } else {
+            for (path, _) in &files[..created] {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        return Err(error);
+    }
+    std::fs::remove_file(&kept_key)?;
+    killed_at("between-clean-ups");
+    std::fs::remove_file(&kept_certificate)?;
+    for path in [private_key, certificate] {
+        if let Some(parent) = path.parent() {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+    }
     Ok(())
 }
