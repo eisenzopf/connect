@@ -46,9 +46,18 @@ def identity(root, expected=None):
             'cargo_lock_sha256': digest(root / 'Cargo.lock')}
 
 
+# Test programs are built without debug information. With it one link of
+# these programs takes 8 to 9 GB, three run at once, and the gate's guest has
+# 12 GB: the kernel killed the linker. The setting is part of the command, so
+# the receipt names it and no environment can change it.
+PROFILE = ('profile.dev.debug=0', 'profile.test.debug=0')
+
+
 def command():
-    build = ['cargo', 'test', '--locked', '--offline', '--no-run', '--message-format=json',
-             '-p', PACKAGE, '--features', FEATURES]
+    build = ['cargo', 'test', '--locked', '--offline', '--no-run', '--message-format=json']
+    for setting in PROFILE:
+        build += ['--config', setting]
+    build += ['-p', PACKAGE, '--features', FEATURES]
     for target in TARGETS:
         build += ['--test', target]
     return build
