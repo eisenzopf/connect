@@ -2831,3 +2831,57 @@ async fn after_a_hundred_refused_callers_a_move_to_a_phone_still_completes() {
     close(call).await;
     host.finish().await;
 }
+
+/// Ten moves to a phone that hangs up as soon as its answer is acknowledged,
+/// before the move is confirmed. Every move is told "failed" at once, never
+/// "unknown" after a wait, the call goes on, and a server stopped right
+/// afterwards stops cleanly within a second.
+///
+/// The phone's hang-up meets the server's own end of that call at a moment
+/// that differs from round to round (the answer is looked for every 20 ms),
+/// so that several of the ten rounds have the server begin its hang-up while
+/// the phone's BYE is still being taken in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ten_hang_ups_at_the_answer_are_failed_ten_times_and_the_server_stops_within_a_second() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let mut told = Vec::new();
+    for round in 0..10usize {
+        let id = format!("hang-up-at-the-answer-{round}");
+        let acks = route.phone.count(Method::Ack);
+        let mut transfer = start_transfer(&host, &call, &route, &id).await;
+        let until = Instant::now() + Duration::from_secs(10);
+        while route.phone.calls() <= round || route.phone.count(Method::Ack) <= acks {
+            assert!(Instant::now() < until, "round {round}: no answered call");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        route.phone.hang_up().await;
+        let hung_up = Instant::now();
+        let done = settle(&mut transfer.controller, &transfer.command).await;
+        told.push((state_of(&done), hung_up.elapsed()));
+    }
+    observe("ten-hang-ups-at-the-answer", format!("told {told:?}"));
+    assert_eq!(route.phone.calls(), 10, "nothing redials by itself");
+    natives_still_talk(&mut call, "after ten hang-ups at the answer").await;
+    close(call).await;
+    let stopping = Instant::now();
+    let stopped = tokio::spawn(async move { host.finish().await }).await;
+    let stop_took = stopping.elapsed();
+    observe(
+        "ten-hang-ups-at-the-answer",
+        format!("clean stop {} after {stop_took:?}", stopped.is_ok()),
+    );
+    for (round, (state, took)) in told.iter().enumerate() {
+        assert_eq!(state, "failed", "round {round} after {took:?}: {told:?}");
+        assert!(
+            *took < Duration::from_secs(1),
+            "round {round} was told after {took:?}: {told:?}"
+        );
+    }
+    assert!(stopped.is_ok(), "the server did not stop cleanly");
+    assert!(
+        stop_took < Duration::from_secs(1),
+        "the stop took {stop_took:?}"
+    );
+}
