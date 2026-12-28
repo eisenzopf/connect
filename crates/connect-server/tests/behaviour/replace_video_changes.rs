@@ -745,38 +745,60 @@ async fn a_muted_camera_stays_dark_after_the_move() {
 }
 
 /// One other person's own change is under way, or somebody writes to the
-/// database, while the call switches. Everybody else goes on.
+/// database, from before the call switches until after it tried. Everybody
+/// else goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_held_lock_or_writer_interrupts_nobody() {
     for writer in [false, true] {
         let mut room = Room::open(4, &RING, &RING).await;
         let service = room.host.server().service.clone();
         let store = room.host.server().store.path().to_owned();
-        let (stop, stopped) = std::sync::mpsc::channel::<()>();
-        // Again and again for a short time, so that every step meets it.
-        let holder = std::thread::spawn(move || {
-            let mut held = 0;
-            while stopped.recv_timeout(Duration::from_millis(150)).is_err() {
-                if writer {
+        let hold = service
+            .switch_faults_for_test()
+            .unwrap()
+            .hold_next_busy_cut();
+        let holder = tokio::spawn(async move {
+            // The move stands before its first try to switch.
+            tokio::time::timeout(Duration::from_secs(30), hold.at_cut())
+                .await
+                .expect("a first try to switch");
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let held: Box<dyn std::any::Any + Send> = if writer {
+                let (holds, begun) = tokio::sync::oneshot::channel();
+                std::thread::spawn(move || {
                     let database = rusqlite::Connection::open(&store).unwrap();
                     database.busy_timeout(Duration::from_secs(2)).unwrap();
                     database.execute_batch("BEGIN IMMEDIATE").unwrap();
-                    std::thread::sleep(Duration::from_millis(250));
+                    holds.send(()).unwrap();
+                    let _ = released.recv_timeout(Duration::from_secs(5));
                     database.execute_batch("ROLLBACK").unwrap();
-                    held += 1;
-                } else if let Ok(permit) = service.hold_media_transition_for_test(SESSION, NAMES[1])
-                {
-                    std::thread::sleep(Duration::from_millis(250));
-                    drop(permit);
-                    held += 1;
-                }
-            }
-            held
+                });
+                begun.await.unwrap();
+                Box::new(())
+            } else {
+                Box::new(
+                    service
+                        .hold_media_transition_for_test(SESSION, NAMES[1])
+                        .unwrap(),
+                )
+            };
+            // Held now, the switch is tried. A lock that it needs refuses it,
+            // and it waits for the release. A writer does not stand in its way.
+            hold.try_the_cut();
+            let refused = tokio::time::timeout(Duration::from_millis(400), hold.found_busy())
+                .await
+                .is_ok();
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            drop(held);
+            let _ = release.send(());
+            hold.release();
+            refused
         });
         let got = room.move_to("video-next", 3, Asks::Http).await;
-        stop.send(()).unwrap();
-        let held = holder.join().unwrap();
-        assert!(held > 2, "nothing was held: {held}");
+        let refused = holder.await.unwrap();
+        eprintln!(
+            "CONTRACT-OBSERVATION held, writer {writer}: the switch was refused once: {refused}"
+        );
         for uninvolved in [2, 3] {
             let gap = got[uninvolved].gap;
             assert!(
