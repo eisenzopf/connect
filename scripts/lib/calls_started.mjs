@@ -4,6 +4,7 @@
 // so that such a call is named as what it is and not as a refused move.
 // Runs in Node and in the browser page, on the public SDK of either.
 import {settledRead} from "./busy_reads.mjs";
+import {refusalProblem} from "./transport_failure.mjs";
 
 /** Remember, for each person, where their Conversation's events stand now.
  * `people` holds {role, conversation, sessions}: the person's own SDK
@@ -60,7 +61,7 @@ export async function watchCallStarts(people, {timeoutMs = 5000} = {}) {
             }
             return person.sessions.map(id => ({role: person.role, session_id: id, state: states.get(id),
                 told_after_ms: told.get(id) ?? null,
-                failure: failure && {name: failure.name, kind: failure.kind ?? null, reason: failure.problem?.reason ?? null}}));
+                failure: failure && {name: failure.name, kind: failure.kind ?? null, reason: refusalProblem(failure)?.reason ?? null}}));
         }));
         const observation = {calls: calls.flat(), waited_ms: now() - began, refused_reads: refused};
         const unread = observation.calls.filter(call => call.failure && call.failure.name !== "CallStartDeadline");
