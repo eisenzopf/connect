@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-exclude = [".local", ".deps/rvoip", ".deps/parley", ".deps/rtc-dtls", ".deps/rtc-interceptor", ".deps/quinn-proto", ".deps/web-transport-proto", "examples/connector-template", "examples/connector-contribution", "examples/media-connector-template", "examples/rust-sdk-journey"]
-members = ["crates/connect-orchestration", "crates/connect-call-settlement", "crates/connect-session-runtime", "crates/connect-media", "crates/connect-installation-conformance", "crates/connect-media-conformance", "crates/connect-connector-http", "crates/connect-connector-api", "crates/connect-protocol", "crates/connect-store", "crates/connect-durable", "crates/connect-service", "crates/connect-client", "crates/connect-server", "examples/review-loop", "examples/native-video", "crates/connect-connectors", "crates/connect-mcp", "crates/connect-layering"]
+exclude = [".local", "fuzz/rvoip", ".deps/rvoip", ".deps/parley", ".deps/rtc-dtls", ".deps/rtc-interceptor", ".deps/quinn-proto", ".deps/web-transport-proto", "examples/connector-template", "examples/connector-contribution", "examples/media-connector-template", "examples/rust-sdk-journey"]
+members = ["crates/connect-orchestration", "crates/connect-call-settlement", "crates/connect-session-runtime", "crates/connect-media", "crates/connect-installation-conformance", "crates/connect-media-conformance", "crates/connect-connector-http", "crates/connect-connector-api", "crates/connect-protocol", "crates/connect-store", "crates/connect-durable", "crates/connect-service", "crates/connect-client", "crates/connect-server", "examples/review-loop", "examples/native-video", "crates/connect-connectors", "crates/connect-mcp", "crates/connect-layering", "crates/connect-fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -24,6 +24,7 @@ connect-service = { path = "crates/connect-service" }
 connect-client = { path = "crates/connect-client" }
 connect-connectors = { path = "crates/connect-connectors" }
 connect-mcp = { path = "crates/connect-mcp" }
+connect-fuzz = { path = "crates/connect-fuzz" }
 rmcp = { version = "=3.5.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
 axum = "0.8"
 arc-swap = "=1.9.2"
