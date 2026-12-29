@@ -6813,20 +6813,20 @@
   }
  },
  "crates/connect-service/src/canonical_media/lifetime.rs": {
-  "sha256": "113bb35881c6734546ad44e5bff595afdb73af1a52a2ac8857f8f931ecf03c79",
+  "sha256": "660479120ed29708795eeb39533644daac494fc95f788f0575c8a0f9c1408e3f",
   "sites": {
-   "185": [
+   "200": [
     [
-     185,
-     191,
+     200,
+     206,
      "Policy::connection_lifetime_current"
     ],
     []
    ],
-   "195": [
+   "210": [
     [
-     195,
-     200,
+     210,
+     215,
      "Policy::connection_custody_current"
     ],
     []
@@ -13025,7 +13025,7 @@
   }
  },
  "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs": {
-  "sha256": "a26cc130863a09a13bba6ce582ed01db3ca539b09fc450ef8d2f7738684ef887",
+  "sha256": "eeea29bfc83fce06c1d0c895eedcc5cbf3372b7b8c2efab38fc4ce9f024d11fb",
   "sites": {
    "51": [
     [
@@ -13291,7 +13291,7 @@
   }
  },
  "crates/connect-session-runtime/src/session/publication.rs": {
-  "sha256": "54eade3b815a5885aa69be9fa31a590c26982097be270004e68147f8591bb136",
+  "sha256": "254f1cbeb1a20d6f8768fc77bd102b13057d69f4a8cf59dd0fb6752b83627e20",
   "sites": {
    "16": [
     [
