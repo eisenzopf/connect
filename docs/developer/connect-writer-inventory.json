@@ -9832,7 +9832,7 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/consultation_source.rs:341",
+          "source": "crates/connect-store/src/transitions/consultation_source.rs:406",
           "symbol": "Store::settle_unstarted_consultation"
         },
         {

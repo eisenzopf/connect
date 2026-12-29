@@ -2312,7 +2312,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:981",
+            "crates/connect-service/src/canonical_runtime.rs:984",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -2354,7 +2354,7 @@
           ]
         }
       ],
-      "route_sha256": "2c07ad58d53b2d63ed05b02b3c82612a571d2a8812ceb97d2ec0feb3c82ebd5d"
+      "route_sha256": "b2f9ede58e5e4178bf892be07810286ccffb43d79396833b44f94d53d222ad5c"
     },
     "session.accept": {
       "stages": [
@@ -2645,7 +2645,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:981",
+            "crates/connect-service/src/canonical_runtime.rs:984",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -2676,7 +2676,7 @@
           ]
         }
       ],
-      "route_sha256": "0f840f5a1fa6fb0e2a5a9b665fe650f4652a6f3605ba66f113f83ac190436d93"
+      "route_sha256": "42ab0443916c59ac1a36b07664615dd6f4d35fd8d9582593b5b6c884da759d08"
     },
     "session.reject": {
       "stages": [
@@ -2977,7 +2977,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:981",
+            "crates/connect-service/src/canonical_runtime.rs:984",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -3008,7 +3008,7 @@
           ]
         }
       ],
-      "route_sha256": "64d3c67ff12f542fdf96ef9df3ff1746ecc62e570c099d1b7b19bc748cb25e92"
+      "route_sha256": "b9724d61d1ee9a951985bb5c4d105f400e1a01f737b318bb395b6ac4be00c30d"
     },
     "session.cancel": {
       "stages": [
@@ -3287,7 +3287,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:981",
+            "crates/connect-service/src/canonical_runtime.rs:984",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -3318,7 +3318,7 @@
           ]
         }
       ],
-      "route_sha256": "9a1ae475e1d80819ea70a7a3914088f6087ee6cf7b8b9a877ff952f5fcaa4f0e"
+      "route_sha256": "d18ee29548ffff89d6645be7155d2003ce09f09e1dc84b704d46240a80cafc74"
     },
     "session.consult": {
       "stages": [
@@ -4010,7 +4010,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:981",
+            "crates/connect-service/src/canonical_runtime.rs:984",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -4041,7 +4041,7 @@
           ]
         }
       ],
-      "route_sha256": "468118e1b8799369e549884825523d0eaf77292ca745ae1e79254b292c6f987b"
+      "route_sha256": "6ea5e1d6d77d752186e84f413cd853c7b9fd341db6e5de3582f3ea2a6be40f4e"
     },
     "session.end": {
       "stages": [
@@ -4343,7 +4343,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:981",
+            "crates/connect-service/src/canonical_runtime.rs:984",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -4374,7 +4374,7 @@
           ]
         }
       ],
-      "route_sha256": "8be7d085ff41c74b0a8ba3fdf3af86ea630e080020f58aa50640c4af37564683"
+      "route_sha256": "5fe255ee2cd0a81280e7061bd2493dbb5337c38a659e99b02cb29dca1e8e60f4"
     },
     "connection.offer": {
       "stages": [

@@ -8431,30 +8431,30 @@
   }
  },
  "crates/connect-service/src/canonical_runtime.rs": {
-  "sha256": "6b341877140df7dc5f2a858051dd088b1f4f0ff1786f3cf3018dcbb574ad0d67",
+  "sha256": "c57f425615acd93de3536df6493e4c7b0308e913c967d6ed3b42d1f78532ab54",
   "sites": {
-   "381": [
+   "383": [
     [
-     381,
-     394,
+     383,
+     396,
      "Runtime::with_control_owners"
     ],
     []
    ],
-   "454": [
+   "456": [
     [
-     399,
-     606,
+     401,
+     609,
      "Runtime::with_transport"
     ],
     [
      "Arc::new"
     ]
    ],
-   "870": [
+   "873": [
     [
-     828,
-     874,
+     831,
+     877,
      "Runtime::snapshot"
     ],
     [
@@ -8463,36 +8463,36 @@
      "peers.iter"
     ]
    ],
-   "878": [
+   "881": [
     [
-     878,
-     904,
+     881,
+     907,
      "Runtime::project_session_container_base"
     ],
     []
    ],
-   "916": [
+   "919": [
     [
-     905,
-     923,
+     908,
+     926,
      "Runtime::enable_missing_participant_control"
     ],
     [
      "map_err"
     ]
    ],
-   "924": [
+   "927": [
     [
-     924,
-     941,
+     927,
+     944,
      "Runtime::project_session_container"
     ],
     []
    ],
-   "1015": [
+   "1018": [
     [
-     970,
-     1022,
+     973,
+     1025,
      "Runtime::attach_until"
     ],
     [
@@ -8500,10 +8500,10 @@
      "participant_observation_error"
     ]
    ],
-   "1023": [
+   "1026": [
     [
-     1023,
-     1052,
+     1026,
+     1055,
      "Runtime::attach"
     ],
     []
@@ -19142,7 +19142,7 @@
   }
  },
  "crates/connect-store/src/transitions/consultation_source.rs": {
-  "sha256": "6116cc0308852a1cda3e53f57b534ee5d042882c5be3e8e987d025bf1c2a974d",
+  "sha256": "f1bf6c2b8cedb5734d5d5f0d5191e17b3104cfab564ef83c300eae5df95e1016",
   "sites": {
    "72": [
     [
