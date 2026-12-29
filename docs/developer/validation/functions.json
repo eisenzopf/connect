@@ -9549,7 +9549,7 @@
   }
  },
  "crates/connect-service/src/session_runtime.rs": {
-  "sha256": "c1695ff3f769d8143ef8e503b16542a3ba4dc24872e69d80cc484cb811cf7a30",
+  "sha256": "d457bcfa9e78a44b5ebb21b408ec11a4538de676076b183be26d8960c1806933",
   "sites": {
    "148": [
     [
@@ -9559,10 +9559,10 @@
     ],
     []
    ],
-   "644": [
+   "641": [
     [
-     644,
-     655,
+     641,
+     652,
      "SessionRuntime::runnable"
     ],
     []
@@ -10399,7 +10399,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs": {
-  "sha256": "ba4dbb31c5260d2f857ff4ed90dd8baed72fab08906737e39187b39172e01728",
+  "sha256": "4a59fd0f82fa4b8cb980e9a7551b6a9435eba6564921c4f3be286871e05f0de3",
   "sites": {
    "166": [
     [
@@ -10441,26 +10441,26 @@
     ],
     []
    ],
-   "592": [
+   "609": [
     [
-     592,
-     600,
+     609,
+     617,
      "DeliveryIndex::signal"
     ],
     []
    ],
-   "735": [
+   "752": [
     [
-     735,
-     861,
+     752,
+     878,
      "DeliveryIndex::reserve_end"
     ],
     []
    ],
-   "845": [
+   "862": [
     [
-     735,
-     861,
+     752,
+     878,
      "DeliveryIndex::reserve_end"
     ],
     [
@@ -10615,7 +10615,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs": {
-  "sha256": "94a05ec2210b298de5001e5e4db65a9f368998ed2bd09164d5df03d301d9840b",
+  "sha256": "5d5e6d943414ec3cb47fd9a6363a6536680d919b03f4eb20b993fd8350e791b2",
   "sites": {
    "35": [
     null,
@@ -13025,7 +13025,7 @@
   }
  },
  "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs": {
-  "sha256": "c541a55dca8fcd7047c60189552713fc4f2b78c612b7ca66e4411b66d7390474",
+  "sha256": "59ab7beef0e65c97572c6dd230009c1ace080feba1c0304f6015e256fe561d89",
   "sites": {
    "51": [
     [
@@ -13035,18 +13035,18 @@
     ],
     []
    ],
-   "206": [
+   "208": [
     [
-     206,
-     220,
+     208,
+     222,
      "Session::fence_staged_end"
     ],
     []
    ],
-   "243": [
+   "245": [
     [
-     243,
-     257,
+     245,
+     259,
      "Session::confirm_staged_end"
     ],
     []
