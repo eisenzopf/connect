@@ -18,12 +18,6 @@
     "Loading": "Only its own tests run it. The server loads all memberships at start."
   },
   "events": {
-    "target-owned-preparation": "COS-T07. Store handoff_preparation::current checks isolated offer ownership. Service queue_handoff_preparation starts Core staging without selecting the absent-to-preparing rule for revision, authority, capacity and compatibility.",
-    "prepared-resources": "COS-T04. Service canonical_preparation saves the Core endpoint through Connection::set_preparation. Connection::answer selects ConnectionAnswer separately. The correlated resource and binding decision to enter negotiated is missing.",
-    "connection.ice-candidate": "COS-T07. Server canonical_webrtc/signaling requires complete SDP and refuses trickle ICE. Store::ice_candidate looks up an operation. Individual ICE submission needs an explicit supported adapter profile and scoped dispatch evidence.",
-    "shutdown": "COS-T08. Service shutdown_until stops and joins owner workers. Per-session correlation, fencing and joining through ORCH-END/shutdown remain unverified.",
-    "remote-end": "COS-T08. Server media_lifecycle/bindings::finish_connection cleans up ended legs. A remote end needs confirmed loss and exact custody and binding checks distinct from a local end.",
-    "move.target-withdrawn": "COS-T04. Service owner_revocation::Loss::effects and runtime session/retirement select reservation or preparation withdrawal. The four target-specific cases must cover reservation, pre-cut, uncertain cut and post-cut without retiring the incumbent before confirmation.",
-    "membership.identity-revoked": "COS-T05. Service membership_journal reconciliation calls Writer::withdraw and revoke_identity after the binding owner committed. The active-to-removed decision and its journal and notification effects must be tied to that owner to avoid a duplicate append."
+    "connection.ice-candidate": "COS-T07. Server canonical_webrtc/signaling requires complete SDP and refuses trickle ICE. Store::ice_candidate looks up an operation. Individual ICE submission needs an explicit supported adapter profile and scoped dispatch evidence."
   }
 }
