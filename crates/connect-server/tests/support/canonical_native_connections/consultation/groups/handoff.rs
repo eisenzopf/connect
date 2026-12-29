@@ -310,10 +310,19 @@ async fn signed_native_session_observe_runtime_pilot() {
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
-#[ignore = "matched single-Session signed handoff comparison on the local Mac"]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "matched single-Session signed handoff comparison on the local Mac"
+)]
 async fn signed_native_session_observe_owner_comparison() {
-    let mode = std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON")
-        .expect("specify current or rust-owner");
+    let mode = match std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON") {
+        Err(std::env::VarError::NotPresent) if cfg!(target_os = "linux") => "rust-owner".to_owned(),
+        Ok(mode) => mode,
+        _ => panic!("specify current or rust-owner"),
+    };
+    if cfg!(target_os = "linux") {
+        assert_eq!(mode, "rust-owner", "Linux evidence requires the live owner");
+    }
     assert!(matches!(mode.as_str(), "current" | "rust-owner"));
     assert!(std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_PILOT").is_none());
     verify_signed_handoff_trial(&mode).await;
@@ -334,7 +343,7 @@ async fn verify_signed_handoff_trial(mode: &str) {
         None,
         false,
         None,
-        Some(&pilot),
+        Some((&pilot, mode)),
     ))
     .catch_unwind()
     .await;
@@ -453,8 +462,10 @@ async fn handoff_case_with_pilot(
     host: Option<&crate::canonical_agent_rehearsal::Settings>,
     transport_recovery: bool,
     browser_kind: Option<&'static str>,
-    pilot: Option<&PilotRun>,
+    trial: Option<(&PilotRun, &str)>,
 ) {
+    let pilot = trial.map(|(run, _)| run);
+    let owner_trial = trial.is_some_and(|(_, mode)| mode == "rust-owner");
     assert!(!transport_recovery || (mcp && host.is_none()));
     assert!(
         !transport_recovery || cfg!(feature = "test-support"),
@@ -478,10 +489,15 @@ async fn handoff_case_with_pilot(
         } else if mcp {
             Fixture::with_native_mcp(algorithm, 16).await
         } else {
-            super::super::sdk_controls::movement_contacts(
-                Fixture::with_native_end_scope(algorithm, 16).await,
-            )
-            .await
+            // Select the real deployment option for the Linux owner proof.
+            // No ambient test variable is needed to enroll the consultation.
+            let fixture = if cfg!(target_os = "linux") && owner_trial {
+                assert_eq!(algorithm, "EdDSA");
+                Fixture::with_native_handoff_profile(true).await
+            } else {
+                Fixture::with_native_end_scope(algorithm, 16).await
+            };
+            super::super::sdk_controls::movement_contacts(fixture).await
         };
         let (f, setup) = if let Some(kind) = browser_kind {
             let (f, setup) = browser_recovery::configure(f, kind).await;
@@ -662,17 +678,11 @@ async fn handoff_case_with_pilot(
     .await;
     wait_state(&f, &group.key.id, &group.command.operation_id, true).await;
     #[cfg(feature = "test-support")]
-    if let Some(trial) = pilot.filter(|_| {
-        std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner")
-    }) {
+    if let Some(trial) = pilot.filter(|_| owner_trial) {
         // The prior operation's journal can reach Completed just before the
         // private transports finish promotion. Keep sending while the actual
         // consultation publishes its owner; no fixture state is injected.
-        let installed = async {
-            while trial.mark_instant("rust_session_owner_installed").is_none() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
+        let installed = trial.wait_for_mark("rust_session_owner_installed");
         with_live_media(
             &mut peers,
             None,
@@ -1057,9 +1067,7 @@ async fn handoff_case_with_pilot(
     #[cfg(not(feature = "test-support"))]
     let held_record: Option<OperationRecord> = None;
     #[cfg(feature = "test-support")]
-    let comparison_owner = if pilot.is_some()
-        && std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner")
-    {
+    let comparison_owner = if owner_trial {
         // Obtain the installed owner from the live server. The fixture only reads it.
         let owner = f
             .server
@@ -1107,14 +1115,9 @@ async fn handoff_case_with_pilot(
                 let record_event = |event| {
                     if let Some(pilot) = pilot {
                         if event == "sdk_submit" {
-                            if std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON")
-                                .is_some()
-                            {
+                            if trial.is_some_and(|(_, mode)| mode != "projection") {
                                 let setup = pilot.report();
-                                let candidate =
-                                    std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON")
-                                        .as_deref()
-                                        == Ok("rust-owner");
+                                let candidate = owner_trial;
                                 eprintln!(
                                     "native-handoff-comparison-setup {}",
                                     serde_json::to_string(&setup).unwrap()

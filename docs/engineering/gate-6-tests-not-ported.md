@@ -875,7 +875,7 @@ on Linux until the listed current behavior is verified. None of these exclusions
 | `connect-server` / `secrets_native` / `native_keychain_child` | The child exercises the same macOS Keychain with its private vault. | Keep `linux::protected_file_required_and_neither_backend_allows_linux_mutations` and verify restore separately. |
 
 The [paired Mac benchmark](../../scripts/compare-native-session-updates.py) requires
-Darwin and compares against the retired SQL owner. That historical comparison
+Darwin and compares broad and selective Session updates with the Rust owner. That comparison
 cannot qualify Linux. Keep the Rust test
 `canonical_native_connections::consultation::groups::handoff::signed_native_session_observe_owner_comparison`
 in `connect-server` / `gate6_canonical_runtime`. Its Rust owner path must still show
