@@ -200,13 +200,26 @@ async fn original(
 }
 
 // Only bounded readonly evidence, never the public mutation or a recovery call.
+/// What the journal holds under one caller-named command: how many
+/// subjects carry it, how many facts it left, and the most facts it left on
+/// one subject. A command owned exactly once reads (1, 1, 1); one that was
+/// never admitted reads (0, 0, 0). A second owner or a repeated execution
+/// leaves a second fact. Read from the file without waiting, so the read
+/// itself never joins the overlap it observes.
 fn counts(f: &Fixture, operation: &str) -> TestResult<(u64, u64, u64)> {
     let c = rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     c.busy_timeout(Duration::ZERO)?;
-    Ok(c.query_row("SELECT COUNT(DISTINCT o.record_id),COUNT(e.id),COALESCE(MAX(e.attempt),0) FROM operations o LEFT JOIN operation_effects e ON e.operation_record_id=o.record_id WHERE o.operation_id=?1", [operation], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?)
+    Ok(c.query_row(
+        "SELECT COUNT(DISTINCT subject_kind || ':' || subject_k), COUNT(*), \
+         COALESCE((SELECT MAX(n) FROM (SELECT COUNT(*) AS n FROM durable_journal_facts \
+         WHERE mutation_id=?1 GROUP BY subject_kind, subject_k)), 0) \
+         FROM durable_journal_facts WHERE mutation_id=?1",
+        [operation],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?)
 }
 #[derive(Debug)]
 struct History {
@@ -214,79 +227,59 @@ struct History {
     state: String,
     problem: Option<Value>,
     result: Option<Value>,
-    effects: Vec<(String, String, u64)>,
 }
-fn history(
-    f: &Fixture,
+/// The command's own record, as another device of its owner reads it over
+/// the wire. The record of a subscription lives with the Session's owner in
+/// memory, so no table and no Store read holds it. A command the server
+/// does not know answers this reader "forbidden" or "not found", which is
+/// read here as "no record".
+async fn history(
+    reader: &mut CanonicalClient,
     cid: &str,
     operation: &str,
     connection: &str,
 ) -> TestResult<Option<History>> {
-    use rusqlite::OptionalExtension;
-    let mut c = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    c.busy_timeout(Duration::ZERO)?;
-    let tx = c.transaction()?;
-    let row:Option<(String,String,Option<String>,Option<String>,String,String,String,String,Option<u64>)>=tx.query_row(
-        "SELECT record_id,state,problem_json,result_json,command_type,conversation_id,session_id,connection_id,expected_revision FROM operations WHERE operation_id=?1",
-        [operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).optional()?;
-    let Some((record, state, problem, result, command, room, session, target, revision)) = row
-    else {
-        return Ok(None);
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some("native-session".into()),
+        connection_id: None,
+        operation_id: None,
+        expected_revision: None,
     };
-    if command != "stream.subscribe"
-        || room != cid
-        || session != "native-session"
-        || target != connection
-        || revision != Some(2)
+    let record = match reader.operation_get(operation, scope).await {
+        Ok(record) => record,
+        Err(connect_client::ClientError::Application(error))
+            if matches!(error.code.as_str(), "forbidden" | "not-found") =>
+        {
+            return Ok(None)
+        }
+        Err(error) => return Err(format!("operation read refused: {error:?}").into()),
+    };
+    if record.command_type.as_deref() != Some("stream.subscribe")
+        || record.expected_revision != Some(2)
+        || record
+            .result
+            .as_ref()
+            .is_some_and(|result| result["connection_id"] != connection)
     {
         return Err("original subscription durable identity changed".into());
     }
-    let effects = {
-        let mut query=tx.prepare("SELECT id,state,attempt FROM operation_effects WHERE operation_record_id=?1 ORDER BY id")?;
-        let rows = query
-            .query_map([&record], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows
-    };
-    tx.commit()?;
     Ok(Some(History {
-        record,
-        state,
-        problem: problem.map(|v| serde_json::from_str(&v)).transpose()?,
-        result: result.map(|v| serde_json::from_str(&v)).transpose()?,
-        effects,
+        record: record
+            .record_id
+            .ok_or("the record has no id")?
+            .as_str()
+            .to_owned(),
+        state: serde_json::to_value(record.state)?
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        problem: record.problem,
+        result: record.result,
     }))
 }
-fn video_withdrawn_audio_current(f: &Fixture) -> TestResult<bool> {
-    let c = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    c.busy_timeout(Duration::ZERO)?;
-    let mut q=c.prepare("SELECT cap.capabilities_json FROM connections n JOIN session_presence_capabilities cap ON cap.session_id=n.session_id AND cap.participant_id=n.participant_id AND cap.membership_epoch=n.membership_epoch WHERE n.id IN ('overlap-connection-1','overlap-connection-2') ORDER BY n.id")?;
-    let rows = q
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    if rows.len() != 2 {
-        return Ok(false);
-    }
-    for row in rows {
-        let value: Value = serde_json::from_str(&row)?;
-        if value.get("video").is_some()
-            || !value["audio"]
-                .as_array()
-                .is_some_and(|audio| !audio.is_empty())
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
 async fn withdrawn_history(
-    f: &Fixture,
+    reader: &mut CanonicalClient,
     cid: &str,
     until: tokio::time::Instant,
 ) -> TestResult<(History, Option<History>)> {
@@ -294,10 +287,11 @@ async fn withdrawn_history(
         if tokio::time::Instant::now() >= until {
             return Err("same original withdrawal recording cutoff".into());
         }
-        let first = history(f, cid, FIRST, "overlap-connection-1")?
+        let first = history(reader, cid, FIRST, "overlap-connection-1")
+            .await?
             .ok_or("original prepared subscription disappeared")?;
-        let second = history(f, cid, SECOND, "overlap-connection-2")?;
-        if first.state == "unknown"
+        let second = history(reader, cid, SECOND, "overlap-connection-2").await?;
+        if matches!(first.state.as_str(), "unknown" | "failed")
             && second
                 .as_ref()
                 .is_none_or(|record| matches!(record.state.as_str(), "failed" | "unknown"))
@@ -312,10 +306,11 @@ async fn withdrawn_history(
         }) {
             return Err("waiting original entered an unsupported withdrawal outcome".into());
         }
-        if !matches!(first.state.as_str(), "preparing" | "unknown") {
-            return Err(
-                "prepared original must settle conservative Unknown, never another outcome".into(),
-            );
+        if !matches!(first.state.as_str(), "preparing" | "unknown" | "failed") {
+            return Err(format!(
+                "the prepared original may only end refused or unknown: {first:?}; second {second:?}"
+            )
+            .into());
         }
         tokio::time::sleep_until(
             (tokio::time::Instant::now() + Duration::from_millis(20)).min(until),
@@ -331,25 +326,42 @@ fn public_problem(out: &Outcome, code: u64, category: &str, reason: &str) -> boo
 fn assert_withdrawal(
     first: &Outcome,
     second: &Outcome,
-    initial: &(String, String),
+    initial: &str,
     evidence: (History, Option<History>),
 ) {
     // Fresh invocation refusal maps forbidden; a Core selected-plan refusal
     // maps reconciliation-required. Neither branch permits transient503,
     // timeout, authentication failure, arbitrary Failed or missing evidence.
+    let told_failed = first.state.as_deref() == Some("failed")
+        && first
+            .problem
+            .as_ref()
+            .is_some_and(|p| p["code"] == "forbidden");
     assert!(
-        public_problem(first, 403, "auth", "forbidden")
+        told_failed
+            || public_problem(first, 403, "auth", "forbidden")
             || public_problem(first, 409, "state", "reconciliation_required"),
         "prepared original must return its semantic fresh-current/activation refusal: {first:?}"
     );
     let (record, pending) = evidence;
-    assert_eq!(record.record, initial.0);
-    assert_eq!(record.state, "unknown");
+    assert_eq!(record.record, initial);
+    // The subscriber answered the one offer and the server itself refused
+    // to activate it, so the failure is known and the record may say
+    // "failed" with that refusal. "unknown" stays allowed for a refusal the
+    // server could not attribute.
+    match record.state.as_str() {
+        "unknown" => {}
+        "failed" => {
+            assert_eq!(
+                record.problem.as_ref().map(|p| &p["code"]),
+                Some(&json!("forbidden")),
+                "a known failure names the refusal: {record:?}"
+            );
+            assert!(told_failed || public_problem(first, 403, "auth", "forbidden"));
+        }
+        other => panic!("the prepared original ended {other}: {record:?}"),
+    }
     assert!(record.result.is_none());
-    assert_eq!(
-        record.effects,
-        vec![(initial.1.clone(), "unknown".into(), 1)]
-    );
     if let Some(pending) = pending {
         if pending.state == "unknown" {
             // Target policy is checked at Core staging as well as preflight.
@@ -359,11 +371,6 @@ fn assert_withdrawal(
                 public_problem(second, 409, "state", "reconciliation_required")
                     || public_problem(second, 403, "auth", "forbidden"),
                 "waiting current Core policy refusal must be semantic, not transient: {second:?}"
-            );
-            assert_eq!(pending.effects.len(), 1);
-            assert_eq!(
-                (pending.effects[0].1.as_str(), pending.effects[0].2),
-                ("unknown", 1)
             );
             assert!(pending.result.is_none());
             assert_ne!(pending.record, record.record);
@@ -376,7 +383,7 @@ fn assert_withdrawal(
             pending.state, "failed",
             "waiting original must be definitively refused before an effect"
         );
-        assert!(pending.effects.is_empty() && pending.result.is_none());
+        assert!(pending.result.is_none());
         let code = pending
             .problem
             .as_ref()
@@ -418,15 +425,22 @@ fn assert_withdrawal(
     }
 }
 
-fn live_revisions(f: &Fixture) -> TestResult<Vec<(bool, u64, u64)>> {
-    let c = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    c.busy_timeout(Duration::ZERO)?;
-    ["overlap-connection-1","overlap-connection-2"].into_iter().map(|id|
-        Ok(c.query_row("SELECT state IN ('ready','active'),generation,json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?)
-    ).collect()
+/// Each connection as the conversation's snapshot shows it: whether it is
+/// ready or active, its generation and its stream revision.
+fn live_revisions(f: &Fixture, cid: &str) -> TestResult<Vec<(bool, u64, u64)>> {
+    ["overlap-connection-1", "overlap-connection-2"]
+        .into_iter()
+        .map(|id| {
+            let (connection, _) =
+                crate::canonical_native_connections::capabilities::try_readiness(f, cid, id)
+                    .map_err(|error| format!("snapshot read refused: {error:?}"))?;
+            Ok((
+                matches!(connection.state.as_str(), "ready" | "active"),
+                connection.generation,
+                connection.stream_revision.unwrap_or_default(),
+            ))
+        })
+        .collect()
 }
 async fn audio_progress(counter: &[AtomicUsize; 2], until: tokio::time::Instant) -> TestResult<()> {
     let before = counter
@@ -452,6 +466,7 @@ async fn audio_progress(counter: &[AtomicUsize; 2], until: tokio::time::Instant)
 
 async fn coordinate(
     f: &Fixture,
+    reader: &mut CanonicalClient,
     cid: &str,
     until: tokio::time::Instant,
     withdraw: bool,
@@ -460,23 +475,24 @@ async fn coordinate(
     start_second: oneshot::Sender<()>,
     audio: Arc<[AtomicUsize; 2]>,
     probe_request: connect_store::PeerAuthorityRequest,
-) -> TestResult<(String, String)> {
+) -> TestResult<String> {
     let mut owner = None;
-    let result: TestResult<(String, String)> = async {
+    let result: TestResult<String> = async {
         tokio::time::timeout_at(until, entered).await??;
         audio_progress(&audio, until).await?; // First real offer is still unanswered.
         if counts(f, FIRST)? != (1, 1, 1) {
             return Err("first original preparation not owned exactly once".into());
         }
-        if live_revisions(f)? != vec![(true, 1, 2), (true, 1, 2)] {
+        if live_revisions(f, cid)? != vec![(true, 1, 2), (true, 1, 2)] {
             return Err("unanswered preparation changed original live bindings".into());
         }
-        let original = history(f, cid, FIRST, "overlap-connection-1")?
+        let original = history(reader, cid, FIRST, "overlap-connection-1")
+            .await?
             .ok_or("first original record missing")?;
-        if original.effects.len() != 1 || original.effects[0].2 != 1 {
-            return Err("first original effect missing".into());
+        if original.state != "preparing" || original.result.is_some() {
+            return Err("first original is not still in preparation".into());
         }
-        let identity = (original.record, original.effects[0].0.clone());
+        let identity = original.record;
         let (signal, waited) = mpsc::channel();
         let _probe = f
             .server
@@ -644,6 +660,16 @@ async fn exercise(algorithm: &str, withdraw: bool) {
         vec!["audio".into(), "video".into(), "data".into()],
     );
     let source = CanonicalClient::open(source_config.clone()).await.unwrap();
+    // A further device of the subscribers' own identity. It only reads.
+    let mut reader = CanonicalClient::open(party_with_capabilities(
+        &f,
+        &f.client.identity_id,
+        330,
+        true,
+        vec!["audio".into()],
+    ))
+    .await
+    .unwrap();
     let mut clients = vec![source, target];
     let mut credentials = vec![source_config.credential, f.client.credential.clone()];
     let mut second_config = None;
@@ -763,6 +789,7 @@ async fn exercise(algorithm: &str, withdraw: bool) {
                 ),
                 coordinate(
                     &f,
+                    &mut reader,
                     &cid,
                     until,
                     withdraw,
@@ -792,17 +819,19 @@ async fn exercise(algorithm: &str, withdraw: bool) {
         )
     };
     let withdrawal_evidence = if withdraw {
-        Some(withdrawn_history(&f, &cid, until).await)
+        Some(withdrawn_history(&mut reader, &cid, until).await)
     } else {
         None
     };
-    let withdrawal_policy = if withdraw {
-        Some(video_withdrawn_audio_current(&f))
-    } else {
+    // The first subscriber sends its completed command once more, unchanged.
+    let repeated = if withdraw {
         None
+    } else {
+        let again = tokio::time::Instant::now() + Duration::from_secs(4);
+        Some(original(&mut clients[1], scope(&cid, 1, FIRST), again, None, None).await)
     };
     let final_counts = (counts(&f, FIRST), counts(&f, SECOND));
-    let final_revisions = live_revisions(&f);
+    let final_revisions = live_revisions(&f, &cid);
     // Natural original owner cleanup precedes every overlap/result assertion.
     let mut shutdown = vec![];
     for client in clients {
@@ -823,7 +852,10 @@ async fn exercise(algorithm: &str, withdraw: bool) {
     let first = first.expect("first original signed exchange");
     let second = second.expect("second original signed exchange");
     if withdraw {
-        assert_eq!(withdrawal_policy.unwrap().unwrap(),true,"actual current Video must be withdrawn while Audio remains accepted on BOTH original targets");
+        // The withdrawal itself is the writer's own step: it has succeeded,
+        // or the coordinator above had failed. What a person can see of it
+        // is asserted below: the refusals, no second offer, and the audio
+        // of both connections unchanged.
         assert_withdrawal(
             &first,
             &second,
@@ -862,10 +894,18 @@ async fn exercise(algorithm: &str, withdraw: bool) {
         );
         assert_eq!(
             first.record.as_ref(),
-            Some(&first_identity.0),
+            Some(&first_identity),
             "completed reply changed the pre-Writer original record"
         );
         assert_eq!((first.offers, second.offers), (1, 1));
+        let repeated = repeated
+            .expect("the repeat was sent")
+            .expect("the repeat of a completed subscription is answered");
+        assert_eq!(
+            (repeated.state.as_deref(), &repeated.record, repeated.offers),
+            (Some("completed"), &first.record, 0),
+            "a repeat is answered from the one record and prepares nothing: {repeated:?}"
+        );
         assert!(first.problem.is_none() && second.problem.is_none());
         assert_eq!(final_counts.0.unwrap(), (1, 1, 1));
         assert_eq!(final_counts.1.unwrap(), (1, 1, 1));

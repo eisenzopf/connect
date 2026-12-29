@@ -184,6 +184,12 @@ impl Store {
         else {
             return Ok(None);
         };
+        // The direct grant waits on the same shared lock as the scoped
+        // admission, so the test-only observer of that wait belongs here too.
+        #[cfg(feature = "test-support")]
+        let observed_wait = self.peer_read_waits.wait(request, wait)?;
+        #[cfg(feature = "test-support")]
+        let wait = &observed_wait;
         if let Some(proof) = origin.direct_control(self, request, wait)? {
             return Ok(Some(proof));
         }
