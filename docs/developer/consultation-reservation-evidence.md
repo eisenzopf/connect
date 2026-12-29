@@ -120,3 +120,22 @@ test checked the absence of the three audio markers during a bounded receive win
 It did not verify receipt of a separate remote-alone notification. Both traces
 are pinned in the [execution receipt](connect-consultation-server-proof.json).
 The server gaps still awaiting evidence are 067, 187 and 193.
+
+## Why the signed service selects different rows
+
+[The admission check](../../scripts/check-consultation-admission.py) compares the
+typed callers, chart and master with the recorded signed sequence. The signed
+path enters reservation through YAML-181 and requires YAML-182 before private
+preparation. Direct YAML-067 bypasses durable admission. The checker keeps that
+library case separate. Recheck on the Linux guest with
+`python3 -B scripts/check-consultation-admission.py`.
+
+The [commit path](../../crates/connect-store/src/runtime_membership/topology/attempts/control.rs#L1547)
+calls the Session decision, commits or rolls back, publishes the control and
+reports success before the authorized request returns. The
+[retained guard](../../crates/connect-service/src/credential_binding.rs#L229)
+preserves the same authority across this work. Another signed cancel or a
+newer membership epoch cannot acquire that writer between admission and the
+reservation reply. A disconnect has its own rule. Releasing the writer early
+would require fencing invitation, replay and worker execution until settlement.
+YAML-187 and YAML-193 remain library cases without signed qualification.

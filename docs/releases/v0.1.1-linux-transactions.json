@@ -347,20 +347,27 @@
       "tree": "ef793b182bf19a342b11080dbb2f7ed3cdc9a76a",
       "repeat": "T2",
       "scope": "Telephone portion of the same Linux run. All 27 registered telephone cases passed again. Excludes the combined private hold and phone take-back case."
+    },
+    "PEER": {
+      "file": "peer-authority-c03a.log",
+      "sha256": "922ef7607aec459e48a54421a635acd5f4e9bae6d9381fd9a02f6848f931c598",
+      "commit": "c03abcc61f7f6142c17df71fc67c2a8662e36495",
+      "tree": "80d2c44d12ad5df4443150f8f4f7d87ea9aadd65",
+      "scope": "Linux ARM64 peer authority. All 13 passed. TX-024 uses 12 binding and lifetime checks. Room disclosure is excluded. The TCP fixture does not verify TLS or listener installation."
     }
   },
   "component_totals": {
-    "links": 269,
-    "selectors": 265,
-    "observed": 265,
-    "passed": 259,
+    "links": 281,
+    "selectors": 277,
+    "observed": 277,
+    "passed": 271,
     "failed": 6,
     "unrun": 0,
     "pass_roles": {
       "positive": 27,
       "refusal": 27,
       "recovery": 27,
-      "supplemental": 182
+      "supplemental": 194
     }
   },
   "historical_product": "950e310f6361258d22dd73e2de8d0ff08b4a01cb",
@@ -5554,9 +5561,129 @@
           "source_sha256": "53d56b216107c0cd0e9bf391b4edc7826e66c6a6353a8c224256ddaec056d82e",
           "run": "R",
           "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact binding::tests::a_revocation_that_races_the_admission_refuses_the_late_bind_until_its_window_passes --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "actual_tcp_blocked_signed_response_holds_revocation_until_key_deadline_closes_socket_and_releases_proof",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact actual_tcp_blocked_signed_response_holds_revocation_until_key_deadline_closes_socket_and_releases_proof --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "actual_tcp_idle_signed_peers_retire_for_store_key_device_credential_identity_root_and_key_expiry",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact actual_tcp_idle_signed_peers_retire_for_store_key_device_credential_identity_root_and_key_expiry --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "refresh_union_honors_shorter_old_source_expiry_but_successor_lifetime_uses_renewed_credential",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact refresh_union_honors_shorter_old_source_expiry_but_successor_lifetime_uses_renewed_credential --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "refreshed_store_lifetime_is_independent_of_retired_old_credential_incarnation",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact refreshed_store_lifetime_is_independent_of_retired_old_credential_incarnation --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "retired_peer_transport_lease_holds_real_root_until_cleanup_and_old_policy_cannot_adopt_restart",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact retired_peer_transport_lease_holds_real_root_until_cleanup_and_old_policy_cannot_adopt_restart --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "revocation_between_lifetime_checks_sends_no_delivery_that_comes_due",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact revocation_between_lifetime_checks_sends_no_delivery_that_comes_due --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "signed_handler_rejects_facts_only_public_carrier_without_resource_mutation",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact signed_handler_rejects_facts_only_public_carrier_without_resource_mutation --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "signed_verification_retains_original_store_lease_through_async_lookup_and_queued_revocation",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact signed_verification_retains_original_store_lease_through_async_lookup_and_queued_revocation --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "store_peer_key_deadline_invalidates_retained_transport_lease_without_new_store_poll",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact store_peer_key_deadline_invalidates_retained_transport_lease_without_new_store_poll --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "store_peer_lifetime_capacity_follows_last_clone_and_reclaims_dropped_registration",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact store_peer_lifetime_capacity_follows_last_clone_and_reclaims_dropped_registration --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "store_peer_lifetime_waits_for_authority_commits_instead_of_polling",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact store_peer_lifetime_waits_for_authority_commits_instead_of_polling --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_store_peer_authority",
+          "selector": "store_peer_rejects_forged_bearer_snapshot_device_and_foreign_policy_lifetime",
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "result": "Passed",
+          "source_sha256": "f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf",
+          "run": "PEER",
+          "command": "cargo test --locked --offline -p connect-service -p connect-server --features test-support,fault-injection --test gate6_store_peer_authority -- --exact store_peer_rejects_forged_bearer_snapshot_device_and_foreign_policy_lifetime --include-ignored --test-threads=1 --show-output --color=never"
         }
       ],
-      "linux_scope": "Physical peer renewal and late disconnect were exercised. Still verify wrong-direction frames and a restart requiring a fresh authenticated binding."
+      "linux_scope": "Peer renewal, key expiry, revocation before delivery and refusal of an old policy after restart were exercised. Still test wrong-direction frames and a fresh authenticated binding on a restarted listener. Measure the complete request for unexpected appends."
     },
     "TX-025": {
       "title": "Assistant, telephone or provider work",
