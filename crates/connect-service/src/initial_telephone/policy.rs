@@ -129,6 +129,9 @@ pub(crate) struct Leg {
     /// A test keeps the watcher from looking, to show what holds without it.
     #[cfg(feature = "test-support")]
     pub(crate) watcher_held: tokio::sync::watch::Sender<bool>,
+    /// True while the watcher is in a turn that began before a hold.
+    #[cfg(feature = "test-support")]
+    pub(crate) watcher_looking: tokio::sync::watch::Sender<bool>,
 }
 #[derive(Clone)]
 pub(crate) struct DialInvocation {

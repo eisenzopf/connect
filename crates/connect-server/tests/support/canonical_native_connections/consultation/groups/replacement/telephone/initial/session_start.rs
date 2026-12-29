@@ -545,6 +545,13 @@ async fn lost_while_nobody_has_noticed(loss: Loss) {
     service
         .hold_initial_sip_watcher_for_test(&call.connected.runtime, true)
         .unwrap();
+    // A turn that began before the hold is over before the loss is made.
+    service
+        .initial_sip_watcher_looking_for_test(&call.connected.runtime)
+        .unwrap()
+        .wait_for(|looking| !*looking)
+        .await
+        .unwrap();
     call.lose(loss).await;
     crate::canonical_native_connections::participants::flow(&call.client, handle, 1).await;
     let barrier = call.client.keepalive().await.unwrap();

@@ -1262,6 +1262,19 @@ impl Service {
                 held,
             )
     }
+    /// Whether the watcher of one called phone is in a turn. After a hold,
+    /// "not looking" means no turn that began before the hold is left.
+    #[cfg(feature = "test-support")]
+    pub fn initial_sip_watcher_looking_for_test(
+        &self,
+        id: &str,
+    ) -> Result<tokio::sync::watch::Receiver<bool>> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .initial_sip_watcher_looking_for_test(&rvoip_core::ids::ConnectionId::from_string(id))
+    }
     #[cfg(feature = "test-support")]
     pub fn initial_sip_watcher_turns_for_test(&self, id: &str) -> Result<u64> {
         self.canonical_runtime
