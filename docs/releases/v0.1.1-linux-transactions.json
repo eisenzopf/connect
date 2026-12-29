@@ -1,0 +1,2844 @@
+{
+  "historical_product": "950e310f6361258d22dd73e2de8d0ff08b4a01cb",
+  "historical_profile": "Local macOS arm64, isolated offline fixtures, one test thread",
+  "scope": "Linux ARM64 evidence requirements only",
+  "limits": {
+    "resident_sql_reads": 0,
+    "transient_writes": 0,
+    "replay_writes": 0,
+    "idle_probes": 0,
+    "max_data_writes_per_append": 2,
+    "max_fresh_precommit_checks": 1
+  },
+  "metrics": {
+    "Scope": "Linux ARM64 source commit, dependencies, profile, program, selector, transport, duration, load, concurrent Sessions, talkers, recipients, operations, payload size and partition skew.",
+    "Trace": "Correlate the contract, action, SDK path, actual YAML decisions, handler, owner, original, receipt, append IDs, output and replay. Include helper and worker connections.",
+    "OPS-009": "Per append and for the full request record Sessions, recipients, append count, SQL reads, writes, controls, changed rows, trigger calls and body statements, SQLite VM steps and elapsed time. Separate cold reads, append integrity, protected object IO and startup. Count shared child appends once.",
+    "Runtime": "Record lock wait, queue depth, CPU, memory, allocations, owner turns, channel hops and wakeups. Reject live domain SQL reads, writes outside the journal, repeated effects, idle probes and lost wakeups.",
+    "Load": "Compare matching baseline and candidate runs. Vary independent Sessions and one hot conversation. Sweep 0, 1, 32 and 4,096 recipients where applicable and reject overflow atomically. Record throughput, p50, p95, p99, worst latency and refusals under skew, slow consumption and writer saturation.",
+    "Failures": "Exercise success, refusal, immediate revocation, saturation, rollback, lost acknowledgments, crash before each checkpoint and recovery on each supported path. Preserve skipped and failed runs.",
+    "Review": "Retain exact evidence references and digests. Two independent reviewers check semantics and adversarial cases. Keep the original check IDs. Matrix and provider runs require separate authorization."
+  },
+  "shared_requirements": [
+    "CO-R001",
+    "CO-R002",
+    "CO-R004",
+    "CO-R032",
+    "CO-R052",
+    "CO-R054",
+    "CO-R055",
+    "CO-R056",
+    "CO-R058",
+    "CO-R059",
+    "CO-R062",
+    "CO-R063"
+  ],
+  "required_cases": {
+    "CO-R001": {
+      "CO-R001-P": "Every semantic mutation resolves to one versioned transition owner through all aliases.",
+      "CO-R001-N": "Inject a second decision owner or undeclared alias; wiring validation must reject it."
+    },
+    "CO-R002": {
+      "CO-R002-P": "Compile all six domain charts with typed guard/effect/outcome bindings.",
+      "CO-R002-N": "Unknown predicate, ambiguous guard, missing outcome or unreachable required state fails validation."
+    },
+    "CO-R003": {
+      "CO-R003-P": "SDK intent enters server-hosted shared orchestration; adapters report physical facts.",
+      "CO-R003-N": "SDK completion/status or a generic Core handler cannot invent authority or execute a second command."
+    },
+    "CO-R004": {
+      "CO-R004-P": "Effects execute outside reducer turns with declared prerequisites, deadlines and capacity.",
+      "CO-R004-N": "Hold an effect and fill its queue; unrelated decisions/media progress and capacity refusal is explicit."
+    },
+    "CO-R005": {
+      "CO-R005-P": "Session End preserves authorized Conversation context; explicit close follows its own contract.",
+      "CO-R005-N": "Transport reconnect or Session End must not silently create membership or destroy Conversation history."
+    },
+    "CO-R006": {
+      "CO-R006-P": "Addressed Message remains attributable through receipt and authorized history.",
+      "CO-R006-N": "A media Stream or provider callback cannot substitute an unrelated Message identity."
+    },
+    "CO-R007": {
+      "CO-R007-P": "Two Sessions and heterogeneous eligible Connections retain independent topology.",
+      "CO-R007-N": "One Session mutation cannot silently end or reconfigure another Session."
+    },
+    "CO-R008": {
+      "CO-R008-P": "Identity appearances retain Conversation scope and membership epochs.",
+      "CO-R008-N": "Removed/rejoined membership or another Conversation cannot reuse the old grant."
+    },
+    "CO-R009": {
+      "CO-R009-P": "Replacement preserves Participant identity and creates exact Connection/generation lineage.",
+      "CO-R009-N": "Stale physical incarnation cannot regain selected ownership after reconnect."
+    },
+    "CO-R010": {
+      "CO-R010-P": "Negotiate explicit media/data kinds, directions and eligible subscriptions.",
+      "CO-R010-N": "Unsupported direction, kind or recipient must be refused without changing admitted routes."
+    },
+    "CO-R011": {
+      "CO-R011-P": "Map all verbs and named application selectors to owners, scopes and actual API bindings.",
+      "CO-R011-N": "Unregistered HTTP/UCTP/SDK/task/admin/timer/provider mutation fails the wiring check."
+    },
+    "CO-R012": {
+      "CO-R012-P": "Role handoff changes the declared responsibility scope; device move preserves that responsibility.",
+      "CO-R012-N": "Device replacement cannot grant another Identity a role or refresh unrelated Sessions."
+    },
+    "CO-R013": {
+      "CO-R013-P": "Native ICE/path repair retains authorized logical attachment under exact generation rules.",
+      "CO-R013-N": "Repair must not masquerade as role handoff or bypass changed authority."
+    },
+    "CO-R014": {
+      "CO-R014-P": "Consult/return retains intended remote legs and explicitly scoped private/public edges.",
+      "CO-R014-N": "Private source markers must not appear at public receivers during any overlap."
+    },
+    "CO-R015": {
+      "CO-R015-P": "Public SDK/server paths preserve validated MIME, UTF-8/base64 and declared bounds.",
+      "CO-R015-N": "Malformed encoding, oversized body or excess references fails before dispatch."
+    },
+    "CO-R016": {
+      "CO-R016-P": "Freeze audience epochs and preserve original mutation/Message identity through retry.",
+      "CO-R016-N": "Membership expansion or retry cannot widen the original audience or duplicate provider send."
+    },
+    "CO-R017": {
+      "CO-R017-P": "Enforce authorized ancestry/history and distinguish local, delivered and client-read receipts.",
+      "CO-R017-N": "History read cannot fabricate human attention; inaccessible parent or file is not disclosed."
+    },
+    "CO-R018": {
+      "CO-R018-P": "Exact file generation, declared length/hash and bounded reservations produce an immutable ready artifact.",
+      "CO-R018-N": "Missing/corrupt/conflicting chunks and duplicate finish cannot publish inconsistent bytes."
+    },
+    "CO-R019": {
+      "CO-R019-P": "Authorized attachment references and protected retrieval honor their respective frozen audiences.",
+      "CO-R019-N": "Message history, direct grant or later membership must not accidentally grant unrelated file access."
+    },
+    "CO-R020": {
+      "CO-R020-P": "Review U6-REQ-0152/0154 resolution and test the chosen typed profile through public SDKs.",
+      "CO-R020-N": "Caller-supplied URLs or incompatible peers cannot silently bypass the approved artifact policy."
+    },
+    "CO-R021": {
+      "CO-R021-P": "Expiry retires eligible artifacts and reservations with bounded cleanup.",
+      "CO-R021-N": "One-hour cleanup cannot erase active authority, unresolved effects or required replay protection."
+    },
+    "CO-R022": {
+      "CO-R022-P": "Fresh decoded A/V and RTCP repair continue under held file hashing/storage and slow transfer.",
+      "CO-R022-N": "Restore file work inside a control/media owner; the media-progress assertion must fail."
+    },
+    "CO-R023": {
+      "CO-R023-P": "Separate journal acceptance from bounded provider effect and attributed receipt.",
+      "CO-R023-N": "Timeout or duplicate callback cannot cause blind resend or fabricated delivery."
+    },
+    "CO-R024": {
+      "CO-R024-P": "Disjoint Sessions/Conversations progress while one transport or SQL effect is held.",
+      "CO-R024-N": "Hold one effect under an ownership lock; independent-progress counter-test must detect blocking."
+    },
+    "CO-R025": {
+      "CO-R025-P": "Fresh source-marked PCM/pixels and repair continue while actual signaling, SQL and registry owners are held.",
+      "CO-R025-N": "Restore any audited media-to-control dependency and require the intended media-progress failure."
+    },
+    "CO-R026": {
+      "CO-R026-P": "Required-operation revocation fences its routes immediately; DTMF-only reduction preserves media.",
+      "CO-R026-N": "Hold SQL after unrelated scope change; no media suspension; stale revoked grant must still fail."
+    },
+    "CO-R027": {
+      "CO-R027-P": "SIP SDP/dialog/RTP/RTCP/SRTP, WebRTC ICE/DTLS, QUIC/WT profiles retain native contracts.",
+      "CO-R027-N": "Unsupported native negotiation fails honestly without fabricated browser-style readiness."
+    },
+    "CO-R028": {
+      "CO-R028-P": "Reliable UCTP control and negotiated QUIC/WT media run independently; WSS fallback uses companion WebRTC.",
+      "CO-R028-N": "Congest reliable control; no audio behind that TCP queue and no forced SIP-to-QUIC conversion."
+    },
+    "CO-R029": {
+      "CO-R029-P": "Core executes authorized source/recipient edges with required forwarding/mixing/transcoding.",
+      "CO-R029-N": "A slow receiver or unauthorized recorder cannot stall others or acquire media."
+    },
+    "CO-R030": {
+      "CO-R030-P": "Retain source timestamps, clock reports and receiver jitter/clock mapping across moves.",
+      "CO-R030-N": "Clock-offset, rate and generation discontinuities cannot be treated as one server wall clock."
+    },
+    "CO-R031": {
+      "CO-R031-P": "Applications request authorized operations; communication completion means only its declared result.",
+      "CO-R031-N": "LLM output or completed call cannot fabricate human approval or business success."
+    },
+    "CO-R032": {
+      "CO-R032-P": "Conversation, Message, Session, Participant, Connection and Stream events enter registered owners.",
+      "CO-R032-N": "A legacy Service/SDK Phase/Turn branch cannot mutate a migrated Conversation."
+    },
+    "CO-R033": {
+      "CO-R033-P": "Expose original intent, physical fact, receipt and resource join as independently attributable states.",
+      "CO-R033-N": "Ready/Completed/End acknowledgment cannot be treated as physical publication or joined cleanup."
+    },
+    "CO-R034": {
+      "CO-R034-P": "Duplicates/lost outcomes reconcile original effect and logical mutation with a nonrenewable deadline.",
+      "CO-R034-N": "Fresh envelope or delayed callback cannot create a second cut, renew deadline or select stale owner."
+    },
+    "CO-R035": {
+      "CO-R035-P": "Durable recovery reconciles exact original witness/model version after each uncertain boundary.",
+      "CO-R035-N": "Restart cannot reuse physical incarnation, blindly roll back a possible cut or replay stale authority."
+    },
+    "CO-R036": {
+      "CO-R036-P": "Slow observers/log sinks stay bounded; declared budgets hold and owned resources retire.",
+      "CO-R036-N": "Observer backlog must not block media; zero cold-RSS growth is not substituted for approved budgets."
+    },
+    "CO-R037": {
+      "CO-R037-P": "Adopt new/quiescent exact incarnations; shadow reducer issues no effects; all overlapping mutations use one owner.",
+      "CO-R037-N": "Old/new controllers racing, or admission without usable revoke/end, must be refused."
+    },
+    "CO-R038": {
+      "CO-R038-P": "Message, call, mixed-native attachment, consultation, handoff, device move, End and follow-up retain context.",
+      "CO-R038-N": "A fixture-only route or skipped stage cannot qualify the public normal-entry journey."
+    },
+    "CO-R039": {
+      "CO-R039-P": "Qualify supported phone-audio/laptop-video and authorized receive-only recorder/transcriber edges.",
+      "CO-R039-N": "Metadata projection or model vocabulary alone cannot count as implemented media capability."
+    },
+    "CO-R040": {
+      "CO-R040-P": "Delay/fail candidate transport, audio or keyframe; old eligible route keeps playing.",
+      "CO-R040-N": "Restore early retirement or old-video quiescing; intended continuity assertion must fail."
+    },
+    "CO-R041": {
+      "CO-R041-P": "Match operation, source/receiver generation and required audio/video observations before selection.",
+      "CO-R041-N": "Cached frame, unrelated keyframe or unsupported SIP presentation claim cannot satisfy readiness."
+    },
+    "CO-R042": {
+      "CO-R042-P": "Race revocation and publication in both orders at one exact ordered boundary.",
+      "CO-R042-N": "Separate preflight-check then publish must expose the revoked-target counterexample."
+    },
+    "CO-R043": {
+      "CO-R043-P": "Old permitted receiver continues until takeover evidence or fixed bounded cutoff capped by grant/shutdown.",
+      "CO-R043-N": "Lost release, repeated status or replay cannot renew drain or retire old receiver before publication."
+    },
+    "CO-R044": {
+      "CO-R044-P": "Temporary receiver fan-out is explicit; one selected publisher and correct local audio sink remain.",
+      "CO-R044-N": "Duplicate source acceptance or private predecode output at public sink must be rejected."
+    },
+    "CO-R045": {
+      "CO-R045-P": "Reviewed successor profile preserves stale-frame checks without freezing the old feed.",
+      "CO-R045-N": "Reuse old v1 final-ordinal meanings or admit retired generation and require contract/receiver failure."
+    },
+    "CO-R046": {
+      "CO-R046-P": "Drop first signed release while terminal SQL held; original runtime outbox recovers valid selection and media.",
+      "CO-R046-N": "Status completion, unrelated receipt or revoked generation cannot grant public playback."
+    },
+    "CO-R047": {
+      "CO-R047-P": "Before cut retain valid incumbent; uncertain/after cut reconcile exact owner and join retired workers.",
+      "CO-R047-N": "Late journal failure cannot blindly restore old public ownership or leak candidate resources."
+    },
+    "CO-R048": {
+      "CO-R048-P": "Rust, browser/Node TypeScript and Python plus HTTP/UCTP drive declared ingress.",
+      "CO-R048-N": "Test-only bypass or application connect.request fallback cannot count as integrated proof."
+    },
+    "CO-R049": {
+      "CO-R049-P": "Prepare/capture/render through usable candidate handle before terminal operation completion.",
+      "CO-R049-N": "Waiting for Completed before decoder readiness must be caught by held-terminal-SQL test."
+    },
+    "CO-R050": {
+      "CO-R050-P": "Current canonical public APIs perform rich content, named file operations and history with documented capability limits.",
+      "CO-R050-N": "Retired facade, wrong return type or Native DataMessage attachment assumption fails fixture/API validation."
+    },
+    "CO-R051": {
+      "CO-R051-P": "Negotiate v:2, uctp/2, connect/2 while preserving rtp-datagram/1 and HTTP h3 semantics.",
+      "CO-R051-N": "Unsupported profile is refused before effects; illustrative v1 slides cannot override current contract."
+    },
+    "CO-R052": {
+      "CO-R052-P": "Baseline 49 plus 18 extensions and named HTTP/SDK surfaces have owner, scope, capability and proof mapping.",
+      "CO-R052-N": "Schema recognition alone or one unregistered family cannot count as conformance."
+    },
+    "CO-R053": {
+      "CO-R053-P": "Preserve original logical IDs across uncertainty; verify current authority and declared revision footprint.",
+      "CO-R053-N": "Stale membership, wrong correlation or envelope timestamp cannot establish mutation order or new permission."
+    },
+    "CO-R054": {
+      "CO-R054-P": "Record stable clause identity, artifact role, applicability and supported profile for every inventory entry.",
+      "CO-R054-N": "Missing leaf obligation, silent renumbering or unsupported-as-pass classification fails coverage review."
+    },
+    "CO-R055": {
+      "CO-R055-P": "Native/media/Store rules keep their actual enforcement owner; Connect transitions reference relevant contracts.",
+      "CO-R055-N": "Per-packet statechart call or mandatory native clause misclassified as optional fails boundary review."
+    },
+    "CO-R056": {
+      "CO-R056-P": "Track exact contract, model and source versions; generated view derives from one ledger.",
+      "CO-R056-N": "Changed relevant input invalidates old evidence; a matching function name alone cannot mark verified."
+    },
+    "CO-R057": {
+      "CO-R057-P": "Closed effects and exact scope/generation capabilities are enforced at actual write/publication.",
+      "CO-R057-N": "Inject undeclared mutation or stale capability; actual boundary rejects it."
+    },
+    "CO-R058": {
+      "CO-R058-P": "Independently discover ingress/writers and match to manifest; all requirements have implementation bindings.",
+      "CO-R058-N": "Add an orphan ingress or remove its requirement; validation fails in either direction."
+    },
+    "CO-R059": {
+      "CO-R059-P": "Author and reviewer differ; integrated positive and intended causal negative share attributable provenance.",
+      "CO-R059-N": "Startup failure, skipped check or generated self-oracle cannot close a behavioral requirement."
+    },
+    "CO-R060": {
+      "CO-R060-P": "Ephemeral and persistent modes expose actual supported lifetimes; durable mode qualifies recovery/history.",
+      "CO-R060-N": "In-memory proof cannot qualify SIP/provider/durable-history behavior excluded by that profile."
+    },
+    "CO-R061": {
+      "CO-R061-P": "Advertise only qualified supported modes and refuse unsupported path without disturbing admitted route.",
+      "CO-R061-N": "Vocabulary for MoQ, recorder or attachment support cannot be advertised as an implemented capability."
+    },
+    "CO-R062": {
+      "CO-R062-P": "RA-F01 through RA-F12 each has diagnosed cause, integrated fix and intended negative plus passing positive.",
+      "CO-R062-N": "Diagnostics, component pass or fewer assertions cannot silently close a matrix failure."
+    },
+    "CO-R063": {
+      "CO-R063-P": "Review all gates for impact, requalify affected behavior and present scoped readiness before requesting matrix.",
+      "CO-R063-N": "Historical passes or a green local matrix cannot imply carrier scale, HA or unauthorized provider qualification."
+    }
+  },
+  "transactions": {
+    "TX-001": {
+      "title": "Invite or reinvite",
+      "flow": "invite",
+      "owner": "connect-session-runtime · Directory, SessionMembership and membership/lifecycle/invitations.rs",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Exercise an empty invitation and a multi-target reinvitation on each allowed transport. Trace the selected rows. Replay the prior invitation after a new grant and verify no extra append.",
+      "proposed_checks": {
+        "positive": "invite_one_plan_many_epochs checks one v3 choice, one revision and all distinct authorized deliveries.",
+        "negative": "reinvite_cross_owner_collision races an old reply and a reused ID with changed intent across owners. Reject the conflict without writing.",
+        "recovery": "invite_lost_receipt_after_eviction restores the exact result and original target epochs after a restart. Deny a withdrawn issuer."
+      },
+      "requirements": [
+        "CO-R007",
+        "CO-R008",
+        "CO-R011",
+        "CO-R024",
+        "CO-R031",
+        "CO-R034",
+        "CO-R037",
+        "CO-R038",
+        "CO-R048",
+        "CO-R053"
+      ],
+      "sdk": [
+        "SDK-007"
+      ],
+      "active_selectors": [
+        "YAML-033",
+        "YAML-235",
+        "YAML-236",
+        "YAML-237"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-001": {
+          "branch": "New invitation or reinvitation",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Issue ID, scoped original, target epochs, offer, revision, receipt and frozen audience.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-002": {
+          "branch": "Accepted solo invitation with a creator event",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Original, empty target set, accepted intent, creator epoch and delivery.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-002": {
+      "title": "Accept, reject or cancel an invitation",
+      "flow": "reply",
+      "owner": "connect-session-runtime · SessionMembership, membership/lifecycle/replies.rs and cancellation.rs",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Race accept and cancel, then restart before delivery. Check one winning decision and current-authorized replay. Two ready devices for one Participant must not start a Session with another Participant missing.",
+      "proposed_checks": {
+        "positive": "single_reply_winner checks refusal of one target leaves other invitations intact and a valid acceptance binds the correct issue.",
+        "negative": "reply_cancel_same_revision admits concurrent acceptance and cancellation. Exactly one wins and stale issues cannot activate media.",
+        "recovery": "reply_reopen_before_last_flow restores accepted membership without reporting readiness. One later valid flow produces one activation."
+      },
+      "requirements": [
+        "CO-R007",
+        "CO-R008",
+        "CO-R024",
+        "CO-R026",
+        "CO-R034",
+        "CO-R037",
+        "CO-R038",
+        "CO-R053"
+      ],
+      "sdk": [
+        "SDK-008",
+        "SDK-009",
+        "SDK-010"
+      ],
+      "active_selectors": [
+        "YAML-034",
+        "YAML-035",
+        "YAML-036",
+        "YAML-037",
+        "YAML-038",
+        "YAML-039",
+        "YAML-040",
+        "YAML-041",
+        "YAML-042",
+        "YAML-043",
+        "YAML-207",
+        "YAML-208"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-003": {
+          "branch": "Accept, reject or cancel an invitation",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Winner, issue and epoch, roster delta, revision, response and audience.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-004": {
+          "branch": "Later activation after the last required flow",
+          "scope": "event",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Last required public readiness, activation time, start, roster and projections.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-003": {
+      "title": "Leave, change role or update media",
+      "flow": "change",
+      "owner": "connect-session-runtime · membership/lifecycle/staging/proposal.rs and a proposed CodecBatch keyed by policy revision and device generation",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Change codecs with two eligible live targets. Force one target to fail and the other to lose its response. Query, cancel and restart under the original reference. Separately revoke an active role while the writer is blocked.",
+      "proposed_checks": {
+        "positive": "codec_final_target_resolves accepts the last required current-generation result exactly once and exposes aggregate status.",
+        "negative": "codec_old_generation_late rejects stale or duplicate results and never converts a partial device failure into success.",
+        "recovery": "codec_partial_restart recovers unfinished attempts and resolves only on attributable evidence without replaying a device change."
+      },
+      "requirements": [
+        "CO-R007",
+        "CO-R008",
+        "CO-R010",
+        "CO-R024",
+        "CO-R026",
+        "CO-R029",
+        "CO-R037"
+      ],
+      "sdk": [
+        "SDK-014"
+      ],
+      "active_selectors": [
+        "YAML-044",
+        "YAML-045",
+        "YAML-046",
+        "YAML-110",
+        "YAML-111",
+        "YAML-112",
+        "YAML-113",
+        "YAML-114",
+        "YAML-115",
+        "YAML-209",
+        "YAML-216",
+        "YAML-217",
+        "YAML-218",
+        "YAML-250",
+        "YAML-251",
+        "YAML-252",
+        "YAML-253"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-005": {
+          "branch": "Role, leave or policy change without live codec reconciliation",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Policy or membership delta, revision, frozen affected set, child obligations, result and recipients.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-006": {
+          "branch": "Codec policy with live reconciliation through a definitive aggregate result",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "One batch for the addressed policy decision and the private reconciliation admission with frozen target set and child obligations. Only policy recipients receive deliveries.",
+              "writes": 2
+            },
+            {
+              "phase": "final",
+              "fact": "Reconciliation original, verified target outcomes and final disposition. No public Session event.",
+              "writes": 1
+            }
+          ]
+        }
+      }
+    },
+    "TX-004": {
+      "title": "End a Session or a connection",
+      "flow": "end",
+      "owner": "connect-session-runtime · membership/lifecycle/ending.rs with connect-service membership_journal/host.rs and canonical_native_streams/end.rs",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Revoke before issue and immediately after its commit. Interrupt before fencing, after the join and before settlement. Recover twice with the same original. Verify no revived media, no duplicate departure, no orphan Task effect and no clean result without release evidence.",
+      "proposed_checks": {
+        "positive": "end_connection_preserves_other_legs checks one generation ends while the Session and unrelated connections remain live.",
+        "negative": "end_revoked_before_dispatch denies execution despite queued work. A timeout alone cannot prove release.",
+        "recovery": "end_after_dispatch_reopens_fenced reconciles the original attempt after a crash and emits terminal state only after correlated join."
+      },
+      "requirements": [
+        "CO-R007",
+        "CO-R024",
+        "CO-R026",
+        "CO-R033",
+        "CO-R034",
+        "CO-R035",
+        "CO-R037",
+        "CO-R038",
+        "CO-R047"
+      ],
+      "sdk": [
+        "SDK-015",
+        "SDK-019"
+      ],
+      "active_selectors": [
+        "YAML-091",
+        "YAML-092",
+        "YAML-093",
+        "YAML-094",
+        "YAML-095",
+        "YAML-096",
+        "YAML-097",
+        "YAML-098",
+        "YAML-099",
+        "YAML-176",
+        "YAML-177",
+        "YAML-178",
+        "YAML-224",
+        "YAML-228",
+        "YAML-229",
+        "YAML-230",
+        "YAML-254",
+        "YAML-255",
+        "YAML-256"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-007": {
+          "branch": "Pure local end or independently proven release",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Terminal state, cause, generation, join evidence, receipt, record obligation and recipients.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-008": {
+          "branch": "Session or connection end that can affect an independent adapter",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "End intent and exact teardown attempt, scope, expected generation and obligations.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Verified release, disposition, affected roster and any Session record obligation.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-009": {
+          "branch": "Signed connection end with an addressed admission",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Owner acceptance and generation-bound teardown attempt.",
+              "writes": 2
+            },
+            {
+              "phase": "complete",
+              "fact": "Physical release and connection result for the authorized audience.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-005": {
+      "title": "Negotiate a connection",
+      "flow": "offer",
+      "owner": "Extend connect-session-runtime ConnectionBook with a proposed OfferOriginal indexed by tenant, principal and operation ID. Bind the Session, Connection generation, endpoint and attempt to the same original.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Release a pending generation, deliver its late signed answer and confirm no ready event. Meter acceptance, attempt and successful finish individually, including the journal trigger.",
+      "proposed_checks": {
+        "positive": "offer_answer_precedes_ready submits one signed offer, records an answer and holds the decoder. Expect zero ready notices until the decoder succeeds, then one activation and identical signed and HTTP status.",
+        "negative": "offer_late_answer_after_release releases generation one, installs generation two and delivers the original signed answer. Neither the new Connection nor its streams may activate from the old reply.",
+        "recovery": "offer_restart_after_device_issue interrupts after device dispatch. Reopen twice and verify one device invocation, the original attempt ID and no activation without its exact readiness evidence."
+      },
+      "requirements": [
+        "CO-R009",
+        "CO-R010",
+        "CO-R025",
+        "CO-R027",
+        "CO-R028",
+        "CO-R033",
+        "CO-R034",
+        "CO-R038",
+        "CO-R039",
+        "CO-R051"
+      ],
+      "sdk": [
+        "SDK-016"
+      ],
+      "active_selectors": [
+        "YAML-048",
+        "YAML-049",
+        "YAML-050",
+        "YAML-051",
+        "YAML-219",
+        "YAML-220",
+        "YAML-221",
+        "YAML-225"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-010": {
+          "branch": "Ready to dispatch with signed owner acceptance",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Offer, digest, reserved generation, capacity obligation, possible submission and owner acceptance.",
+              "writes": 2
+            },
+            {
+              "phase": "complete",
+              "fact": "Verified negotiation result, selected profile, generation and addressed events.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-011": {
+          "branch": "Accepted while negotiation is still queued",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Accepted offer and reservation, still unissued.",
+              "writes": 2
+            },
+            {
+              "phase": "issue",
+              "fact": "Precise transport attempt and correlation immediately before dispatch.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Confirmed, refused or otherwise definitive result and audience.",
+              "writes": 2
+            }
+          ],
+          "historical_writer_only": {
+            "source": "897b95ca4",
+            "scope": "Linux writer fixture",
+            "sessions": 1,
+            "recipients": 1,
+            "appends": 3,
+            "writes": 5,
+            "rows": 7,
+            "controls": 6,
+            "vm_steps": 508,
+            "elapsed_ms": 2.58,
+            "samples": [
+              {
+                "step": "Admit",
+                "reads": 0,
+                "writes": 2,
+                "rows": 2,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 124,
+                "elapsed_us": 61.915
+              },
+              {
+                "step": "Issue",
+                "reads": 0,
+                "writes": 1,
+                "rows": 1,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 91,
+                "elapsed_us": 26.54
+              },
+              {
+                "step": "Finish and publish",
+                "reads": 0,
+                "writes": 2,
+                "rows": 4,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 269,
+                "elapsed_us": 119.58
+              }
+            ]
+          }
+        }
+      }
+    },
+    "TX-006": {
+      "title": "Control or renegotiate a connection",
+      "flow": "control",
+      "owner": "Move the live ControlSlot from connect-store into connect-session-runtime beside ControlTurn for each Connection generation. Extend the service offer_journal control witness with the initiating principal, operation ID, stream revision and device attempt.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Force a definitely refused parameter exchange and a separate lost answer. Check that the first preserves the usable profile and the second keeps the original uncertain without a second signal. Trace the chart decision relative to durable commit.",
+      "proposed_checks": {
+        "positive": "control_codec_children_settle_once issues a codec change to two devices, accepts one response and refuses the other. Verify each child settles once and the aggregate status reports both outcomes without claiming full application.",
+        "negative": "control_wrong_generation_cannot_publish substitutes another generation after dispatch. Expect zero success deliveries and no change to the last confirmed profile. A fresh request may proceed only after the original is resolved.",
+        "recovery": "control_restart_after_lost_reply drops a device response, reopens and retries the same operation. Expect one device signal, unresolved status and eventual settlement only from the matching witness."
+      },
+      "requirements": [
+        "CO-R009",
+        "CO-R010",
+        "CO-R026",
+        "CO-R029",
+        "CO-R039",
+        "CO-R041"
+      ],
+      "sdk": [
+        "SDK-017"
+      ],
+      "active_selectors": [
+        "YAML-083",
+        "YAML-084",
+        "YAML-085",
+        "YAML-086",
+        "YAML-246"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-012": {
+          "branch": "Signed device update ready for dispatch",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Original, current revision, intended device attempt and acceptance event.",
+              "writes": 2
+            },
+            {
+              "phase": "complete",
+              "fact": "Applied or refused parameters, revision, effect disposition and result audience.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-013": {
+          "branch": "Local capability advertisement",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Catalog change, version, result and permitted recipients.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-014": {
+          "branch": "Owner acceptance before device dispatch is eligible",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Accepted owner event and unissued command.",
+              "writes": 2
+            },
+            {
+              "phase": "issue",
+              "fact": "One precise device attempt at dispatch.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Verified disposition, actual revision and authorized projections.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-007": {
+      "title": "Repair transport and exchange candidates",
+      "flow": "repair",
+      "owner": "Add a proposed IceRestart owner to connect-session-runtime connection state keyed by Connection generation, original peer, stream revision and ICE generation. Keep transient probe state separate from explicit restart originals.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Compare a passive network change, refused trickle and an explicit restart. Replay stale and interrupted generations and confirm one issue, no early cutover, no second dispatch, and no SDP in public receipts.",
+      "proposed_checks": {
+        "positive": "repair_probe_then_explicit_restart checks a passive probe leaves the operation count unchanged. Observe one signed restart on the same peer and confirm one ICE generation change, unchanged logical streams and independently decoded duplex media.",
+        "negative": "repair_stale_or_foreign_peer rejects stale counters, an altered DTLS identity and an HTTP mutation before physical IO. Verify no SDP appears in public status, events or diagnostics.",
+        "recovery": "repair_restart_with_captured_answer reopens after answer capture and before connectivity evidence. Recover the same private answer without gathering again. Keep the original uncertain until its own peer and generation are observed."
+      },
+      "requirements": [
+        "CO-R009",
+        "CO-R013",
+        "CO-R025",
+        "CO-R027",
+        "CO-R028",
+        "CO-R030",
+        "CO-R051"
+      ],
+      "sdk": [],
+      "active_selectors": [
+        "YAML-087",
+        "YAML-088",
+        "YAML-089",
+        "YAML-090"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-015": {
+          "branch": "Passive repair, candidate or path migration without a business mutation",
+          "scope": "command",
+          "checkpoints": []
+        },
+        "JRN-016": {
+          "branch": "Explicit browser ICE restart with baseline available at issue",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Bound restart original, protected baseline reference, generation and attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "observe",
+              "fact": "Private immutable answer reference and binding before returning the answer.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Attributed engine result and ICE counter, with an authorized outcome projection free of SDP.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-017": {
+          "branch": "Restart accepted before the private baseline exists",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Scoped accepted operation and original slot.",
+              "writes": 2
+            },
+            {
+              "phase": "issue",
+              "fact": "Verified baseline reference and one attempted generation.",
+              "writes": 1
+            },
+            {
+              "phase": "observe",
+              "fact": "Bound answer reference before delivery.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Engine settlement, counter and safe status.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-008": {
+      "title": "Select tracks, hold, resume or mute",
+      "flow": "select",
+      "owner": "Extend connect-session-runtime ConnectionBook with a proposed ReceiverSelection indexed by receiver Connection generation and subscription revision. Retain the confirmed set of source streams and each source generation alongside the ControlTurn.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Compare a repeated equivalent selector under a new operation ID with an exact retry and a changed-resource selection. Count SQL and adapter calls for each. Deny one source before commit and check that every original route survives.",
+      "proposed_checks": {
+        "positive": "selection_repeat_and_resource_change compares an exact retry, an equivalent new request and a request adding a resource. Expect no new device exchange for the first two, one for the third and one coherent receiver view.",
+        "negative": "selection_withdraw_one_source revokes one of three proposed sources before publication. Reject the whole change and confirm no proposed route starts and all still-authorized prior routes survive.",
+        "recovery": "selection_reopen_after_exchange loses the exchange result, reopens and checks the original attempt before any route change. A matching observation may publish once. Retry must never renegotiate or broaden the audience."
+      },
+      "requirements": [
+        "CO-R010",
+        "CO-R024",
+        "CO-R025",
+        "CO-R029",
+        "CO-R030",
+        "CO-R036",
+        "CO-R038",
+        "CO-R039"
+      ],
+      "sdk": [
+        "SDK-020",
+        "SDK-021"
+      ],
+      "active_selectors": [
+        "YAML-075",
+        "YAML-076",
+        "YAML-077",
+        "YAML-078",
+        "YAML-079",
+        "YAML-080",
+        "YAML-081",
+        "YAML-082",
+        "YAML-234",
+        "YAML-245"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-018": {
+          "branch": "Signed subscription or unsubscription sent to Core",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Selector original and exact programme attempt with the accepted owner event.",
+              "writes": 2
+            },
+            {
+              "phase": "complete",
+              "fact": "Whole applied or refused programme, revision and authorized outcome.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-019": {
+          "branch": "Selector-only mutation with no Core or wire work",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Committed selector and revision, prescribed future work and audience.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-020": {
+          "branch": "Internal stream.reconcile with known programme",
+          "scope": "child",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Child original, parent reference, plan and device attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Observed materialization or refusal with authorized status.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-021": {
+          "branch": "Owner acceptance before device dispatch is eligible",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Accepted owner event and unissued command.",
+              "writes": 2
+            },
+            {
+              "phase": "issue",
+              "fact": "One precise device attempt at dispatch.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Verified disposition, actual revision and authorized projections.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-009": {
+      "title": "Replace a device",
+      "flow": "replace",
+      "owner": "Use connect-session-runtime Session, MoveRequest and CutAttempt with the existing connect-service Replacer. Index each original by tenant, principal and operation ID and bind the incumbent, retained leg, candidate and their generations.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Interrupt after the INVITE and after the cut. Restart after a successful transfer and require the new topology revision exactly once. Check the same result, no redial and no legacy operation writes. Deny legacy reads during a cold movement snapshot. Check WebRTC generation, video reservation and device confirmation.",
+      "proposed_checks": {
+        "positive": "replace_one_cut_two_readers submits one prepared replacement and compares signed and HTTP status. Measure one physical cut, one successor sender, no incumbent send after publication and exactly one release per reservation.",
+        "negative": "replace_stale_candidate_refuses_cut changes the candidate generation after preparation. The previous sender must remain live, with no successor publication and no release of another original's capacity.",
+        "recovery": "replace_restart_after_published_cut drops the confirmation after publication and reopens. Verify the exact successor, original audience and unresolved drain are recovered without another cut or revival of the old sender."
+      },
+      "requirements": [
+        "CO-R009",
+        "CO-R012",
+        "CO-R025",
+        "CO-R026",
+        "CO-R033",
+        "CO-R034",
+        "CO-R038",
+        "CO-R040",
+        "CO-R041",
+        "CO-R042",
+        "CO-R043",
+        "CO-R044",
+        "CO-R045",
+        "CO-R046",
+        "CO-R047",
+        "CO-R048",
+        "CO-R049",
+        "CO-R057"
+      ],
+      "sdk": [
+        "SDK-018"
+      ],
+      "active_selectors": [
+        "YAML-052",
+        "YAML-054",
+        "YAML-055",
+        "YAML-057",
+        "YAML-058",
+        "YAML-060",
+        "YAML-061",
+        "YAML-062",
+        "YAML-063",
+        "YAML-064",
+        "YAML-065",
+        "YAML-066",
+        "YAML-118",
+        "YAML-129",
+        "YAML-167",
+        "YAML-168",
+        "YAML-169",
+        "YAML-170",
+        "YAML-171",
+        "YAML-172",
+        "YAML-173",
+        "YAML-174",
+        "YAML-175",
+        "YAML-176",
+        "YAML-177",
+        "YAML-178",
+        "YAML-179",
+        "YAML-231",
+        "YAML-232",
+        "YAML-233"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-022": {
+          "branch": "Single cut with prior reservation and later readiness",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Original, binding generation, candidate reservation and runtime outbox obligation.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Authorized single cut attempt against the ready candidate.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Actual cut witness, installed generation, topology, final receipt and deliveries.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-023": {
+          "branch": "Only the cut and result on an already reserved, ready original",
+          "scope": "segment",
+          "checkpoints": [
+            {
+              "phase": "issue",
+              "fact": "Exact authorized generation-bound cut attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Cut witness and atomic adoption, outcome and audience.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-024": {
+          "branch": "Cut requiring a separately durable capture before adoption",
+          "scope": "segment",
+          "checkpoints": [
+            {
+              "phase": "issue",
+              "fact": "One generation-bound movement attempt on the reserved original.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Actual movement and audience witness with the original still open.",
+              "writes": 1
+            },
+            {
+              "phase": "final",
+              "fact": "Adopted successor, retired source, topology revision, receipt and addressed deliveries.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-025": {
+          "branch": "Signed native example with every milestone committed separately",
+          "scope": "profile",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Reserve original, source, candidate, next generation and outbox.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Possibly invoked prepare attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Actual preparation ticket before exposing prepared status.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Signed target allocation and binding attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Allocated peer and actual binding before accepting resource start.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Resource start under the fresh signed target request.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Confirmed negotiated resources, still private.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Attachment attempt against the confirmed resources.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Actual attached candidate and controller binding.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Muted activation attempt on that attachment.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Confirmed muted scene and controller revision.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Once-only private readiness verification under that scene.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Attributed private readiness for this generation.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Authorized physical commit attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Confirmed physical cut and audience proof.",
+              "writes": 1
+            },
+            {
+              "phase": "final",
+              "fact": "Atomic successor and retirement projection with final result and audience.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-026": {
+          "branch": "Telephone allocation through dial outcome",
+          "scope": "segment",
+          "checkpoints": [
+            {
+              "phase": "issue",
+              "fact": "Allocation attempt for the existing telephone replacement.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Actual binding, planned Call-ID and immutable destination reference.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Once-only dial attempt using that recorded correlation.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Attributed dial result with any remaining movement obligations still open.",
+              "writes": 1
+            }
+          ]
+        },
+        "JRN-027": {
+          "branch": "Later retirement observed independently",
+          "scope": "event",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Retired generation and observed cause with authorized event audience.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-066": {
+          "branch": "Installed native or WebRTC switch with one device attempt",
+          "scope": "profile",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Reserve the original and exact target scope, including the WebRTC video reservation when applicable.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Commit the private ticket to prepare the candidate.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Confirm that ticket and its physical generation before proceeding.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Commit the private ticket to allocate the signed endpoint.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Confirm that ticket and its physical generation before proceeding.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Commit the private ticket to start muted media.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Confirm that ticket and its physical generation before proceeding.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Record the cut attempt after duplex readiness.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Settle the cut, Session topology and original receipt together. Deliver to the issuer.",
+              "writes": 2
+            }
+          ],
+          "historical_writer_only": {
+            "source": "897b95ca4",
+            "scope": "Linux writer fixture",
+            "sessions": 1,
+            "recipients": 1,
+            "appends": 9,
+            "writes": 10,
+            "rows": 10,
+            "controls": 18,
+            "vm_steps": 953,
+            "elapsed_ms": 4.337,
+            "samples": [
+              {
+                "step": "Admit",
+                "reads": 0,
+                "writes": 1,
+                "rows": 1,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 98,
+                "elapsed_us": 54.415
+              },
+              {
+                "step": "Issue prepare",
+                "reads": 0,
+                "writes": 1,
+                "rows": 1,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 91,
+                "elapsed_us": 25.874
+              },
+              {
+                "step": "Confirm prepare",
+                "reads": 0,
+                "writes": 1,
+                "rows": 1,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 97,
+                "elapsed_us": 21.375
+              },
+              {
+                "step": "Issue allocation",
+                "reads": 0,
+                "writes": 1,
+                "rows": 1,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 91,
+                "elapsed_us": 24.666
+              },
+              {
+                "step": "Confirm allocation",
+                "reads": 0,
+                "writes": 1,
+                "rows": 1,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 97,
+                "elapsed_us": 20.25
+              },
+              {
+                "step": "Issue start",
+                "reads": 0,
+                "writes": 1,
+                "rows": 1,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 91,
+                "elapsed_us": 22.416
+              },
+              {
+                "step": "Confirm start",
+                "reads": 0,
+                "writes": 1,
+                "rows": 1,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 97,
+                "elapsed_us": 20.0
+              },
+              {
+                "step": "Issue switch",
+                "reads": 0,
+                "writes": 1,
+                "rows": 1,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 91,
+                "elapsed_us": 19.208
+              },
+              {
+                "step": "Finish and publish",
+                "reads": 0,
+                "writes": 2,
+                "rows": 2,
+                "triggers": 0,
+                "trigger_statements": 0,
+                "vm_steps": 128,
+                "elapsed_us": 54.582
+              }
+            ]
+          }
+        },
+        "JRN-067": {
+          "branch": "Installed telephone transfer with a confirmed SIP dialog",
+          "scope": "profile",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Reserve the original and Session address.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Record the private Call-ID before the outbound INVITE.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Record the independent device attempt before cutting the ready route.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Settle the INVITE and cut in one fact INSERT and append the authorized delivery in one INSERT.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-010": {
+      "title": "Consult privately and return",
+      "flow": "consult",
+      "owner": "Bind connect-session-runtime Handoffs to each Session. Resolve a consultation OriginalId within its tenant and principal and bind its primary, retained and private candidate Connections. Keep return as its own original linked to the consultation record.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Interrupt immediately after the private switch and again after the return. Recover by original ID, check the retained party hears only the selected hold treatment and confirm that private audio and context never reach public recipients.",
+      "proposed_checks": {
+        "positive": "consult_hold_and_return_once exercises silence and configured hold media. Measure zero private frames at public receivers, one private switch and one return restoring only the retained authorized routes.",
+        "negative": "consult_wrong_retained_leg_denied uses the original consultation record with an unrelated retained Connection. Refuse before Core switching and verify the current private floor and hold treatment are unchanged.",
+        "recovery": "consult_reopen_on_each_switch interrupts separately after private application and after return. Reopen and reconcile the original switch before any retry. Verify the two operation IDs remain distinct and candidate retirement happens once."
+      },
+      "requirements": [
+        "CO-R012",
+        "CO-R014",
+        "CO-R025",
+        "CO-R029",
+        "CO-R033",
+        "CO-R038",
+        "CO-R040",
+        "CO-R044",
+        "CO-R047"
+      ],
+      "sdk": [
+        "SDK-011",
+        "SDK-012"
+      ],
+      "active_selectors": [
+        "YAML-067",
+        "YAML-068",
+        "YAML-070",
+        "YAML-071",
+        "YAML-072",
+        "YAML-073",
+        "YAML-181",
+        "YAML-182",
+        "YAML-183",
+        "YAML-184",
+        "YAML-185",
+        "YAML-186",
+        "YAML-187",
+        "YAML-188",
+        "YAML-193",
+        "YAML-194",
+        "YAML-195",
+        "YAML-200",
+        "YAML-204",
+        "YAML-205",
+        "YAML-267",
+        "YAML-268",
+        "YAML-269",
+        "YAML-270",
+        "YAML-271",
+        "YAML-272",
+        "YAML-273",
+        "YAML-274",
+        "YAML-275",
+        "YAML-276",
+        "YAML-277",
+        "YAML-278",
+        "YAML-279",
+        "YAML-280",
+        "YAML-281",
+        "YAML-282",
+        "YAML-283",
+        "YAML-284",
+        "YAML-285",
+        "YAML-286",
+        "YAML-287"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-028": {
+          "branch": "Consultation with a later authorized private switch",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Original, reserved legs, private audience and retained connection.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Single private switch attempt bound to the proven prepared leg.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Actual private programme, consultation lifetime, return binding and permitted status.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-029": {
+          "branch": "Return on an existing prepared consultation",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Return request, parent, retained endpoints and restoration attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Observed restoration, private retirement and scoped disposition.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-011": {
+      "title": "Transfer responsibility",
+      "flow": "handoff",
+      "owner": "Use connect-session-runtime Handoffs and the Session move executor. Key the transfer by tenant, principal and operation ID with source and successor generations, participant epochs, role scope and outgoing disposition.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Compare observe and leave at both role scopes. Change the receiver generation before commit, then replay a stale acknowledgment. Verify the previous receiver survives a refused cut and only conversation scope changes role defaults. Measure the actual media gap on success.",
+      "proposed_checks": {
+        "positive": "handoff_scope_and_disposition_matrix covers observe and leave at Session and Conversation scope. Measure the media gap and verify a single successor, the expected retiring or observing leg and the correct role defaults for each case.",
+        "negative": "handoff_receiver_changed_before_cut changes the prepared receiver generation and delivers a stale acknowledgement. No successor may publish and the authorized incumbent must retain its role.",
+        "recovery": "handoff_reopen_before_cut_confirmation restarts after the cut but before receipt publication. Recover the exact movement, role epochs and pending retirement. Confirm repeated status queries and retries cannot perform a second transfer."
+      },
+      "requirements": [
+        "CO-R012",
+        "CO-R014",
+        "CO-R026",
+        "CO-R033",
+        "CO-R038",
+        "CO-R040",
+        "CO-R041",
+        "CO-R042",
+        "CO-R043",
+        "CO-R044",
+        "CO-R045",
+        "CO-R046",
+        "CO-R047",
+        "CO-R049"
+      ],
+      "sdk": [
+        "SDK-013"
+      ],
+      "active_selectors": [
+        "YAML-053",
+        "YAML-054",
+        "YAML-055",
+        "YAML-057",
+        "YAML-058",
+        "YAML-061",
+        "YAML-062",
+        "YAML-063",
+        "YAML-118",
+        "YAML-129",
+        "YAML-167",
+        "YAML-168",
+        "YAML-169",
+        "YAML-170",
+        "YAML-171",
+        "YAML-172",
+        "YAML-173",
+        "YAML-174",
+        "YAML-175",
+        "YAML-176",
+        "YAML-177",
+        "YAML-180",
+        "YAML-200",
+        "YAML-204",
+        "YAML-205",
+        "YAML-231",
+        "YAML-232",
+        "YAML-233",
+        "YAML-273",
+        "YAML-274",
+        "YAML-288",
+        "YAML-289",
+        "YAML-290"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-030": {
+          "branch": "Reserved handoff with later target readiness",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Original, retained parties, scope, role plan and publication reservation.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Authorized transfer attempt for the ready target and exact generation.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Physical switch, ownership, role changes, outgoing disposition and audiences.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-031": {
+          "branch": "Durable definitive refusal before an attempt",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Refused original, bounded reason, scoped digest and no attempt.",
+              "writes": 1
+            }
+          ]
+        }
+      }
+    },
+    "TX-012": {
+      "title": "Open or close a conversation",
+      "flow": "room",
+      "owner": "Extend connect-session-runtime membership::Conversation in Directory, keyed by installation, tenant and conversation. Track revision, idle deadline, close operation and outstanding Session generations in the existing close plan.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Close with an active Session, race a new admission, then retry with a different reason. Check the fence, child terminal fact and original reason. Retry an opening after restart and check the original appearances. Advance a blocked idle deadline and release its last child. Require one closure and no periodic blocked-work checks.",
+      "proposed_checks": {
+        "positive": "room_close_two_children_once closes a room with two active Sessions, observes releases in reverse order and verifies one terminal result with the supplied reason and no new grants.",
+        "negative": "room_idle_blocked_then_explicit_fence races idle expiry, explicit close and grant_actor. The idle attempt cannot evict a child. A late grant and a changed reason on the same operation cannot cross the fence.",
+        "recovery": "room_recover_partial_close restarts after the first child release, resumes only the unresolved generation and returns the original closure on retry after a lost reply."
+      },
+      "requirements": [
+        "CO-R005",
+        "CO-R007",
+        "CO-R008",
+        "CO-R024",
+        "CO-R026",
+        "CO-R038"
+      ],
+      "sdk": [
+        "SDK-001",
+        "SDK-026"
+      ],
+      "active_selectors": [
+        "YAML-001",
+        "YAML-002",
+        "YAML-005",
+        "YAML-238",
+        "YAML-239",
+        "YAML-240",
+        "YAML-241",
+        "YAML-242",
+        "YAML-243"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-032": {
+          "branch": "Open, close without live children or eligible idle expiry",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Original, Conversation identity, defaults or close reason, revision, receipt and roster.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-033": {
+          "branch": "Accepted explicit close with live children",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Closing scope, principal and child obligations.",
+              "writes": 1
+            },
+            {
+              "phase": "final",
+              "fact": "All required joins, close reason, revision and audience.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-034": {
+          "branch": "Idle expiry blocked by activity",
+          "scope": "command",
+          "checkpoints": []
+        }
+      }
+    },
+    "TX-013": {
+      "title": "Change membership and history rights",
+      "flow": "member",
+      "owner": "Extend connect-session-runtime membership::Conversation with proposed HistoryGrant entries indexed by share, content and recipient epoch alongside participant, identity, invitation and dependent Session indexes.",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Remove and readmit one identity, revoke a history grant and replay an old receipt. Delay the original Session release past readmission and check the new epoch.",
+      "proposed_checks": {
+        "positive": "member_rejoin_scoped_share removes and readmits one identity, verifies a new epoch and grants exactly one older item. Revoke the share and check that the item disappears.",
+        "negative": "member_late_release_old_epoch delays old Session withdrawal until the new epoch joins. The former grant and receipt fail and the new Session remains active.",
+        "recovery": "member_restart_invitation_and_revoke restores invitation decisions and a revoked share from facts. Replaying the accepted join yields the same epoch and no duplicate dependent release."
+      },
+      "requirements": [
+        "CO-R005",
+        "CO-R008",
+        "CO-R016",
+        "CO-R017",
+        "CO-R019",
+        "CO-R024",
+        "CO-R026",
+        "CO-R037",
+        "CO-R038",
+        "CO-R053"
+      ],
+      "sdk": [
+        "SDK-004",
+        "SDK-005",
+        "SDK-006"
+      ],
+      "active_selectors": [
+        "YAML-006",
+        "YAML-007",
+        "YAML-008",
+        "YAML-009",
+        "YAML-010",
+        "YAML-011",
+        "YAML-120",
+        "YAML-121",
+        "YAML-122",
+        "YAML-131",
+        "YAML-132",
+        "YAML-133",
+        "YAML-134",
+        "YAML-135",
+        "YAML-136",
+        "YAML-137",
+        "YAML-138",
+        "YAML-139",
+        "YAML-140",
+        "YAML-141",
+        "YAML-142",
+        "YAML-143",
+        "YAML-144",
+        "YAML-210",
+        "YAML-211",
+        "YAML-212",
+        "YAML-213",
+        "YAML-214",
+        "YAML-215"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-035": {
+          "branch": "Membership or history-grant change",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Scoped grant, epoch, revision, known withdrawals, receipt and eligible projections.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-036": {
+          "branch": "Later dependent release batch",
+          "scope": "child",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Newly proved withdrawals referencing the original grant.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-014": {
+      "title": "Send or receive a message",
+      "flow": "message",
+      "owner": "Propose connect-messages::MessageIndex keyed by installation, tenant, conversation and message ID. Index original operation, sender and audience epochs, parent, attachment generations and journal position.",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Retry one logical send, then add a member and reply privately. Compare recipient and queued receipt counts and check that the reply cannot reveal prior content.",
+      "proposed_checks": {
+        "positive": "message_retry_frozen_audience sends to three recipients, retries the same operation, then adds a fourth member. Assert one message, three recipient seeds, no fourth delivery and no extra provider dispatch.",
+        "negative": "message_private_reply_scope rejects a reply that would expose its parent or attachment to a newly admitted recipient and checks that neither a delivery nor a receipt is created.",
+        "recovery": "message_restart_after_acceptance loses the acknowledgement after commit, restores the original message ID, body and recipient epochs and retries without a second fan-out."
+      },
+      "requirements": [
+        "CO-R006",
+        "CO-R015",
+        "CO-R016",
+        "CO-R017",
+        "CO-R019",
+        "CO-R022",
+        "CO-R023",
+        "CO-R038",
+        "CO-R050"
+      ],
+      "sdk": [
+        "SDK-002"
+      ],
+      "active_selectors": [
+        "YAML-012",
+        "YAML-013"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-037": {
+          "branch": "Public or private send accepted locally",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Original, message or immutable reference, reply link, exact recipients, receipt and outbox obligations.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-015": {
+      "title": "Delivery, read and receipt preference",
+      "flow": "receipt",
+      "owner": "Propose connect-messages::ReceiptIndex keyed by conversation, message, participant, membership epoch, channel and delivery ID. Track preference flags by participant epoch and retain rank, provenance and observation time.",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Acknowledge read with opt-in disabled, enable it and repeat. Replay older delivery and confirm no regression, provider receipt or disclosure of another preference.",
+      "proposed_checks": {
+        "positive": "receipt_preference_monotone reports a read with both flags disabled, then delivery only, then read enabled. Assert null, delivered and read respectively. A duplicate and a late delivery cannot regress the visible rank.",
+        "negative": "receipt_old_epoch_or_share_denied attempts acknowledgement after readmission and through a history share. Neither can report for the original recipient or disclose that recipient’s preferences.",
+        "recovery": "receipt_restart_after_reply_loss replays the same operation after restart and verifies the original recorded value, participant, epoch and unchanged observation time. A provider update cannot create a client read."
+      },
+      "requirements": [
+        "CO-R006",
+        "CO-R016",
+        "CO-R017",
+        "CO-R023",
+        "CO-R053"
+      ],
+      "sdk": [
+        "SDK-028"
+      ],
+      "active_selectors": [
+        "YAML-014",
+        "YAML-015",
+        "YAML-016",
+        "YAML-017",
+        "YAML-018",
+        "YAML-123",
+        "YAML-124",
+        "YAML-125",
+        "YAML-126",
+        "YAML-145"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-038": {
+          "branch": "Authorized delivery or read advance",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Attributed observation, covered boundary, allowed projection and command receipt.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-039": {
+          "branch": "Private preference or new no-change receipt",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Issuer, current epoch, private policy or no-change result.",
+              "writes": 1
+            }
+          ]
+        },
+        "JRN-040": {
+          "branch": "Exact duplicate under current authority",
+          "scope": "command",
+          "checkpoints": []
+        }
+      }
+    },
+    "TX-016": {
+      "title": "Begin, publish or retire an artifact",
+      "flow": "file",
+      "owner": "Propose connect-artifacts::ArtifactRegistry keyed by tenant, conversation, artifact and generation. Extend the existing Uploads and Reservation model with owner, audience epochs, expected size, SHA-256, expiry, visibility and retained references.",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Try a bad digest and race retirement with verification. Check that stale publication fails and that a retained reference remains readable only by its audience.",
+      "proposed_checks": {
+        "positive": "file_verified_once begins a two-chunk upload, finishes twice and verifies a single visible generation, its digest and byte-identical authorized reads. Retirement stops new reads without prematurely collecting pinned bytes.",
+        "negative": "file_delete_during_verify rejects a bad digest and pauses valid verification while retirement wins. A stale verifier cannot publish or expose incomplete bytes.",
+        "recovery": "file_restart_at_blob_rename interrupts between durable blob installation and publication. Recover by generation and digest, keep uncommitted bytes invisible and reconcile the same finish before reclaiming an orphan."
+      },
+      "requirements": [
+        "CO-R015",
+        "CO-R018",
+        "CO-R019",
+        "CO-R020",
+        "CO-R021",
+        "CO-R022",
+        "CO-R050"
+      ],
+      "sdk": [],
+      "active_selectors": [
+        "YAML-019",
+        "YAML-020",
+        "YAML-024",
+        "YAML-025",
+        "YAML-026",
+        "YAML-027",
+        "YAML-028",
+        "YAML-029",
+        "YAML-030"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-041": {
+          "branch": "Begin a private upload",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Upload original, principal, generation, limits and protected staging reference.",
+              "writes": 1
+            }
+          ]
+        },
+        "JRN-042": {
+          "branch": "Publish verified content or retire a visible file",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Verified content reference or tombstone, revision, receipt and authorized audience.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-017": {
+      "title": "Transfer an artifact chunk",
+      "flow": "chunk",
+      "owner": "Propose connect-artifacts::UploadStage under the registry reservation, keyed by artifact generation, owner, logical append ID and offset. Track committed length and a durable content digest per accepted range.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Retry one range through direct and link routes. Submit changed bytes, overlap and an old offset. Interrupt between file staging and append. Check the recovered offset, digest, orphan cleanup and statement counts.",
+      "proposed_checks": {
+        "positive": "chunk_same_original_once exercises direct and link uploads with exact retries of each original. Check one length advance per range, exact final digest and zero SQLite content writes.",
+        "negative": "chunk_conflicting_offset races different bytes at the same offset. Only the admitted range advances. Changed bytes on retry, expired links and an old generation cannot overwrite it.",
+        "recovery": "chunk_restart_torn_tail interrupts after staging bytes before confirming progress and again after confirmation before reply. Restore only verified ranges, discard an unconfirmed tail and reconcile an exact retry without duplicate bytes."
+      },
+      "requirements": [
+        "CO-R018",
+        "CO-R019",
+        "CO-R020",
+        "CO-R021",
+        "CO-R022"
+      ],
+      "sdk": [],
+      "active_selectors": [
+        "YAML-021",
+        "YAML-022",
+        "YAML-023"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-043": {
+          "branch": "Recoverable staging without a distinct promised journal receipt",
+          "scope": "command",
+          "checkpoints": []
+        },
+        "JRN-044": {
+          "branch": "Chunk with an independently durable application receipt",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Scoped original, generation, byte range, digest and offset.",
+              "writes": 1
+            }
+          ]
+        }
+      }
+    },
+    "TX-018": {
+      "title": "Cancel or reconcile an operation",
+      "flow": "decision",
+      "owner": "Proposed connect-session-runtime::operations::Decision with scoped OriginalKey and separate DecisionKey, shared with application owners",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Cancel after possible submission and reconcile with mismatched evidence. Preserve uncertainty, verify the immutable link at insertion and trace all writes. Decode signed success on each target kind and recover with the decision reference.",
+      "proposed_checks": {
+        "positive": "decision_two_references compares target and decision status through signed, HTTP and SDK recovery. One local batch contains both identities.",
+        "negative": "cancel_unproven_effect_keeps_unknown rejects mismatched evidence and unauthorized settled queries without disclosing the target or retrying another owner.",
+        "recovery": "decision_lost_ack_distinct_original reopens after commit and replays both references independently without issuing another cancellation."
+      },
+      "requirements": [
+        "CO-R003",
+        "CO-R011",
+        "CO-R023",
+        "CO-R033",
+        "CO-R034",
+        "CO-R035",
+        "CO-R046",
+        "CO-R047",
+        "CO-R053",
+        "CO-R057"
+      ],
+      "sdk": [
+        "SDK-023",
+        "SDK-024"
+      ],
+      "active_selectors": [
+        "YAML-104",
+        "YAML-105",
+        "YAML-146",
+        "YAML-147",
+        "YAML-148",
+        "YAML-149",
+        "YAML-150",
+        "YAML-151",
+        "YAML-152",
+        "YAML-153",
+        "YAML-154",
+        "YAML-155",
+        "YAML-156",
+        "YAML-157",
+        "YAML-158",
+        "YAML-159",
+        "YAML-160",
+        "YAML-161",
+        "YAML-162",
+        "YAML-163",
+        "YAML-165",
+        "YAML-222",
+        "YAML-223",
+        "YAML-226",
+        "YAML-227",
+        "YAML-266",
+        "YAML-291",
+        "YAML-292",
+        "YAML-293",
+        "YAML-294",
+        "YAML-295",
+        "YAML-296",
+        "YAML-297",
+        "YAML-298"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-045": {
+          "branch": "Cancel or reconcile using existing conclusive evidence",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Decision ID, target ID, observed state, disposition, any proven target resolution and recipient events.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-046": {
+          "branch": "Decision issues a new external cancellation",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Decision, target and cancellation attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Attributed cancellation result without silently resolving an uncertain target.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-019": {
+      "title": "Signal, report quality or observe a tone",
+      "flow": "signal",
+      "owner": "Add a proposed SignalSchedule in connect-session-runtime keyed by source Connection generation, original operation and per-destination attempt. Keep raw tones only in the authorized live schedule. Store protected intent verification material separately.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Use synthetic digits and check durable intent and journal payloads for the sequence. Replace the connection generation before delivery and verify no late dispatch or retry.",
+      "proposed_checks": {
+        "positive": "signal_mixed_targets_record_once sends synthetic tones to two authorized targets. Verify one submission per target, independent dispositions and no raw sequence in journal, status, events or diagnostics.",
+        "negative": "signal_generation_swap_blocks_delivery replaces the source before delivery and changes the submitted digits on retry. Verify no late packet and a conflict for changed intent under current authority.",
+        "recovery": "signal_restart_between_targets reopens after a possible first delivery and before the second. Preserve the first attempt as uncertain and mark the lost unissued schedule interrupted or expired. Neither destination may receive an automatic retry."
+      },
+      "requirements": [
+        "CO-R010",
+        "CO-R023",
+        "CO-R027",
+        "CO-R028",
+        "CO-R034",
+        "CO-R051"
+      ],
+      "sdk": [],
+      "active_selectors": [
+        "YAML-107",
+        "YAML-108",
+        "YAML-109",
+        "YAML-247",
+        "YAML-248",
+        "YAML-249"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-047": {
+          "branch": "Transient tone or quality sample",
+          "scope": "command",
+          "checkpoints": []
+        },
+        "JRN-048": {
+          "branch": "Quality policy without device IO",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Policy delta, revision, result and eligible recipients.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-049": {
+          "branch": "Send a signal to one independently authorized destination",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Keyed witness, original expiry and authorized destination set. No tone bytes.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Exact target generation and frame identity before local submission.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Correlated local outcome. An unresolved attempt stays unknown and cannot be submitted again.",
+              "writes": 1
+            }
+          ]
+        }
+      }
+    },
+    "TX-020": {
+      "title": "Read current state or operation status",
+      "flow": "read",
+      "owner": "connect-session-runtime · Directory, confirmed views and a proposed shared OriginalIndex keyed by contract scope",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Read the same resident receipt twice over HTTP. Measure reads and controls including admission. Revoke before a third read and check denial. Compare cold activation separately. Read an existing SIP leg under a different Conversation and after withdrawal. Neither request may disclose the leg.",
+      "proposed_checks": {
+        "positive": "resident_status_zero_sql compares the SDK result with the confirmed owner receipt under concurrent readers.",
+        "negative": "status_scope_denied_no_fallback rejects a stale epoch before disclosure, including ID collisions and conflicting pending publications.",
+        "recovery": "cold_original_exact_match verifies a retained receipt once after eviction. A second resident read issues no SQL and neither read writes."
+      },
+      "requirements": [
+        "CO-R003",
+        "CO-R007",
+        "CO-R024",
+        "CO-R025",
+        "CO-R036",
+        "CO-R038",
+        "CO-R053",
+        "CO-R060"
+      ],
+      "sdk": [
+        "SDK-003",
+        "SDK-022"
+      ],
+      "active_selectors": [],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-050": {
+          "branch": "Snapshot, operation status or authorized replay",
+          "scope": "command",
+          "checkpoints": []
+        }
+      }
+    },
+    "TX-021": {
+      "title": "Page history, events and records",
+      "flow": "history",
+      "owner": "connect-durable · ordered journal page reader, with current projection authorization in connect-service",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Commit a message and then a Session event in the same second. Compare live order with page size one after restart, reverse the order and skew clocks. Check resync after retention loss.",
+      "proposed_checks": {
+        "positive": "page_equal_times_one_cursor crosses a batch boundary with equal timestamps and multiple projections, without duplicates or skipped facts.",
+        "negative": "history_share_withdraw_mid_page prevents release after withdrawal, a rejoin or a forged cursor. Private operation metadata stays private.",
+        "recovery": "resume_after_commit_before_publish resumes from the previous sealed watermark through an interrupted publication and returns each authorized event once."
+      },
+      "requirements": [
+        "CO-R005",
+        "CO-R006",
+        "CO-R016",
+        "CO-R017",
+        "CO-R019",
+        "CO-R035",
+        "CO-R038",
+        "CO-R050",
+        "CO-R053",
+        "CO-R060"
+      ],
+      "sdk": [
+        "SDK-025",
+        "SDK-027"
+      ],
+      "active_selectors": [],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-051": {
+          "branch": "History page, resync or event catch-up",
+          "scope": "command",
+          "checkpoints": []
+        }
+      }
+    },
+    "TX-022": {
+      "title": "Deliver a committed change or media observation",
+      "flow": "notice",
+      "owner": "Extend connect-service DeliveryIndex, lifecycle::Events and Live by Session and generation, and connect-client operation_hints::Hints by operation. Track peer generation and a cursor gap marker per subscription.",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Leave an idle subscription and pending operation open. Count wakeups, SQL and helper calls. Lose a hint, disconnect and reconnect. Resume by cursor or explicit deadline without inferring success from silence.",
+      "proposed_checks": {
+        "positive": "notice_idle_then_one_change parks a pending operation and subscription after their baseline. Advance a virtual clock below the real deadline and assert zero idle requests, then commit once and verify one matching delivery.",
+        "negative": "notice_commit_before_park commits between reader registration and suspension. Verify prompt delivery, no duplicate on a repeated hint and no acknowledgement of an abandoned reply.",
+        "recovery": "notice_resume_after_dropped_hint drops a hint, disconnects and resumes from the last acknowledged cursor. Reauthorize before delivery, recover the missing fact once and ignore notices from the retired peer."
+      },
+      "requirements": [
+        "CO-R003",
+        "CO-R009",
+        "CO-R025",
+        "CO-R027",
+        "CO-R030",
+        "CO-R034",
+        "CO-R043",
+        "CO-R045",
+        "CO-R049",
+        "CO-R051"
+      ],
+      "sdk": [],
+      "active_selectors": [],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-052": {
+          "branch": "Wakeup, notification or publication reminder",
+          "scope": "command",
+          "checkpoints": []
+        }
+      }
+    },
+    "TX-023": {
+      "title": "Provision, delegate or revoke authority",
+      "flow": "identity",
+      "owner": "Proposed connect-authority-runtime · GrantIndex, EpochFence and dependency lists, consumed by Directory and the installation writer",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Revoke during a blocked group commit and while an adapter is active. Check immediate media denial, no later stale publication and no regrant on replay with a reused identity.",
+      "proposed_checks": {
+        "positive": "revoke_group_order proves a withdrawal ordered before commit defeats the pending job and unrelated owners keep progressing.",
+        "negative": "revoke_during_group_savepoint blocks stale grants at final commit and delivery. A failed withdrawal write cannot revive them.",
+        "recovery": "reopen_missing_withdrawals restores the latest generations before admission, appends only newly proved consequences and never restores an old route."
+      },
+      "requirements": [
+        "CO-R003",
+        "CO-R008",
+        "CO-R026",
+        "CO-R031",
+        "CO-R037",
+        "CO-R053",
+        "CO-R057"
+      ],
+      "sdk": [],
+      "active_selectors": [],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-053": {
+          "branch": "Private provisioning, delegation or revocation",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Issuer, key reference, binding, grant or revocation, epoch and release obligations.",
+              "writes": 1
+            }
+          ]
+        },
+        "JRN-054": {
+          "branch": "Authority change with affected recipients",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Grant delta, affected epochs and constrained deliveries.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-024": {
+      "title": "Authenticate, discover or service a connection",
+      "flow": "transport",
+      "owner": "Propose connect-service peer_authority::PeerBindings indexed by tenant, identity, device and physical peer generation. Bind verified signing key and credential revision, negotiated profile, transport, origin and effective expiry.",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Send a wrong-direction command and a stale refresh, then disconnect a live peer. Check no operation or extra Session append and timely retirement of the exact binding.",
+      "proposed_checks": {
+        "positive": "transport_keepalive_scoped opens two authenticated peers and renews one. Only its reachability changes and no application operation or Session fact appears.",
+        "negative": "transport_stale_refresh_rejected races revocation and refresh, sends a wrong-direction frame and attempts keepalive from a retired generation. Verify no successor authority, application dispatch or renewal.",
+        "recovery": "transport_restart_requires_handshake restarts with a formerly live peer and refuses its old binding. Complete a fresh challenge and verify a late disconnect cannot retire the replacement."
+      },
+      "requirements": [
+        "CO-R003",
+        "CO-R011",
+        "CO-R013",
+        "CO-R025",
+        "CO-R027",
+        "CO-R028",
+        "CO-R051",
+        "CO-R061"
+      ],
+      "sdk": [],
+      "active_selectors": [],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-055": {
+          "branch": "Handshake, capability discovery, live channel refresh or keepalive",
+          "scope": "command",
+          "checkpoints": []
+        }
+      }
+    },
+    "TX-025": {
+      "title": "Assistant, telephone or provider work",
+      "flow": "external",
+      "owner": "Add a proposed ExternalAttempt registry in connect-session-runtime keyed by original operation, adapter kind, attempt ID and endpoint generation. Bind assistant work to AssistantJoin job ID, Participant and membership epoch. Keep provider correlation material in protected custody.",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Stop after telephone dispatch before reply and recover twice. Check one call attempt. Remove an active assistant, then replay its earlier acceptance and verify no rejoin. Cancel one start and leave another asleep. Restart with an uncertain SIP connection, then resolve only the matching late end.",
+      "proposed_checks": {
+        "positive": "external_provider_and_assistant_lifecycle records one bounded fixture provider call and one assistant acceptance. Remove the assistant, await departure and verify no live claim, media route or context access remains.",
+        "negative": "external_withdrawal_beats_stale_acceptance removes an active assistant, then replays its previous acceptance after rejoining at a new epoch. Verify no old job is reactivated and a late result cannot settle the new job.",
+        "recovery": "external_two_restarts_after_dispatch stops after telephone dispatch and before the reply. Reopen twice, count one dial and preserve uncertainty until attributable evidence arrives. Verify assistant cleanup reflects actual retirement."
+      },
+      "requirements": [
+        "CO-R014",
+        "CO-R023",
+        "CO-R026",
+        "CO-R031",
+        "CO-R033",
+        "CO-R034",
+        "CO-R035",
+        "CO-R039",
+        "CO-R047",
+        "CO-R057"
+      ],
+      "sdk": [],
+      "active_selectors": [],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-056": {
+          "branch": "Immediately issuable assistant, telephone or provider effect",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Original, scoped correlation, idempotency semantics and exact issued attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Attributed result, resulting obligation or call boundary and authorized audience.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-057": {
+          "branch": "Durable job awaiting a later dispatch grant",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "fact": "Durable queued original, endpoint and capacity reservation.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "One attempt when actually eligible.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Definitive provider result and authorized delivery.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-058": {
+          "branch": "Lost response followed by later evidence",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Original, provider correlation and exact attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "unknown",
+              "fact": "Indeterminate outcome and retained custody.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Later verified outcome for the same attempt.",
+              "writes": 2
+            }
+          ]
+        },
+        "JRN-059": {
+          "branch": "Private assistant creation and context export",
+          "scope": "child",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Private initialization and provider creation attempt.",
+              "writes": 1
+            },
+            {
+              "phase": "settle",
+              "fact": "Verified fresh provider reference.",
+              "writes": 1
+            },
+            {
+              "phase": "issue",
+              "fact": "Authorized export attempt bound to that reference.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Actual acknowledgment of the exact authorized projection.",
+              "writes": 1
+            }
+          ]
+        },
+        "JRN-060": {
+          "branch": "Private attempt and private result",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "dispatch",
+              "fact": "Original and exact attempt before dispatch.",
+              "writes": 1
+            },
+            {
+              "phase": "complete",
+              "fact": "Verified private outcome and replay evidence.",
+              "writes": 1
+            }
+          ]
+        }
+      }
+    },
+    "TX-026": {
+      "title": "Policy, task, record or application mutation",
+      "flow": "admin",
+      "owner": "Proposed connect-application-runtime · policy, task and record owners with bounded capacity and retention indexes",
+      "historical_status": "conflict",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Revoke delegated task access during execution and retry the same step. Interrupt a record mutation after authorization. Count domain writes, trigger bodies and journal statements separately. Interrupt a paired Session append and recover twice. Reject altered intent or an unpaired effect. Verify Vapi setup and dispatch require the bound task, Session and peer.",
+      "proposed_checks": {
+        "positive": "record_retirement_once checks one attributed retirement at its real deadline and one authorized audience.",
+        "negative": "retention_revoke_queued denies a stale policy writer and prevents access to purged content through receipts, tasks or history.",
+        "recovery": "retention_after_purge restores only permitted proof. An already consumed expiry cannot produce another retirement or external attempt."
+      },
+      "requirements": [
+        "CO-R003",
+        "CO-R011",
+        "CO-R019",
+        "CO-R023",
+        "CO-R031",
+        "CO-R034",
+        "CO-R053",
+        "CO-R060"
+      ],
+      "sdk": [],
+      "active_selectors": [
+        "YAML-257",
+        "YAML-258",
+        "YAML-259",
+        "YAML-260",
+        "YAML-261",
+        "YAML-262",
+        "YAML-263",
+        "YAML-264",
+        "YAML-265"
+      ],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-061": {
+          "branch": "Private local policy, task or retention mutation",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Original, delegation, version, change and replayable result.",
+              "writes": 1
+            }
+          ]
+        },
+        "JRN-062": {
+          "branch": "Local record published, redacted or retired",
+          "scope": "command",
+          "checkpoints": [
+            {
+              "phase": "local",
+              "fact": "Immutable reference or tombstone, revision, access delta and projections.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    },
+    "TX-027": {
+      "title": "Restart, activate or recover after uncertainty",
+      "flow": "recovery",
+      "owner": "connect-service · membership_journal/catalog.rs and recovery.rs with connect-durable readers and each typed owner fold",
+      "historical_status": "partial",
+      "linux_status": "Open",
+      "verified_receipts": [],
+      "audit_challenge": "Restart with pending invitation, withdrawn assistant, interrupted join and unknown external attempt. Check exact cursor and audience, one repair per dependency, no revived grant or duplicate attempt. Measure pages and elapsed startup. Reject tampered opening, task and leg facts. Preserve committed uncertain connection IDs for later matching transport evidence.",
+      "proposed_checks": {
+        "positive": "cold_partition_single_flight verifies one fold for concurrent callers and compares the restored owner with uninterrupted execution.",
+        "negative": "mixed_subject_invalid_link refuses unknown codecs, sequence gaps, invalid audiences and contradictory evidence without enabling ingress.",
+        "recovery": "crash_each_append_boundary cuts before commit, after commit and before publish. A second restart adds no facts, effects or grants."
+      },
+      "requirements": [
+        "CO-R024",
+        "CO-R033",
+        "CO-R034",
+        "CO-R035",
+        "CO-R036",
+        "CO-R037",
+        "CO-R046",
+        "CO-R047",
+        "CO-R053",
+        "CO-R060"
+      ],
+      "sdk": [],
+      "active_selectors": [],
+      "metric_groups": [
+        "Scope",
+        "Trace",
+        "OPS-009",
+        "Runtime",
+        "Load",
+        "Failures",
+        "Review"
+      ],
+      "journal": {
+        "JRN-063": {
+          "branch": "Restart, cold activation or replay without new evidence",
+          "scope": "command",
+          "checkpoints": []
+        },
+        "JRN-064": {
+          "branch": "One bounded batch of newly proved repairs",
+          "scope": "event",
+          "checkpoints": [
+            {
+              "phase": "repair",
+              "fact": "New interruption, previously unrecorded uncertainty or independent private correction.",
+              "writes": 1
+            }
+          ]
+        },
+        "JRN-065": {
+          "branch": "Recovery of an addressed terminal result",
+          "scope": "event",
+          "checkpoints": [
+            {
+              "phase": "repair",
+              "fact": "Verified historical outcome, remaining obligations and eligible audience.",
+              "writes": 2
+            }
+          ]
+        }
+      }
+    }
+  }
+}
