@@ -927,6 +927,7 @@ fn confirmed_start_survives_preview_and_leave_waits_for_the_exact_writer() {
     r.precommit_membership(&first, 5, true).unwrap();
     r.finish_membership(&first, 6, MembershipWrite::RolledBack)
         .unwrap();
+    assert_eq!(first.0.refusal_row.get().copied(), FAILED_UPDATE);
     let second = write(&r, slot, leave.clone());
     assert!(r
         .finish_membership(&first, 7, MembershipWrite::Committed)
@@ -1149,8 +1150,77 @@ fn interrupt_after_the_first_acceptance_write_never_reopens_routes() {
     }
 }
 
+const FAILED_UPDATE: Option<&str> = Some("ORCH-SESSION-UPDATE/failed");
+
 #[test]
-fn only_a_definite_rollback_can_retire_a_pending_policy_update() {
+fn rejected_reservation_retires_the_exact_role_preview_before_the_receipt() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    commit(
+        &r,
+        slot,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    let mut request = command(
+        "host",
+        "demote",
+        1,
+        MembershipAction::Role {
+            target: p("guest"),
+            role: Role::observer(),
+        },
+    );
+    request.deadline = 8;
+    let refused = write(&r, slot, request);
+    assert_eq!(refused.0.refusal_row.get(), None);
+    assert!(matches!(
+        r.reserve_membership_commit(&refused, 8),
+        Err(Refusal::Unavailable)
+    ));
+    assert_eq!(refused.0.refusal_row.get().copied(), FAILED_UPDATE);
+    assert_eq!(
+        r.finish_membership(&refused, 9, MembershipWrite::RolledBack),
+        Err(Refusal::Unavailable)
+    );
+    assert_eq!(r.read_membership(slot, |m| m.revision()), Ok(1));
+    assert!(r
+        .read(slot, |s| s.permit_of(&p("guest")).unwrap().may_send)
+        .unwrap());
+}
+
+#[test]
+fn expiry_and_dropped_queue_retire_only_their_unsubmitted_updates() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&[]));
+    let mut request = command(
+        "host",
+        "policy",
+        0,
+        MembershipAction::Parameters { codec: false },
+    );
+    request.deadline = 8;
+    let old = write(&r, slot, request.clone());
+    request.deadline = 100;
+    let MembershipStage::Write { stamp: next, .. } = r.stage_membership(slot, 8, request).unwrap()
+    else {
+        panic!("expected replacement")
+    };
+    assert_eq!(old.0.refusal_row.get().copied(), FAILED_UPDATE);
+    assert_eq!(
+        r.finish_membership(&old, 9, MembershipWrite::Unknown),
+        Err(Refusal::Unavailable)
+    );
+    assert_eq!(next.0.refusal_row.get(), None);
+    assert!(r
+        .finish_membership(&next, 10, MembershipWrite::Unknown)
+        .unwrap()
+        .is_none());
+    assert_eq!(next.0.refusal_row.get().copied(), FAILED_UPDATE);
+    assert_eq!(r.read_membership(slot, |m| m.revision()), Ok(0));
+}
+
+#[test]
+fn only_a_definite_rollback_can_retire_a_submitted_policy_update() {
     let (r, slot) = setup();
     commit(&r, slot, open(&[]));
     let request = command(
@@ -1160,20 +1230,34 @@ fn only_a_definite_rollback_can_retire_a_pending_policy_update() {
         MembershipAction::Parameters { codec: true },
     );
     let first = write(&r, slot, request.clone());
+    let (other, other_slot) = setup();
+    commit(&other, other_slot, open(&[]));
+    let foreign = write(&other, other_slot, request.clone());
+    assert_eq!(first.slot(), foreign.slot());
+    assert_eq!(first.original(), foreign.original());
+    assert_eq!(
+        r.finish_membership(&foreign, 2, MembershipWrite::RolledBack),
+        Err(Refusal::Unavailable)
+    );
+    assert_eq!(foreign.0.refusal_row.get(), None);
+    assert_eq!(first.0.refusal_row.get(), None);
     r.precommit_membership(&first, 2, true).unwrap();
     assert!(r
         .finish_membership(&first, 3, MembershipWrite::Unknown)
         .unwrap()
         .is_none());
     assert!(r.stage_membership(slot, 4, request.clone()).is_err());
+    assert_eq!(first.0.refusal_row.get(), None);
     assert!(r
         .finish_membership(&first, 5, MembershipWrite::RolledBack)
         .unwrap()
         .is_none());
+    assert_eq!(first.0.refusal_row.get().copied(), FAILED_UPDATE);
     let next = write(&r, slot, request);
     assert!(r
         .finish_membership(&first, 6, MembershipWrite::RolledBack)
         .is_err());
+    assert_eq!(next.0.refusal_row.get(), None);
     r.precommit_membership(&next, 7, true).unwrap();
     assert_eq!(
         r.finish_membership(&next, 8, MembershipWrite::Committed)
@@ -1182,4 +1266,29 @@ fn only_a_definite_rollback_can_retire_a_pending_policy_update() {
             .revision,
         1
     );
+    assert_eq!(next.0.refusal_row.get(), None);
+}
+
+#[test]
+fn denied_group_check_is_not_a_rollback_witness_for_a_reserved_update() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&[]));
+    let request = command(
+        "host",
+        "policy",
+        0,
+        MembershipAction::Parameters { codec: false },
+    );
+    let stamp = write(&r, slot, request.clone());
+    let check = r.reserve_membership_commit(&stamp, 4).unwrap();
+    assert_eq!(check(5, false), Err(Refusal::Forbidden));
+    assert_eq!(
+        r.finish_membership(&stamp, 6, MembershipWrite::Unknown),
+        Err(Refusal::Unavailable)
+    );
+    assert_eq!(stamp.0.refusal_row.get(), None);
+    assert!(matches!(
+        r.stage_membership(slot, 7, request),
+        Err(Refusal::Unavailable)
+    ));
 }

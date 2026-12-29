@@ -75,6 +75,8 @@ struct Ticket {
     // separate decision. Withdrawing an audience member cannot recall the
     // physical end, so it must not discard the original's settlement.
     settlement: std::sync::OnceLock<Result<(), Refusal>>,
+    #[cfg(test)]
+    refusal_row: std::sync::OnceLock<&'static str>,
     confirmed: std::sync::OnceLock<(Arc<MembershipOriginal>, Option<Box<Decision>>)>,
     // Sequence, original time and frozen command + audience fingerprint.
     // A fresh reply lease for a confirmed release must reuse this attempt.
@@ -178,6 +180,13 @@ pub enum MembershipWrite {
     RolledBack,
     /// Keep exclusive ownership until the original writer resolves the outcome.
     Unknown,
+}
+
+/// The owner can prove non-application locally until it hands out a
+/// reservation. After that, only the original writer can prove rollback.
+enum Disposal {
+    NeverSubmitted,
+    Writer(MembershipWrite),
 }
 
 struct Proposal {
@@ -298,6 +307,8 @@ impl Owner {
             let stamp = MembershipStamp(Arc::new(Ticket {
                 approval: Default::default(),
                 settlement: Default::default(),
+                #[cfg(test)]
+                refusal_row: Default::default(),
                 confirmed: Default::default(),
                 end_issue: old.stamp.0.end_issue.clone(),
                 slot,
@@ -320,7 +331,8 @@ impl Owner {
                 }
                 return Err(Refusal::Unavailable);
             }
-            self.pending = None;
+            let expired = old.stamp.clone();
+            self.discard(&expired, Disposal::NeverSubmitted)?;
         }
         let reserved = request.in_window(session)?;
         let (mut roster, mut preview) = self.live.preview(session)?;
@@ -357,6 +369,8 @@ impl Owner {
         let stamp = MembershipStamp(Arc::new(Ticket {
             approval: Default::default(),
             settlement: Default::default(),
+            #[cfg(test)]
+            refusal_row: Default::default(),
             confirmed: Default::default(),
             end_issue: Default::default(),
             slot,
@@ -458,6 +472,17 @@ impl Owner {
             .ok_or(Refusal::Unavailable)
     }
 
+    /// Retire only this ticket, under the same owner turn that established
+    /// non-application. No later reservation or stale receipt can reuse it.
+    fn discard(&mut self, stamp: &MembershipStamp, evidence: Disposal) -> Result<(), Refusal> {
+        let proposal = self.exact(stamp)?;
+        proposal.refuse_update(stamp, evidence)?;
+        // A skipped group check cannot grant an already released proposal.
+        let _ = stamp.gate().set(Err(Refusal::Forbidden));
+        self.pending = None;
+        Ok(())
+    }
+
     pub(crate) fn reserve_commit(
         &mut self,
         session: &Session,
@@ -481,7 +506,7 @@ impl Owner {
             if proposal.end_confirmed {
                 proposal.retryable = true;
             } else {
-                self.pending = None;
+                self.discard(stamp, Disposal::NeverSubmitted)?;
             }
             return checked;
         }
@@ -501,24 +526,25 @@ impl Owner {
         if result == MembershipWrite::RolledBack
             || (result == MembershipWrite::Unknown && !pending.submitted)
         {
-            if result == MembershipWrite::RolledBack {
-                pending.refuse_update(stamp, result)?;
+            if !pending.end_confirmed && stamp.end_issue().is_none() {
+                let evidence = if pending.submitted {
+                    Disposal::Writer(result)
+                } else {
+                    Disposal::NeverSubmitted
+                };
+                self.discard(stamp, evidence)?;
+                return Ok(None);
             }
-            // A skipped group check cannot grant an already released proposal.
             let _ = stamp.gate().set(Err(Refusal::Forbidden));
-            if stamp.end_issue().is_some() && !pending.end_confirmed {
+            if !pending.end_confirmed {
                 // The writer crossed its final guard. Only recovery may
                 // release an incarnation with an unresolved physical end.
                 session.hold_interrupted_end();
                 self.reload = true;
                 return Ok(None);
             }
-            if pending.end_confirmed {
-                pending.submitted = false;
-                pending.retryable = true;
-            } else {
-                self.pending = None;
-            }
+            pending.submitted = false;
+            pending.retryable = true;
             return Ok(None);
         }
         if !pending.submitted {

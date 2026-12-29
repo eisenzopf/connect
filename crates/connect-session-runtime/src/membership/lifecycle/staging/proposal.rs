@@ -439,16 +439,24 @@ impl Proposal {
 }
 
 impl Proposal {
-    /// A definite rollback drops the private update. An uncertain write
-    /// keeps its ticket until the original writer answers.
+    /// The private roster may have simulated an applied role or leave to
+    /// construct the intent. The live owner is still preparing until the
+    /// writer commits. Only definitive non-application may retire its update.
     pub(super) fn refuse_update(
         &self,
         stamp: &MembershipStamp,
-        result: MembershipWrite,
+        evidence: Disposal,
     ) -> Result<(), Refusal> {
         use connect_orchestration::typed::connection_selection::{
             step, Event, GuardValues, SessionUpdate, State,
         };
+        let not_applied = match evidence {
+            Disposal::NeverSubmitted => !self.submitted,
+            Disposal::Writer(result) => self.submitted && result == MembershipWrite::RolledBack,
+        };
+        if !not_applied {
+            return Err(Refusal::WrongState);
+        }
         let intent = self.decision.intent.as_ref().ok_or(Refusal::Unavailable)?;
         if !matches!(
             intent.fact,
@@ -470,7 +478,7 @@ impl Proposal {
                     && intent.session.as_ref() == Some(&self.roster.session)
                     && intent.conversation == self.roster.conversation
                     && intent.revision == self.roster.revision,
-                event_definitely_not_applied: result == MembershipWrite::RolledBack,
+                event_definitely_not_applied: not_applied,
                 ..Default::default()
             },
         )
@@ -481,6 +489,8 @@ impl Proposal {
         {
             return Err(Refusal::WrongState);
         }
+        #[cfg(test)]
+        stamp.0.refusal_row.set(row.id).unwrap();
         Ok(())
     }
 }
